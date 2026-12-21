@@ -8,7 +8,6 @@ import {
   readdirSync,
   readFileSync,
   readSync,
-  realpathSync,
   renameSync,
   statSync,
   truncateSync,
@@ -27,9 +26,10 @@ import type {
   UserMessage,
 } from '@earendil-works/pi-ai';
 import { MODEL_THINKING_LEVELS } from '@earendil-works/pi-ai/providers/model-schema';
-import { parse } from 'yaml';
+import { composeCatalog, composePrompt, directory, readAgent } from './context.ts';
 
 export interface SessionOptions {
+  agent?: string;
   model?: string;
   thinking?: ModelThinkingLevel;
   cwd?: string;
@@ -37,7 +37,7 @@ export interface SessionOptions {
 }
 
 export interface SessionConfig {
-  role: string;
+  agent: string;
   model?: string;
   thinking?: ModelThinkingLevel;
   tools: string[];
@@ -61,7 +61,7 @@ export type SessionStatus =
 
 export interface SessionSummary {
   id: string;
-  role: string;
+  agent: string;
   cwd: string;
   activity: number;
   state: SessionStatus['state'] | 'pending';
@@ -114,56 +114,6 @@ export function configDir() {
   return xdg('XDG_CONFIG_HOME', '.config');
 }
 
-function readRole(role: string) {
-  if (typeof role !== 'string' || !/^[\w-]+$/.test(role)) throw new Error('Invalid role name');
-  let source: string | undefined;
-  for (const path of [
-    join(configDir(), 'agents', `${role}.md`),
-    new URL(`../agents/${role}.md`, import.meta.url),
-  ]) {
-    try {
-      source = readFileSync(path, 'utf8');
-      break;
-    } catch (error) {
-      if (!missing(error)) throw error;
-    }
-  }
-  if (source === undefined) throw new Error(`Unknown role: ${role}`);
-  const lines = source.split(/\r?\n/);
-  if (lines[0] !== '---') return { tools: [], systemPrompt: source.trim() };
-  const end = lines.indexOf('---', 1);
-  if (end === -1) throw new Error('Unclosed role frontmatter');
-  const header: Record<string, unknown> = parse(lines.slice(1, end).join('\n')) ?? {};
-  if (typeof header !== 'object' || Array.isArray(header))
-    throw new Error('Expected role frontmatter mapping');
-  const { model, thinking, tools = [] } = header;
-  if (
-    !Array.isArray(tools) ||
-    !tools.every(
-      (name: unknown): name is string => typeof name === 'string' && /^[\w-]+$/.test(name),
-    ) ||
-    new Set(tools).size !== tools.length
-  ) {
-    throw new Error('Role tools must be a list of unique names (letters, digits, _ or -)');
-  }
-  return {
-    model,
-    thinking,
-    tools,
-    systemPrompt: lines
-      .slice(end + 1)
-      .join('\n')
-      .trim(),
-  };
-}
-
-function directory(path: unknown) {
-  if (typeof path !== 'string' || !path) throw new TypeError('Expected a directory path');
-  const resolved = realpathSync(path);
-  if (!statSync(resolved).isDirectory()) throw new Error(`Not a directory: ${path}`);
-  return resolved;
-}
-
 export function thinkingLevel(value: unknown): ModelThinkingLevel | undefined {
   if (value === undefined) return;
   const level = MODEL_THINKING_LEVELS.find((level) => level === value);
@@ -171,23 +121,19 @@ export function thinkingLevel(value: unknown): ModelThinkingLevel | undefined {
   return level;
 }
 
-export function sessionConfig(
-  role = 'default',
-  options: SessionOptions = {},
-  parent?: SessionConfig,
-): SessionConfig {
+export function sessionConfig(options: SessionOptions = {}, parent?: SessionConfig): SessionConfig {
+  if (!options || typeof options !== 'object' || Array.isArray(options))
+    throw new TypeError('Expected options object');
+  const requestedCwd = options.cwd === undefined ? (parent?.cwd ?? '.') : options.cwd;
+  const cwd = directory(requestedCwd);
+  const agent = options.agent ?? 'default';
   const {
-    model: roleModel = parent?.model ?? process.env.SLOPQ_MODEL,
-    thinking: roleThinking = parent?.thinking ?? process.env.SLOPQ_THINKING,
+    model: agentModel = parent?.model ?? process.env.SLOPQ_MODEL,
+    thinking: agentThinking = parent?.thinking ?? process.env.SLOPQ_THINKING,
     tools,
-    systemPrompt,
-  } = readRole(role);
-  const {
-    model = roleModel,
-    thinking: level = roleThinking,
-    cwd = parent?.cwd ?? '.',
-    dir = parent?.dirs ?? [],
-  } = options;
+    systemPrompt: agentPrompt,
+  } = readAgent(agent, cwd);
+  const { model = agentModel, thinking: level = agentThinking, dir = parent?.dirs ?? [] } = options;
   if (!Array.isArray(dir)) throw new TypeError('Expected dir to be an array of paths');
   const thinking = thinkingLevel(level);
   if (
@@ -197,12 +143,14 @@ export function sessionConfig(
     throw new Error('Expected model as provider/model');
   }
   return {
-    role,
+    agent,
     model,
     thinking,
     tools,
-    systemPrompt,
-    cwd: directory(cwd),
+    systemPrompt: [composePrompt(agentPrompt, cwd), composeCatalog(agent, tools, cwd)]
+      .filter(Boolean)
+      .join('\n\n'),
+    cwd,
     dirs: Array.from(dir, directory),
   };
 }
@@ -218,8 +166,8 @@ export function sessionDir(id: string) {
   return join(sessions(), id);
 }
 
-export function createSession(role?: string, options?: SessionOptions, parent?: Session): Session {
-  const config: SessionMeta = sessionConfig(role, options, parent);
+export function createSession(options?: SessionOptions, parent?: Session): Session {
+  const config: SessionMeta = sessionConfig(options, parent);
   if (parent) config.parentId = parent.id;
   const id = randomUUID();
   const tmp = join(sessions(), `.${id}`);
@@ -259,7 +207,7 @@ export function listSessions(parentId?: string): SessionSummary[] {
   return names
     .filter((name) => idPattern.test(name))
     .flatMap<SessionSummary>((id) => {
-      const { role, cwd, parentId: owner } = loadSession(id);
+      const { agent, cwd, parentId: owner } = loadSession(id);
       if (parentId && owner !== parentId) return [];
       const dir = sessionDir(id);
       const { state } = status(dir);
@@ -278,7 +226,7 @@ export function listSessions(parentId?: string): SessionSummary[] {
         typeof block === 'string' ? block : block && 'text' in block ? (block.text ?? '') : '';
       return {
         id,
-        role,
+        agent,
         cwd,
         activity,
         state: pending && state === 'idle' ? 'pending' : state,

@@ -18,11 +18,11 @@ import { bin, home, until } from './home.ts';
 
 const gate = `--import=${new URL('./gate-fixture.ts', import.meta.url)}`;
 
-function session(t: TestContext, role = 'default') {
+function session(t: TestContext, agent = 'default') {
   const h = home(t);
   const { env, ok } = h;
   env.SLOPQ_MODEL = 'faux/faux-1';
-  const id = ok(['new', role]).trim();
+  const id = ok(['new', '--agent', agent]).trim();
   env.NODE_OPTIONS = `--import=${new URL('./runner-fixture.ts', import.meta.url)}`;
   const file = (name: string) => join(env.HOME, name);
   const start = async (...args: string[]) => {

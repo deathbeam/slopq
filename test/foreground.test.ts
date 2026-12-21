@@ -29,9 +29,10 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
       await new Promise(resolve => process.stdin.once('data', resolve));
     }`,
     );
-    const cli = spawn(process.execPath, [bin, 'run', 'worker', 'hello'], {
+    const cli = spawn(process.execPath, [bin, 'run', 'hello', '--agent', 'worker'], {
       cwd: env.HOME,
       env,
+      stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 5000,
       killSignal: 'SIGKILL',
     });
@@ -49,9 +50,10 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     env.SLOPQ_MODEL = 'faux/faux-1';
     const command = `trap '' INT TERM; sleep 20 & echo "$$ $!" > pids; wait`;
     const prompt = JSON.stringify(fauxToolCall('bash', { command }));
-    const cli = spawn(process.execPath, [bin, 'run', 'worker', prompt], {
+    const cli = spawn(process.execPath, [bin, 'run', prompt, '--agent', 'worker'], {
       cwd: env.HOME,
       env,
+      stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 10000,
       killSignal: 'SIGKILL',
     });

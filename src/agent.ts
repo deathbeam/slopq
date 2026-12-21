@@ -29,7 +29,7 @@ export async function createAgent(
   onEvent?: Parameters<Agent['subscribe']>[0],
 ): Promise<Agent> {
   if (!session.model)
-    throw new Error('Select provider/model with --model, SLOPQ_MODEL or role frontmatter');
+    throw new Error('Select provider/model with --model, SLOPQ_MODEL or agent frontmatter');
   const registry = createRegistry();
   const ctx: ExtensionContext = {
     session: structuredClone(session),

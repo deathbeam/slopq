@@ -1,12 +1,13 @@
-import type { NonSharedBuffer } from 'node:buffer';
-import {
-  type SpawnSyncOptions,
-  type SpawnSyncOptionsWithBufferEncoding,
-  type SpawnSyncOptionsWithStringEncoding,
-  type SpawnSyncReturns,
-  spawnSync,
-} from 'node:child_process';
+import { type SpawnSyncOptions, type SpawnSyncReturns, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
+import {
+  type AgentInfo,
+  directory,
+  listAgents,
+  listInstructions,
+  listSkills,
+  type SkillInfo,
+} from './context.ts';
 import { clear, interrupt, last, send, wait } from './runner.ts';
 import {
   createSession,
@@ -27,14 +28,18 @@ export interface RunOptions extends SessionOptions {
   signal?: AbortSignal;
 }
 
+export interface ContextOptions {
+  cwd?: string;
+}
+
 export interface EventsOptions {
   follow?: boolean;
   signal?: AbortSignal;
 }
 
-export type ExecResult<T> = Omit<SpawnSyncReturns<T>, 'stdout' | 'stderr'> & {
-  stdout: T | null | undefined;
-  stderr: T | null | undefined;
+export type ExecResult = Omit<SpawnSyncReturns<string>, 'stdout' | 'stderr'> & {
+  stdout: string | null | undefined;
+  stderr: string | null | undefined;
 };
 
 export type Slopq = ReturnType<typeof createSlopq>;
@@ -59,41 +64,22 @@ export function createSlopq(session?: SessionConfig | Session, onPrompt?: () => 
     return parent;
   }
 
-  function exec(
-    id: string,
-    argv: readonly string[],
-    options: SpawnSyncOptionsWithStringEncoding,
-  ): ExecResult<string>;
-  function exec(
-    id: string,
-    argv: readonly string[],
-    options?: SpawnSyncOptionsWithBufferEncoding,
-  ): ExecResult<NonSharedBuffer>;
-  function exec(
-    id: string,
-    argv: readonly string[],
-    options?: SpawnSyncOptions,
-  ): ExecResult<string | NonSharedBuffer>;
-  function exec(
-    id: string,
-    argv: readonly string[],
-    options: SpawnSyncOptions = {},
-  ): ExecResult<string | NonSharedBuffer> {
-    const { cwd } = loadSession(id, persistentParent()?.id);
+  function resolveCwd(options: ContextOptions = {}) {
     checkOptions(options);
-    if (!Array.isArray(argv) || !argv[0] || [...argv].some((arg) => typeof arg !== 'string')) {
-      throw new TypeError('Expected argv with a command and string arguments');
-    }
-    return spawnSync(argv[0], argv.slice(1), { ...options, cwd, shell: false });
+    const requested = options.cwd === undefined ? (parent?.cwd ?? process.cwd()) : options.cwd;
+    return directory(requested);
   }
 
   return {
-    new(role?: string, options: SessionOptions = {}): string {
+    new(options: SessionOptions = {}): string {
       const owner = persistentParent();
       checkOptions(options);
-      return createSession(role, options, owner).id;
+      return createSession(options, owner).id;
     },
     ls: (): SessionSummary[] => listSessions(persistentParent()?.id),
+    agents: (options: ContextOptions = {}): AgentInfo[] => listAgents(resolveCwd(options)),
+    skills: (options: ContextOptions = {}): SkillInfo[] => listSkills(resolveCwd(options)),
+    instructions: (options: ContextOptions = {}): string[] => listInstructions(resolveCwd(options)),
     async send(id: string, text: string): Promise<string | undefined> {
       return send(id, text, { parentId: persistentParent()?.id });
     },
@@ -120,14 +106,30 @@ export function createSlopq(session?: SessionConfig | Session, onPrompt?: () => 
         }
       }
     },
-    exec,
-    async run(role: string | undefined, text: string, options: RunOptions = {}): Promise<string> {
+    exec(
+      id: string,
+      argv: readonly string[],
+      options: Omit<SpawnSyncOptions, 'encoding'> = {},
+    ): ExecResult {
+      const { cwd } = loadSession(id, persistentParent()?.id);
+      checkOptions(options);
+      if (!Array.isArray(argv) || !argv[0] || [...argv].some((arg) => typeof arg !== 'string')) {
+        throw new TypeError('Expected argv with a command and string arguments');
+      }
+      return spawnSync(argv[0], argv.slice(1), {
+        ...options,
+        cwd,
+        shell: false,
+        encoding: 'utf8',
+      });
+    },
+    async run(text: string, options: RunOptions = {}): Promise<string> {
       if (typeof text !== 'string' || !text.trim())
         throw new Error('Expected prompt text or piped stdin');
       checkOptions(options);
       const { signal } = options;
       signal?.throwIfAborted();
-      const config = sessionConfig(role, options, parent);
+      const config = sessionConfig(options, parent);
       const { run } = await import('./agent.ts');
       return run(config, text, signal, onPrompt);
     },

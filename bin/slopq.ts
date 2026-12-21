@@ -5,13 +5,16 @@ import { parseArgs } from 'node:util';
 import { slopq } from 'slopq';
 import { thinkingLevel } from '../src/session.ts';
 import { createSlopq } from '../src/slopq.ts';
-import { safe, sessionRow, view } from '../src/view.ts';
+import { displayPath, fileRows, safe, sessionRow, view } from '../src/view.ts';
 
 const usage = `Usage:
-  slopq new [role] [options]
+  slopq new [--agent name] [options]
   slopq ls
+  slopq agents [--cwd path]           List effective agents
+  slopq skills [--cwd path]           List effective skills
+  slopq instructions [--cwd path]     List AGENTS.md files in prompt order
   slopq exec ID -- CMD [args...]
-  slopq run [role] [text] [options]
+  slopq run [text] [--agent name] [options]
   slopq send ID [text]                Reads stdin when text is omitted
   slopq wait ID                       Wait for this session to finish
   slopq last ID                       Print the latest final answer without waiting
@@ -21,22 +24,40 @@ const usage = `Usage:
   slopq clear ID
 
 Options for new and run:
-  --model provider/model   Overrides role model and SLOPQ_MODEL
-  --thinking level         Overrides role thinking and SLOPQ_THINKING
+  --agent name             Agent to use (default: "default")
+  --model provider/model   Overrides agent model and SLOPQ_MODEL
+  --thinking level         Overrides agent thinking and SLOPQ_THINKING
   --cwd path               Working directory
   --dir path               Additional directory (repeatable)
 
-run reads piped text when omitted. With piped input a single argument is
-the role; otherwise it is the text. The default role is "default".`;
+run reads piped stdin whenever stdin is not a terminal. With both text and
+nonblank piped input, it sends the text, a blank line, then the input.`;
 
 function display(text: string, stream: NodeJS.WriteStream = process.stdout) {
   return stream.isTTY ? safe(text) : text;
+}
+
+function inventoryArgs(args: string[]) {
+  try {
+    return parseArgs({ args, options: { cwd: { type: 'string' } } }).values.cwd;
+  } catch {
+    throw new Error(usage);
+  }
 }
 
 async function main([command, ...args]: string[]) {
   if (command === '--help') return console.log(usage);
   if (command === 'ls' && !args.length) {
     for (const session of slopq.ls()) console.log(display(sessionRow(session)));
+    return;
+  }
+  if (command === 'agents' || command === 'skills') {
+    for (const row of fileRows(slopq[command]({ cwd: inventoryArgs(args) }))) console.log(row);
+    return;
+  }
+  if (command === 'instructions') {
+    for (const path of slopq.instructions({ cwd: inventoryArgs(args) }))
+      console.log(displayPath(path));
     return;
   }
   if (command === 'exec' && args[1] === '--' && args[2]) {
@@ -74,19 +95,19 @@ async function main([command, ...args]: string[]) {
     args,
     allowPositionals: true,
     options: {
+      agent: { type: 'string' },
       model: { type: 'string' },
       thinking: { type: 'string' },
       cwd: { type: 'string' },
       dir: { type: 'string', multiple: true },
     },
   });
-  if (positionals.length > (command === 'new' ? 1 : 2)) throw new Error(usage);
+  if (positionals.length > (command === 'new' ? 0 : 1)) throw new Error(usage);
   const options = { ...values, thinking: thinkingLevel(values.thinking) };
-  if (command === 'new') return console.log(slopq.new(positionals[0], options));
-  let role: string | undefined = positionals[0];
-  let text = positionals[1];
-  if (text === undefined && !process.stdin.isTTY) text = await readText(process.stdin);
-  if (!text && positionals.length === 1) [role, text] = [undefined, role];
+  if (command === 'new') return console.log(slopq.new(options));
+  const text = positionals[0];
+  const piped = process.stdin.isTTY ? '' : await readText(process.stdin);
+  const prompt = text?.trim() && piped.trim() ? `${text}\n\n${piped}` : text?.trim() ? text : piped;
   const controller = new AbortController();
   const cancel = (signal: NodeJS.Signals) =>
     controller.abort(new Error(`Interrupted by ${signal}`));
@@ -96,9 +117,7 @@ async function main([command, ...args]: string[]) {
     process.on('SIGTERM', cancel);
   });
   try {
-    console.log(
-      display(await foreground.run(role, text, { ...options, signal: controller.signal })),
-    );
+    console.log(display(await foreground.run(prompt, { ...options, signal: controller.signal })));
   } finally {
     process.off('SIGINT', cancel);
     process.off('SIGTERM', cancel);

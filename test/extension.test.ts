@@ -82,7 +82,7 @@ test('in-place request and catalog edits stay in one agent', async (t) => {
       api.registerProvider(faux.provider);
       const builtin = api.models.getProvider('openai');
       api.on('prepareRequest', ({ model }, ctx) => {
-        if (ctx.session.role === 'worker') {
+        if (ctx.session.agent === 'worker') {
           model.maxTokens = 42;
           ctx.models.getModel('local','one').cost.input = 999;
           builtin.getAllModels()[0].cost.input = 999;
@@ -94,9 +94,9 @@ test('in-place request and catalog edits stay in one agent', async (t) => {
       });
     }`,
   );
-  const initial = await slopq.run('default', 'initial');
-  assert.match(await slopq.run('worker', 'edit'), /^42:/);
-  assert.equal(await slopq.run('default', 'again'), initial);
+  const initial = await slopq.run('initial');
+  assert.match(await slopq.run('edit', { agent: 'worker' }), /^42:/);
+  assert.equal(await slopq.run('again'), initial);
 });
 
 test('a replacement provider does not escape its agent, even with cached modules', async (t) => {
@@ -114,23 +114,23 @@ test('a replacement provider does not escape its agent, even with cached modules
     'provider',
     `import { fauxProvider, fauxAssistantMessage } from '${pi}';
     export default api => {
-      if (api.session.role !== 'worker') return;
+      if (api.session.agent !== 'worker') return;
       const faux = fauxProvider({ models: [{id:'faux-1'}] });
       faux.setResponses([fauxAssistantMessage('replacement')]);
       api.registerProvider(faux.provider);
     }`,
   );
-  assert.equal(await slopq.run('worker', 'original'), 'replacement');
-  assert.equal(await slopq.run('default', 'original'), 'original');
-  assert.equal(await slopq.run('worker', 'again'), 'replacement');
+  assert.equal(await slopq.run('original', { agent: 'worker' }), 'replacement');
+  assert.equal(await slopq.run('original'), 'original');
+  assert.equal(await slopq.run('again', { agent: 'worker' }), 'replacement');
 });
 
 test('multi-tool registration enforces the saved selection and composes native call hooks', async (t) => {
-  const { env, roles, extension, ok, idle, messages } = setup(t);
+  const { env, agentDir, extension, ok, idle, messages } = setup(t);
   env.NODE_OPTIONS = `--import=${new URL('./tools-fixture.ts', import.meta.url)}`;
   env.SLOPQ_MODEL = 'faux/faux-1';
-  const role = join(roles, 'tester.md');
-  writeFileSync(role, '---\ntools: [echo]\n---\nTest');
+  const agentFile = join(agentDir, 'tester.md');
+  writeFileSync(agentFile, '---\ntools: [echo]\n---\nTest');
   extension(
     'bundle',
     `export default api => {
@@ -165,12 +165,12 @@ test('multi-tool registration enforces the saved selection and composes native c
   }`,
   );
   const call = (name: string, text: string) => JSON.stringify(fauxToolCall(name, { text }));
-  assert.equal(ok(['run', 'tester', call('echo', 'stop')]), 'blocked\n');
-  assert.equal(ok(['run', 'tester', call('echo', 'fail')]), 'before failed\n');
-  assert.equal(ok(['run', 'tester', call('echo', 'after')]), 'after failed\n');
-  assert.match(ok(['run', 'tester', call('extra', 'x')]), /Tool extra not found/);
-  const id = ok(['new', 'tester']).trim();
-  writeFileSync(role, '---\ntools: [extra]\n---');
+  assert.equal(ok(['run', call('echo', 'stop'), '--agent', 'tester']), 'blocked\n');
+  assert.equal(ok(['run', call('echo', 'fail'), '--agent', 'tester']), 'before failed\n');
+  assert.equal(ok(['run', call('echo', 'after'), '--agent', 'tester']), 'after failed\n');
+  assert.match(ok(['run', call('extra', 'x'), '--agent', 'tester']), /Tool extra not found/);
+  const id = ok(['new', '--agent', 'tester']).trim();
+  writeFileSync(agentFile, '---\ntools: [extra]\n---');
   ok(['send', id, call('echo', 'hello')]);
   await idle(id);
   const result = messages(id)[2];
@@ -181,10 +181,10 @@ test('multi-tool registration enforces the saved selection and composes native c
 });
 
 test('tool results preserve object and getter-based content and isError', async (t) => {
-  const { env, roles, extension, ok, idle, messages } = setup(t);
+  const { env, agentDir, extension, ok, idle, messages } = setup(t);
   env.NODE_OPTIONS = `--import=${new URL('./tools-fixture.ts', import.meta.url)}`;
   env.SLOPQ_MODEL = 'faux/faux-1';
-  writeFileSync(join(roles, 'tester.md'), '---\ntools: [result]\n---');
+  writeFileSync(join(agentDir, 'tester.md'), '---\ntools: [result]\n---');
   extension(
     'bundle',
     `export default api => {
@@ -199,7 +199,7 @@ test('tool results preserve object and getter-based content and isError', async 
     });
   }`,
   );
-  const id = ok(['new', 'tester']).trim();
+  const id = ok(['new', '--agent', 'tester']).trim();
   ok(['send', id, JSON.stringify(fauxToolCall('result', {}))]);
   await idle(id);
   const result = messages(id)[2];
@@ -209,8 +209,8 @@ test('tool results preserve object and getter-based content and isError', async 
 });
 
 test('request and tool hooks cannot change which tools execute in a parallel batch', async (t) => {
-  const { extension, roles, fake, ok, idle, messages } = setup(t);
-  writeFileSync(join(roles, 'tester.md'), '---\ntools: [echo]\n---');
+  const { extension, agentDir, fake, ok, idle, messages } = setup(t);
+  writeFileSync(join(agentDir, 'tester.md'), '---\ntools: [echo]\n---');
   extension(
     'bundle',
     `export default api => {
@@ -235,7 +235,7 @@ test('request and tool hooks cannot change which tools execute in a parallel bat
     fauxAssistantMessage(fauxToolCall('echo', {}), { stopReason: 'toolUse' }),
     fauxAssistantMessage('done'),
   ]);
-  const id = ok(['new', 'tester']).trim();
+  const id = ok(['new', '--agent', 'tester']).trim();
   ok(['send', id, 'try']);
   await idle(id);
   assert.deepEqual(
@@ -344,7 +344,7 @@ test('a hook lookup in a copied catalog fails without dispatching to any provide
     api.on('prepareRequest', (_, ctx) => ({model:ctx.models.getModel('other', 'one')}));
   }`,
   );
-  await assert.rejects(slopq.run('default', 'test'), /provider.*other\/one.*original/i);
+  await assert.rejects(slopq.run('test'), /provider.*other\/one.*original/i);
   assert.deepEqual(
     providers.map((faux) => faux.state.callCount),
     [0, 0, 0],
@@ -431,7 +431,7 @@ test('throwing message observers cannot undo a commit, lose a worker report or c
         if (existsSync(dir + '/inbox/' + message.requestId) || saved.role !== message.role ||
             ctx.messages.at(-1) !== message || !ctx.signal) throw Error('not committed');
         if (message.role === 'user' && message.content[0].text === 'start') {
-          const child = ctx.slopq.new('worker');
+          const child = ctx.slopq.new({ agent: 'worker' });
           writeFileSync('child', child);
           await ctx.slopq.send(child, 'task');
         }
@@ -495,14 +495,14 @@ test('a typed user extension shadows both .mjs and bundled tools by basename', (
         async execute(_, {command}, signal, update, ctx) {
           signal?.throwIfAborted();
           if (signal !== ctx.signal || !update) throw Error('bad tool context');
-          return {content: [{type:'text', text:ctx.session.role + ':' + command}]};
+          return {content: [{type:'text', text:ctx.session.agent + ':' + command}]};
         },
       });
     }`,
     '.ts',
   );
   const call = fauxToolCall('bash', { command: 'hello' });
-  assert.equal(ok(['run', 'worker', JSON.stringify(call)]), 'worker:hello\n');
+  assert.equal(ok(['run', JSON.stringify(call), '--agent', 'worker']), 'worker:hello\n');
 });
 
 test('extensions keep filename order and basename precedence over bundled files', (t) => {
@@ -528,7 +528,7 @@ test('XDG filenames shadow bundled tools and management does not evaluate extens
     'bash',
     `export default api => api.on('transformContext', () => { throw Error('bad context') })`,
   );
-  assert.match(cli(['run', 'worker', 'x']).stderr, /Unknown tool: bash/);
+  assert.match(cli(['run', 'x', '--agent', 'worker']).stderr, /Unknown tool: bash/);
   assert.match(cli(['run', 'x']).stderr, /bad context/);
   extension('bad', `export default api => api.on('typo', () => {})`);
   const id = ok(['new']).trim();

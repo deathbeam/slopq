@@ -1,8 +1,10 @@
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { PipelineOptions } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { stripVTControlCharacters } from 'node:util';
+import { visibleWidth } from '@earendil-works/pi-tui';
 import { slopq } from 'slopq';
 import {
   loadSession,
@@ -32,14 +34,33 @@ function age(activity: number) {
   return `${Math.floor(seconds / 86400)}d`;
 }
 
-export function sessionRow({ id, role, state, activity, cwd, prompt }: SessionSummary) {
-  const oneLine = (field: string) => field.replace(/[\t-\r\x85\u2028\u2029]/g, ' ');
+export function oneLine(field: string) {
+  return field.replace(/[\t-\r\x85\u2028\u2029]/g, ' ');
+}
+
+export function sessionRow({ id, agent, state, activity, cwd, prompt }: SessionSummary) {
   const subject =
     safe(oneLine(prompt))
       .trim()
       .replace(/\s+/gu, ' ')
       .match(/^.{0,80}/u)?.[0] ?? '';
-  return [id, role, state, age(activity), cwd, subject].map(oneLine).join('\t');
+  return [id, agent, state, age(activity), cwd, subject].map(oneLine).join('\t');
+}
+
+export function displayPath(path: string) {
+  if (!process.stdout.isTTY) return oneLine(path);
+  const text = safe(oneLine(path));
+  const home = (process.env.HOME || homedir()).replace(/\/+$/, '');
+  return home && `${text}/`.startsWith(`${home}/`) ? `~${text.slice(home.length)}` : text;
+}
+
+export function fileRows(files: readonly { id: string; path: string }[]) {
+  const rows = files.map(({ id, path }) => ({ id: oneLine(id), path: displayPath(path) }));
+  if (!process.stdout.isTTY) return rows.map(({ id, path }) => `${id}\t${path}`);
+  const width = Math.max(...rows.map(({ id }) => visibleWidth(safe(id))));
+  return rows.map(
+    ({ id, path }) => safe(id) + ' '.repeat(width - visibleWidth(safe(id)) + 2) + path,
+  );
 }
 
 function display() {

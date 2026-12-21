@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { slopq } from 'slopq';
-import { loadSession, readBatches, records, sessionConfig } from '../src/session.ts';
+import { createSession, loadSession, readBatches, records, sessionConfig } from '../src/session.ts';
 import { createSlopq } from '../src/slopq.ts';
 import { home } from './home.ts';
 
@@ -21,7 +22,8 @@ test('package and CLI share sessions, but only a scoped send requests a worker r
   fake();
   const id = ok(['new', '--dir', 'config', '--thinking', 'high']).trim();
   const children = createSlopq(loadSession(id));
-  const child = children.new('worker', {
+  const child = children.new({
+    agent: 'worker',
     // @ts-expect-error JS callers cannot override the scoped parent.
     parentId: 'spoof',
     parent: {},
@@ -32,16 +34,10 @@ test('package and CLI share sessions, but only a scoped send requests a worker r
   assert.equal(session.cwd, env.XDG_CONFIG_HOME);
   assert.deepEqual(session.dirs, [env.XDG_CONFIG_HOME]);
   assert.equal(session.thinking, 'high');
-  const result = children.exec(child, ['printf', '%s:%s', '$PWD', '*'], {
-    encoding: 'utf8',
-    shell: true,
-  });
+  const result = children.exec(child, ['printf', '%s:%s', '$PWD', '*'], { shell: true });
   assert.equal(result.stdout, '$PWD:*');
   assert.equal(result.status, 0);
-  assert.equal(
-    slopq.exec(child, ['pwd'], { encoding: 'utf8', cwd: env.HOME }).stdout,
-    `${session.cwd}\n`,
-  );
+  assert.equal(slopq.exec(child, ['pwd'], { cwd: env.HOME }).stdout, `${session.cwd}\n`);
   // @ts-expect-error Extra JS arguments cannot override the reporting destination.
   const request = await children.send(child, 'task', { parentId: 'spoof' });
   assert.ok(request);
@@ -68,9 +64,9 @@ test('package and CLI share sessions, but only a scoped send requests a worker r
 
 test('child scope checks every target before reading, executing or writing; run has no persistent scope', async (t) => {
   const { env, path, pending } = setup(t);
-  const id = slopq.new('default', { cwd: env.HOME, model: 'faux/faux-2' });
+  const id = slopq.new({ cwd: env.HOME, model: 'faux/faux-2' });
   // @ts-expect-error JS callers cannot forge a child session.
-  const foreign = slopq.new('default', { parentId: id, parent: loadSession(id) });
+  const foreign = slopq.new({ parentId: id, parent: loadSession(id) });
   assert.equal(loadSession(foreign).parentId, undefined);
   assert.equal(loadSession(foreign).model, undefined);
   writeFileSync(path(foreign, 'messages.jsonl'), 'invalid prompt\n');
@@ -106,8 +102,8 @@ test('child scope checks every target before reading, executing or writing; run 
 
 test('invalid JS inputs cannot create state, submit non-text messages or launch a command', async (t) => {
   const { env, pending } = setup(t);
-  // @ts-expect-error JS may pass an array instead of a role name.
-  assert.throws(() => slopq.new(['default']), /Invalid role/);
+  // @ts-expect-error JS callers from the old positional API pass a string.
+  assert.throws(() => slopq.new('default'), /Expected options object/);
   for (const options of [
     null,
     true,
@@ -118,13 +114,13 @@ test('invalid JS inputs cannot create state, submit non-text messages or launch 
     { model: 1 },
   ]) {
     // @ts-expect-error Exercise malformed JS session options.
-    assert.throws(() => slopq.new('default', options));
+    assert.throws(() => slopq.new(options));
   }
   // @ts-expect-error A prompt must be text, not a message object.
-  await assert.rejects(slopq.run('default', { role: 'user' }), /prompt text/);
-  await assert.rejects(slopq.run('default', '  '), /prompt text/);
+  await assert.rejects(slopq.run({ role: 'user' }), /prompt text/);
+  await assert.rejects(slopq.run('  '), /prompt text/);
   // @ts-expect-error A plain object is not an AbortSignal.
-  await assert.rejects(slopq.run('default', 'text', { signal: {} }), /AbortSignal/);
+  await assert.rejects(slopq.run('text', { signal: {} }), /AbortSignal/);
   assert.ok(!existsSync(env.XDG_STATE_HOME));
   const id = slopq.new();
   // @ts-expect-error Session IDs must not be coerced from arrays.
@@ -140,24 +136,37 @@ test('invalid JS inputs cannot create state, submit non-text messages or launch 
   assert.deepEqual(pending(id), []);
 });
 
+test('new, sessionConfig and createSession take agent in options and store it in meta.json', (t) => {
+  const { env, agentDir, path } = setup(t);
+  writeFileSync(join(agentDir, 'writer.md'), '---\nmodel: faux/faux-1\n---\nWrite.');
+  const id = slopq.new({ agent: 'writer', cwd: env.HOME });
+  const meta = JSON.parse(readFileSync(path(id, 'meta.json'), 'utf8'));
+  assert.equal(meta.agent, 'writer');
+  assert.ok(!('role' in meta));
+  assert.equal(sessionConfig({ agent: 'writer', cwd: env.HOME }).agent, 'writer');
+  const child = createSession({ agent: 'writer' }, loadSession(id));
+  assert.equal(child.agent, 'writer');
+  assert.equal(createSession({}, loadSession(id)).agent, 'default');
+});
+
 test('exec exposes ignored and failed output, and persisted errors allow no message', async (t) => {
   const { env, path } = setup(t);
-  const id = slopq.new('default', { cwd: env.HOME });
+  const id = slopq.new({ cwd: env.HOME });
   const ignored = slopq.exec(id, [process.execPath, '-e', ''], { stdio: 'ignore' });
   assert.equal(ignored.status, 0);
   assert.equal(ignored.stdout, null);
   assert.equal(ignored.stderr, null);
-  const failed = slopq.exec(id, ['/definitely/missing-command'], { encoding: 'utf8' });
+  const failed = slopq.exec(id, ['/definitely/missing-command']);
   assert.ok(failed.error);
   assert.equal(failed.stdout, undefined);
   assert.equal(failed.stderr, undefined);
   const script = 'process.stdout.write("hello")';
-  const text: string | null | undefined = slopq.exec(id, [process.execPath, '-e', script], {
-    encoding: 'utf8',
-  }).stdout;
-  const buffer: Buffer | null | undefined = slopq.exec(id, [process.execPath, '-e', script]).stdout;
+  const text: string | null | undefined = slopq.exec(id, [process.execPath, '-e', script]).stdout;
+  // @ts-expect-error JS callers cannot request another encoding from exec.
+  const forced = slopq.exec(id, [process.execPath, '-e', script], { encoding: 'buffer' });
   assert.equal(text, 'hello');
-  assert.deepEqual(buffer, Buffer.from('hello'));
+  assert.equal(forced.stdout, 'hello');
+  assert.equal(typeof forced.stdout, 'string');
 
   writeFileSync(path(id, 'status.json'), JSON.stringify({ state: 'error' }));
   appendFileSync(path(id, 'events.jsonl'), `${JSON.stringify({ seq: 1, type: 'error' })}\n`);
@@ -171,7 +180,7 @@ test('run is stateless, accepts a signal and never installs process handlers', a
   const { faux } = await import('./faux.ts');
   const { fauxAssistantMessage } = await import('@earendil-works/pi-ai');
   const scope = createSlopq(sessionConfig());
-  assert.equal(await scope.run('default', 'hello'), 'hello');
+  assert.equal(await scope.run('hello'), 'hello');
   const controller = new AbortController();
   const listeners = process.listeners('SIGINT');
   let active: AbortSignal | undefined;
@@ -185,10 +194,10 @@ test('run is stateless, accepts a signal and never installs process handlers', a
     },
   ]);
   const options = { signal: controller.signal };
-  await assert.rejects(slopq.run('default', 'stop', options), /cancel run/);
+  await assert.rejects(slopq.run('stop', options), /cancel run/);
   assert.ok(active?.aborted);
   assert.deepEqual(handlers, listeners);
-  await assert.rejects(slopq.run('default', 'never start', options), /cancel run/);
+  await assert.rejects(slopq.run('never start', options), /cancel run/);
   assert.ok(!existsSync(env.XDG_STATE_HOME));
 });
 

@@ -39,8 +39,9 @@ export function home(t: TestContext) {
       XDG_CONFIG_HOME: join(root, 'config'),
       XDG_STATE_HOME: join(root, 'state'),
     };
-  const roles = join(env.XDG_CONFIG_HOME, 'slopq/agents');
-  mkdirSync(roles, { recursive: true });
+  const agentDir = join(root, '.agents', 'agents');
+  mkdirSync(agentDir, { recursive: true });
+  mkdirSync(join(env.XDG_CONFIG_HOME, 'slopq'), { recursive: true });
 
   function cli(args: readonly string[], input = '') {
     const child = spawnSync(process.execPath, [bin, ...args], {
@@ -86,7 +87,7 @@ export function home(t: TestContext) {
 
   return {
     env,
-    roles,
+    agentDir,
     cli,
     ok,
     fake,

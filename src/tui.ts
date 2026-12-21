@@ -350,7 +350,7 @@ export class Transcript extends Container {
   }
 }
 
-export async function interactive({ id, role, model, thinking, cwd }: Session) {
+export async function interactive({ id, agent, model, thinking, cwd }: Session) {
   const dir = sessionDir(id);
   const controller = new AbortController();
   const { signal } = controller;
@@ -418,7 +418,7 @@ export async function interactive({ id, role, model, thinking, cwd }: Session) {
       const next = status(dir).state;
       if (changed || state !== next) {
         state = next;
-        const fields = [state, role, model, thinking, 'Ctrl+O details', 'Ctrl+D detach', cwd];
+        const fields = [state, agent, model, thinking, 'Ctrl+O details', 'Ctrl+D detach', cwd];
         footer = dim(safe(fields.filter(Boolean).join(' · ')).replace(/\s/g, ' '));
         tui.requestRender();
       }
