@@ -1,0 +1,575 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { promisify } from 'node:util';
+import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from '@earendil-works/pi-ai';
+import type { SessionMessage, SessionStatus } from '../src/session.ts';
+import { bin, home, until } from './home.ts';
+
+const gate = `--import=${new URL('./gate-fixture.ts', import.meta.url)}`;
+
+function session(t: TestContext, role = 'default') {
+  const h = home(t);
+  const { env, ok } = h;
+  env.SLOPQ_MODEL = 'faux/faux-1';
+  const id = ok(['new', role]).trim();
+  env.NODE_OPTIONS = `--import=${new URL('./runner-fixture.ts', import.meta.url)}`;
+  const file = (name: string) => join(env.HOME, name);
+  const start = async (...args: string[]) => {
+    const options = ['wait', 'last'].includes(args[0]) ? { ...env, NODE_OPTIONS: gate } : env;
+    const child = await promisify(execFile)(process.execPath, [bin, ...args], {
+      env: options,
+      cwd: env.HOME,
+      timeout: 15000,
+    });
+    assert.equal(child.stderr, '');
+    return child.stdout.trim();
+  };
+  return {
+    ...h,
+    id,
+    file,
+    start,
+    path: (name: string) => h.path(id, name),
+    status: () => h.json(id, 'status'),
+    pending: (target = id) => h.pending(target),
+    idle: () => h.idle(id),
+    events: (target = id) => h.events(target),
+    messages: () => h.messages(id),
+    send: (...args: string[]) => ok(['send', id, ...args]).trim(),
+    hold: (name: string) => writeFileSync(file(name), ''),
+    release: (name: string) => rmSync(file(name)),
+    wait: (name: string) => until(() => existsSync(file(name))),
+  };
+}
+
+function running(status: SessionStatus) {
+  assert.equal(status.state, 'running');
+  return status;
+}
+
+function firstText(message: SessionMessage | undefined) {
+  assert.ok(message);
+  const [block] = message.content;
+  assert.ok(block && typeof block !== 'string' && block.type === 'text');
+  return block.text;
+}
+
+function rejects(
+  s: ReturnType<typeof session>,
+  pattern: RegExp,
+  id = s.id,
+  commands = ['wait', 'last'],
+) {
+  for (const command of commands) {
+    const child = s.cli([command, id]);
+    assert.equal(child.status, 1, command);
+    assert.equal(child.stdout, '');
+    assert.match(child.stderr, pattern);
+  }
+}
+
+test('send rejects --follow-up before enqueue but accepts literal text after --', async (t) => {
+  const s = session(t);
+  const rejected = s.cli(['send', s.id, '--follow-up', 'later']);
+  assert.equal(rejected.status, 1);
+  assert.equal(rejected.stdout, '');
+  assert.match(rejected.stderr, /Unknown option '--follow-up'/);
+  assert.deepEqual(s.pending(), []);
+  assert.ok(!existsSync(s.path('lock')));
+  s.send('--', '--follow-up');
+  await s.idle();
+  assert.equal(firstText(s.messages()[0]), '--follow-up');
+});
+
+test('send → wait → last works in pipes without a provider; clear removes the answer', (t) => {
+  const s = session(t);
+  delete s.env.NODE_OPTIONS;
+  assert.equal(s.ok(['wait', s.id]), '');
+  rejects(s, /No final answer/, s.id, ['last']);
+  assert.ok(!existsSync(s.path('lock')));
+  s.fake([
+    fauxAssistantMessage([fauxThinking('private'), fauxText('one'), fauxText('two 👋')], {
+      stopReason: 'length',
+    }),
+  ]);
+  const request = s.ok(['send', s.id], 'question\n').trim();
+  delete s.env.NODE_OPTIONS;
+  delete s.env.SLOPQ_MODEL;
+  assert.equal(s.ok(['wait', s.id]), '');
+  assert.equal(s.ok(['last', s.id]), 'one\ntwo 👋\n');
+  const [first] = s.messages();
+  assert.equal(first.role, 'user');
+  assert.equal(first.requestId, request);
+  s.ok(['clear', s.id]);
+  assert.equal(s.ok(['wait', s.id]), '');
+  rejects(s, /No final answer/, s.id, ['last']);
+});
+
+test('a newer incomplete, thinking-only or torn record hides a previous answer without repair', (t) => {
+  const s = session(t);
+  delete s.env.NODE_OPTIONS;
+  const history = s.path('messages.jsonl');
+  const append = (message: unknown) => appendFileSync(history, `${JSON.stringify(message)}\n`);
+  append(fauxAssistantMessage('old'));
+  for (const newer of [
+    { role: 'user', content: 'new' },
+    { role: 'toolResult', content: 'partial' },
+    fauxAssistantMessage('partial', { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxThinking('hidden')]),
+  ]) {
+    append(newer);
+    rejects(s, /Incomplete|No final answer/, s.id, ['last']);
+  }
+  append(fauxAssistantMessage('old'));
+  appendFileSync(history, '{"newer":');
+  const before = readFileSync(history);
+  rejects(s, /Incomplete/);
+  assert.deepEqual(readFileSync(history), before);
+});
+
+test('observers never wake abandoned requests, even when an old answer exists', (t) => {
+  const s = session(t);
+  delete s.env.NODE_OPTIONS;
+  writeFileSync(s.path('messages.jsonl'), `${JSON.stringify(fauxAssistantMessage('old'))}\n`);
+  writeFileSync(s.path('inbox/left'), JSON.stringify({ text: 'not consumed' }));
+  rejects(s, /Pending requests/);
+  assert.deepEqual(s.pending(), ['left']);
+  assert.deepEqual(s.events(), []);
+  assert.ok(!existsSync(s.path('lock')) && !existsSync(s.path('runner.log')));
+});
+
+test('invalid inbox text fails before committing or removing requests', (t) => {
+  const s = session(t);
+  writeFileSync(s.path('inbox/0'), JSON.stringify({ text: 42 }));
+  const next = s.send('next');
+  delete s.env.NODE_OPTIONS;
+  rejects(s, /Expected prompt text/);
+  assert.deepEqual(s.pending(), ['0', next]);
+  assert.deepEqual(s.messages(), []);
+});
+
+test('ls counts a newly published request as activity before the sender wakes a runner', async (t) => {
+  const s = session(t);
+  const then = Date.now() / 1000 - 9000;
+  for (const name of ['status.json', 'events.jsonl']) utimesSync(s.path(name), then, then);
+  s.hold('publish');
+  const sender = s.start('send', s.id, 'queued');
+  let waiter: Promise<string> | undefined;
+  try {
+    await s.wait('publish-ready');
+    s.hold('contend');
+    waiter = s.start('wait', s.id);
+    await s.wait('wait-blocked');
+    assert.equal(s.status().state, 'idle');
+    assert.equal(s.pending().length, 1);
+    assert.match(s.ok(['ls']), new RegExp(`^${s.id}\\tdefault\\tpending\\t\\d+s\\t[^\\t]+\\t\\n$`));
+  } finally {
+    s.release('publish');
+    await sender;
+    assert.equal(await waiter, '');
+  }
+  assert.deepEqual(
+    s
+      .messages()
+      .filter((m) => m.role === 'user')
+      .map(firstText),
+    ['queued'],
+  );
+});
+
+test('concurrent sends commit each ID once, including identical text; deltas are compact and sequenced', async (t) => {
+  const s = session(t);
+  s.fake();
+  assert.equal(s.ok(['send', s.id], ' \n'), '');
+  assert.deepEqual(s.pending(), []);
+  const text = 'same long text for more than one chunk 👋';
+  const ids = await Promise.all(Array.from({ length: 6 }, () => s.start('send', s.id, text)));
+  assert.equal(new Set(ids).size, ids.length);
+  await s.idle();
+  const messages = s.messages();
+  assert.deepEqual(
+    messages
+      .filter((m) => m.role === 'user')
+      .map((m) => m.requestId)
+      .sort(),
+    ids.sort(),
+  );
+  assert.equal(messages.filter((m) => m.role === 'assistant').length, ids.length);
+  const events = s.events();
+  assert.deepEqual(
+    events.map((e) => e.seq),
+    events.map((_, i) => i + 1),
+  );
+  assert.equal(
+    events
+      .filter((e) => e.type === 'text_delta')
+      .map((e) => e.delta)
+      .join(''),
+    text.repeat(ids.length),
+  );
+  assert.doesNotMatch(JSON.stringify(events), /private|partial|usage/);
+});
+
+test('unlock, rescan and reacquisition exclude wait and send even with the client descriptor still open', async (t) => {
+  const s = session(t);
+  for (const name of ['client', 'settled', 'unlock', 'tool']) s.hold(name);
+  const sender = s.start('send', s.id, 'held');
+  await s.wait('client-ready');
+  await s.wait('settled-ready');
+  const second = await s.start('send', s.id, 'tool');
+  assert.deepEqual(s.pending(), [second]);
+  s.release('settled');
+  await s.wait('unlock-ready');
+  s.hold('contend');
+  const waiter = s.start('wait', s.id);
+  const third = s.start('send', s.id, 'during-release');
+  await Promise.all([s.wait('wait-blocked'), s.wait('send-blocked')]);
+  assert.deepEqual(s.pending(), [second]);
+  s.release('unlock');
+  await s.wait('tool-ready');
+  await s.wait('wait-busy');
+  await s.wait(`steer-${await third}`);
+  s.release('tool');
+  assert.equal(await waiter, '');
+  assert.deepEqual(s.pending(), []);
+  s.release('client');
+  assert.deepEqual(
+    s
+      .events()
+      .filter((e) => e.type === 'user')
+      .map((e) => e.requestId),
+    [await sender, second, await third],
+  );
+});
+
+test('last excludes clear; clear hands late work to a runner before wait can see the empty history', async (t) => {
+  const s = session(t);
+  s.send('old');
+  await s.idle();
+  const meta = readFileSync(s.path('meta.json'));
+  const before = s.events();
+  for (const name of ['observe', 'settled', 'unlock']) s.hold(name);
+  const reader = s.start('last', s.id);
+  await s.wait('observe-ready');
+  s.hold('contend');
+  const clear = s.start('clear', s.id);
+  await s.wait('clear-blocked');
+  s.release('observe');
+  assert.equal(await reader, 'old');
+  await s.wait('settled-ready');
+  const next = await s.start('send', s.id, 'history');
+  assert.deepEqual(s.pending(), [next]);
+  s.release('settled');
+  await s.wait('unlock-ready');
+  const waiter = s.start('wait', s.id);
+  await s.wait('wait-blocked');
+  s.release('unlock');
+  await clear;
+  assert.equal(await waiter, '');
+  assert.deepEqual(readFileSync(s.path('meta.json')), meta);
+  assert.deepEqual(s.events().slice(0, before.length), before);
+  assert.equal(s.events()[before.length].type, 'clear');
+  const messages = s.messages();
+  assert.deepEqual(messages.map(firstText), ['history', 'history']);
+  assert.equal(messages[0].role, 'user');
+  assert.equal(messages[0].requestId, next);
+});
+
+test('send behind an idle waiter wakes its own runner and commits once', async (t) => {
+  const s = session(t);
+  const first = s.send('first');
+  await s.idle();
+  s.hold('observe');
+  const waiter = s.start('wait', s.id);
+  await s.wait('observe-ready');
+  s.hold('contend');
+  const sender = s.start('send', s.id, 'second');
+  await s.wait('send-blocked');
+  assert.deepEqual(s.pending(), []);
+  s.release('observe');
+  assert.equal(await waiter, '');
+  const second = await sender;
+  await s.idle();
+  assert.deepEqual(
+    s
+      .messages()
+      .filter((m) => m.role === 'user')
+      .map((m) => m.requestId),
+    [first, second],
+  );
+});
+
+test('a probe surviving SIGKILL of the observer keeps send behind the directory gate', async (t) => {
+  const s = session(t);
+  s.ok(['clear', s.id]); // Create the runner lock without starting a runner.
+  s.hold('probe');
+  let helper: string | undefined;
+  let sender: Promise<string>;
+  try {
+    await assert.rejects(s.start('wait', s.id), { signal: 'SIGKILL' });
+    helper = readFileSync(s.file('probe-ready'), 'utf8').trim();
+    s.hold('contend');
+    sender = s.start('send', s.id, 'after crash');
+    await until(() => existsSync(s.file('send-blocked')) || s.pending().length);
+    assert.ok(
+      existsSync(s.file('send-blocked')),
+      'sender acquired the gate while the probe was still held',
+    );
+    assert.deepEqual(s.pending(), []);
+    assert.ok(existsSync(`/proc/${helper}`));
+  } finally {
+    s.release('probe');
+    if (helper) await until(() => !existsSync(`/proc/${helper}`));
+  }
+  const request = await sender;
+  await s.idle();
+  assert.deepEqual(
+    s
+      .messages()
+      .filter((m) => m.role === 'user')
+      .map((m) => m.requestId),
+    [request],
+  );
+});
+
+test('an idle parent waiter does not strand a future worker report', async (t) => {
+  const s = session(t, 'orchestrator');
+  s.env.NODE_OPTIONS = `${gate} --import=${new URL('./tools-fixture.ts', import.meta.url)}`;
+  const first = s.send(JSON.stringify(fauxToolCall('delegate', { task: 'assigned task' })));
+  await s.idle();
+  await s.wait('ready');
+  const worker = firstText(s.messages().at(-1));
+  s.hold('observe');
+  const waiter = s.start('wait', s.id);
+  await s.wait('observe-ready');
+  s.hold('contend');
+  s.hold('release');
+  await s.wait(`${worker}-blocked`);
+  assert.deepEqual(s.pending(), []);
+  s.release('observe');
+  assert.equal(await waiter, '');
+  assert.equal(await s.start('wait', worker), '');
+  await s.idle();
+  const users = s.messages().filter((m) => m.role === 'user');
+  assert.equal(users.length, 2);
+  assert.equal(users[0].requestId, first);
+  assert.match(firstText(users[1]), new RegExp(`^\\[worker ${worker} stop\\] done`));
+  assert.equal(await s.start('last', s.id), 'ack');
+});
+
+test('failure retains uncommitted input but retries on a new send during handoff', async (t) => {
+  const s = session(t);
+  s.hold('fail-once');
+  s.hold('settled');
+  const first = s.send('first');
+  await s.wait('settled-ready');
+  assert.equal(s.status().state, 'error');
+  const second = await s.start('send', s.id, 'retry');
+  assert.deepEqual(s.pending(), [first, second]);
+  s.release('settled');
+  assert.equal(await s.start('wait', s.id), '');
+  assert.deepEqual(
+    s
+      .messages()
+      .filter((m) => m.role === 'user')
+      .map((m) => m.requestId),
+    [first, second],
+  );
+  assert.equal(s.events().filter((e) => e.type === 'error').length, 1);
+});
+
+test('tools finish before ordered steers; idle runner exits and next send restores history', async (t) => {
+  const s = session(t);
+  s.hold('tool');
+  s.send('tool');
+  await s.wait('tool-ready');
+  const { pid } = running(s.status());
+  const waiter = s.start('wait', s.id);
+  await s.wait('wait-busy');
+  rejects(s, /busy/, s.id, ['last']);
+  assert.match(s.cli(['clear', s.id]).stderr, /busy/);
+  const steer = s.send('steer');
+  const later = s.send('later');
+  await s.wait(`steer-${steer}`);
+  await s.wait(`steer-${later}`);
+  assert.deepEqual(s.pending(), [steer, later]);
+  assert.equal(s.ok(['ls']).split('\t')[2], 'running');
+  s.release('tool');
+  assert.equal(await waiter, '');
+  assert.equal(await s.start('last', s.id), 'later');
+  await until(() => !existsSync(`/proc/${pid}`));
+  assert.doesNotMatch(readFileSync(s.file('effects'), 'utf8'), /\/lock/);
+  assert.deepEqual(
+    s.messages().map((m) => {
+      const [block] = m.content;
+      return typeof block !== 'string' && block.type === 'toolCall' ? block.name : firstText(m);
+    }),
+    ['tool', 'gate', 'result', 'steer', 'steer', 'later', 'later'],
+  );
+  const events = s.events();
+  assert.equal(events.filter((e) => e.type === 'run_start').length, 1);
+  assert.deepEqual(
+    events
+      .filter((e) => 'toolName' in e)
+      .map((e) => [e.type, e.toolName, 'isError' in e ? e.isError : undefined]),
+    [
+      ['tool_execution_start', 'gate', undefined],
+      ['tool_execution_end', 'gate', false],
+    ],
+  );
+  s.ok(['send', s.id], 'history');
+  await s.idle();
+  assert.equal(firstText(s.messages().at(-1)), 'tool,steer,later,history');
+});
+
+test('steers remain durable after the final poll until user message_end', async (t) => {
+  const s = session(t);
+  s.hold('final');
+  const first = s.send('first');
+  await s.wait('final-ready');
+  const steer = s.send('late');
+  const later = s.send('later');
+  await s.wait(`steer-${steer}`);
+  await s.wait(`steer-${later}`);
+  assert.deepEqual(s.pending(), [steer, later]);
+  s.release('final');
+  await s.idle();
+  assert.deepEqual(
+    s
+      .messages()
+      .filter((m) => m.role === 'user')
+      .map((m) => m.requestId),
+    [first, steer, later],
+  );
+  assert.equal(s.messages().length, 6);
+});
+
+test('interrupt with no later work leaves no usable answer', async (t) => {
+  const s = session(t);
+  s.hold('tool');
+  s.send('tool');
+  await s.wait('tool-ready');
+  s.ok(['interrupt', s.id]);
+  await s.wait('aborted');
+  s.release('tool');
+  delete s.env.NODE_OPTIONS;
+  rejects(s, /interrupted/);
+});
+
+test('abort clears only the current Pi run; queued and mid-abort requests survive', async (t) => {
+  const s = session(t);
+  s.hold('tool');
+  s.send('tool');
+  await s.wait('tool-ready');
+  const { runId } = running(s.status());
+  const queued = s.send('queued');
+  await s.wait(`steer-${queued}`);
+  s.ok(['interrupt', s.id]);
+  await s.wait('aborted');
+  const during = s.send('during');
+  assert.deepEqual(s.pending(), [queued, during]);
+  s.release('tool');
+  await s.idle();
+  s.ok(['interrupt', s.id]);
+  writeFileSync(s.path(`interrupt-${runId}`), 'true');
+  s.send('next');
+  await s.idle();
+  assert.deepEqual(
+    s
+      .messages()
+      .filter((m) => m.role === 'assistant')
+      .map((m) => m.stopReason),
+    ['toolUse', 'aborted', 'stop', 'stop', 'stop'],
+  );
+  assert.deepEqual(
+    s
+      .events()
+      .filter((e) => e.type === 'user')
+      .map((e) => e.text),
+    ['tool', 'queued', 'during', 'next'],
+  );
+  assert.equal(s.events().find((e) => e.type === 'tool_execution_end')?.error, 'cancelled');
+});
+
+test('crash during tool: repair torn logs, skip committed IDs, preserve unconsumed requests, never resume effects', async (t) => {
+  const s = session(t);
+  s.hold('tool');
+  const first = s.send('tool');
+  await s.wait('tool-ready');
+  const queued = s.send('pending');
+  await s.wait(`steer-${queued}`);
+  const waiter = assert.rejects(s.start('wait', s.id), {
+    code: 1,
+    stdout: '',
+    stderr: /stopped unexpectedly/,
+  });
+  await s.wait('wait-busy');
+  process.kill(running(s.status()).pid, 'SIGKILL');
+  await waiter;
+  await until(() => s.unlocked(s.id));
+  s.release('tool');
+  rejects(s, /stopped unexpectedly/, s.id, ['last']);
+  assert.deepEqual(s.pending(), [queued]);
+  // Also simulate a crash between the history append and inbox unlink.
+  writeFileSync(s.path(`inbox/${first}`), JSON.stringify({ text: 'tool' }));
+  for (const log of ['messages', 'events'])
+    appendFileSync(s.path(`${log}.jsonl`), Buffer.from('{"torn":"😀').subarray(0, -1));
+  const next = s.send('next');
+  await s.idle();
+  assert.equal(readFileSync(s.file('effects'), 'utf8').match(/called\n/g)?.length, 1);
+  assert.deepEqual(
+    s
+      .messages()
+      .filter((m) => m.role === 'user')
+      .map((m) => m.requestId),
+    [first, queued, next],
+  );
+  assert.match(s.events().find((e) => e.type === 'error')?.message ?? '', /uncertain/);
+  assert.deepEqual(
+    s.events().map((e) => e.seq),
+    s.events().map((_, i) => i + 1),
+  );
+});
+
+test('spawn, model and runner startup failures are visible and release ownership', async (t) => {
+  const s = session(t);
+  s.send('success');
+  await s.idle();
+  assert.equal(await s.start('last', s.id), 'success');
+  s.fake([fauxAssistantMessage('partial', { stopReason: 'error', errorMessage: 'model failed' })]);
+  s.send('fail');
+  delete s.env.NODE_OPTIONS;
+  rejects(s, /model failed/);
+  assert.equal(s.events().find((e) => e.type === 'error')?.message, 'model failed');
+  const cwd = s.file('work');
+  mkdirSync(cwd);
+  const gone = s.ok(['new', '--cwd', cwd]).trim();
+  rmSync(cwd, { recursive: true });
+  const failed = s.cli(['send', gone, 'fail']);
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /spawn.*ENOENT/);
+  rejects(s, /spawn.*ENOENT/, gone);
+  s.fake();
+  const bad = s.ok(['new', '--model', 'unknown/model']).trim();
+  s.ok(['send', bad, 'fail']);
+  delete s.env.NODE_OPTIONS;
+  rejects(s, /Unknown model/, bad);
+  assert.ok(s.unlocked(bad));
+  assert.match(s.cli(['clear', bad]).stderr, /busy/);
+  assert.deepEqual(s.events(bad), [
+    { seq: 1, type: 'error', message: 'Unknown model: unknown/model' },
+  ]);
+  assert.equal(s.pending(bad).length, 1);
+  assert.match(s.ok(['ls']), new RegExp(`^${bad}\\tdefault\\terror\\t`, 'm'));
+});

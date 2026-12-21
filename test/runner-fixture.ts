@@ -1,0 +1,100 @@
+// NODE_OPTIONS preload: stop the real CLI/Agent at otherwise very short race windows.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { dirname } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { Agent, type AgentTool } from '@earendil-works/pi-agent-core';
+import {
+  contentText,
+  type FauxResponseFactory,
+  fauxAssistantMessage,
+  fauxText,
+  fauxToolCall,
+} from '@earendil-works/pi-ai';
+import { status } from '../src/session.ts';
+import { faux } from './faux.ts';
+import { file, mark, pause, waiting } from './gate-fixture.ts';
+
+const { renameSync } = fs;
+fs.renameSync = (from, to) => {
+  renameSync(from, to);
+  if (typeof to !== 'string') return;
+  if (dirname(to).endsWith('/inbox') && waiting('publish')) pause('publish');
+  if (
+    to.endsWith('/status.json') &&
+    waiting('settled') &&
+    status(dirname(to)).state !== 'running'
+  ) {
+    pause('settled');
+  }
+};
+if (process.argv[2] === 'send' && process.argv[4] === 'held') {
+  const { closeSync } = fs;
+  fs.closeSync = (fd) => {
+    if (fs.readlinkSync(`/proc/self/fd/${fd}`).endsWith('/lock')) pause('client');
+    closeSync(fd);
+  };
+}
+syncBuiltinESMExports();
+
+const tool: AgentTool<object, undefined> = {
+  name: 'gate',
+  label: 'Gate',
+  description: 'Wait',
+  parameters: { type: 'object', properties: {} },
+  async execute(_, _args, signal) {
+    assert.ok(signal);
+    const fds = spawnSync('ls', ['-l', '/proc/self/fd'], { encoding: 'utf8' });
+    fs.appendFileSync(file('effects'), `${fds.stdout}called\n`);
+    mark('tool-ready');
+    signal.addEventListener('abort', () => mark('aborted'), { once: true });
+    for (let i = 0; waiting('tool') && i < 1000; i++) await sleep(10);
+    if (signal.aborted) throw new Error('cancelled');
+    return { content: [fauxText('result')], details: undefined };
+  },
+};
+
+const { prompt, steer } = Agent.prototype;
+Agent.prototype.prompt = async function (...args) {
+  if (waiting('fail-once')) {
+    fs.unlinkSync(file('fail-once'));
+    throw new Error('Failed before commit');
+  }
+  this.state.tools = [tool];
+  const off = this.subscribe(async (event) => {
+    if (event.type === 'agent_end' && waiting('final')) {
+      mark('final-ready');
+      for (let i = 0; waiting('final') && i < 1000; i++) await sleep(10);
+    }
+  });
+  try {
+    await Reflect.apply(prompt, this, args);
+  } finally {
+    off();
+  }
+};
+Agent.prototype.steer = function (message) {
+  steer.call(this, message);
+  assert.ok('requestId' in message && typeof message.requestId === 'string');
+  mark(`steer-${message.requestId}`);
+};
+
+const respond: FauxResponseFactory = ({ messages }) => {
+  faux.appendResponses([respond]);
+  const last = messages.at(-1);
+  assert.ok(last);
+  const text = contentText(last.content);
+  if (text === 'tool')
+    return fauxAssistantMessage(fauxToolCall('gate', {}), { stopReason: 'toolUse' });
+  if (text === 'history')
+    return fauxAssistantMessage(
+      messages
+        .filter((m) => m.role === 'user')
+        .map((m) => contentText(m.content))
+        .join(','),
+    );
+  return fauxAssistantMessage(text);
+};
+faux.setResponses([respond]);
