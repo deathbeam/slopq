@@ -338,7 +338,7 @@ test('ls filters by cwd and state for API and CLI and validates before listing',
     const result = cli(args);
     assert.equal(result.status, 1, args.join(' '));
     assert.equal(result.stdout, '');
-    assert.match(result.stderr, /^slopq: Usage:/);
+    assert.match(result.stderr, /^error: /);
   }
 
   const gone = join(root, 'gone');
@@ -393,7 +393,7 @@ test('ls filters direct workers by parent and intersects with the bound scope', 
   const bad = cli(['ls', '--parent']);
   assert.equal(bad.status, 1);
   assert.equal(bad.stdout, '');
-  assert.match(bad.stderr, /^slopq: Usage:/);
+  assert.match(bad.stderr, /^error: option '--parent <id>' argument missing/);
 });
 
 test('ls renders a terminal tree ordered by newest subtree activity and keeps pipes flat', (t) => {
@@ -869,6 +869,45 @@ test('exec inherits cwd, stdin, stdout, stderr and status, with literal argument
   assert.equal(cli(['exec', id, '--', 'sh', '-c', 'kill -PIPE $$']).status, 141);
 });
 
+test('exec requires a literal -- and passes --help and -- through unchanged', (t) => {
+  const { env, cli, ok } = home(t);
+  const id = ok(['new']).trim();
+  const marker = join(env.HOME, 'ran');
+  for (const args of [
+    ['exec', id, 'touch', marker],
+    ['exec', id, '--help'],
+  ]) {
+    const result = cli(args);
+    assert.equal(result.status, 1, args.join(' '));
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /^slopq: Expected -- before command/);
+  }
+  const noCommand = cli(['exec', id]);
+  assert.equal(noCommand.status, 1);
+  assert.equal(noCommand.stdout, '');
+  assert.match(noCommand.stderr, /^error: missing required argument 'command'/);
+  const missing = cli(['exec', id, '--']);
+  assert.equal(missing.status, 1);
+  assert.equal(missing.stdout, '');
+  assert.match(missing.stderr, /^slopq: Expected command after --/);
+  assert.ok(!existsSync(marker));
+  const child = cli([
+    'exec',
+    id,
+    '--',
+    'sh',
+    '-c',
+    'printf "%s\\n" "$@"',
+    'sh',
+    '--help',
+    '--',
+    '-x',
+  ]);
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(child.stderr, '');
+  assert.equal(child.stdout, '--help\n--\n-x\n');
+});
+
 test('run sends text, piped input, or both and prints only the final answer, without state', (t) => {
   const { env, agentDir, fake, ok, cli } = home(t);
   writeFileSync(join(agentDir, 'writer.md'), '---\nmodel: faux/faux-1\n---\nWrite.');
@@ -925,7 +964,7 @@ test('run selects a local project agent with --agent and rejects unknown agents'
   assert.ok(!existsSync(env.XDG_STATE_HOME));
 });
 
-test('new rejects positionals with usage text', (t) => {
+test('new rejects positionals', (t) => {
   const { env, cli, ok } = home(t);
   for (const args of [
     ['new', 'worker'],
@@ -934,17 +973,72 @@ test('new rejects positionals with usage text', (t) => {
     const result = cli(args);
     assert.equal(result.status, 1, args.join(' '));
     assert.equal(result.stdout, '');
-    assert.match(result.stderr, /^slopq: Usage:/);
+    assert.match(result.stderr, /^error: too many arguments/);
   }
   assert.equal(ok(['ls']), '');
   assert.ok(!existsSync(env.XDG_STATE_HOME));
 });
 
+test('CLI help is side-effect free and no command prints usage on stderr', async (t) => {
+  const { env, cli, ok } = home(t);
+  const commands = [
+    'new',
+    'ls',
+    'agents',
+    'skills',
+    'instructions',
+    'exec',
+    'run',
+    'send',
+    'wait',
+    'last',
+    'events',
+    'attach',
+    'interrupt',
+    'clear',
+    'rm',
+  ];
+  for (const args of [
+    ['--help'],
+    ['-h'],
+    ['help'],
+    ...commands.flatMap((command) => [
+      [command, '--help'],
+      ['help', command],
+    ]),
+  ]) {
+    const result = cli(args);
+    assert.equal(result.status, 0, args.join(' '));
+    assert.equal(result.stderr, '', args.join(' '));
+    assert.match(result.stdout, /Usage: slopq/, args.join(' '));
+    if (args.length === 2) {
+      const command = args[0] === 'help' ? args[1] : args[0];
+      assert.match(result.stdout, new RegExp(`Usage: slopq ${command}`), args.join(' '));
+    }
+  }
+  const noArgs = cli([]);
+  assert.equal(noArgs.status, 1);
+  assert.equal(noArgs.stdout, '');
+  assert.match(noArgs.stderr, /^Usage: slopq /);
+  assert.match(noArgs.stderr, /Commands:/);
+  assert.equal(ok(['ls']), '');
+  assert.ok(!existsSync(env.XDG_STATE_HOME));
+  for (const args of [['--help'], ['run', '--help'], ['exec', '--help']]) {
+    const child = spawn(process.execPath, [bin, ...args], {
+      env,
+      stdio: ['pipe', 'ignore', 'ignore'],
+    });
+    t.after(() => child.kill());
+    const [code] = await once(child, 'exit', { signal: AbortSignal.timeout(10000) });
+    assert.equal(code, 0, args.join(' '));
+  }
+});
+
 test('only human-facing terminal output strips control characters', (t) => {
   const { env, fake, ok, cli, path } = home(t);
-  function tty(command: string, status = 0) {
+  function tty(command: string, status = 0, extra: NodeJS.ProcessEnv = {}) {
     const child = spawnSync('script', ['-qec', `exec "$NODE" "$BIN" ${command}`, '/dev/null'], {
-      env: { ...env, NODE: process.execPath, BIN: bin },
+      env: { ...env, NODE: process.execPath, BIN: bin, ...extra },
       cwd: env.HOME,
       encoding: 'utf8',
       timeout: 10000,
@@ -984,6 +1078,11 @@ test('only human-facing terminal output strips control characters', (t) => {
   fake([fauxAssistantMessage('partial', { stopReason: 'error', errorMessage: raw })]);
   assert.equal(cli(['run', 'question']).stderr, `slopq: ${raw}\n`);
   assert.equal(tty('run question >/dev/null', 1), 'slopq: hello\r\n');
+  const bad = tty('"$BAD"', 1, { BAD: raw });
+  assert.match(bad, /^error: unknown command 'hello'/);
+  assert.ok(!bad.includes('\x1b'));
+  assert.ok(!bad.includes('\x07'));
+  assert.ok(!bad.includes('\u202e'));
 });
 
 test('message_end commits full tool data and replays under a single role baseline', async (t) => {

@@ -476,7 +476,7 @@ test('CLI agents and skills align IDs and shorten home paths in a terminal, whil
   assert.ok(ok(['agents', '--cwd', sibling]).includes(`outside\t${outsidePath}\n`));
 });
 
-test('CLI inventory rejects unknown options and extra arguments with usage', (t) => {
+test('CLI inventory rejects unknown options and extra arguments', (t) => {
   const { cli } = home(t);
   for (const args of [
     ['agents', 'extra'],
@@ -492,12 +492,19 @@ test('CLI inventory rejects unknown options and extra arguments with usage', (t)
     const result = cli(args);
     assert.equal(result.status, 1, args.join(' '));
     assert.equal(result.stdout, '');
-    assert.match(result.stderr, /^slopq: Usage:/);
+    assert.match(result.stderr, /^error: /);
   }
   const help = cli(['--help']);
   assert.equal(help.status, 0);
-  for (const command of ['agents', 'skills', 'instructions'])
-    assert.ok(help.stdout.includes(`slopq ${command} [--cwd path]`));
+  assert.equal(help.stderr, '');
+  for (const command of ['agents', 'skills', 'instructions']) {
+    assert.match(help.stdout, new RegExp(`^\\s+${command}\\b`, 'm'));
+    const sub = cli([command, '--help']);
+    assert.equal(sub.status, 0);
+    assert.equal(sub.stderr, '');
+    assert.match(sub.stdout, new RegExp(`Usage: slopq ${command}`));
+    assert.match(sub.stdout, /--cwd <path>/);
+  }
   const missing = cli(['agents', '--cwd', 'missing']);
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, /ENOENT/);

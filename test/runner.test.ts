@@ -100,7 +100,7 @@ test('send rejects --follow-up before enqueue but accepts literal text after --'
   const rejected = s.cli(['send', s.id, '--follow-up', 'later']);
   assert.equal(rejected.status, 1);
   assert.equal(rejected.stdout, '');
-  assert.match(rejected.stderr, /Unknown option '--follow-up'/);
+  assert.match(rejected.stderr, /^error: unknown option '--follow-up'/);
   assert.deepEqual(s.pending(), []);
   assert.ok(!existsSync(s.path('lock')));
   s.send('--', '--follow-up');
@@ -717,7 +717,7 @@ test('rm handles several IDs in order and stops at the first unknown ID', (t) =>
   }
   const usage = s.cli(['rm']);
   assert.equal(usage.status, 1);
-  assert.match(usage.stderr, /^slopq: Usage:/);
+  assert.match(usage.stderr, /^error: missing required argument 'id'/);
   const stopped = s.cli(['rm', first, third]);
   assert.equal(stopped.status, 1);
   assert.equal(stopped.stdout, '');

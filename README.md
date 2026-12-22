@@ -46,6 +46,9 @@ terminal input sends prompts, one per line. Use `slopq attach "$id" </dev/null` 
 
 ## Commands
 
+Run `slopq --help` or `slopq -h` to list commands. Run `slopq help COMMAND` or
+`slopq COMMAND --help` to show help for one command.
+
 Options for `new` and `run`: `--agent name` (default: `default`), `--model provider/model` (overrides
 agent model and `SLOPQ_MODEL`), `--thinking level` (overrides agent thinking and `SLOPQ_THINKING`),
 `--cwd path`, repeatable `--dir path`. Paths must exist. `--dir` adds directory references only. It does
@@ -73,7 +76,8 @@ commands accept optional `--cwd path` and default to the current directory.
   prompt, one per line, in prompt order. In a terminal, the home directory prefix in each path is
   shortened to `~`; when piped, each path is full.
 - `slopq exec ID -- CMD [args...]` runs `CMD` in the session directory with your environment and terminal streams,
-  passing through the exit status. It does not use model tools or interpret shell syntax.
+  passing through the exit status. The `--` separator is required. Arguments after it pass to `CMD` unchanged,
+  including `--help` and `--`. It does not use model tools or interpret shell syntax.
 - `slopq run [text] [--agent name] [options]` prints only the final answer and saves no session. It reads
   stdin whenever stdin is not a terminal. When both text and nonblank piped input exist, it sends the text,
   a blank line, then the piped input. Use `</dev/null` in loops or when there is no input, so `run` does not

@@ -1,137 +1,121 @@
 #!/usr/bin/env node
 import { constants } from 'node:os';
 import { text as readText } from 'node:stream/consumers';
-import { parseArgs } from 'node:util';
+import { Command, CommanderError } from 'commander';
 import { slopq } from 'slopq';
 import { type SessionState, thinkingLevel } from '../src/session.ts';
 import { createSlopq } from '../src/slopq.ts';
 import { displayPath, fileRows, safe, sessionRows, view } from '../src/view.ts';
 
-const usage = `Usage:
-  slopq new [--agent name] [options]
-  slopq ls [--cwd path] [--state state]... [--parent id]
-  slopq agents [--cwd path]           List effective agents
-  slopq skills [--cwd path]           List effective skills
-  slopq instructions [--cwd path]     List AGENTS.md files in prompt order
-  slopq exec ID -- CMD [args...]
-  slopq run [text] [--agent name] [options]
-  slopq send ID [text]                Reads stdin when text is omitted
-  slopq wait ID                       Wait for this session to finish
-  slopq last ID                       Print the latest final answer without waiting
-  slopq events ID [--follow]          Print raw NDJSON
-  slopq attach ID                     Type to send, Ctrl-D to detach
-  slopq interrupt ID
-  slopq clear ID
-  slopq rm ID...
-
-Options for new and run:
-  --agent name             Agent to use (default: "default")
-  --model provider/model   Overrides agent model and SLOPQ_MODEL
-  --thinking level         Overrides agent thinking and SLOPQ_THINKING
-  --cwd path               Working directory
-  --dir path               Additional directory (repeatable)
-
-run reads piped stdin whenever stdin is not a terminal. With both text and
-nonblank piped input, it sends the text, a blank line, then the input.`;
-
 function display(text: string, stream: NodeJS.WriteStream = process.stdout) {
   return stream.isTTY ? safe(text) : text;
 }
 
-function inventoryArgs(args: string[]) {
-  try {
-    return parseArgs({ args, options: { cwd: { type: 'string' } } }).values.cwd;
-  } catch {
-    throw new Error(usage);
-  }
+function collect(value: string, previous: string[] = []) {
+  return [...previous, value];
 }
 
-async function main([command, ...args]: string[]) {
-  if (command === '--help') return console.log(usage);
-  if (command === 'ls') {
-    let values: { cwd?: string; state?: string[]; parent?: string };
-    try {
-      values = parseArgs({
-        args,
-        options: {
-          cwd: { type: 'string' },
-          state: { type: 'string', multiple: true },
-          parent: { type: 'string' },
-        },
-      }).values;
-    } catch {
-      throw new Error(usage);
-    }
+interface SessionCliOptions {
+  agent: string;
+  model?: string;
+  thinking?: string;
+  cwd?: string;
+  dir?: string[];
+}
+
+function addSessionOptions(command: Command) {
+  return command
+    .option('--agent <name>', 'agent to use', 'default')
+    .option('--model <provider/model>', 'override agent model and SLOPQ_MODEL')
+    .option('--thinking <level>', 'override agent thinking and SLOPQ_THINKING')
+    .option('--cwd <path>', 'working directory')
+    .option('--dir <path>', 'additional directory (repeatable)', collect);
+}
+
+function sessionOptions(options: SessionCliOptions) {
+  return { ...options, thinking: thinkingLevel(options.thinking) };
+}
+
+const program = new Command();
+
+program
+  .name('slopq')
+  .description('Run one prompt or keep a model conversation on disk.')
+  .enablePositionalOptions()
+  .configureOutput({
+    writeOut: (text) => process.stdout.write(display(text)),
+    writeErr: (text) => process.stderr.write(display(text, process.stderr)),
+    outputError: (text, write) => write(display(text, process.stderr)),
+  })
+  .exitOverride();
+
+addSessionOptions(program.command('new').description('Create a session and print its ID')).action(
+  (options) => {
+    console.log(slopq.new(sessionOptions(options)));
+  },
+);
+
+program
+  .command('ls')
+  .description('List sessions')
+  .option('--cwd <path>', 'filter by exact working directory')
+  .option('--state <state>', 'match a session state (repeatable)', collect)
+  .option('--parent <id>', 'match direct workers of a parent')
+  .action((options) => {
     for (const row of sessionRows(
       slopq.ls({
-        cwd: values.cwd,
-        state: values.state as SessionState[] | undefined,
-        parentId: values.parent,
+        cwd: options.cwd,
+        state: options.state as SessionState[] | undefined,
+        parentId: options.parent,
       }),
     ))
       console.log(display(row));
-    return;
-  }
-  if (command === 'agents' || command === 'skills') {
-    for (const row of fileRows(slopq[command]({ cwd: inventoryArgs(args) }))) console.log(row);
-    return;
-  }
-  if (command === 'instructions') {
-    for (const path of slopq.instructions({ cwd: inventoryArgs(args) }))
-      console.log(displayPath(path));
-    return;
-  }
-  if (command === 'exec' && args[1] === '--' && args[2]) {
-    const child = slopq.exec(args[0], args.slice(2), { stdio: 'inherit' });
+  });
+
+for (const [name, description] of [
+  ['agents', 'List effective agents'],
+  ['skills', 'List effective skills'],
+] as const) {
+  program
+    .command(name)
+    .description(description)
+    .option('--cwd <path>', 'working directory')
+    .action((options) => {
+      for (const row of fileRows(slopq[name]({ cwd: options.cwd }))) console.log(row);
+    });
+}
+
+program
+  .command('instructions')
+  .description('List AGENTS.md files in prompt order')
+  .option('--cwd <path>', 'working directory')
+  .action((options) => {
+    for (const path of slopq.instructions({ cwd: options.cwd })) console.log(displayPath(path));
+  });
+
+program
+  .command('exec')
+  .description('Run a command in the session directory. Requires a literal -- after ID.')
+  .argument('<id>', 'session ID')
+  .argument('<command...>', 'command and arguments after --')
+  .passThroughOptions()
+  .action((id, command) => {
+    if (command[0] !== '--') throw new Error('Expected -- before command');
+    if (command.length < 2) throw new Error('Expected command after --');
+    const child = slopq.exec(id, command.slice(1), { stdio: 'inherit' });
     if (child.error) throw child.error;
     // Node ignores some signals (notably SIGPIPE), so set a fallback before forwarding.
     process.exitCode = child.status ?? (child.signal ? 128 + constants.signals[child.signal] : 1);
     if (child.signal) process.kill(process.pid, child.signal);
-    return;
-  }
-  if (command === 'wait' && args.length === 1) return slopq.wait(args[0]);
-  if (command === 'last' && args.length === 1) return console.log(display(slopq.last(args[0])));
-  if (command === 'interrupt' && args.length === 1) return slopq.interrupt(args[0]);
-  if (command === 'clear' && args.length === 1) return slopq.clear(args[0]);
-  if (command === 'rm') {
-    if (!args.length) throw new Error(usage);
-    for (const id of args) await slopq.rm(id);
-    return;
-  }
-  if (command === 'attach' && args.length === 1) return view(args[0], { attach: true });
-  if (command === 'events') {
-    const { values, positionals } = parseArgs({
-      args,
-      allowPositionals: true,
-      options: { follow: { type: 'boolean' } },
-    });
-    if (positionals.length !== 1) throw new Error(usage);
-    return view(positionals[0], values);
-  }
-  if (command === 'send') {
-    const { positionals } = parseArgs({ args, allowPositionals: true });
-    if (!positionals.length || positionals.length > 2) throw new Error(usage);
-    const [id, text] = positionals;
-    const requestId = await slopq.send(id, text ?? (await readText(process.stdin)));
-    if (requestId) console.log(requestId);
-    return;
-  }
-  if (command !== 'new' && command !== 'run') throw new Error(usage);
-  const { values, positionals } = parseArgs({
-    args,
-    allowPositionals: true,
-    options: {
-      agent: { type: 'string' },
-      model: { type: 'string' },
-      thinking: { type: 'string' },
-      cwd: { type: 'string' },
-      dir: { type: 'string', multiple: true },
-    },
   });
-  if (positionals.length > (command === 'new' ? 0 : 1)) throw new Error(usage);
-  const options = { ...values, thinking: thinkingLevel(values.thinking) };
-  if (command === 'new') return console.log(slopq.new(options));
-  const text = positionals[0];
+
+addSessionOptions(
+  program
+    .command('run')
+    .description('Print only the final answer without saving a session')
+    .argument('[text]', 'prompt text'),
+).action(async (text, options) => {
+  const session = sessionOptions(options);
   const piped = process.stdin.isTTY ? '' : await readText(process.stdin);
   const prompt = text?.trim() && piped.trim() ? `${text}\n\n${piped}` : text?.trim() ? text : piped;
   const controller = new AbortController();
@@ -143,14 +127,77 @@ async function main([command, ...args]: string[]) {
     process.on('SIGTERM', cancel);
   });
   try {
-    console.log(display(await foreground.run(prompt, { ...options, signal: controller.signal })));
+    console.log(display(await foreground.run(prompt, { ...session, signal: controller.signal })));
   } finally {
     process.off('SIGINT', cancel);
     process.off('SIGTERM', cancel);
   }
+});
+
+program
+  .command('send')
+  .description('Send a prompt to a session (reads stdin when text is omitted)')
+  .argument('<id>', 'session ID')
+  .argument('[text]', 'prompt text')
+  .action(async (id, text) => {
+    const requestId = await slopq.send(id, text ?? (await readText(process.stdin)));
+    if (requestId) console.log(requestId);
+  });
+
+program
+  .command('wait')
+  .description('Wait for this session to finish')
+  .argument('<id>', 'session ID')
+  .action((id) => slopq.wait(id));
+
+program
+  .command('last')
+  .description('Print the latest final answer without waiting')
+  .argument('<id>', 'session ID')
+  .action((id) => console.log(display(slopq.last(id))));
+
+program
+  .command('events')
+  .description('Print raw NDJSON')
+  .argument('<id>', 'session ID')
+  .option('--follow', 'keep reading new events')
+  .action((id, options) => view(id, { follow: options.follow }));
+
+program
+  .command('attach')
+  .description('Type to send, Ctrl-D to detach')
+  .argument('<id>', 'session ID')
+  .action((id) => view(id, { attach: true }));
+
+program
+  .command('interrupt')
+  .description('Interrupt the active run')
+  .argument('<id>', 'session ID')
+  .action((id) => slopq.interrupt(id));
+
+program
+  .command('clear')
+  .description('Clear model history')
+  .argument('<id>', 'session ID')
+  .action((id) => slopq.clear(id));
+
+program
+  .command('rm')
+  .description('Delete sessions and their workers')
+  .argument('<id...>', 'session IDs')
+  .action(async (ids: string[]) => {
+    for (const id of ids) await slopq.rm(id);
+  });
+
+async function main() {
+  await program.parseAsync(process.argv);
 }
 
-main(process.argv.slice(2)).catch((error: unknown) => {
+main().catch((error: unknown) => {
+  if (error instanceof CommanderError) {
+    process.exitCode = error.exitCode;
+    return;
+  }
   console.error(
     display(`slopq: ${error instanceof Error ? error.message : error}`, process.stderr),
   );
