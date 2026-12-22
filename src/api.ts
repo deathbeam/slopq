@@ -4,7 +4,7 @@ import type { AuthInteraction } from '@earendil-works/pi-ai';
 import { type LoginOptions, login, logout } from './auth.ts';
 import { requireDirectory } from './config.ts';
 import { parseRecords, readBatches } from './log.ts';
-import type { ListModelsOptions } from './models.ts';
+import type { ListModelsOptions, ProviderStatus } from './models.ts';
 import {
   type AgentInfo,
   listAgents,
@@ -105,6 +105,11 @@ export function createSlopq(session?: SessionConfig | Session) {
       const { listModels } = await import('./models.ts');
       const { registry } = await loadRuntime();
       return listModels(registry, provider, options);
+    },
+    async providers(options: { signal?: AbortSignal } = {}): Promise<ProviderStatus[]> {
+      const { listProviders } = await import('./models.ts');
+      const { registry } = await loadRuntime();
+      return listProviders(registry, options);
     },
     new(options: SessionOptions = {}): string {
       return createSession(options, persistentParent()).id;

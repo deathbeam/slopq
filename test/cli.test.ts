@@ -194,6 +194,7 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
     'skills',
     'instructions',
     'models',
+    'providers',
     'exec',
     'run',
     'send',

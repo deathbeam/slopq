@@ -45,17 +45,18 @@ export async function createAgent(
     if (!tool) throw new Error(`Unknown tool: ${name}`);
     return tool;
   });
-  const id = 'id' in session ? session.id : undefined;
-  const history = id && join(sessionDir(id), 'messages.jsonl');
+  const sessionId = 'id' in session ? session.id : randomUUID();
+  const dir = 'id' in session ? sessionDir(sessionId) : undefined;
+  const history = dir && join(dir, 'messages.jsonl');
   const messages: SessionMessage[] = history
     ? repairAndReadLog(history)
         .split('\n')
         .filter(Boolean)
         .map((line) => JSON.parse(line))
     : [];
-  const compaction = createCompaction(registry, id ? sessionDir(id) : undefined);
+  const compaction = createCompaction(registry, sessionId, dir);
   const agent = new Agent({
-    sessionId: id ?? randomUUID(),
+    sessionId,
     streamFn: compaction.streamFn,
     initialState: {
       systemPrompt: session.systemPrompt,

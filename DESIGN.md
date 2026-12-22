@@ -29,6 +29,30 @@ with different instructions and tools, not a special kind of session.
 Use this check: **if nobody ever runs `attach`, can a shell script or another agent still do the
 work and collect the result?**
 
+## Provider extensions
+
+Bundled provider extensions live in `extensions/providers/` and replace or wrap registered providers, so
+provider-specific wire behavior stays out of the agent loop. `mistral` re-registers the built-in
+provider to add Vibe headers, metadata, and its `/v1/models` catalog. `opencode` keeps paid
+traffic on the built-in provider and routes only its zero-cost `openai-completions` free lane
+through the OpenCode header and gate-tool shaping, with a dynamic catalog for unknown Zen models.
+`anthropic` wraps Anthropic OAuth traffic at the transport seam, prepends the Claude Code
+billing-header system block, and leaves prompts, messages, and API-key requests untouched.
+`combos` registers the `combo` provider from settings, dispatching to ordered member models
+through their own providers.
+
+`src/session.ts` owns generic provider data within session metadata. Named sessions persist it in
+`meta.json` under `providerData`, keyed by provider, instead of adding another state file. One-off
+runs, including `slopq run`, keep provider data in process memory only. `clear` removes stored and
+cached provider data before it truncates history, and `rm` removes the session and clears its cache.
+
+The Anthropic extension vendors the host-independent modules from `@gotgenes/pi-anthropic-auth`
+3.9.0 (MIT) into one adapter. The port intentionally omits extension config files, Pi project
+trust, Pi TUI integration, and live verification. The billing header always uses the `sdk-cli`
+entrypoint, and the extension uses slopq commands for login, logout, and diagnostics. Tests cover
+billing-header shaping with offline fixtures only; live OAuth and provider behavior remain
+unverified.
+
 ## Module order
 
 Keep static imports acyclic, including type imports. Within a module, start with imports, types
@@ -38,5 +62,6 @@ and constants. Put private helpers before their callers and keep mutually recurs
 command types that extensions use. The CLI loads it at startup. The JavaScript client and detached
 runner load it on demand so importing `slopq` installs no Node resolver hooks.
 
-`src/commands.ts` defines shared commands and formats their output. Only `src/view.ts` and
+`src/commands.ts` defines shared commands and formats their output. `src/session.ts` stores
+provider data in session metadata or process memory. Only `src/view.ts` and
 `bin/slopq.ts` load `src/tui/`, for interactive attach and login.

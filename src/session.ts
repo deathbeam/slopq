@@ -13,6 +13,8 @@ import { MODEL_THINKING_LEVELS } from '@earendil-works/pi-ai/providers/model-sch
 import { isMissing, requireDirectory, stateDir } from './config.ts';
 import { addInstructions, describeAgentsAndSkills, readAgent } from './project.ts';
 
+const local = new Map<string, unknown>();
+
 export interface SessionOptions {
   agent?: string;
   model?: string;
@@ -33,6 +35,7 @@ export interface SessionConfig {
 
 export interface SessionMeta extends SessionConfig {
   parentId?: string;
+  providerData?: Record<string, unknown>;
 }
 
 export interface Session extends SessionMeta {
@@ -170,4 +173,73 @@ export function loadSession(id: string, parentId?: string): Session {
 
 export function readStatus(dir: string): SessionStatus {
   return JSON.parse(readFileSync(join(dir, 'status.json'), 'utf8'));
+}
+
+function providerDataKey(provider: string, sessionId?: string) {
+  return sessionId === undefined ? provider : `${sessionId}:${provider}`;
+}
+
+function readMeta(path: string) {
+  try {
+    const value: unknown = JSON.parse(readFileSync(path, 'utf8'));
+    if (value && typeof value === 'object' && !Array.isArray(value))
+      return value as Record<string, unknown>;
+  } catch (error) {
+    if (!isMissing(error) && !(error instanceof SyntaxError)) throw error;
+  }
+  return undefined;
+}
+
+export function providerData<T = string>(
+  provider: string,
+  sessionId: string | undefined,
+  create: () => T,
+): T {
+  const cacheKey = providerDataKey(provider, sessionId);
+  const cached = local.get(cacheKey);
+  if (cached !== undefined) return cached as T;
+  if (sessionId === undefined || !idPattern.test(sessionId)) {
+    const value = create();
+    local.set(cacheKey, value);
+    return value;
+  }
+  const dir = sessionDir(sessionId);
+  const meta = readMeta(join(dir, 'meta.json'));
+  if (!meta) {
+    // One-off runs pass a random session ID; keep them process-local without creating files.
+    const value = create();
+    local.set(cacheKey, value);
+    return value;
+  }
+  const stored = meta.providerData;
+  const values =
+    stored && typeof stored === 'object' && !Array.isArray(stored)
+      ? (stored as Record<string, unknown>)
+      : {};
+  if (
+    Object.hasOwn(values, provider) &&
+    values[provider] !== undefined &&
+    values[provider] !== ''
+  ) {
+    const persisted = values[provider] as T;
+    local.set(cacheKey, persisted);
+    return persisted;
+  }
+  const value = create();
+  values[provider] = value;
+  meta.providerData = values;
+  writeJsonAtomic(dir, 'meta.json', meta);
+  local.set(cacheKey, value);
+  return value;
+}
+
+export function clearProviderData(sessionId: string) {
+  for (const cacheKey of local.keys()) {
+    if (cacheKey.startsWith(`${sessionId}:`)) local.delete(cacheKey);
+  }
+  const dir = sessionDir(sessionId);
+  const meta = readMeta(join(dir, 'meta.json'));
+  if (!meta || !('providerData' in meta)) return;
+  delete meta.providerData;
+  writeJsonAtomic(dir, 'meta.json', meta);
 }

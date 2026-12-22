@@ -119,12 +119,19 @@ registerHooks({
 function extensionUrls() {
   const files = new Map<string, URL>();
   const bundled = new URL('../extensions/', import.meta.url);
-  for (const dir of [bundled, join(configDir(), 'extensions')]) {
-    const suffixes = dir === bundled ? [extname(import.meta.filename)] : ['.mjs', '.ts'];
+  const suffixes = [extname(import.meta.filename)];
+  const user = join(configDir(), 'extensions');
+  const dirs: [URL | string, string[]][] = [
+    [bundled, suffixes],
+    [new URL('providers/', bundled), suffixes],
+    [user, ['.mjs', '.ts']],
+    [join(user, 'providers'), ['.mjs', '.ts']],
+  ];
+  for (const [dir, extensions] of dirs) {
     try {
       for (const file of readdirSync(dir, { withFileTypes: true })) {
         const suffix = extname(file.name);
-        if (!suffixes.includes(suffix) || file.name.endsWith('.d.ts')) continue;
+        if (!extensions.includes(suffix) || file.name.endsWith('.d.ts')) continue;
         if (!file.isFile() && !file.isSymbolicLink()) continue;
         const name = file.name.slice(0, -suffix.length);
         files.set(name, pathToFileURL(join(file.parentPath, file.name)));

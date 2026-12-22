@@ -15,8 +15,10 @@ npm link
 
 Provide credentials for your model provider before you send a prompt. `slopq login <provider>`
 saves a credential for that provider (OAuth when supported, or `--api-key` to enter an API key);
-`slopq logout <provider>` removes it. JavaScript clients import `slopq` and call `slopq.login(...)`,
-`slopq.logout(...)`, and `slopq.models(...)`.
+`slopq logout <provider>` removes it. `slopq providers` lists provider IDs and their auth status:
+`api_key` or `oauth` with the credential source when configured, or `not configured`.
+JavaScript clients import `slopq` and call `slopq.login(...)`, `slopq.logout(...)`, `slopq.models(...)`,
+and `slopq.providers(...)`.
 
 Only use slopq in trusted projects. Tools run as your user without a sandbox.
 
@@ -36,9 +38,55 @@ commands and options.
 List provider catalogs with `slopq models [provider]`. `--refresh` fetches extension-provided
 catalogs and stores them in the XDG cache for later offline runs.
 
+### Provider extensions
+
+Bundled provider extensions in `extensions/providers/` shape provider requests, register derived providers, and refresh their model catalogs.
+
+- **Mistral Vibe:** `mistral` requests use the `mistral-conversations` transport with
+  `User-Agent: mistral-client-python/Mistral-Vibe/3.2.4`, an `x-affinity` session ID, and Vibe
+  `metadata` fields (OS, client, session, message, and call fields).
+  `slopq models mistral --refresh` fetches `/v1/models` with your API key and adds unknown chat
+  models with valid context windows, including vision and reasoning capabilities.
+- **OpenCode:** free `opencode` requests use `openai-completions` with
+  `User-Agent: opencode/1.19.0`, CLI and project headers, a persisted `x-opencode-session`, and
+  a fresh `x-opencode-request` per request. A model is free when its provider is `opencode`, its
+  API is `openai-completions`, and input and output cost are both 0. Free requests add stand-in
+  `bash`, `edit`, `glob`, `grep`, and `read` tool declarations when missing, so Zen accepts them;
+  a request with no tools sets `tool_choice: "none"`. Paid models delegate to the built-in
+  provider unchanged. `slopq models opencode --refresh` adds unknown chat models whose
+  `recommended_api` maps to a supported protocol (`chat-completions`, `messages`, or
+  `responses`); Gemini models are skipped because their protocol mapping is unknown.
+- **Anthropic OAuth:** shaping applies only to `anthropic-messages` requests carrying an
+  `sk-ant-oat` OAuth token; API-key requests pass through unchanged. Shaped requests prepend the
+  Claude Code `x-anthropic-billing-header` system block and leave prompts and messages unchanged.
+  Shaping syncs the billing version with the transport's reported Claude Code version, retries
+  once on `claude_code_version_too_old` and remembers the learned floor, and adds the billing
+  block to message-thread continuations. The billing header always uses the `sdk-cli` entrypoint,
+  and the extension reads no config file. The adapter is vendored from `@gotgenes/pi-anthropic-auth`
+  3.9.0 (MIT). Use `slopq anthropic:status [--account]` to print the version and account summary;
+  `--account` includes email and organization name. Set
+  `PI_ANTHROPIC_AUTH_CLAUDE_CODE_VERSION` to a bare `X.Y.Z` version to override the bundled Claude
+  Code version.
+
+### Provider data
+
+Named sessions store generic provider-specific data in `meta.json` under `providerData`, keyed
+by provider, so Mistral `x-affinity` and OpenCode `x-opencode-session` stay stable across
+processes. One-off runs and `slopq run` keep provider data in process memory only. `slopq clear`
+and `/clear` remove stored and cached provider data before truncating history, and `slopq rm` and
+`/rm` delete the session and clear cached provider data.
+
+### Provider extension limits
+
+These extensions are intentionally scoped. The `anthropic` extension reads no config file, has no
+Pi TUI integration, and uses slopq's `login`, `logout`, and `anthropic:status` commands instead.
+Provider shaping and OAuth flows are covered by offline tests with fake HTTP fixtures; live
+Anthropic, Mistral, and OpenCode calls and logins have not been verified.
+
 ### Model combos
 
-`~/.config/slopq/settings.json` (or `$XDG_CONFIG_HOME/slopq/settings.json`) defines ordered fallbacks:
+`extensions/providers/combos.ts` registers the `combo` provider from ordered fallbacks in
+`~/.config/slopq/settings.json` (or `$XDG_CONFIG_HOME/slopq/settings.json`):
 
 ```json
 { "combos": { "cheap": ["opencode-go/deepseek-v4.1-flash", "mistral/mistral-5-flash"] } }
@@ -85,7 +133,7 @@ slopq last "$id"
 If `send` cannot start the runner, it reports the error and leaves the prompt queued. The next
 `send` can start the runner, so you do not need to repeat the prompt.
 
-Interactive attach accepts `/ls`, `/agents`, `/skills`, `/instructions`, `/models`, `/last`,
+Interactive attach accepts `/ls`, `/agents`, `/skills`, `/instructions`, `/models`, `/providers`, `/last`,
 `/interrupt`, `/clear`, `/login`, `/logout`, `/new`, `/attach`, `/rm` and extension commands such as
 `/plan`. `/help` lists them with their arguments. Typing `/` opens a menu of commands that match what you
 type. Press Tab to complete the selected command or Enter to run it. Tab also completes provider IDs,

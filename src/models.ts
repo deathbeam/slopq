@@ -14,6 +14,12 @@ import { cacheDir } from './config.ts';
 
 export type ListModelsOptions = { refresh?: boolean; signal?: AbortSignal };
 
+export interface ProviderStatus {
+  provider: string;
+  type?: 'api_key' | 'oauth';
+  source?: string;
+}
+
 const modelsDir = () => join(cacheDir(), 'models');
 const cachePath = (providerId: string) =>
   join(modelsDir(), `${encodeURIComponent(providerId)}.json`);
@@ -121,6 +127,22 @@ export function createRegistry() {
   models.getModel = (provider, id) => structuredClone(getModel(provider, id));
   for (const provider of builtins.providers()) models.setProvider(provider);
   return models;
+}
+
+export async function listProviders(
+  registry: Models,
+  { signal }: { signal?: AbortSignal } = {},
+): Promise<ProviderStatus[]> {
+  const ids = registry
+    .getProviders()
+    .map((provider) => provider.id)
+    .sort();
+  const result: ProviderStatus[] = [];
+  for (const provider of ids) {
+    const auth = await registry.checkAuth(provider, { signal });
+    result.push(auth ? { provider, type: auth.type, source: auth.source } : { provider });
+  }
+  return result;
 }
 
 export async function listModels(

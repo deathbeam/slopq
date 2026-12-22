@@ -158,6 +158,10 @@ test('compacts content, preserves raw logs, and reuses then extends the private 
   assert.equal(summaryCalls(calls).length, 1);
   assert.equal(mainCalls(calls).length, 1);
   assert.equal(summaryCalls(calls)[0].model, 'main');
+  assert.equal(summaryCalls(calls)[0].sessionId, session.id);
+  assert.equal(mainCalls(calls)[0].sessionId, session.id);
+  assert.equal(summaryCalls(calls)[0].disableContinuation, true);
+  assert.equal(summaryCalls(calls)[0].cacheRetention, 'none');
   assert.deepEqual(
     summaryCalls(calls)[0].context.messages.map((message) => message.role),
     ['user'],
@@ -179,6 +183,7 @@ test('compacts content, preserves raw logs, and reuses then extends the private 
   await (await freshAgent(loadSession(session.id))).prompt('second');
   assert.equal(summaryCalls(calls).length, 1, 'large old usage must not cause another summary');
   assert.equal(mainCalls(calls).length, 2);
+  assert.equal(mainCalls(calls)[1].sessionId, session.id);
   const restarted = mainCalls(calls)[1].context;
   const estimate = estimateContextTokens(restarted);
   const retained = restarted.messages.find(
@@ -338,6 +343,10 @@ export default api => api.registerTool({
   assert.equal(mainCalls(calls).length, 3);
   assert.equal(summaryCalls(calls).length, 1);
   assert.equal(summaryCalls(calls)[0].toolChoice, 'none');
+  assert.equal(summaryCalls(calls)[0].disableContinuation, true);
+  assert.equal(summaryCalls(calls)[0].cacheRetention, 'none');
+  assert.ok(summaryCalls(calls)[0].sessionId);
+  assert.equal(summaryCalls(calls)[0].sessionId, mainCalls(calls)[0].sessionId);
   assert.match(requestText(summaryCalls(calls)[0]), /o{900}/);
   assert.doesNotMatch(requestText(summaryCalls(calls)[0]), /r{120}/);
   assert.match(requestText(mainCalls(calls)[2]), /r{120}/);

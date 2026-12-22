@@ -406,17 +406,41 @@ test('copied user extensions resolve slopq and pi-ai from the source package', (
   const h = home(t);
   const directory = join(h.env.XDG_CONFIG_HOME, 'slopq', 'extensions');
   mkdirSync(directory, { recursive: true });
-  for (const name of ['inferhub', 'mistral', 'plan']) {
+  for (const name of ['anthropic', 'combos', 'inferhub', 'mistral', 'opencode']) {
     copyFileSync(
-      new URL(`../../extensions/${name}.ts`, import.meta.url),
+      new URL(`../../extensions/providers/${name}.ts`, import.meta.url),
       join(directory, `${name}.ts`),
     );
   }
+  copyFileSync(new URL('../../extensions/plan.ts', import.meta.url), join(directory, 'plan.ts'));
   h.preload(noFetch);
   const result = h.cli(['models', 'mistral']);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stderr, '');
   assert.match(result.stdout, /^mistral\/mistral-large-latest$/m);
+  const opencode = h.cli(['models', 'opencode']);
+  assert.equal(opencode.status, 0, opencode.stderr);
+  assert.equal(opencode.stderr, '');
+  assert.match(opencode.stdout, /^opencode\/big-pickle$/m);
+  const status = h.cli(['anthropic:status']);
+  assert.equal(status.status, 0, status.stderr);
+  assert.match(status.stdout, /^ {2}version: 3\.9\.0$/m);
+});
+
+test('user config providers subdirectory loads and overrides bundled files by basename', (t) => {
+  const h = home(t);
+  h.fake();
+  const directory = join(h.env.XDG_CONFIG_HOME, 'slopq', 'extensions', 'providers');
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(
+    join(directory, 'plan.mjs'),
+    `export default api => api.on('transformContext', messages => messages.map(m =>
+      m.role === 'user' ? { ...m, content: [{ type: 'text', text: m.content[0].text + '-providers' }] } : m));`,
+  );
+  assert.equal(h.ok(['run', 'test', '--model', 'faux/faux-1']), 'test-providers\n');
+  const plan = h.cli(['plan', 'ls']);
+  assert.equal(plan.status, 1);
+  assert.match(plan.stderr, /unknown command 'plan'/);
 });
 
 test('a user extension cannot borrow other packages from slopq', (t) => {

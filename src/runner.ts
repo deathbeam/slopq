@@ -21,6 +21,7 @@ import { isMissing } from './config.ts';
 import { type Lock, withDirLock } from './lock.ts';
 import { createEventWriter, firstRecord, lastRecord } from './log.ts';
 import {
+  clearProviderData,
   type InboxRequest,
   idPattern,
   loadSession,
@@ -332,6 +333,7 @@ export async function runAsOwner(
           await drain(session, dir);
         } else if (operation === 'clear') {
           operation = 'wake';
+          clearProviderData(session.id);
           const emit = createEventWriter(dir);
           truncateSync(join(dir, 'messages.jsonl'));
           rmSync(join(dir, 'compaction.json'), { force: true });
@@ -473,6 +475,7 @@ export function rm(id: string, parentId?: string): void {
       renameSync(dir, hidden);
     });
     rmSync(hidden, { recursive: true, force: true });
+    clearProviderData(session.id);
   }
 }
 

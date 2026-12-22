@@ -21,6 +21,9 @@ export type Call = {
   toolChoice: string | undefined;
   maxTokens: number | undefined;
   signal: AbortSignal | undefined;
+  sessionId: string | undefined;
+  disableContinuation: boolean | undefined;
+  cacheRetention: string | undefined;
 };
 
 export const earlyError = (message: string) =>
@@ -65,6 +68,9 @@ export function script(
       toolChoice: options?.toolChoice,
       maxTokens,
       signal: options?.signal,
+      sessionId: options?.sessionId,
+      disableContinuation: options?.disableContinuation,
+      cacheRetention: options?.cacheRetention,
     };
     calls.push(current);
     faux.appendResponses([response]);

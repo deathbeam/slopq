@@ -24,6 +24,7 @@ import {
   readAuth,
   runAuth,
   scriptedInteraction,
+  writeAuth,
 } from './auth-fixture.ts';
 import { bin, home, localHome, runChild, until } from './home.ts';
 
@@ -819,4 +820,164 @@ test('an unrelated broken extension does not block built-in login', async (t) =>
   await freshLogin('built-in', run.interaction, { apiKey: true });
   const stored = readAuth(h.env);
   assert.deepEqual(stored['built-in'], { type: 'api_key', key: 'built-in-key' });
+});
+
+test('providers API and CLI list configured auth without refreshing tokens or leaking secrets', async (t) => {
+  const refresh = () => {
+    throw new Error('OAuth refresh must not run for provider status');
+  };
+  const oauth: OAuthAuth = {
+    ...oauthAuth(),
+    name: 'Failing refresh OAuth',
+    refresh,
+  };
+  const envKeyAuth = (envVar: string): ApiKeyAuth => ({
+    ...apiKeyAuth(),
+    resolve: async ({ ctx, credential, signal }) => {
+      signal?.throwIfAborted();
+      if (credential?.key) return { auth: { apiKey: credential.key }, source: 'stored credential' };
+      const value = await ctx.env(envVar);
+      return value ? { auth: { apiKey: value }, source: envVar } : undefined;
+    },
+  });
+  const providers = [
+    fakeProvider('plain', { apiKey: envKeyAuth('UNSET_TEST_KEY') }),
+    fakeProvider('oauth-stored', { oauth }),
+    fakeProvider('api-stored', { apiKey: envKeyAuth('TEST_API_KEY') }),
+    fakeProvider('api-env', { apiKey: envKeyAuth('TEST_API_KEY') }),
+  ];
+  const auth = JSON.stringify({
+    'oauth-stored': {
+      type: 'oauth',
+      access: 'SECRET-OAUTH-ACCESS',
+      refresh: 'SECRET-OAUTH-REFRESH',
+      expires: Date.now() - 60_000,
+    },
+    'api-stored': { type: 'api_key', key: 'SECRET-API-KEY' },
+  });
+  const expected = [
+    { provider: 'api-env', type: 'api_key', source: 'TEST_API_KEY' },
+    { provider: 'api-stored', type: 'api_key', source: 'stored credential' },
+    { provider: 'oauth-stored', type: 'oauth', source: 'OAuth' },
+    { provider: 'plain' },
+  ];
+
+  const { env } = setup(t, providers);
+  env.TEST_API_KEY = 'SECRET-ENV-KEY';
+  writeAuth(env, auth);
+  const result = await slopq.providers();
+  const ids = new Set(expected.map(({ provider }) => provider));
+  assert.deepEqual(
+    result.map(({ provider }) => provider),
+    result.map(({ provider }) => provider).toSorted(),
+  );
+  assert.deepEqual(
+    result.filter(({ provider }) => ids.has(provider)),
+    expected,
+  );
+  assert.doesNotMatch(JSON.stringify(result), /SECRET/);
+  assert.equal(readFileSync(authPath(env), 'utf8'), auth);
+
+  const h = home(t);
+  h.env.TEST_API_KEY = 'SECRET-ENV-KEY';
+  const fixture = new URL('./auth-fixture.ts', import.meta.url).href;
+  const models = new URL('../src/models.ts', import.meta.url).href;
+  h.preload(`import { builtins } from ${JSON.stringify(models)};
+    import { fakeProvider } from ${JSON.stringify(fixture)};
+    const oauth = { name: 'Failing refresh OAuth', async login() { throw new Error('unused'); },
+      async refresh() { throw new Error('OAuth refresh must not run for provider status'); },
+      async toAuth() { throw new Error('OAuth auth derivation must not run for provider status'); } };
+    const apiKey = (envVar) => ({ name: 'Test API key', async login() { throw new Error('unused'); },
+      async resolve({ ctx, credential, signal }) {
+        signal?.throwIfAborted();
+        if (credential?.key) return { auth: { apiKey: credential.key }, source: 'stored credential' };
+        const value = await ctx.env(envVar);
+        return value ? { auth: { apiKey: value }, source: envVar } : undefined;
+      } });
+    builtins.providers = () => [
+      fakeProvider('plain', { apiKey: apiKey('UNSET_TEST_KEY') }),
+      fakeProvider('oauth-stored', { oauth }),
+      fakeProvider('api-stored', { apiKey: apiKey('TEST_API_KEY') }),
+      fakeProvider('api-env', { apiKey: apiKey('TEST_API_KEY') }),
+    ];`);
+  writeAuth(h.env, auth);
+  const output = h.ok(['providers']);
+  const lines = output.trimEnd().split('\n');
+  assert.deepEqual(
+    lines.map((line) => line.split('\t')[0]),
+    lines.map((line) => line.split('\t')[0]).toSorted(),
+  );
+  assert.deepEqual(
+    lines.filter((line) => ids.has(line.split('\t')[0])),
+    [
+      'api-env\tapi_key\tTEST_API_KEY',
+      'api-stored\tapi_key\tstored credential',
+      'oauth-stored\toauth\tOAuth',
+      'plain\tnot configured',
+    ],
+  );
+  assert.doesNotMatch(output, /SECRET/);
+  assert.equal(readFileSync(authPath(h.env), 'utf8'), auth);
+});
+
+test('providers CLI aligns columns in a PTY without tabs or secrets', async (t) => {
+  const h = setupCli(t);
+  const fixture = new URL('./auth-fixture.ts', import.meta.url).href;
+  const models = new URL('../src/models.ts', import.meta.url).href;
+  h.preload(`import { builtins } from ${JSON.stringify(models)};
+    import { fakeProvider } from ${JSON.stringify(fixture)};
+    const oauth = { name: 'TTY OAuth', async login() { throw new Error('unused'); },
+      async refresh() { throw new Error('unused'); },
+      async toAuth() { return { apiKey: 'token' }; } };
+    const apiKey = { name: 'TTY API key', async login() { throw new Error('unused'); },
+      async resolve({ credential }) {
+        return credential?.key
+          ? { auth: { apiKey: credential.key }, source: 'stored credential' }
+          : undefined;
+      } };
+    const none = { name: 'None', async login() { throw new Error('unused'); },
+      async resolve() { return undefined; } };
+    builtins.providers = () => [
+      fakeProvider('tty-configured-key', { apiKey }),
+      fakeProvider('tty-configured-oauth', { oauth }),
+      fakeProvider('tty-unconfigured', { apiKey: none }),
+    ];`);
+  writeAuth(
+    h.env,
+    JSON.stringify({
+      'tty-configured-key': { type: 'api_key', key: 'SECRET-API-KEY' },
+      'tty-configured-oauth': {
+        type: 'oauth',
+        access: 'SECRET-OAUTH-ACCESS',
+        refresh: 'SECRET-OAUTH-REFRESH',
+        expires: Date.now() + 3_600_000,
+      },
+    }),
+  );
+  const screen = pty(t, h.env, 'exec "$NODE" "$BIN" providers');
+  const result = await screen.done;
+  assert.equal(result.code, 0, screen.text());
+  const output = screen.text().replace(/\r/g, '');
+  assert.ok(!output.includes('\t'), output);
+  assert.doesNotMatch(output, /SECRET/);
+
+  const lines = output.trimEnd().split('\n');
+  const ttyIds = lines
+    .map((line) => /^(tty-\S+) /.exec(line)?.[1])
+    .filter((id): id is string => id !== undefined);
+  assert.deepEqual(ttyIds, ['tty-configured-key', 'tty-configured-oauth', 'tty-unconfigured']);
+
+  const expected = [
+    ['tty-configured-key', 'api_key', 'stored credential'],
+    ['tty-configured-oauth', 'oauth', 'OAuth'],
+    ['tty-unconfigured', 'not configured', undefined],
+  ] as const;
+  const authColumns = expected.map(([provider, auth, source]) => {
+    const line = lines.find((line) => line.startsWith(`${provider} `));
+    assert.ok(line, provider);
+    const pattern = new RegExp(`^${provider} {2,}${auth}${source ? ` {2,}${source}` : ''}$`);
+    assert.match(line, pattern);
+    return line.indexOf(auth, provider.length);
+  });
+  assert.equal(new Set(authColumns).size, 1, `auth columns: ${authColumns}`);
 });

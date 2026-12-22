@@ -70,6 +70,7 @@ async function main() {
   installCommand(program, 'skills', builtinCommands.skills, commandContext);
   installCommand(program, 'instructions', builtinCommands.instructions, commandContext);
   installCommand(program, 'models', builtinCommands.models, commandContext);
+  installCommand(program, 'providers', builtinCommands.providers, commandContext);
 
   program
     .command('exec')

@@ -160,7 +160,7 @@ function summaryModel(models: Models, fallback: Model<Api>) {
   return selected;
 }
 
-export function createCompaction(models: Models, dir?: string) {
+export function createCompaction(models: Models, sessionId: string, dir?: string) {
   let cache = dir ? readCache(dir) : undefined;
   let retryUsed = false;
 
@@ -204,6 +204,9 @@ export function createCompaction(models: Models, dir?: string) {
         toolChoice: 'none',
         maxRetries: 0,
         maxTokens: output,
+        sessionId,
+        disableContinuation: true,
+        cacheRetention: 'none',
       });
     } catch (error) {
       throw new Error(

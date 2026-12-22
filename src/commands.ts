@@ -4,6 +4,7 @@ import { visibleWidth } from '@earendil-works/pi-tui';
 import { Command, Option } from 'commander';
 import type { LoginOptions } from './auth.ts';
 import type { CommandContext, CommandRegistrar, RegisteredCommand, Runtime } from './extensions.ts';
+import type { ProviderStatus } from './models.ts';
 import type { SessionSummary } from './session.ts';
 import { oneLine, sanitizeText, sessionSubject } from './text.ts';
 
@@ -73,6 +74,35 @@ function displayPath(path: string) {
   const text = sanitizeText(oneLine(path));
   const home = (process.env.HOME || homedir()).replace(/\/+$/, '');
   return home && `${text}/`.startsWith(`${home}/`) ? `~${text.slice(home.length)}` : text;
+}
+
+function providerRows(statuses: readonly ProviderStatus[]) {
+  if (!process.stdout.isTTY)
+    return statuses.map((status) =>
+      sanitizeText(
+        status.type
+          ? `${status.provider}\t${status.type}\t${status.source ?? ''}`.trimEnd()
+          : `${status.provider}\tnot configured`,
+      ),
+    );
+  const rows = statuses.map(({ provider, type, source }) =>
+    [provider, type ?? 'not configured', ...(type ? [source ?? ''] : [])]
+      .map(oneLine)
+      .map(sanitizeText),
+  );
+  const widths = [0, 1].map((column) =>
+    Math.max(0, ...rows.map((row) => visibleWidth(row[column]))),
+  );
+  return rows.map((row) =>
+    row
+      .map((cell, column) =>
+        column === row.length - 1
+          ? cell
+          : `${cell}${' '.repeat(widths[column] - visibleWidth(cell) + 2)}`,
+      )
+      .join('')
+      .trimEnd(),
+  );
 }
 
 function fileRows(files: readonly { id: string; path: string }[]) {
@@ -189,6 +219,13 @@ const modelsCommand: CommandRegistrar = (command, context) => {
     });
 };
 
+const providersCommand: CommandRegistrar = (command, context) => {
+  command.description('List providers and their auth status').action(async () => {
+    const statuses = await context.slopq.providers({ signal: context.signal });
+    for (const row of providerRows(statuses)) context.print(row);
+  });
+};
+
 const lastCommand: CommandRegistrar = (command, context) => {
   sessionCommand(command, 'Print the latest final answer without waiting', context, (id) =>
     context.print(context.slopq.last(id)),
@@ -239,6 +276,7 @@ export const builtinCommands: Readonly<Record<string, CommandRegistrar>> = {
   skills: skillsCommand,
   instructions: instructionsCommand,
   models: modelsCommand,
+  providers: providersCommand,
   last: lastCommand,
   interrupt: interruptCommand,
   clear: clearCommand,
