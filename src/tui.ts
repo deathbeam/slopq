@@ -38,7 +38,7 @@ import {
   sessionDir,
   status,
 } from './session.ts';
-import { errorText, safe, toolName } from './view.ts';
+import { errorText, safe, toolName } from './text.ts';
 
 // Display link destinations as text, never as terminal actions (even with PI_HYPERLINKS=1).
 setCapabilityOverrides({ hyperlinks: false, images: null });
@@ -418,7 +418,7 @@ export async function interactive({ id, agent, model, thinking, cwd }: Session) 
       const next = status(dir).state;
       if (changed || state !== next) {
         state = next;
-        const fields = [state, agent, model, thinking, 'Ctrl+O details', 'Ctrl+D detach', cwd];
+        const fields = [state, agent, model, thinking, 'Ctrl+O details', 'Ctrl+C detach', cwd];
         footer = dim(safe(fields.filter(Boolean).join(' · ')).replace(/\s/g, ' '));
         tui.requestRender();
       }

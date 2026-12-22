@@ -43,11 +43,7 @@ function inbox(dir: string) {
   return readdirSync(join(dir, 'inbox')).sort();
 }
 
-export async function send(
-  id: string,
-  text: string,
-  { parentId }: Pick<InboxRequest, 'parentId'> = {},
-) {
+export async function send(id: string, text: string, parentId?: string) {
   const session = loadSession(id, parentId);
   if (typeof text !== 'string') throw new TypeError('Expected prompt text');
   if (!text.trim()) return;
@@ -90,15 +86,19 @@ function gated<T>(dir: string, check: (lock: Lock) => T) {
   }
 }
 
+function openLock(dir: string) {
+  try {
+    return openSync(join(dir, 'lock'), 'r');
+  } catch (error) {
+    // Fresh sessions have no lock.
+    if (missing(error)) return undefined;
+    throw error;
+  }
+}
+
 function observe(dir: string) {
   return gated(dir, (lock) => {
-    let fd: number | undefined;
-    try {
-      fd = openSync(join(dir, 'lock'), 'r');
-    } catch (error) {
-      // Fresh sessions have no lock.
-      if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
-    }
+    const fd = openLock(dir);
     try {
       if (fd !== undefined && !lock(fd, '-n')) return false;
       const current = status(dir);
@@ -135,14 +135,8 @@ function readState(dir: string): { state: SessionState; pending: boolean } {
     const current = status(dir);
     const pending = inbox(dir).length > 0;
     if (current.state !== 'running') return { state: deriveState(current, pending), pending };
-    let fd: number | undefined;
+    const fd = openLock(dir);
     try {
-      try {
-        fd = openSync(join(dir, 'lock'), 'r');
-      } catch (error) {
-        // Fresh sessions have no lock.
-        if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
-      }
       if (fd === undefined || lock(fd, '-n')) return { state: 'error', pending };
       return { state: 'running', pending };
     } finally {
@@ -389,7 +383,7 @@ async function own(
           operation = 'wake';
           const emit = eventLog(dir);
           truncateSync(join(dir, 'messages.jsonl'));
-          emit('clear');
+          emit({ type: 'clear' });
           publish(dir, 'status.json', { state: 'idle' });
         } else if (inbox(dir).length) {
           await launch(session, dir, fd);
@@ -401,7 +395,7 @@ async function own(
         blocked = new Set(inbox(dir)); // Don't spin on a startup failure. A new send can retry.
         const message = error instanceof Error ? error.message : String(error);
         publish(dir, 'status.json', { state: 'error', message });
-        eventLog(dir)('error', { message });
+        eventLog(dir)({ type: 'error', message });
       } finally {
         // A sender may still hold a copy of this open description. Close alone isn't release.
         if (!transferred)
@@ -427,7 +421,8 @@ async function drain(session: Session, dir: string) {
   const emit = eventLog(dir);
   const previous = status(dir);
   if (previous.state === 'running') {
-    emit('error', {
+    emit({
+      type: 'error',
       runId: previous.runId,
       message: 'Runner stopped unexpectedly; previous effects are uncertain',
     });
@@ -464,23 +459,23 @@ async function drain(session: Session, dir: string) {
       unlinkSync(path(requestId));
       if ('parentId' in message && message.parentId === session.parentId)
         reportTo ||= session.parentId;
-      emit('user', { requestId, text: contentText(message.content) });
+      emit({ type: 'user', requestId, text: contentText(message.content) });
     } else if (type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') {
-      emit('text_delta', { delta: event.assistantMessageEvent.delta });
+      emit({ type: 'text_delta', delta: event.assistantMessageEvent.delta });
     } else if (type === 'message_end' && event.message.role === 'assistant') {
       const { message } = event;
-      emit('assistant_end', { stopReason: message.stopReason });
+      emit({ type: 'assistant_end', stopReason: message.stopReason });
       if (message.stopReason === 'error')
-        emit('error', { message: message.errorMessage || 'Model failed' });
+        emit({ type: 'error', message: message.errorMessage || 'Model failed' });
     } else if (type === 'tool_execution_start') {
-      emit(type, { toolName: event.toolName, toolCallId: event.toolCallId });
+      emit({ type, toolName: event.toolName, toolCallId: event.toolCallId });
     } else if (type === 'tool_execution_end') {
       const { toolName, toolCallId, isError } = event;
       const result: AgentToolResult<unknown> = event.result;
       const error = isError
         ? result.content?.find((c) => c.type === 'text')?.text.slice(0, 500)
         : undefined;
-      emit(type, { toolName, toolCallId, isError, error });
+      emit({ type, toolName, toolCallId, isError, error });
     }
   }
 
@@ -497,7 +492,7 @@ async function drain(session: Session, dir: string) {
         if (existsSync(cancel)) {
           agent.clearAllQueues();
           agent.abort();
-          emit('interrupt', { runId });
+          emit({ type: 'interrupt', runId });
           return;
         }
         for (const id of inbox(dir)) {
@@ -512,7 +507,7 @@ async function drain(session: Session, dir: string) {
       }
     }
     publish(dir, 'status.json', { state: 'running', runId, pid: process.pid });
-    emit('run_start', { runId });
+    emit({ type: 'run_start', runId });
     reportTo = undefined;
     const unsubscribe = agent.subscribe(({ type }) => {
       if (type === 'turn_end') poll();
@@ -533,7 +528,7 @@ async function drain(session: Session, dir: string) {
     const last = agent.state.messages.at(-1);
     if (!last) throw new Error('Missing final message');
     const stopReason = last.role === 'assistant' ? last.stopReason : undefined;
-    emit('run_end', { runId, stopReason });
+    emit({ type: 'run_end', runId, stopReason });
     // Only a committed delegation requests a report. Replies and ordinary sends don't.
     if (reportTo) {
       const reason = stopReason && stopReason !== 'toolUse' ? stopReason : 'error';

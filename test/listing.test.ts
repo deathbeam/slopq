@@ -1,0 +1,365 @@
+import assert from 'node:assert/strict';
+import cp from 'node:child_process';
+import fs, {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { join } from 'node:path';
+import test from 'node:test';
+import { type ListOptions, slopq } from 'slopq';
+import { createSlopq } from '../src/api.ts';
+import { listSessions } from '../src/runner.ts';
+import { createSession, lastRecord, loadSession } from '../src/session.ts';
+import { bin, home, scriptSync, withEnv } from './home.ts';
+
+test('ls orders status and event activity, shows one line of the first committed prompt and resets on clear', (t) => {
+  const { env, ok, path } = home(t);
+  const cwd = join(env.HOME, 'a\tb\nc');
+  mkdirSync(cwd);
+  const first = ok(['new', '--agent', 'worker', '--cwd', cwd, '--model', 'faux/faux-1']).trim();
+  const second = ok(['new', '--model', 'faux/faux-1']).trim();
+  const history = path(first, 'messages.jsonl');
+  assert.deepEqual(lastRecord(history), { record: undefined, end: 0, torn: false });
+  const user = (text: string) =>
+    JSON.stringify({ role: 'user', content: [{ type: 'text', text }] });
+  const torn = Buffer.from(`${user('not yet committed')}😀`).subarray(0, -1);
+  writeFileSync(history, torn);
+  assert.deepEqual(lastRecord(history), { record: undefined, end: 0, torn: true });
+  const now = Date.now() / 1000;
+  utimesSync(path(first, 'status.json'), now, now - 9000);
+  utimesSync(path(first, 'events.jsonl'), now, now - 720);
+  utimesSync(path(second, 'status.json'), now, now - 360);
+  utimesSync(path(second, 'events.jsonl'), now, now - 9000);
+  const worker = `${first}\tworker\tidle\t12m\t${env.HOME}/a b c\t`;
+  const other = `${second}\tdefault\tidle\t6m\t${env.HOME}\t\n`;
+  assert.equal(ok(['ls']), `${other}${worker}\n`);
+  assert.deepEqual(readFileSync(history), torn);
+  const prompt = ` \x1b[31mHello\x1b[0m\x07\u202e\n\r\t  world\u2028${'😀'.repeat(90)}`;
+  writeFileSync(history, `${user(prompt)}\n${user('later')}\n`);
+  assert.equal(ok(['ls']), `${other}${worker}Hello world ${'😀'.repeat(68)}\n`);
+  ok(['clear', first]);
+  const cleared = ok(['ls']).split('\n')[0].split('\t');
+  assert.equal(cleared[0], first);
+  assert.match(cleared[3], /^\d+s$/);
+  assert.equal(cleared[5], '');
+});
+
+test('ls reads workers before parents at every depth and computes waiting before scoping', (t) => {
+  const { env, path } = home(t);
+  withEnv(t, env);
+  const parent = createSession({ model: 'faux/faux-1' });
+  const child = createSession({}, loadSession(parent.id));
+  const worker = createSession({}, loadSession(child.id));
+  const order: string[] = [];
+  const readFile = readFileSync;
+  const readDir = fs.readdirSync;
+  const sessions = join(env.XDG_STATE_HOME, 'slopq', 'sessions');
+  const labels = new Map([
+    [path(parent.id, 'status.json'), 'parent'],
+    [path(child.id, 'status.json'), 'child'],
+    [path(worker.id, 'status.json'), 'worker'],
+  ]);
+  t.mock.method(fs, 'readFileSync', ((file: unknown, options?: unknown) => {
+    if (typeof file === 'string') {
+      const label = labels.get(file);
+      if (label) order.push(label);
+    }
+    return (readFile as (...args: unknown[]) => unknown)(file, options);
+  }) as typeof fs.readFileSync);
+  t.mock.method(fs, 'readdirSync', ((dir: string) =>
+    dir === sessions ? [parent.id, child.id, worker.id] : readDir(dir)) as typeof fs.readdirSync);
+  syncBuiltinESMExports();
+  try {
+    assert.equal(listSessions().length, 3);
+    assert.deepEqual(order, ['worker', 'child', 'parent']);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+  writeFileSync(path(worker.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
+  assert.deepEqual(
+    listSessions(parent.id).map(({ id, state }) => [id, state]),
+    [[child.id, 'waiting']],
+  );
+});
+
+test('ls leaves session files unchanged and starts no flock when no session claims to be running', (t) => {
+  const { env, ok, path } = home(t);
+  withEnv(t, env);
+  const idle = createSession({ model: 'faux/faux-1' });
+  const pending = createSession({ model: 'faux/faux-1' });
+  writeFileSync(path(pending.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
+  const errored = createSession({ model: 'faux/faux-1' });
+  writeFileSync(
+    path(errored.id, 'status.json'),
+    JSON.stringify({ state: 'error', message: 'failed' }),
+  );
+  const root = join(env.XDG_STATE_HOME, 'slopq', 'sessions');
+  const snapshot = () => {
+    const result: Record<string, string> = {};
+    const walk = (dir: string, rel: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const file = join(dir, entry.name);
+        const key = rel ? `${rel}/${entry.name}` : entry.name;
+        const info = statSync(file);
+        result[key] = entry.isDirectory()
+          ? `dir:${info.mode}:${info.mtimeMs}`
+          : `file:${info.mode}:${info.mtimeMs}:${readFileSync(file).toString('base64')}`;
+        if (entry.isDirectory()) walk(file, key);
+      }
+    };
+    walk(root, '');
+    return result;
+  };
+  const before = snapshot();
+  const listing = ok(['ls']);
+  assert.match(listing, /\tidle\t/);
+  assert.match(listing, /\tpending\t/);
+  assert.match(listing, /\terror\t/);
+  assert.deepEqual(snapshot(), before);
+  const spawnSyncMock = t.mock.method(cp, 'spawnSync');
+  syncBuiltinESMExports();
+  try {
+    const rows = listSessions().map(({ id, state }) => `${id}\t${state}`);
+    assert.equal(spawnSyncMock.mock.callCount(), 0);
+    assert.deepEqual(
+      rows.sort(),
+      [`${idle.id}\tidle`, `${pending.id}\tpending`, `${errored.id}\terror`].sort(),
+    );
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(snapshot(), before);
+});
+
+test('ls shows error for a running status with no lock and does not create the lock', (t) => {
+  const { env, path } = home(t);
+  withEnv(t, env);
+  const id = createSession({ model: 'faux/faux-1' }).id;
+  writeFileSync(
+    path(id, 'status.json'),
+    JSON.stringify({ state: 'running', runId: 'stale', pid: 999999 }),
+  );
+  assert.equal(listSessions().find((row) => row.id === id)?.state, 'error');
+  assert.ok(!existsSync(path(id, 'lock')));
+});
+
+test('ls filters by cwd and state for API and CLI and validates before listing', (t) => {
+  const { env, cli, ok, path } = home(t);
+  withEnv(t, env);
+  const root = env.HOME;
+  const validate = /Expected session state: running, pending, waiting, idle, error/;
+  // @ts-expect-error An unknown state fails at runtime before listing.
+  assert.throws(() => slopq.ls({ state: ['bogus'] }), validate);
+  // @ts-expect-error A state list must be an array.
+  assert.throws(() => slopq.ls({ state: 'idle' }), TypeError);
+  for (const cwd of ['', null, 1]) {
+    // @ts-expect-error cwd must be a nonempty string.
+    assert.throws(() => slopq.ls({ cwd }), {
+      name: 'TypeError',
+      message: 'Expected a directory path',
+    });
+  }
+  writeFileSync(join(root, 'file'), '');
+  assert.throws(() => slopq.ls({ cwd: join(root, 'file') }), /Not a directory/);
+
+  const dir = join(root, 'work');
+  const nested = join(dir, 'nested');
+  mkdirSync(nested, { recursive: true });
+  const link = join(root, 'work-link');
+  symlinkSync(dir, link);
+  const rootIdle = createSession({ cwd: root, model: 'faux/faux-1' }).id;
+  const dirIdle = createSession({ cwd: dir, model: 'faux/faux-1' }).id;
+  const dirPending = createSession({ cwd: dir, model: 'faux/faux-1' }).id;
+  writeFileSync(path(dirPending, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
+  const dirWaiting = createSession({ cwd: dir, model: 'faux/faux-1' }).id;
+  const nestedPending = createSession({ cwd: nested }, loadSession(dirWaiting)).id;
+  writeFileSync(path(nestedPending, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
+  const sorted = (...values: string[]) => [...values].sort();
+  const ids = (rows: readonly { id: string }[]) => rows.map(({ id }) => id).sort();
+  const cliIds = (text: string) =>
+    text
+      ? text
+          .trimEnd()
+          .split('\n')
+          .map((line) => line.split('\t')[0])
+          .sort()
+      : [];
+  const all = sorted(rootIdle, dirIdle, dirPending, dirWaiting, nestedPending);
+  const inDir = sorted(dirIdle, dirPending, dirWaiting);
+
+  assert.deepEqual(ids(slopq.ls()), all);
+  assert.deepEqual(ids(slopq.ls({ cwd: root })), [rootIdle]);
+  assert.deepEqual(ids(slopq.ls({ cwd: link })), inDir);
+  const filter: ListOptions = { cwd: dir, state: ['idle', 'waiting'] };
+  assert.deepEqual(ids(slopq.ls(filter)), sorted(dirIdle, dirWaiting));
+  assert.deepEqual(
+    ids(slopq.ls({ state: ['idle', 'pending'] })),
+    sorted(rootIdle, dirIdle, dirPending, nestedPending),
+  );
+  assert.deepEqual(ids(slopq.ls({ state: [] })), []);
+  assert.deepEqual(ids(createSlopq(loadSession(dirWaiting)).ls()), [nestedPending]);
+  assert.deepEqual(ids(createSlopq(loadSession(dirWaiting)).ls({ cwd: dir })), []);
+
+  assert.deepEqual(cliIds(ok(['ls'])), all);
+  assert.deepEqual(cliIds(ok(['ls', '--cwd', '.'])), [rootIdle]);
+  assert.deepEqual(cliIds(ok(['ls', '--cwd', link])), inDir);
+  assert.deepEqual(
+    cliIds(ok(['ls', '--state', 'idle', '--state', 'pending'])),
+    sorted(rootIdle, dirIdle, dirPending, nestedPending),
+  );
+  assert.deepEqual(
+    cliIds(ok(['ls', '--cwd', dir, '--state', 'idle', '--state', 'waiting'])),
+    sorted(dirIdle, dirWaiting),
+  );
+  assert.equal(ok(['ls', '--cwd', join(root, 'missing')]), '');
+  assert.equal(ok(['ls', '--state', 'running']), '');
+  const badState = cli(['ls', '--state', 'bogus']);
+  assert.equal(badState.status, 1);
+  assert.equal(badState.stdout, '');
+  assert.match(badState.stderr, validate);
+  for (const args of [
+    ['ls', 'extra'],
+    ['ls', '--bogus'],
+  ]) {
+    const result = cli(args);
+    assert.equal(result.status, 1, args.join(' '));
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /^error: /);
+  }
+
+  const gone = join(root, 'gone');
+  mkdirSync(gone);
+  const goneId = createSession({ cwd: gone, model: 'faux/faux-1' }).id;
+  rmSync(gone, { recursive: true });
+  assert.deepEqual(ids(slopq.ls({ cwd: gone })), [goneId]);
+  assert.deepEqual(cliIds(ok(['ls', '--cwd', gone])), [goneId]);
+});
+
+test('ls filters direct workers by parent and intersects with the bound scope', (t) => {
+  const { env, cli, ok, path } = home(t);
+  withEnv(t, env);
+  const dir = join(env.HOME, 'dir');
+  const other = join(env.HOME, 'other');
+  mkdirSync(dir);
+  mkdirSync(other);
+  const rootA = createSession({ cwd: dir, model: 'faux/faux-1' }).id;
+  const childA = createSession({ cwd: dir }, loadSession(rootA)).id;
+  const grandA = createSession({ cwd: other }, loadSession(childA)).id;
+  const rootB = createSession({ cwd: dir, model: 'faux/faux-1' }).id;
+  const ids = (rows: readonly { id: string }[]) => rows.map(({ id }) => id);
+  const cliIds = (text: string) =>
+    text
+      .trimEnd()
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => line.split('\t')[0]);
+  assert.deepEqual(ids(slopq.ls({ parentId: rootA })), [childA]);
+  assert.deepEqual(ids(slopq.ls({ parentId: rootA, cwd: dir })), [childA]);
+  assert.deepEqual(ids(slopq.ls({ parentId: rootA, cwd: other })), []);
+  assert.deepEqual(ids(slopq.ls({ parentId: rootA, state: ['idle'] })), [childA]);
+  assert.deepEqual(ids(slopq.ls({ parentId: rootA, state: ['pending'] })), []);
+  assert.deepEqual(ids(slopq.ls({ parentId: grandA })), []);
+  assert.deepEqual(ids(slopq.ls({ parentId: 'unknown' })), []);
+  assert.deepEqual(cliIds(ok(['ls', '--parent', rootA])), [childA]);
+  assert.deepEqual(cliIds(ok(['ls', '--parent', rootA, '--cwd', dir])), [childA]);
+  assert.deepEqual(cliIds(ok(['ls', '--parent', rootA, '--state', 'idle'])), [childA]);
+  assert.equal(ok(['ls', '--parent', 'unknown']), '');
+  const bound = createSlopq(loadSession(rootA));
+  assert.deepEqual(ids(bound.ls()), [childA]);
+  assert.deepEqual(ids(bound.ls({ parentId: rootA })), [childA]);
+  assert.deepEqual(ids(bound.ls({ parentId: rootB })), []);
+  assert.deepEqual(ids(bound.ls({ parentId: rootA, cwd: other })), []);
+  rmSync(path(rootA), { recursive: true });
+  assert.deepEqual(ids(slopq.ls({ parentId: rootA })), [childA]);
+  // @ts-expect-error JS callers cannot pass a non-string parent ID.
+  assert.throws(() => slopq.ls({ parentId: 1 }), {
+    name: 'TypeError',
+    message: 'Expected parent ID',
+  });
+  const bad = cli(['ls', '--parent']);
+  assert.equal(bad.status, 1);
+  assert.equal(bad.stdout, '');
+  assert.match(bad.stderr, /^error: option '--parent <id>' argument missing/);
+});
+
+test('ls renders a terminal tree ordered by newest subtree activity and keeps pipes flat', (t) => {
+  const { env, ok, path } = home(t);
+  withEnv(t, env);
+  const dir = join(env.HOME, 'dir');
+  const other = join(env.HOME, 'other');
+  mkdirSync(dir);
+  mkdirSync(other);
+  const P = createSession({ cwd: dir, model: 'faux/faux-1' }).id;
+  const C1 = createSession({ cwd: dir }, loadSession(P)).id;
+  const G1 = createSession({ cwd: dir }, loadSession(C1)).id;
+  const C2 = createSession({ cwd: dir }, loadSession(P)).id;
+  const Q = createSession({ cwd: dir, model: 'faux/faux-1' }).id;
+  const H = createSession({ cwd: other, model: 'faux/faux-1' }).id;
+  const V = createSession({ cwd: dir }, loadSession(H)).id;
+  const D = createSession({ cwd: dir, model: 'faux/faux-1' }).id;
+  const M = createSession({ cwd: dir }, loadSession(D)).id;
+  rmSync(path(D), { recursive: true });
+  const now = Date.now() / 1000;
+  const at = (id: string, seconds: number) => {
+    const time = now - seconds;
+    for (const name of ['status.json', 'events.jsonl']) utimesSync(path(id, name), time, time);
+  };
+  at(P, 90);
+  at(C1, 50);
+  at(G1, 10);
+  at(C2, 70);
+  at(Q, 20);
+  at(H, 5);
+  at(V, 40);
+  at(M, 25);
+  const labels = new Map([
+    [P, 'P'],
+    [C1, 'C1'],
+    [G1, 'G1'],
+    [C2, 'C2'],
+    [Q, 'Q'],
+    [H, 'H'],
+    [V, 'V'],
+    [M, 'M'],
+  ]);
+  const shape = (text: string) =>
+    text.split('\n').map((line) => {
+      const match = /^([│├└─ ]*)([0-9a-f-]{36})\s/.exec(line);
+      assert.ok(match, line);
+      const label = labels.get(match[2]);
+      assert.ok(label, line);
+      return `${match[1]}${label}`;
+    });
+  const tty = (command: string, extra: NodeJS.ProcessEnv = {}) => {
+    const child = scriptSync(
+      `exec "$NODE" "$BIN" ${command}`,
+      { ...env, ...extra, NODE: process.execPath, BIN: bin },
+      env.HOME,
+    );
+    if (child.error) throw child.error;
+    assert.equal(child.status, 0, child.stderr || child.stdout);
+    return child.stdout.replace(/\r\n/g, '\n').replace(/\n$/, '');
+  };
+  const flat = ok(['ls']).split('\n').slice(0, -1);
+  assert.deepEqual(
+    flat.map((line) => line.split('\t')[0]),
+    [H, G1, Q, M, V, C1, C2, P],
+  );
+  assert.ok(flat.every((line) => line.split('\t').length === 6));
+  assert.ok(!flat.some((line) => /[├└│─]/.test(line)));
+  const tree = tty('ls --cwd "$DIR"', { DIR: dir });
+  assert.ok(!tree.includes('\t'));
+  assert.ok(tree.includes('  '));
+  assert.deepEqual(shape(tree), ['P', '├─ C1', '│  └─ G1', '└─ C2', 'Q', 'M', 'V']);
+  const workers = tty('ls --parent "$P"', { P });
+  assert.deepEqual(shape(workers), ['C1', 'C2']);
+});

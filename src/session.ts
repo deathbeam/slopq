@@ -36,8 +36,8 @@ export interface SessionOptions {
 
 export interface SessionConfig {
   agent: string;
-  model?: string;
-  thinking?: ModelThinkingLevel;
+  model: string;
+  thinking: ModelThinkingLevel;
   tools: string[];
   systemPrompt: string;
   cwd: string;
@@ -83,7 +83,7 @@ export interface RequestMessage extends UserMessage {
 export type SessionMessage =
   (UserMessage & { requestId?: string; parentId?: string }) | AssistantMessage | ToolResultMessage;
 
-export type SessionEvent = { seq: number } & (
+type EventInput =
   | { type: 'user'; requestId: string; text: string }
   | { type: 'text_delta'; delta: string }
   | { type: 'assistant_end'; stopReason: StopReason }
@@ -99,8 +99,9 @@ export type SessionEvent = { seq: number } & (
   | { type: 'run_end'; runId: string; stopReason?: StopReason }
   | { type: 'interrupt'; runId: string }
   | { type: 'error'; message?: string; runId?: string }
-  | { type: 'clear' }
-);
+  | { type: 'clear' };
+
+export type SessionEvent = { seq: number } & EventInput;
 
 export function missing(error: unknown) {
   return error instanceof Error && 'code' in error && error.code === 'ENOENT';
@@ -115,8 +116,7 @@ export function configDir() {
   return xdg('XDG_CONFIG_HOME', '.config');
 }
 
-export function thinkingLevel(value: unknown): ModelThinkingLevel | undefined {
-  if (value === undefined) return;
+export function thinkingLevel(value: unknown): ModelThinkingLevel {
   const level = MODEL_THINKING_LEVELS.find((level) => level === value);
   if (!level) throw new Error(`Expected thinking level: ${MODEL_THINKING_LEVELS.join(', ')}`);
   return level;
@@ -129,18 +129,17 @@ export function sessionConfig(options: SessionOptions = {}, parent?: SessionConf
   const cwd = directory(requestedCwd);
   const agent = options.agent ?? 'default';
   const {
-    model: agentModel = parent?.model ?? process.env.SLOPQ_MODEL,
-    thinking: agentThinking = parent?.thinking ?? process.env.SLOPQ_THINKING,
+    model: agentModel = parent?.model,
+    thinking: agentThinking = parent?.thinking,
     tools,
     systemPrompt: agentPrompt,
   } = readAgent(agent, cwd);
   const { model = agentModel, thinking: level = agentThinking, dir = parent?.dirs ?? [] } = options;
   if (!Array.isArray(dir)) throw new TypeError('Expected dir to be an array of paths');
-  const thinking = thinkingLevel(level);
-  if (
-    model !== undefined &&
-    (typeof model !== 'string' || !/^[\w.-]+\/[^\s/][^\s]*$/.test(model))
-  ) {
+  const thinking = thinkingLevel(level === undefined ? 'off' : level);
+  if (model === undefined)
+    throw new Error('Select a model with --model provider/model or configure the agent');
+  if (typeof model !== 'string' || !/^[\w.-]+\/[^\s/][^\s]*$/.test(model)) {
     throw new Error('Expected model as provider/model');
   }
   return {
@@ -206,16 +205,14 @@ export function publish(dir: string, name: string, value: SessionStatus | InboxR
 export const logPollMs = 50;
 const blockSize = 64 * 1024;
 
-interface BatchOptions {
-  offset?: number;
-  follow?: boolean | (() => boolean);
-  signal?: AbortSignal;
-}
-
 // Resume at the last committed byte, never a torn tail the owner may replace.
 export async function* readBatches(
   path: string,
-  { offset = 0, follow = false, signal }: BatchOptions = {},
+  {
+    offset = 0,
+    follow = false,
+    signal,
+  }: { offset?: number; follow?: boolean | (() => boolean); signal?: AbortSignal } = {},
 ) {
   if (signal?.aborted) return;
   const file = await open(path, 'r');
@@ -309,17 +306,11 @@ export function readLog(path: string) {
   return data.toString('utf8', 0, end);
 }
 
-type EventArgs = {
-  [E in SessionEvent as E['type']]: E['type'] extends 'clear'
-    ? ['clear']
-    : [E['type'], Omit<E, 'seq' | 'type'>];
-}[SessionEvent['type']];
-
 export function eventLog(dir: string) {
   const path = join(dir, 'events.jsonl');
   const { record, end, torn } = lastRecord<SessionEvent>(path);
   if (torn) truncateSync(path, end);
   let seq = record?.seq ?? 0;
-  return (...[type, fields]: EventArgs) =>
-    appendFileSync(path, `${JSON.stringify({ seq: ++seq, type, ...fields })}\n`);
+  return (event: EventInput) =>
+    appendFileSync(path, `${JSON.stringify({ seq: ++seq, ...event })}\n`);
 }

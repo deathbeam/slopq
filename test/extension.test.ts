@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -10,8 +9,8 @@ import {
   fauxToolCall,
 } from '@earendil-works/pi-ai';
 import { slopq } from 'slopq';
-import { defaults } from '../src/tools.ts';
-import { bin, home } from './home.ts';
+import { defaults } from '../src/registry.ts';
+import { bin, home, scriptSync, withEnv } from './home.ts';
 
 const pi = import.meta.resolve('@earendil-works/pi-ai');
 
@@ -25,8 +24,7 @@ function setup(t: TestContext) {
 }
 
 test('async global providers and hook-only files compose in filename order for each agent', async (t) => {
-  const { env, extension, ok, idle, messages } = setup(t);
-  env.SLOPQ_MODEL = 'local/one';
+  const { extension, ok, idle, messages } = setup(t);
   extension(
     'b',
     `export default api => {
@@ -54,8 +52,8 @@ test('async global providers and hook-only files compose in filename order for e
       api.on('transformContext', async messages => [...messages, {role:'user', content:'c'}]);
     }`,
   );
-  assert.equal(ok(['run', 'prompt']), 'two:high:prompt:a:b:c:d\n');
-  const id = ok(['new']).trim();
+  assert.equal(ok(['run', 'prompt', '--model', 'local/one']), 'two:high:prompt:a:b:c:d\n');
+  const id = ok(['new', '--model', 'local/one']).trim();
   for (const text of ['first', 'second']) {
     ok(['send', id, text]);
     await idle(id);
@@ -68,12 +66,7 @@ test('async global providers and hook-only files compose in filename order for e
 
 test('in-place request and catalog edits stay in one agent', async (t) => {
   const { env, extension } = setup(t);
-  const previous = process.env;
-  process.env = env;
-  t.after(() => {
-    process.env = previous;
-  });
-  env.SLOPQ_MODEL = 'local/one';
+  withEnv(t, env);
   extension(
     'provider',
     `import { fauxProvider, fauxAssistantMessage } from '${pi}';
@@ -94,22 +87,17 @@ test('in-place request and catalog edits stay in one agent', async (t) => {
       });
     }`,
   );
-  const initial = await slopq.run('initial');
-  assert.match(await slopq.run('edit', { agent: 'worker' }), /^42:/);
-  assert.equal(await slopq.run('again'), initial);
+  const initial = await slopq.run('initial', { model: 'local/one' });
+  assert.match(await slopq.run('edit', { agent: 'worker', model: 'local/one' }), /^42:/);
+  assert.equal(await slopq.run('again', { model: 'local/one' }), initial);
 });
 
 test('a replacement provider does not escape its agent, even with cached modules', async (t) => {
   const { env, extension } = setup(t);
-  const previous = process.env;
-  process.env = env;
-  t.after(() => {
-    process.env = previous;
-  });
+  withEnv(t, env);
   const original = fauxProvider({ models: [{ id: 'faux-1' }] });
   original.setResponses([fauxAssistantMessage('original')]);
   t.mock.method(defaults, 'providers', () => [original.provider]);
-  env.SLOPQ_MODEL = 'faux/faux-1';
   extension(
     'provider',
     `import { fauxProvider, fauxAssistantMessage } from '${pi}';
@@ -120,15 +108,17 @@ test('a replacement provider does not escape its agent, even with cached modules
       api.registerProvider(faux.provider);
     }`,
   );
-  assert.equal(await slopq.run('original', { agent: 'worker' }), 'replacement');
-  assert.equal(await slopq.run('original'), 'original');
-  assert.equal(await slopq.run('again', { agent: 'worker' }), 'replacement');
+  assert.equal(
+    await slopq.run('original', { agent: 'worker', model: 'faux/faux-1' }),
+    'replacement',
+  );
+  assert.equal(await slopq.run('original', { model: 'faux/faux-1' }), 'original');
+  assert.equal(await slopq.run('again', { agent: 'worker', model: 'faux/faux-1' }), 'replacement');
 });
 
 test('multi-tool registration enforces the saved selection and composes native call hooks', async (t) => {
   const { env, agentDir, extension, ok, idle, messages } = setup(t);
   env.NODE_OPTIONS = `--import=${new URL('./tools-fixture.ts', import.meta.url)}`;
-  env.SLOPQ_MODEL = 'faux/faux-1';
   const agentFile = join(agentDir, 'tester.md');
   writeFileSync(agentFile, '---\ntools: [echo]\n---\nTest');
   extension(
@@ -165,11 +155,23 @@ test('multi-tool registration enforces the saved selection and composes native c
   }`,
   );
   const call = (name: string, text: string) => JSON.stringify(fauxToolCall(name, { text }));
-  assert.equal(ok(['run', call('echo', 'stop'), '--agent', 'tester']), 'blocked\n');
-  assert.equal(ok(['run', call('echo', 'fail'), '--agent', 'tester']), 'before failed\n');
-  assert.equal(ok(['run', call('echo', 'after'), '--agent', 'tester']), 'after failed\n');
-  assert.match(ok(['run', call('extra', 'x'), '--agent', 'tester']), /Tool extra not found/);
-  const id = ok(['new', '--agent', 'tester']).trim();
+  assert.equal(
+    ok(['run', call('echo', 'stop'), '--agent', 'tester', '--model', 'faux/faux-1']),
+    'blocked\n',
+  );
+  assert.equal(
+    ok(['run', call('echo', 'fail'), '--agent', 'tester', '--model', 'faux/faux-1']),
+    'before failed\n',
+  );
+  assert.equal(
+    ok(['run', call('echo', 'after'), '--agent', 'tester', '--model', 'faux/faux-1']),
+    'after failed\n',
+  );
+  assert.match(
+    ok(['run', call('extra', 'x'), '--agent', 'tester', '--model', 'faux/faux-1']),
+    /Tool extra not found/,
+  );
+  const id = ok(['new', '--agent', 'tester', '--model', 'faux/faux-1']).trim();
   writeFileSync(agentFile, '---\ntools: [extra]\n---');
   ok(['send', id, call('echo', 'hello')]);
   await idle(id);
@@ -183,7 +185,6 @@ test('multi-tool registration enforces the saved selection and composes native c
 test('tool results preserve object and getter-based content and isError', async (t) => {
   const { env, agentDir, extension, ok, idle, messages } = setup(t);
   env.NODE_OPTIONS = `--import=${new URL('./tools-fixture.ts', import.meta.url)}`;
-  env.SLOPQ_MODEL = 'faux/faux-1';
   writeFileSync(join(agentDir, 'tester.md'), '---\ntools: [result]\n---');
   extension(
     'bundle',
@@ -199,7 +200,7 @@ test('tool results preserve object and getter-based content and isError', async 
     });
   }`,
   );
-  const id = ok(['new', '--agent', 'tester']).trim();
+  const id = ok(['new', '--agent', 'tester', '--model', 'faux/faux-1']).trim();
   ok(['send', id, JSON.stringify(fauxToolCall('result', {}))]);
   await idle(id);
   const result = messages(id)[2];
@@ -235,7 +236,7 @@ test('request and tool hooks cannot change which tools execute in a parallel bat
     fauxAssistantMessage(fauxToolCall('echo', {}), { stopReason: 'toolUse' }),
     fauxAssistantMessage('done'),
   ]);
-  const id = ok(['new', '--agent', 'tester']).trim();
+  const id = ok(['new', '--agent', 'tester', '--model', 'faux/faux-1']).trim();
   ok(['send', id, 'try']);
   await idle(id);
   assert.deepEqual(
@@ -279,7 +280,7 @@ test('native class providers support offline refresh and cross-provider request 
       api.on('prepareRequest', () => ({model}));
     }`,
   );
-  assert.equal(ok(['run', 'test']), 'second\n');
+  assert.equal(ok(['run', 'test', '--model', 'faux/faux-1']), 'second\n');
 });
 
 test('refreshed provider catalog and filter methods are resolved and checked live', (t) => {
@@ -321,17 +322,12 @@ test('refreshed provider catalog and filter methods are resolved and checked liv
       assert.throws(() => models.getModels('live'), /Provider mismatch for live/);
     }`,
   );
-  assert.equal(ok(['run', 'test']), 'test\n');
+  assert.equal(ok(['run', 'test', '--model', 'faux/faux-1']), 'test\n');
 });
 
 test('a hook lookup in a copied catalog fails without dispatching to any provider', async (t) => {
   const { env, extension } = setup(t);
-  const previous = process.env;
-  process.env = env;
-  t.after(() => {
-    process.env = previous;
-  });
-  env.SLOPQ_MODEL = 'configured/one';
+  withEnv(t, env);
   const providers = ['configured', 'original', 'other'].map((provider) =>
     fauxProvider({ provider, models: [{ id: 'one' }] }),
   );
@@ -344,7 +340,10 @@ test('a hook lookup in a copied catalog fails without dispatching to any provide
     api.on('prepareRequest', (_, ctx) => ({model:ctx.models.getModel('other', 'one')}));
   }`,
   );
-  await assert.rejects(slopq.run('test'), /provider.*other\/one.*original/i);
+  await assert.rejects(
+    slopq.run('test', { model: 'configured/one' }),
+    /provider.*other\/one.*original/i,
+  );
   assert.deepEqual(
     providers.map((faux) => faux.state.callCount),
     [0, 0, 0],
@@ -378,20 +377,19 @@ test('the registry checks filtered and refreshed catalogs on every read', (t) =>
       }
     }`,
   );
-  assert.equal(ok(['run', 'test']), 'test\n');
+  assert.equal(ok(['run', 'test', '--model', 'faux/faux-1']), 'test\n');
 });
 
 test('a copied catalog cannot route a configured prompt to another provider', (t) => {
-  const { env, extension, fake, ok, cli, pending, messages } = setup(t);
+  const { extension, fake, ok, cli, pending, messages } = setup(t);
   fake();
-  env.SLOPQ_MODEL = 'second/faux-1';
   extension(
     'second',
     `export default api => {
     api.registerProvider({...api.models.getProvider('faux'), id:'second'});
   }`,
   );
-  const id = ok(['new']).trim();
+  const id = ok(['new', '--model', 'second/faux-1']).trim();
   const request = ok(['send', id, 'test']).trim();
   assert.match(cli(['wait', id]).stderr, /provider.*second\/faux-1/i);
   assert.deepEqual(pending(id), [request]);
@@ -408,7 +406,7 @@ test('a provider missing native auth fails before the user message commits', (t)
     api.registerProvider(provider);
   }`,
   );
-  const id = ok(['new']).trim();
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const request = ok(['send', id, 'test']).trim();
   assert.match(cli(['wait', id]).stderr, /bad.mjs.*provider.*auth/i);
   assert.deepEqual(pending(id), [request]);
@@ -438,23 +436,18 @@ test('throwing message observers cannot undo a commit, lose a worker report or c
       });
     }`,
   );
-  const run = cli(['run', 'answer']);
+  const run = cli(['run', 'answer', '--model', 'faux/faux-1']);
   assert.equal(run.status, 0);
   assert.equal(run.stdout, 'answer\n');
   assert.ok(run.stderr.includes(`message_end: ${raw}`));
-  const tty = spawnSync(
-    'script',
-    ['-qec', 'exec "$NODE" "$BIN" run answer >/dev/null', '/dev/null'],
-    {
-      env: { ...env, NODE: process.execPath, BIN: bin },
-      cwd: env.HOME,
-      encoding: 'utf8',
-      timeout: 10000,
-    },
+  const tty = scriptSync(
+    'exec "$NODE" "$BIN" run answer --model faux/faux-1 >/dev/null',
+    { ...env, NODE: process.execPath, BIN: bin },
+    env.HOME,
   );
   assert.equal(tty.status, 0, tty.stderr);
   assert.equal(tty.stdout, 'slopq: message_end: observer failed\r\n'.repeat(2));
-  const parent = ok(['new']).trim();
+  const parent = ok(['new', '--model', 'faux/faux-1']).trim();
   ok(['send', parent, 'start']);
   await idle(parent);
   const child = readFileSync(join(env.HOME, 'child'), 'utf8');
@@ -481,7 +474,6 @@ test('throwing message observers cannot undo a commit, lose a worker report or c
 test('a typed user extension shadows both .mjs and bundled tools by basename', (t) => {
   const { extension, env, ok } = setup(t);
   env.NODE_OPTIONS = `--import=${new URL('./tools-fixture.ts', import.meta.url)}`;
-  env.SLOPQ_MODEL = 'faux/faux-1';
   extension('bash', `throw Error('shadowed')`);
   extension('ignored', `throw Error('declaration')`, '.d.ts');
   extension(
@@ -502,7 +494,10 @@ test('a typed user extension shadows both .mjs and bundled tools by basename', (
     '.ts',
   );
   const call = fauxToolCall('bash', { command: 'hello' });
-  assert.equal(ok(['run', JSON.stringify(call), '--agent', 'worker']), 'worker:hello\n');
+  assert.equal(
+    ok(['run', JSON.stringify(call), '--agent', 'worker', '--model', 'faux/faux-1']),
+    'worker:hello\n',
+  );
 });
 
 test('extensions keep filename order and basename precedence over bundled files', (t) => {
@@ -518,7 +513,10 @@ test('extensions keep filename order and basename precedence over bundled files'
   extension('bash', `throw Error('shadowed')`);
   extension('bash', append('bash'), '.ts');
   extension('delegate', append('delegate'));
-  assert.equal(ok(['run', 'test']), 'test-bash-delegate-override-mock.a-mock-mock.n\n');
+  assert.equal(
+    ok(['run', 'test', '--model', 'faux/faux-1']),
+    'test-bash-delegate-override-mock.a-mock-mock.n\n',
+  );
 });
 
 test('XDG filenames shadow bundled tools and management does not evaluate extensions', (t) => {
@@ -528,34 +526,40 @@ test('XDG filenames shadow bundled tools and management does not evaluate extens
     'bash',
     `export default api => api.on('transformContext', () => { throw Error('bad context') })`,
   );
-  assert.match(cli(['run', 'x', '--agent', 'worker']).stderr, /Unknown tool: bash/);
-  assert.match(cli(['run', 'x']).stderr, /bad context/);
+  assert.match(
+    cli(['run', 'x', '--agent', 'worker', '--model', 'faux/faux-1']).stderr,
+    /Unknown tool: bash/,
+  );
+  assert.match(cli(['run', 'x', '--model', 'faux/faux-1']).stderr, /bad context/);
   extension('bad', `export default api => api.on('typo', () => {})`);
-  const id = ok(['new']).trim();
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
   assert.match(ok(['ls']), new RegExp(id));
   assert.equal(ok(['events', id]), '');
   const request = ok(['send', id, 'test']).trim();
   assert.match(cli(['wait', id]).stderr, /bad.mjs.*typo/);
   assert.deepEqual(pending(id), [request]);
   extension('bad', `export default api => api.registerProvider({})`);
-  assert.match(cli(['run', 'x']).stderr, /bad.mjs.*provider/i);
+  assert.match(cli(['run', 'x', '--model', 'faux/faux-1']).stderr, /bad.mjs.*provider/i);
   extension(
     'bad',
     `export default api => api.registerProvider({
     ...api.models.getProvider('faux'), auth: {apiKey: {name: 'missing resolve'}},
   })`,
   );
-  assert.match(cli(['run', 'x']).stderr, /bad.mjs.*provider auth/i);
+  assert.match(cli(['run', 'x', '--model', 'faux/faux-1']).stderr, /bad.mjs.*provider auth/i);
   extension('bad', `export default api => api.registerTool({name:'broken'})`);
-  assert.match(cli(['run', 'x']).stderr, /bad.mjs.*Invalid tool/);
+  assert.match(cli(['run', 'x', '--model', 'faux/faux-1']).stderr, /bad.mjs.*Invalid tool/);
   extension(
     'bad',
     `export default async () => ({name:'old', parameters:{type:'object'}, execute() {}})`,
   );
-  assert.match(cli(['run', 'x']).stderr, /bad.mjs.*return.*registerTool/i);
+  assert.match(
+    cli(['run', 'x', '--model', 'faux/faux-1']).stderr,
+    /bad.mjs.*return.*registerTool/i,
+  );
   extension(
     'bad',
     `export default api => api.registerTool({name:'delegate', parameters:{type:'object'}, execute() {}})`,
   );
-  assert.match(cli(['run', 'x']).stderr, /Duplicate tool: delegate/);
+  assert.match(cli(['run', 'x', '--model', 'faux/faux-1']).stderr, /Duplicate tool: delegate/);
 });

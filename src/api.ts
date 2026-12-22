@@ -43,11 +43,6 @@ export interface EventsOptions {
   signal?: AbortSignal;
 }
 
-export type ExecResult = Omit<SpawnSyncReturns<string>, 'stdout' | 'stderr'> & {
-  stdout: string | null | undefined;
-  stderr: string | null | undefined;
-};
-
 export type Slopq = ReturnType<typeof createSlopq>;
 
 function checkOptions(options: unknown) {
@@ -121,7 +116,7 @@ export function createSlopq(session?: SessionConfig | Session, onPrompt?: () => 
     skills: (options: ContextOptions = {}): SkillInfo[] => listSkills(resolveCwd(options)),
     instructions: (options: ContextOptions = {}): string[] => listInstructions(resolveCwd(options)),
     async send(id: string, text: string): Promise<string | undefined> {
-      return send(id, text, { parentId: persistentParent()?.id });
+      return send(id, text, persistentParent()?.id);
     },
     async wait(id: string): Promise<void> {
       return wait(id, persistentParent()?.id);
@@ -153,7 +148,7 @@ export function createSlopq(session?: SessionConfig | Session, onPrompt?: () => 
       id: string,
       argv: readonly string[],
       options: Omit<SpawnSyncOptions, 'encoding'> = {},
-    ): ExecResult {
+    ): SpawnSyncReturns<string | null | undefined> {
       const { cwd } = loadSession(id, persistentParent()?.id);
       checkOptions(options);
       if (!Array.isArray(argv) || !argv[0] || [...argv].some((arg) => typeof arg !== 'string')) {

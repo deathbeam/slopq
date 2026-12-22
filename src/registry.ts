@@ -5,7 +5,7 @@ import type { AgentTool, AgentToolResult } from '@earendil-works/pi-agent-core';
 import { type AnyModel, createModels, type Provider } from '@earendil-works/pi-ai';
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all';
 import type { ExtensionAPI, ExtensionContext, ExtensionHooks, ExtensionTool } from './extension.ts';
-import { configDir } from './session.ts';
+import { configDir, missing } from './session.ts';
 
 export const defaults = { providers: builtinProviders };
 
@@ -30,7 +30,7 @@ function extensions() {
         }
       }
     } catch (error) {
-      if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+      if (!missing(error)) throw error;
     }
   }
   return [...files.values()]

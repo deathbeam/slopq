@@ -3,24 +3,20 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { slopq } from 'slopq';
+import { createSlopq } from '../src/api.ts';
 import { createSession, loadSession, readBatches, records, sessionConfig } from '../src/session.ts';
-import { createSlopq } from '../src/slopq.ts';
-import { home } from './home.ts';
+import { home, withEnv } from './home.ts';
 
 function setup(t: TestContext) {
   const h = home(t);
-  const previous = process.env;
-  process.env = h.env;
-  t.after(() => {
-    process.env = previous;
-  });
+  withEnv(t, h.env);
   return h;
 }
 
 test('package and CLI share sessions, but only a scoped send requests a worker report', async (t) => {
   const { env, fake, messages, ok, events } = setup(t);
   fake();
-  const id = ok(['new', '--dir', 'config', '--thinking', 'high']).trim();
+  const id = ok(['new', '--dir', 'config', '--thinking', 'high', '--model', 'faux/faux-1']).trim();
   const children = createSlopq(loadSession(id));
   const child = children.new({
     agent: 'worker',
@@ -66,9 +62,9 @@ test('child scope checks every target before reading, executing or writing; run 
   const { env, path, pending } = setup(t);
   const id = slopq.new({ cwd: env.HOME, model: 'faux/faux-2' });
   // @ts-expect-error JS callers cannot forge a child session.
-  const foreign = slopq.new({ parentId: id, parent: loadSession(id) });
+  const foreign = slopq.new({ parentId: id, parent: loadSession(id), model: 'faux/faux-1' });
   assert.equal(loadSession(foreign).parentId, undefined);
-  assert.equal(loadSession(foreign).model, undefined);
+  assert.equal(loadSession(foreign).model, 'faux/faux-1');
   writeFileSync(path(foreign, 'messages.jsonl'), 'invalid prompt\n');
   const session = loadSession(id);
   const children = createSlopq(session);
@@ -80,7 +76,7 @@ test('child scope checks every target before reading, executing or writing; run 
     children.ls().map((row) => row.id),
     [child],
   );
-  const stateless = createSlopq(sessionConfig());
+  const stateless = createSlopq(sessionConfig({ model: 'faux/faux-1' }));
   const missing = /requires a persistent session/;
   assert.throws(() => stateless.new(), missing);
   assert.throws(() => stateless.ls(), missing);
@@ -104,10 +100,10 @@ test('child scope checks every target before reading, executing or writing; run 
 
 test('rm deletes fresh, crashed and idle sessions with their descendants', async (t) => {
   const { env, path } = setup(t);
-  const root = slopq.new({ cwd: env.HOME });
+  const root = slopq.new({ cwd: env.HOME, model: 'faux/faux-1' });
   const child = createSession({}, loadSession(root)).id;
   const grandchild = createSession({}, loadSession(child)).id;
-  const crashed = createSession({ cwd: env.HOME });
+  const crashed = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
   writeFileSync(
     path(crashed.id, 'status.json'),
     JSON.stringify({ state: 'running', runId: 'stale', pid: 999999 }),
@@ -123,10 +119,10 @@ test('rm deletes fresh, crashed and idle sessions with their descendants', async
 
 test('a bound session deletes only its own workers and their descendants', async (t) => {
   const { env, path } = setup(t);
-  const parent = slopq.new({ cwd: env.HOME });
+  const parent = slopq.new({ cwd: env.HOME, model: 'faux/faux-1' });
   const worker = createSession({}, loadSession(parent)).id;
   const grandchild = createSession({}, loadSession(worker)).id;
-  const other = slopq.new({ cwd: env.HOME });
+  const other = slopq.new({ cwd: env.HOME, model: 'faux/faux-1' });
   const bound = createSlopq(loadSession(parent));
   await assert.rejects(bound.rm(other), /Not a child/);
   await assert.rejects(bound.rm(parent), /Not a child/);
@@ -147,7 +143,7 @@ test('invalid JS inputs cannot create state, submit non-text messages or launch 
     [],
     { cwd: null },
     { dir: '.' },
-    { dir: [123] },
+    { model: 'faux/faux-1', dir: [123] },
     { model: 1 },
   ]) {
     // @ts-expect-error Exercise malformed JS session options.
@@ -159,7 +155,7 @@ test('invalid JS inputs cannot create state, submit non-text messages or launch 
   // @ts-expect-error A plain object is not an AbortSignal.
   await assert.rejects(slopq.run('text', { signal: {} }), /AbortSignal/);
   assert.ok(!existsSync(env.XDG_STATE_HOME));
-  const id = slopq.new();
+  const id = slopq.new({ model: 'faux/faux-1' });
   // @ts-expect-error Session IDs must not be coerced from arrays.
   assert.throws(() => slopq.last([id]), /Invalid session ID/);
   for (const argv of ['true', [], [''], ['true', 1]]) {
@@ -176,11 +172,14 @@ test('invalid JS inputs cannot create state, submit non-text messages or launch 
 test('new, sessionConfig and createSession take agent in options and store it in meta.json', (t) => {
   const { env, agentDir, path } = setup(t);
   writeFileSync(join(agentDir, 'writer.md'), '---\nmodel: faux/faux-1\n---\nWrite.');
-  const id = slopq.new({ agent: 'writer', cwd: env.HOME });
+  const id = slopq.new({ agent: 'writer', cwd: env.HOME, model: 'faux/faux-1' });
   const meta = JSON.parse(readFileSync(path(id, 'meta.json'), 'utf8'));
   assert.equal(meta.agent, 'writer');
   assert.ok(!('role' in meta));
-  assert.equal(sessionConfig({ agent: 'writer', cwd: env.HOME }).agent, 'writer');
+  assert.equal(
+    sessionConfig({ agent: 'writer', cwd: env.HOME, model: 'faux/faux-1' }).agent,
+    'writer',
+  );
   const child = createSession({ agent: 'writer' }, loadSession(id));
   assert.equal(child.agent, 'writer');
   assert.equal(createSession({}, loadSession(id)).agent, 'default');
@@ -188,7 +187,7 @@ test('new, sessionConfig and createSession take agent in options and store it in
 
 test('exec exposes ignored and failed output, and persisted errors allow no message', async (t) => {
   const { env, path } = setup(t);
-  const id = slopq.new({ cwd: env.HOME });
+  const id = slopq.new({ cwd: env.HOME, model: 'faux/faux-1' });
   const ignored = slopq.exec(id, [process.execPath, '-e', ''], { stdio: 'ignore' });
   assert.equal(ignored.status, 0);
   assert.equal(ignored.stdout, null);
@@ -216,7 +215,7 @@ test('run is stateless, accepts a signal and never installs process handlers', a
   fake();
   const { faux } = await import('./faux.ts');
   const { fauxAssistantMessage } = await import('@earendil-works/pi-ai');
-  const scope = createSlopq(sessionConfig());
+  const scope = createSlopq(sessionConfig({ model: 'faux/faux-1' }));
   assert.equal(await scope.run('hello'), 'hello');
   const controller = new AbortController();
   const listeners = process.listeners('SIGINT');
@@ -230,7 +229,7 @@ test('run is stateless, accepts a signal and never installs process handlers', a
       return fauxAssistantMessage('discard');
     },
   ]);
-  const options = { signal: controller.signal };
+  const options = { signal: controller.signal, model: 'faux/faux-1' };
   await assert.rejects(slopq.run('stop', options), /cancel run/);
   assert.ok(active?.aborted);
   assert.deepEqual(handlers, listeners);
@@ -240,7 +239,7 @@ test('run is stateless, accepts a signal and never installs process handlers', a
 
 test('readers resume at LF byte offsets, preserve raw JSON and stop following on abort', async (t) => {
   const { ok, path } = setup(t);
-  const id = slopq.new();
+  const id = slopq.new({ model: 'faux/faux-1' });
   const history = path(id, 'messages.jsonl');
   const log = path(id, 'events.jsonl');
   const line = '{ "text" : "👋" }\r\n';

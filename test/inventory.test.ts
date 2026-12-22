@@ -2,31 +2,15 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import test, { type TestContext } from 'node:test';
+import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { createSlopq } from '../src/api.ts';
 import { loadSession, sessionConfig } from '../src/session.ts';
-import { createSlopq } from '../src/slopq.ts';
-import { oneLine, safe } from '../src/view.ts';
-import { bin, home } from './home.ts';
-
-function withEnv(t: TestContext, env: NodeJS.ProcessEnv) {
-  const previous = process.env;
-  process.env = env;
-  t.after(() => {
-    process.env = previous;
-  });
-}
+import { oneLine, safe } from '../src/text.ts';
+import { bin, home, scriptSync, withEnv, writeAgent, writeAgents } from './home.ts';
 
 function agentSource(id: string, description: string, tools = ['bash']) {
   return `---\nname: ${id}\ndescription: ${JSON.stringify(description)}\ntools: [${tools.join(', ')}]\n---\nSecret ${id}`;
-}
-
-function writeAgent(root: string, id: string, source: string) {
-  const dir = join(root, '.agents', 'agents');
-  mkdirSync(dir, { recursive: true });
-  const path = join(dir, `${id}.md`);
-  writeFileSync(path, source);
-  return path;
 }
 
 function writeSkill(root: string, id: string, description: string) {
@@ -38,11 +22,6 @@ function writeSkill(root: string, id: string, description: string) {
     `---\nname: ${JSON.stringify(id)}\ndescription: ${JSON.stringify(description)}\n---\nSECRET`,
   );
   return path;
-}
-
-function writeAgents(root: string, content: string) {
-  mkdirSync(root, { recursive: true });
-  writeFileSync(join(root, 'AGENTS.md'), content);
 }
 
 const bundled = (name: string) => fileURLToPath(new URL(`../agents/${name}`, import.meta.url));
@@ -197,7 +176,7 @@ test('instructions() returns contributing AGENTS.md paths in prompt order', (t) 
   writeAgents(nested, 'Nested rules');
   const expected = [global, root, leaf];
   assert.deepEqual(scope.instructions({ cwd: nested }), expected);
-  const prompt = sessionConfig({ cwd: nested }).systemPrompt;
+  const prompt = sessionConfig({ model: 'faux/faux-1', cwd: nested }).systemPrompt;
   const sources = [...prompt.matchAll(/<instructions source="([^"]*)">/g)].map((match) => match[1]);
   assert.deepEqual(sources, expected);
 
@@ -232,8 +211,8 @@ test('inventory agrees with composed prompts for agents, skills and instructions
   writeSkill(nested, 'a-skill', 'Alpha skill');
   writeSkill(env.HOME, 'global-skill', 'Global skill');
 
-  const scope = createSlopq(sessionConfig({ agent: 'caller', cwd: nested }));
-  const prompt = sessionConfig({ agent: 'caller', cwd: nested }).systemPrompt;
+  const scope = createSlopq(sessionConfig({ model: 'faux/faux-1', agent: 'caller', cwd: nested }));
+  const prompt = sessionConfig({ model: 'faux/faux-1', agent: 'caller', cwd: nested }).systemPrompt;
   const instructions = scope.instructions();
   assert.deepEqual(instructions, [global, root, leaf]);
   assert.deepEqual(
@@ -278,7 +257,7 @@ test('inventory uses bound session cwd, explicit cwd or process cwd and validate
   writeSkill(other, 'other-skill', 'Other skill');
   writeAgents(other, 'Other rules');
 
-  const bound = createSlopq(sessionConfig({ cwd: project }));
+  const bound = createSlopq(sessionConfig({ model: 'faux/faux-1', cwd: project }));
   assert.ok(bound.agents().some((entry) => entry.id === 'local-only'));
   assert.deepEqual(
     bound.skills().map((entry) => entry.id),
@@ -294,7 +273,7 @@ test('inventory uses bound session cwd, explicit cwd or process cwd and validate
   );
   assert.deepEqual(bound.instructions({ cwd: other }), [join(other, 'AGENTS.md')]);
 
-  const id = ok(['new', '--cwd', project]).trim();
+  const id = ok(['new', '--cwd', project, '--model', 'faux/faux-1']).trim();
   const loaded = createSlopq(loadSession(id));
   assert.ok(loaded.agents().some((entry) => entry.id === 'local-only'));
   assert.deepEqual(loaded.instructions(), [join(project, 'AGENTS.md')]);
@@ -386,15 +365,12 @@ test('CLI inventory escapes tabs, newlines and control characters like ls', (t) 
   assert.deepEqual(skill.split('\t'), ['odd-skill', oneLine(skillPath)]);
   assert.equal(ok(['instructions', '--cwd', cwd]), `${oneLine(join(cwd, 'AGENTS.md'))}\n`);
 
-  const tty = spawnSync(
-    'script',
-    ['-qec', 'exec "$NODE" "$BIN" agents --cwd "$CWD"', '/dev/null'],
-    {
-      env: { ...env, NODE: process.execPath, BIN: bin, CWD: cwd },
-      encoding: 'utf8',
-      timeout: 10000,
-    },
-  );
+  const tty = scriptSync('exec "$NODE" "$BIN" agents --cwd "$CWD"', {
+    ...env,
+    NODE: process.execPath,
+    BIN: bin,
+    CWD: cwd,
+  });
   assert.equal(tty.error, undefined);
   assert.equal(tty.status, 0, tty.stderr);
   assert.ok(!tty.stdout.includes('\x1b'));
@@ -420,15 +396,12 @@ test('CLI agents and skills align IDs and shorten home paths in a terminal, whil
   writeAgents(nested, 'Nested rules');
   const scope = createSlopq();
   const terminal = (command: string, cwd: string) => {
-    const child = spawnSync(
-      'script',
-      ['-qec', `exec "$NODE" "$BIN" ${command} --cwd "$CWD"`, '/dev/null'],
-      {
-        env: { ...env, NODE: process.execPath, BIN: bin, CWD: cwd },
-        encoding: 'utf8',
-        timeout: 10000,
-      },
-    );
+    const child = scriptSync(`exec "$NODE" "$BIN" ${command} --cwd "$CWD"`, {
+      ...env,
+      NODE: process.execPath,
+      BIN: bin,
+      CWD: cwd,
+    });
     if (child.error) throw child.error;
     assert.equal(child.status, 0, child.stderr);
     return child.stdout.replace(/\r\n/g, '\n').replace(/\n$/, '');
@@ -524,15 +497,12 @@ test('CLI inventory prints nothing for no entries without state or extensions', 
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout, '');
     assert.equal(result.stderr, '');
-    const tty = spawnSync(
-      'script',
-      ['-qec', `exec "$NODE" "$BIN" ${command} --cwd "$CWD"`, '/dev/null'],
-      {
-        env: { ...env, NODE: process.execPath, BIN: bin, CWD: project },
-        encoding: 'utf8',
-        timeout: 10000,
-      },
-    );
+    const tty = scriptSync(`exec "$NODE" "$BIN" ${command} --cwd "$CWD"`, {
+      ...env,
+      NODE: process.execPath,
+      BIN: bin,
+      CWD: project,
+    });
     assert.equal(tty.error, undefined);
     assert.equal(tty.status, 0, tty.stderr);
     assert.equal(tty.stdout, '');

@@ -2,32 +2,19 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import test, { type TestContext } from 'node:test';
+import test from 'node:test';
 import { fauxAssistantMessage, fauxToolCall, getCurrentSystemPrompt } from '@earendil-works/pi-ai';
 import { createAgent } from '../src/agent.ts';
+import { createSlopq } from '../src/api.ts';
 import { loadSession, sessionConfig } from '../src/session.ts';
-import { createSlopq } from '../src/slopq.ts';
 import { faux } from './faux.ts';
-import { home, until } from './home.ts';
+import { home, until, withEnv, writeAgents } from './home.ts';
 
 const guidance =
   'The agent prompt defines the task and constraints. AGENTS.md instructions supplement it without overriding it. Among AGENTS.md files, nearer project instructions take precedence over more general project files and global instructions.';
 
 const catalogGuidance =
   "Use these only if the available tools make it possible. A skill's file at its location must be read before following it.";
-
-function withEnv(t: TestContext, env: NodeJS.ProcessEnv) {
-  const previous = process.env;
-  process.env = env;
-  t.after(() => {
-    process.env = previous;
-  });
-}
-
-function writeAgents(dir: string, content: string) {
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, 'AGENTS.md'), content);
-}
 
 function writeSkill(root: string, id: string, source: string) {
   const dir = join(root, '.agents', 'skills', id);
@@ -51,7 +38,7 @@ test('composes global then Git root through nested AGENTS.md blocks after the ag
   writeAgents(nested, 'Nested rules');
   writeAgents(outer, 'OUTSIDE');
   writeAgents(join(project, 'a', 'sibling'), 'SIBLING');
-  const config = sessionConfig({ cwd: nested });
+  const config = sessionConfig({ model: 'faux/faux-1', cwd: nested });
   assert.deepEqual(config.tools, []);
   assert.equal(
     config.systemPrompt,
@@ -86,7 +73,7 @@ test('non-Git lookup uses only cwd and ignores ancestors, siblings and --dir', (
   writeAgents(cwd, 'CHILD');
   writeAgents(sibling, 'SIBLING');
   writeAgents(extra, 'EXTRA');
-  const config = sessionConfig({ cwd, dir: [extra] });
+  const config = sessionConfig({ model: 'faux/faux-1', cwd, dir: [extra] });
   assert.equal(
     config.systemPrompt,
     [
@@ -109,7 +96,7 @@ test('escapes XML text and attribute values', (t) => {
   const cwd = join(env.HOME, special);
   mkdirSync(cwd);
   writeFileSync(join(cwd, 'AGENTS.md'), 'A & B < C > D "double" \'single\'\n# Heading');
-  const config = sessionConfig({ cwd });
+  const config = sessionConfig({ model: 'faux/faux-1', cwd });
   assert.equal(
     config.systemPrompt,
     [
@@ -131,15 +118,24 @@ test('skips missing, non-file and whitespace-only AGENTS.md and surfaces read er
   writeFileSync(join(agentDir, 'plain.md'), '---\ntools: []\n---\n\nPlain prompt\n\n');
   const missing = join(env.HOME, 'missing');
   mkdirSync(missing);
-  assert.equal(sessionConfig({ agent: 'plain', cwd: missing }).systemPrompt, 'Plain prompt');
+  assert.equal(
+    sessionConfig({ model: 'faux/faux-1', agent: 'plain', cwd: missing }).systemPrompt,
+    'Plain prompt',
+  );
   const nonFile = join(env.HOME, 'non-file');
   mkdirSync(nonFile);
   mkdirSync(join(nonFile, 'AGENTS.md'));
-  assert.equal(sessionConfig({ agent: 'plain', cwd: nonFile }).systemPrompt, 'Plain prompt');
+  assert.equal(
+    sessionConfig({ model: 'faux/faux-1', agent: 'plain', cwd: nonFile }).systemPrompt,
+    'Plain prompt',
+  );
   const blank = join(env.HOME, 'blank');
   mkdirSync(blank);
   writeFileSync(join(blank, 'AGENTS.md'), ' \n\t ');
-  assert.equal(sessionConfig({ agent: 'plain', cwd: blank }).systemPrompt, 'Plain prompt');
+  assert.equal(
+    sessionConfig({ model: 'faux/faux-1', agent: 'plain', cwd: blank }).systemPrompt,
+    'Plain prompt',
+  );
   const denied = join(env.HOME, 'denied');
   mkdirSync(denied);
   const deniedFile = join(denied, 'AGENTS.md');
@@ -147,7 +143,10 @@ test('skips missing, non-file and whitespace-only AGENTS.md and surfaces read er
   chmodSync(deniedFile, 0o000);
   try {
     if (process.getuid?.() !== 0)
-      assert.throws(() => sessionConfig({ agent: 'plain', cwd: denied }), /EACCES/);
+      assert.throws(
+        () => sessionConfig({ model: 'faux/faux-1', agent: 'plain', cwd: denied }),
+        /EACCES/,
+      );
   } finally {
     chmodSync(deniedFile, 0o600);
   }
@@ -162,7 +161,7 @@ test('emits shared AGENTS.md once at its project position when the chain include
   writeAgents(env.HOME, 'HOME ROOT');
   writeAgents(join(env.HOME, '.agents'), 'SHARED HOME');
   writeAgents(cwd, 'WORK');
-  const config = sessionConfig({ cwd });
+  const config = sessionConfig({ model: 'faux/faux-1', cwd });
   const shared = `<instructions source="${join(env.HOME, '.agents', 'AGENTS.md')}">`;
   assert.equal(config.systemPrompt.split(shared).length - 1, 1);
   const homeRoot = config.systemPrompt.indexOf(
@@ -179,10 +178,10 @@ test('composes instructions for agents without tools and avoids leading blank li
   const project = join(env.HOME, 'project');
   writeAgents(project, 'Project rules');
   writeFileSync(join(agentDir, 'empty.md'), '---\n---\n');
-  const defaultConfig = sessionConfig({ cwd: project });
+  const defaultConfig = sessionConfig({ model: 'faux/faux-1', cwd: project });
   assert.deepEqual(defaultConfig.tools, []);
   assert.ok(defaultConfig.systemPrompt.startsWith(`You are a helpful assistant.\n\n${guidance}`));
-  const empty = sessionConfig({ agent: 'empty', cwd: project });
+  const empty = sessionConfig({ model: 'faux/faux-1', agent: 'empty', cwd: project });
   assert.equal(
     empty.systemPrompt,
     [
@@ -199,11 +198,10 @@ test('composes instructions for agents without tools and avoids leading blank li
 test('new and restarted sessions keep stored prompts after edits while run snapshots fresh', async (t) => {
   const { env, ok, json } = home(t);
   withEnv(t, env);
-  env.SLOPQ_MODEL = 'faux/faux-1';
   const project = join(env.HOME, 'project');
   mkdirSync(project);
   writeFileSync(join(project, 'AGENTS.md'), 'Old rules');
-  const id = ok(['new', '--cwd', project]).trim();
+  const id = ok(['new', '--cwd', project, '--model', 'faux/faux-1']).trim();
   const saved = json(id, 'meta').systemPrompt;
   assert.ok(saved.includes('Old rules'));
   writeFileSync(join(project, 'AGENTS.md'), 'New rules');
@@ -225,8 +223,8 @@ test('new and restarted sessions keep stored prompts after edits while run snaps
       return fauxAssistantMessage('ok');
     },
   ]);
-  await createSlopq().run('question', { cwd: project });
-  assert.equal(sent, sessionConfig({ cwd: project }).systemPrompt);
+  await createSlopq().run('question', { cwd: project, model: 'faux/faux-1' });
+  assert.equal(sent, sessionConfig({ model: 'faux/faux-1', cwd: project }).systemPrompt);
   assert.ok(sent.includes('New rules'));
   assert.ok(!sent.includes('Old rules'));
 });
@@ -234,13 +232,20 @@ test('new and restarted sessions keep stored prompts after edits while run snaps
 test('delegated children snapshot current AGENTS.md while the parent keeps its saved prompt', async (t) => {
   const { env, ok, idle, messages, json } = home(t);
   env.NODE_OPTIONS = `--import=${new URL('./tools-fixture.ts', import.meta.url)}`;
-  env.SLOPQ_MODEL = 'faux/faux-1';
   const project = join(env.HOME, 'project');
   const nested = join(project, 'nested');
   mkdirSync(join(project, '.git'), { recursive: true });
   mkdirSync(nested, { recursive: true });
   writeFileSync(join(project, 'AGENTS.md'), 'Old root rules');
-  const parent = ok(['new', '--agent', 'orchestrator', '--cwd', nested]).trim();
+  const parent = ok([
+    'new',
+    '--agent',
+    'orchestrator',
+    '--cwd',
+    nested,
+    '--model',
+    'faux/faux-1',
+  ]).trim();
   const parentPrompt = json(parent, 'meta').systemPrompt;
   assert.ok(parentPrompt.includes('Old root rules'));
   writeFileSync(join(project, 'AGENTS.md'), 'New root rules');
@@ -306,7 +311,11 @@ test('appends sorted escaped agent and skill catalogs only for agents with tools
     's&<>',
     "---\nname: 's&<>'\ndescription: 'Special & <skill>'\n---\nSECRET SKILL BODY S",
   );
-  const prompt = sessionConfig({ agent: 'caller', cwd: project }).systemPrompt;
+  const prompt = sessionConfig({
+    model: 'faux/faux-1',
+    agent: 'caller',
+    cwd: project,
+  }).systemPrompt;
   const catalogStart = prompt.indexOf(catalogGuidance);
   assert.ok(prompt.startsWith(`Caller prompt\n\n${guidance}\n\n<instructions source=`));
   assert.ok(catalogStart > prompt.indexOf('</instructions>'));
@@ -359,7 +368,11 @@ test('appends sorted escaped agent and skill catalogs only for agents with tools
   );
   assert.ok(!prompt.includes('<name>caller</name>'));
   assert.ok(!prompt.includes('<name>worker</name>'));
-  const noTools = sessionConfig({ agent: 'no-tools', cwd: project }).systemPrompt;
+  const noTools = sessionConfig({
+    model: 'faux/faux-1',
+    agent: 'no-tools',
+    cwd: project,
+  }).systemPrompt;
   assert.ok(noTools.includes('<instructions source='));
   assert.ok(!noTools.includes(catalogGuidance));
   assert.ok(!noTools.includes('<available_agents>'));
@@ -377,7 +390,7 @@ test('omits catalog guidance when both catalogs are empty', (t) => {
   );
   const cwd = join(env.HOME, 'empty');
   mkdirSync(cwd);
-  assert.equal(sessionConfig({ agent: 'solo', cwd }).systemPrompt, 'Solo');
+  assert.equal(sessionConfig({ model: 'faux/faux-1', agent: 'solo', cwd }).systemPrompt, 'Solo');
 });
 
 test('skills prefer nearest projects, mask invalid copies and follow symlinks', (t) => {
@@ -428,7 +441,7 @@ test('skills prefer nearest projects, mask invalid copies and follow symlinks', 
     );
     chmodSync(join(nested, '.agents', 'skills', 'unreadable', 'SKILL.md'), 0o000);
   }
-  const prompt = sessionConfig({ agent: 'caller', cwd: nested }).systemPrompt;
+  const prompt = sessionConfig({ model: 'faux/faux-1', agent: 'caller', cwd: nested }).systemPrompt;
   const section = prompt.slice(
     prompt.indexOf('<available_skills>'),
     prompt.indexOf('</available_skills>'),
@@ -496,7 +509,7 @@ test('non-file skill files fail closed and mask lower copies without hanging', (
   const source = new URL('../src/session.ts', import.meta.url).href;
   const script = `
     import { sessionConfig } from ${JSON.stringify(source)};
-    console.log(JSON.stringify(sessionConfig({ agent: 'caller', cwd: process.env.SLOPQ_TEST_CWD }).systemPrompt));
+    console.log(JSON.stringify(sessionConfig({ model: 'faux/faux-1', agent: 'caller', cwd: process.env.SLOPQ_TEST_CWD }).systemPrompt));
   `;
   const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
     env: { ...env, SLOPQ_TEST_CWD: project },
@@ -536,12 +549,18 @@ test('skips unlistable agent directories while direct unreadable agents still fa
   );
   chmodSync(localAgents, 0o111);
   try {
-    assert.equal(sessionConfig({ agent: 'caller', cwd: project }).systemPrompt, 'Caller');
+    assert.equal(
+      sessionConfig({ model: 'faux/faux-1', agent: 'caller', cwd: project }).systemPrompt,
+      'Caller',
+    );
     const unreadable = join(agentDir, 'unreadable.md');
     writeFileSync(unreadable, 'Secret');
     chmodSync(unreadable, 0o000);
     try {
-      assert.throws(() => sessionConfig({ agent: 'unreadable', cwd: project }), /EACCES/);
+      assert.throws(
+        () => sessionConfig({ model: 'faux/faux-1', agent: 'unreadable', cwd: project }),
+        /EACCES/,
+      );
     } finally {
       chmodSync(unreadable, 0o600);
     }
@@ -563,7 +582,7 @@ test('deduplicates shared AGENTS.md canonically when HOME is a symlink', (t) => 
   writeAgents(realHome, 'HOME ROOT');
   writeAgents(join(realHome, '.agents'), 'SHARED HOME');
   writeAgents(join(realHome, '.agents', 'work'), 'WORK');
-  const config = sessionConfig({ cwd });
+  const config = sessionConfig({ model: 'faux/faux-1', cwd });
   const shared = `<instructions source="${join(realHome, '.agents', 'AGENTS.md')}">`;
   assert.equal(config.systemPrompt.split(shared).length - 1, 1);
   assert.ok(!config.systemPrompt.includes(link));
@@ -586,7 +605,7 @@ test('composes prompts when the home has no ~/.agents directory', (t) => {
   const cwd = join(missingHome, 'project');
   mkdirSync(cwd);
   writeAgents(cwd, 'Project rules');
-  const prompt = sessionConfig({ cwd }).systemPrompt;
+  const prompt = sessionConfig({ model: 'faux/faux-1', cwd }).systemPrompt;
   assert.ok(prompt.includes('Project rules'));
   assert.ok(!prompt.includes(join(missingHome, '.agents')));
 });
@@ -605,7 +624,7 @@ test('keeps a project AGENTS.md symlink after the global AGENTS.md block', (t) =
   writeAgents(project, 'Root rules');
   symlinkSync(global, leaf);
   const expected = [global, root, leaf];
-  const config = sessionConfig({ cwd: nested });
+  const config = sessionConfig({ model: 'faux/faux-1', cwd: nested });
   const sources = [...config.systemPrompt.matchAll(/<instructions source="([^"]*)">/g)].map(
     (match) => match[1],
   );

@@ -3,7 +3,9 @@ import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Agent, type AgentContext } from '@earendil-works/pi-agent-core';
 import { contentText } from '@earendil-works/pi-ai';
+import { createSlopq } from './api.ts';
 import type { ExtensionContext } from './extension.ts';
+import { createRegistry, loadExtensions } from './registry.ts';
 import {
   readLog,
   type Session,
@@ -11,9 +13,7 @@ import {
   type SessionMessage,
   sessionDir,
 } from './session.ts';
-import { createSlopq } from './slopq.ts';
-import { createRegistry, loadExtensions } from './tools.ts';
-import { safe } from './view.ts';
+import { safe } from './text.ts';
 
 function hookInput<T extends { context: AgentContext }>(input: T) {
   const tools = (input.context.tools ?? []).map(({ execute, prepareArguments, ...definition }) => ({
@@ -29,7 +29,7 @@ export async function createAgent(
   onEvent?: Parameters<Agent['subscribe']>[0],
 ): Promise<Agent> {
   if (!session.model)
-    throw new Error('Select provider/model with --model, SLOPQ_MODEL or agent frontmatter');
+    throw new Error('Select a model with --model provider/model or configure the agent');
   const registry = createRegistry();
   const ctx: ExtensionContext = {
     session: structuredClone(session),

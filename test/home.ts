@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
@@ -20,6 +20,36 @@ interface Logs {
 }
 
 export const bin = fileURLToPath(new URL('../bin/slopq.ts', import.meta.url));
+
+export function withEnv(t: TestContext, env: NodeJS.ProcessEnv) {
+  const previous = process.env;
+  process.env = env;
+  t.after(() => {
+    process.env = previous;
+  });
+}
+
+export function writeAgent(root: string, id: string, source: string) {
+  const dir = join(root, '.agents', 'agents');
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, `${id}.md`);
+  writeFileSync(path, source);
+  return path;
+}
+
+export function writeAgents(root: string, content: string) {
+  mkdirSync(root, { recursive: true });
+  writeFileSync(join(root, 'AGENTS.md'), content);
+}
+
+export function scriptSync(command: string, env: NodeJS.ProcessEnv, cwd?: string) {
+  return spawnSync('script', ['-qec', command, '/dev/null'], {
+    env,
+    ...(cwd === undefined ? {} : { cwd }),
+    encoding: 'utf8',
+    timeout: 10000,
+  });
+}
 
 export async function until(check: () => boolean | number, timeout = 10000) {
   const deadline = Date.now() + timeout;
@@ -64,7 +94,6 @@ export function home(t: TestContext) {
 
   function fake(responses?: readonly AssistantMessage[]) {
     env.NODE_OPTIONS = `--import=${new URL('./faux.ts', import.meta.url)}`;
-    env.SLOPQ_MODEL = 'faux/faux-1';
     if (responses) env.FAUX_RESPONSES = JSON.stringify(responses);
     else delete env.FAUX_RESPONSES;
   }

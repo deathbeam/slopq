@@ -3,9 +3,10 @@ import { constants } from 'node:os';
 import { text as readText } from 'node:stream/consumers';
 import { Command, CommanderError } from 'commander';
 import { slopq } from 'slopq';
+import { createSlopq } from '../src/api.ts';
+import { displayPath, fileRows, sessionRows, view } from '../src/output.ts';
 import { type SessionState, thinkingLevel } from '../src/session.ts';
-import { createSlopq } from '../src/slopq.ts';
-import { displayPath, fileRows, safe, sessionRows, view } from '../src/view.ts';
+import { safe } from '../src/text.ts';
 
 function display(text: string, stream: NodeJS.WriteStream = process.stdout) {
   return stream.isTTY ? safe(text) : text;
@@ -26,14 +27,17 @@ interface SessionCliOptions {
 function addSessionOptions(command: Command) {
   return command
     .option('--agent <name>', 'agent to use', 'default')
-    .option('--model <provider/model>', 'override agent model and SLOPQ_MODEL')
-    .option('--thinking <level>', 'override agent thinking and SLOPQ_THINKING')
+    .option('--model <provider/model>', 'override agent model')
+    .option('--thinking <level>', 'override agent thinking')
     .option('--cwd <path>', 'working directory')
     .option('--dir <path>', 'additional directory (repeatable)', collect);
 }
 
 function sessionOptions(options: SessionCliOptions) {
-  return { ...options, thinking: thinkingLevel(options.thinking) };
+  return {
+    ...options,
+    thinking: options.thinking === undefined ? undefined : thinkingLevel(options.thinking),
+  };
 }
 
 const program = new Command();
@@ -165,7 +169,7 @@ program
 
 program
   .command('attach')
-  .description('Type to send, Ctrl-D to detach')
+  .description('Type to send, Ctrl+C to detach')
   .argument('<id>', 'session ID')
   .action((id) => view(id, { attach: true }));
 
@@ -189,11 +193,7 @@ program
     for (const id of ids) await slopq.rm(id);
   });
 
-async function main() {
-  await program.parseAsync(process.argv);
-}
-
-main().catch((error: unknown) => {
+program.parseAsync(process.argv).catch((error: unknown) => {
   if (error instanceof CommanderError) {
     process.exitCode = error.exitCode;
     return;

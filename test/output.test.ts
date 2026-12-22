@@ -38,7 +38,7 @@ function viewer(t: TestContext, env: ReturnType<typeof home>['env'], ...args: st
 
 test('events and attach replay once and follow split UTF-8 without repairing the log', async (t) => {
   const { env, ok, path } = home(t);
-  const id = ok(['new']).trim();
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const log = path(id, 'events.jsonl');
   let seq = 0;
   const line = (event: Partial<SessionEvent> & { text?: string }) =>

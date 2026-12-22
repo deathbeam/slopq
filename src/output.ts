@@ -3,7 +3,6 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { PipelineOptions } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { stripVTControlCharacters } from 'node:util';
 import { visibleWidth } from '@earendil-works/pi-tui';
 import { slopq } from 'slopq';
 import {
@@ -14,17 +13,7 @@ import {
   type SessionSummary,
   sessionDir,
 } from './session.ts';
-
-// Even an escape sequence split across deltas must not reach the terminal.
-export function safe(text: string) {
-  return stripVTControlCharacters(text).replace(
-    /[\x00-\x08\x0b-\x1f\x7f-\x9f\p{Bidi_Control}]/gu,
-    '',
-  );
-}
-
-export const toolName = (event: { toolName?: string }) => safe(event.toolName ?? 'tool');
-export const errorText = (message?: string) => safe(message ?? 'unknown error');
+import { errorText, oneLine, safe, toolName } from './text.ts';
 
 function age(activity: number) {
   const seconds = Math.max(0, Math.floor((Date.now() - activity) / 1000));
@@ -32,10 +21,6 @@ function age(activity: number) {
   if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
   if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`;
   return `${Math.floor(seconds / 86400)}d`;
-}
-
-export function oneLine(field: string) {
-  return field.replace(/[\t-\r\x85\u2028\u2029]/g, ' ');
 }
 
 function sessionFields({ id, agent, state, activity, cwd, prompt }: SessionSummary) {
@@ -47,15 +32,8 @@ function sessionFields({ id, agent, state, activity, cwd, prompt }: SessionSumma
   return [id, agent, state, age(activity), cwd, subject].map(oneLine);
 }
 
-export function sessionRow(session: SessionSummary) {
-  return sessionFields(session).join('\t');
-}
-
-export function sessionRows(
-  sessions: readonly SessionSummary[],
-  terminal = Boolean(process.stdout.isTTY),
-) {
-  if (!terminal) return sessions.map(sessionRow);
+export function sessionRows(sessions: readonly SessionSummary[]) {
+  if (!process.stdout.isTTY) return sessions.map((session) => sessionFields(session).join('\t'));
   const byId = new Map(sessions.map((session) => [session.id, session]));
   const children = new Map<string, SessionSummary[]>();
   const roots: SessionSummary[] = [];

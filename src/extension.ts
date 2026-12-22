@@ -12,8 +12,8 @@ import type {
   PrepareRequestContext,
 } from '@earendil-works/pi-agent-core';
 import type { MutableModels, Provider } from '@earendil-works/pi-ai';
+import type { Slopq } from './api.ts';
 import type { SessionMeta } from './session.ts';
-import type { Slopq } from './slopq.ts';
 
 interface ExtensionScope {
   session: SessionMeta & { id?: string };

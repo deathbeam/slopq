@@ -6,7 +6,7 @@ import {
   fauxText,
   fauxThinking,
 } from '@earendil-works/pi-ai';
-import { defaults } from '../src/tools.ts';
+import { defaults } from '../src/registry.ts';
 
 export const faux = fauxProvider({
   models: [

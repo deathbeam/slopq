@@ -25,7 +25,7 @@ if (observer) {
   };
   registerHooks({
     resolve(specifier, context, next) {
-      if (/\/(agent|tools)\.ts$|pi-agent-core|pi-ai$|providers\/all$/.test(specifier)) {
+      if (/\/(agent|registry)\.ts$|pi-agent-core|pi-ai$|providers\/all$/.test(specifier)) {
         throw new Error(`Observer loaded ${specifier}`);
       }
       return next(specifier, context);

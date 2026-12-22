@@ -3,10 +3,10 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { fauxToolCall, type ToolCall } from '@earendil-works/pi-ai';
+import { createSlopq } from '../src/api.ts';
+import { createRegistry, loadExtensions } from '../src/registry.ts';
 import { type SessionMessage, sessionConfig } from '../src/session.ts';
-import { createSlopq } from '../src/slopq.ts';
-import { createRegistry, loadExtensions } from '../src/tools.ts';
-import { home, until } from './home.ts';
+import { home, until, withEnv, writeAgent } from './home.ts';
 
 const call = (name: string, args: ToolCall['arguments']) =>
   JSON.stringify(fauxToolCall(name, args));
@@ -26,7 +26,6 @@ function setup(t: TestContext) {
   const h = home(t);
   const { env } = h;
   env.NODE_OPTIONS = `--import=${new URL('./tools-fixture.ts', import.meta.url)}`;
-  env.SLOPQ_MODEL = 'faux/faux-1';
   return h;
 }
 
@@ -42,25 +41,37 @@ test('XDG tools register, but project extensions and unlisted tools stay unavail
   })`,
   );
   writeFileSync(join(agentDir, 'tester.md'), '---\ntools: [where]\n---\nTest');
-  assert.equal(ok(['run', call('where', {}), '--agent', 'tester']), `tester:${env.HOME}\n`);
-  assert.match(ok(['run', call('where', {}), '--agent', 'default']), /Tool where not found/);
+  assert.equal(
+    ok(['run', call('where', {}), '--agent', 'tester', '--model', 'faux/faux-1']),
+    `tester:${env.HOME}\n`,
+  );
   assert.match(
-    ok(['run', bash('touch unexpected'), '--agent', 'orchestrator']),
+    ok(['run', call('where', {}), '--agent', 'default', '--model', 'faux/faux-1']),
+    /Tool where not found/,
+  );
+  assert.match(
+    ok(['run', bash('touch unexpected'), '--agent', 'orchestrator', '--model', 'faux/faux-1']),
     /Tool bash not found/,
   );
   assert.ok(!existsSync(join(env.HOME, 'unexpected')));
-  assert.match(ok(['run', delegate('work'), '--agent', 'worker']), /Tool delegate not found/);
   assert.match(
-    ok(['run', delegate('work'), '--agent', 'orchestrator']),
+    ok(['run', delegate('work'), '--agent', 'worker', '--model', 'faux/faux-1']),
+    /Tool delegate not found/,
+  );
+  assert.match(
+    ok(['run', delegate('work'), '--agent', 'orchestrator', '--model', 'faux/faux-1']),
     /requires a persistent session/,
   );
   assert.equal(ok(['ls']), '');
   mkdirSync(join(env.HOME, 'extensions'));
   writeFileSync(join(env.HOME, 'extensions/local.mjs'), 'throw new Error("project code ran")');
   writeFileSync(join(agentDir, 'tester.md'), '---\ntools: [local]\n---');
-  assert.match(cli(['run', 'x', '--agent', 'tester']).stderr, /Unknown tool: local/);
+  assert.match(
+    cli(['run', 'x', '--agent', 'tester', '--model', 'faux/faux-1']).stderr,
+    /Unknown tool: local/,
+  );
   writeFileSync(join(agentDir, 'tester.md'), '---\ntools: [../local]\n---');
-  assert.match(cli(['new', '--agent', 'tester']).stderr, /Agent tools/);
+  assert.match(cli(['new', '--agent', 'tester', '--model', 'faux/faux-1']).stderr, /Agent tools/);
 });
 
 test('worker bash limits environment and output, respects cwd and surfaces errors', (t) => {
@@ -71,19 +82,35 @@ test('worker bash limits environment and output, respects cwd and surfaces error
   env.LANG = 'C';
   env.TERM = 'dumb';
   env.TMPDIR = env.HOME;
-  const result = ok(['run', '--agent', 'worker', '--cwd', 'config', bash('pwd; env')]);
+  const result = ok([
+    'run',
+    '--agent',
+    'worker',
+    '--cwd',
+    'config',
+    bash('pwd; env'),
+    '--model',
+    'faux/faux-1',
+  ]);
   assert.equal(result.split('\n')[0], env.XDG_CONFIG_HOME);
   assert.doesNotMatch(result, /sentinel|profile-loaded|BASH_ENV|NODE_OPTIONS|XDG_/);
   for (const key of ['PATH', 'HOME', 'LANG', 'TERM', 'TMPDIR'])
     assert.ok(result.includes(`${key}=${env[key]}\n`));
-  const failed = ok(['run', '--agent', 'worker', bash("printf '%50000s' x >&2; exit 23")]);
+  const failed = ok([
+    'run',
+    '--agent',
+    'worker',
+    bash("printf '%50000s' x >&2; exit 23"),
+    '--model',
+    'faux/faux-1',
+  ]);
   assert.match(failed, /^Bash exited with 23\n +\n\[output truncated\]\n$/);
   assert.ok(failed.length < 33000);
 });
 
 test('interrupt kills the bash group even after the shell exits with a child holding pipes', async (t) => {
   const { env, ok, idle, events, messages } = setup(t);
-  const parent = ok(['new', '--agent', 'orchestrator']).trim();
+  const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
   const pidFile = join(env.HOME, 'pids');
   const task = bash(`(trap '' TERM; exec sleep 15) & echo "$$ $!" > pids; exit 0`);
   ok(['send', parent, delegate(task)]);
@@ -119,8 +146,9 @@ test('delegate returns before completion; only the short worker result wakes the
     'config',
     '--thinking',
     'xhigh',
+    '--model',
+    'faux/faux-1',
   ]).trim();
-  env.SLOPQ_THINKING = 'low';
   ok(['send', parent, 'parent private']);
   await idle(parent);
   ok(['send', parent, delegate('assigned task')]);
@@ -173,8 +201,15 @@ test('the final worker result steers a busy parent once without cancelling bash'
   const wait = (name: string) => until(() => existsSync(file(name)));
   writeFileSync(join(agentDir, 'tester.md'), '---\ntools: [delegate, bash]\n---\nTest.');
   writeFileSync(join(agentDir, 'worker.md'), '---\nthinking: off\ntools: [bash]\n---\nWork.');
-  env.SLOPQ_THINKING = 'medium';
-  const parent = ok(['new', '--agent', 'tester', '--model', 'faux/faux-2']).trim();
+  const parent = ok([
+    'new',
+    '--agent',
+    'tester',
+    '--model',
+    'faux/faux-2',
+    '--thinking',
+    'medium',
+  ]).trim();
   ok(['send', parent, delegate('assigned task')]);
   await idle(parent);
   const initial = messages(parent);
@@ -230,7 +265,7 @@ test('the final worker result steers a busy parent once without cancelling bash'
 
 test('failed worker reports status without presenting a partial answer as success', async (t) => {
   const { ok, idle, messages, events } = setup(t);
-  const parent = ok(['new', '--agent', 'orchestrator']).trim();
+  const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
   ok(['send', parent, delegate('fail')]);
   // The worker can report immediately, so don't probe the parent's lock yet.
   await until(() => messages(parent).some((m) => m.role === 'toolResult'));
@@ -242,29 +277,25 @@ test('failed worker reports status without presenting a partial answer as succes
 });
 
 test('delegate uses a static description and accepts described or worker targets unless self', async (t) => {
-  const { env, agentDir } = home(t);
-  const previous = process.env;
-  process.env = env;
-  t.after(() => {
-    process.env = previous;
-  });
-  const writeAgent = (id: string, source: string) =>
-    writeFileSync(join(agentDir, `${id}.md`), source);
+  const { env } = home(t);
+  withEnv(t, env);
   writeAgent(
+    env.HOME,
     'reviewer',
     '---\nname: reviewer\ndescription: Reviews code changes\ntools: [bash]\n---\nSECRET REVIEW PROMPT',
   );
-  writeAgent('plain', '---\ntools: [bash]\n---\nSECRET PLAIN PROMPT');
-  writeAgent('default', '---\ndescription: Default replacement\n---\nSECRET DEFAULT');
-  writeAgent('orchestrator', '---\ndescription: Current agent\n---\nSECRET ORCHESTRATOR');
+  writeAgent(env.HOME, 'plain', '---\ntools: [bash]\n---\nSECRET PLAIN PROMPT');
+  writeAgent(env.HOME, 'default', '---\ndescription: Default replacement\n---\nSECRET DEFAULT');
+  writeAgent(env.HOME, 'orchestrator', '---\ndescription: Current agent\n---\nSECRET ORCHESTRATOR');
   writeAgent(
+    env.HOME,
     'delegator',
     '---\ndescription: Can delegate\ntools: [delegate, bash]\n---\nSECRET DELEGATOR',
   );
-  writeAgent('broken', '---\nname: wrong\ndescription: Broken\n---\nSECRET BROKEN');
-  writeAgent('worker', '---\ntools: [bash]\n---\nSECRET WORKER');
+  writeAgent(env.HOME, 'broken', '---\nname: wrong\ndescription: Broken\n---\nSECRET BROKEN');
+  writeAgent(env.HOME, 'worker', '---\ntools: [bash]\n---\nSECRET WORKER');
   const session = {
-    ...sessionConfig({ agent: 'orchestrator', cwd: env.HOME }),
+    ...sessionConfig({ model: 'faux/faux-1', agent: 'orchestrator', cwd: env.HOME }),
     tools: ['delegate'],
   };
   const ctx = {
@@ -301,36 +332,40 @@ test('delegate uses a static description and accepts described or worker targets
   }
   await assert.rejects(run(), /requires a persistent session/);
   writeAgent(
+    env.HOME,
     'reviewer',
     '---\nname: reviewer\ndescription: Reviews code changes\ntools: [delegate]\n---\nSECRET',
   );
   await assert.rejects(run('reviewer'), /requires a persistent session/);
-  writeAgent('reviewer', '---\nname: reviewer\ntools: [bash]\n---\nSECRET');
+  writeAgent(env.HOME, 'reviewer', '---\nname: reviewer\ntools: [bash]\n---\nSECRET');
   await assert.rejects(run('reviewer'), /Agent not available for delegation/);
-  writeAgent('worker', '---\ndescription: Worker with delegate\ntools: [delegate]\n---\nSECRET');
+  writeAgent(
+    env.HOME,
+    'worker',
+    '---\ndescription: Worker with delegate\ntools: [delegate]\n---\nSECRET',
+  );
   await assert.rejects(run('worker'), /requires a persistent session/);
   await assert.rejects(run(), /requires a persistent session/);
-  writeAgent('worker', '---\ntools: [bash]\n---\nSECRET');
+  writeAgent(env.HOME, 'worker', '---\ntools: [bash]\n---\nSECRET');
   await assert.rejects(run('worker'), /requires a persistent session/);
   await assert.rejects(run(), /requires a persistent session/);
 });
 
 test('delegate rejects self even when the current agent can delegate', async (t) => {
-  const { env, agentDir } = home(t);
-  const previous = process.env;
-  process.env = env;
-  t.after(() => {
-    process.env = previous;
-  });
-  const writeAgent = (id: string, source: string) =>
-    writeFileSync(join(agentDir, `${id}.md`), source);
+  const { env } = home(t);
+  withEnv(t, env);
   writeAgent(
+    env.HOME,
     'worker',
     '---\nname: worker\ndescription: Delegating worker\ntools: [delegate, bash]\n---\nSECRET',
   );
-  writeAgent('reviewer', '---\nname: reviewer\ndescription: Reviewer\ntools: [bash]\n---\nSECRET');
+  writeAgent(
+    env.HOME,
+    'reviewer',
+    '---\nname: reviewer\ndescription: Reviewer\ntools: [bash]\n---\nSECRET',
+  );
   const session = {
-    ...sessionConfig({ agent: 'worker', cwd: env.HOME }),
+    ...sessionConfig({ model: 'faux/faux-1', agent: 'worker', cwd: env.HOME }),
     tools: ['delegate'],
   };
   const { tools } = await loadExtensions({
@@ -354,14 +389,18 @@ test('delegate rejects self even when the current agent can delegate', async (t)
 
 test('delegate registration does not read agent directories', async (t) => {
   const { env, agentDir } = home(t);
-  const previous = process.env;
-  process.env = env;
-  t.after(() => {
-    process.env = previous;
-  });
+  withEnv(t, env);
   rmSync(agentDir, { recursive: true });
   writeFileSync(agentDir, 'not a directory');
-  const session = { agent: 'default', tools: [], systemPrompt: '', cwd: env.HOME, dirs: [] };
+  const session = {
+    agent: 'default',
+    model: 'faux/faux-1',
+    thinking: 'off' as const,
+    tools: [],
+    systemPrompt: '',
+    cwd: env.HOME,
+    dirs: [],
+  };
   const { tools } = await loadExtensions({
     session,
     slopq: createSlopq(session),
@@ -378,7 +417,7 @@ test('delegate starts a selected described agent and receives its report', async
     join(agentDir, 'reviewer.md'),
     '---\nname: reviewer\ndescription: Reviews code changes\nmodel: faux/faux-2\ntools: [bash]\n---\nReview.',
   );
-  const parent = ok(['new', '--agent', 'orchestrator']).trim();
+  const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
   ok(['send', parent, delegate('assigned task', 'reviewer')]);
   await idle(parent);
   const id = text(messages(parent).at(-1));
@@ -409,7 +448,7 @@ test('delegate defaults to worker without description and refuses delegation fro
     '---\nname: reviewer\ndescription: Reviews tasks\ntools: [bash]\n---\nReview.',
   );
   writeFileSync(join(agentDir, 'worker.md'), '---\ntools: [delegate, bash]\n---\nWork.');
-  const parent = ok(['new', '--agent', 'orchestrator']).trim();
+  const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
   ok(['send', parent, delegate('assigned task')]);
   await idle(parent);
   const child = text(messages(parent).at(-1));
@@ -438,7 +477,7 @@ test('delegate defaults to worker without description and refuses delegation fro
 
 test('delegate with id continues an idle or running worker and reports once per run', async (t) => {
   const { env, ok, idle, messages, events, json, pending } = setup(t);
-  const parent = ok(['new', '--agent', 'orchestrator']).trim();
+  const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
   ok(['send', parent, delegate('assigned task')]);
   await idle(parent);
   const worker = text(messages(parent).at(-1));
@@ -486,7 +525,7 @@ test('delegate with id continues an idle or running worker and reports once per 
 test('delegate with id recovers an error-state worker and sends no report for a startup failure', async (t) => {
   const { agentDir, ok, idle, messages, events, json, path, pending } = setup(t);
   writeFileSync(join(agentDir, 'worker.md'), '---\ntools: [bash]\nmodel: faux/missing\n---\nWork.');
-  const parent = ok(['new', '--agent', 'orchestrator']).trim();
+  const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
   ok(['send', parent, delegate('first task')]);
   await idle(parent);
   const worker = text(messages(parent).at(-1));
@@ -530,8 +569,8 @@ test('delegate with id recovers an error-state worker and sends no report for a 
 
 test('delegate with id rejects agent, unknown ids and another parent without creating sessions', async (t) => {
   const { ok, idle, messages, events } = setup(t);
-  const parent = ok(['new', '--agent', 'orchestrator']).trim();
-  const other = ok(['new', '--agent', 'orchestrator']).trim();
+  const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
+  const other = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
   ok(['send', parent, delegate('first')]);
   await idle(parent);
   const worker = text(messages(parent).find((message) => message.role === 'toolResult'));
@@ -571,11 +610,7 @@ test('delegate with id rejects agent, unknown ids and another parent without cre
 
 test('delegate discovery and revalidation use session cwd instead of process cwd', async (t) => {
   const { env, agentDir } = home(t);
-  const previous = process.env;
-  process.env = env;
-  t.after(() => {
-    process.env = previous;
-  });
+  withEnv(t, env);
   const project = join(env.HOME, 'project');
   const localAgents = join(project, '.agents', 'agents');
   mkdirSync(localAgents, { recursive: true });
@@ -588,7 +623,7 @@ test('delegate discovery and revalidation use session cwd instead of process cwd
     '---\nname: reviewer\ndescription: Global reviewer\ntools: [bash]\n---\nGlobal prompt',
   );
   const session = {
-    ...sessionConfig({ agent: 'orchestrator', cwd: project }),
+    ...sessionConfig({ model: 'faux/faux-1', agent: 'orchestrator', cwd: project }),
     tools: ['delegate'],
   };
   const ctx = {
@@ -629,7 +664,15 @@ test('delegate resolves worker from inherited session cwd and passes it to the c
     join(localAgents, 'worker.md'),
     '---\nname: worker\ndescription: Local worker\nmodel: faux/faux-2\ntools: [bash]\n---\nLocal work.',
   );
-  const parent = ok(['new', '--agent', 'orchestrator', '--cwd', nested]).trim();
+  const parent = ok([
+    'new',
+    '--agent',
+    'orchestrator',
+    '--cwd',
+    nested,
+    '--model',
+    'faux/faux-1',
+  ]).trim();
   ok(['send', parent, delegate('assigned task')]);
   await idle(parent);
   const child = text(messages(parent).at(-1));

@@ -1,5 +1,12 @@
-import { createSlopq, type Slopq } from './slopq.ts';
+import { createSlopq, type Slopq } from './api.ts';
 
+export type {
+  ContextOptions,
+  EventsOptions,
+  ListOptions,
+  RunOptions,
+  Slopq,
+} from './api.ts';
 export type { AgentInfo, SkillInfo } from './context.ts';
 export type { ExtensionAPI, ExtensionContext, ExtensionHooks, ExtensionTool } from './extension.ts';
 export type {
@@ -12,12 +19,5 @@ export type {
   SessionStatus,
   SessionSummary,
 } from './session.ts';
-export type {
-  ContextOptions,
-  EventsOptions,
-  ListOptions,
-  RunOptions,
-  Slopq,
-} from './slopq.ts';
 
 export const slopq: Slopq = createSlopq();

@@ -12,9 +12,10 @@ import type {
   ToolResultMessage,
 } from '@earendil-works/pi-ai';
 import { visibleWidth } from '@earendil-works/pi-tui';
+import { slopq } from 'slopq';
 import { records, type SessionEvent, type SessionMessage } from '../src/session.ts';
 import { Transcript } from '../src/tui.ts';
-import { bin, home, until } from './home.ts';
+import { bin, home, until, withEnv } from './home.ts';
 
 const fullRedraw = '\x1b[2J\x1b[H\x1b[3J';
 type EventFixture = Partial<SessionEvent> & { type: SessionEvent['type']; text?: string };
@@ -164,7 +165,7 @@ test('tool previews keep untrusted keys and multiline values on one row', () => 
 
 test('incremental replay pairs parallel calls, late results and reused IDs across clear', async (t) => {
   const { ok, path } = home(t);
-  const id = ok(['new']).trim();
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const log = path(id, 'events.jsonl'),
     history = path(id, 'messages.jsonl');
   const transcript = new Transcript();
@@ -267,7 +268,7 @@ function tty(t: TestContext, env: ReturnType<typeof home>['env'], id: string, re
 test('plain attach sends only terminal input with redirected stdout', async (t) => {
   const { env, fake, ok, idle, messages } = home(t);
   fake();
-  const id = ok(['new']).trim();
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
   assert.equal(ok(['attach', id], 'piped\n'), '');
   await idle(id);
   assert.deepEqual(messages(id), []);
@@ -288,7 +289,7 @@ for (const [scheme, background, foreground, high, low] of [
   test(`PTY applies a late ${scheme} palette to existing blocks without changing the draft`, async (t) => {
     const { env, fake, ok, path, messages, idle } = home(t);
     fake();
-    const id = ok(['new']).trim();
+    const id = ok(['new', '--model', 'faux/faux-1']).trim();
     appendFileSync(
       path(id, 'events.jsonl'),
       lines(
@@ -398,17 +399,26 @@ test('PTY streams while editing, expands offscreen details, and detaches without
 
 test('PTY restores terminal settings on SIGTERM', async (t) => {
   const { ok, env } = home(t);
-  const screen = tty(t, env, ok(['new']).trim());
-  await until(() => screen.text().includes('Ctrl+D detach'));
+  const screen = tty(t, env, ok(['new', '--model', 'faux/faux-1']).trim());
+  await until(() => screen.text().includes('Ctrl+C detach'));
   process.kill(Number(readFileSync(join(env.HOME, 'pid'), 'utf8')), 'SIGTERM');
   await screen.done();
 });
 
 test('PTY restores terminal settings after log errors', async (t) => {
-  const { ok, env, path } = home(t);
-  const id = ok(['new']).trim();
+  const { ok, env, path, pending } = home(t);
+  withEnv(t, env);
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const metaPath = path(id, 'meta.json');
+  const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
+  delete meta.model;
+  writeFileSync(metaPath, JSON.stringify(meta));
+  await assert.rejects(slopq.send(id, 'direct'), /Select a model/);
+  assert.deepEqual(pending(id), []);
+  assert.ok(!existsSync(path(id, 'lock')));
+  assert.ok(!existsSync(path(id, 'runner.log')));
   const screen = tty(t, env, id);
-  await until(() => screen.text().includes('Ctrl+D detach'));
+  await until(() => screen.text().includes('Ctrl+C detach'));
   const log = path(id, 'events.jsonl');
   appendFileSync(log, lines({ type: 'text_delta', delta: '**first' }));
   await until(() => screen.text().includes('first'));
@@ -416,6 +426,9 @@ test('PTY restores terminal settings after log errors', async (t) => {
   await until(() => screen.text().includes('Select a model'));
   appendFileSync(log, lines({ type: 'text_delta', delta: ' answer**' }));
   await until(() => screen.text().includes('\x1b[1mfirst answer'));
+  assert.deepEqual(pending(id), []);
+  assert.ok(!existsSync(path(id, 'lock')));
+  assert.ok(!existsSync(path(id, 'runner.log')));
   appendFileSync(log, 'not JSON\n');
   await screen.done(1);
 });
