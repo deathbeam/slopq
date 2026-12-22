@@ -1,0 +1,202 @@
+import assert from 'node:assert/strict';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import test from 'node:test';
+import { stripVTControlCharacters as plain } from 'node:util';
+import type { JsonObject } from '@earendil-works/pi-ai';
+import { visibleWidth } from '@earendil-works/pi-tui';
+import { parseRecords } from '../src/log.ts';
+import type { SessionEvent } from '../src/session.ts';
+import { Transcript } from '../src/tui/transcript.ts';
+import { home } from './home.ts';
+import {
+  assistant,
+  call,
+  type EventFixture,
+  end,
+  lines,
+  result,
+  start,
+} from './transcript-fixture.ts';
+
+// Replay intentionally incomplete log records, including legacy assistant_end text.
+function replay(transcript: Transcript, ...events: EventFixture[]) {
+  for (const event of parseRecords<SessionEvent>(Buffer.from(lines(...events))))
+    transcript.event(event);
+}
+
+test('streamed Markdown, ANSI labels and expandable reports are safe at narrow widths', () => {
+  const transcript = new Transcript();
+  replay(
+    transcript,
+    { type: 'user', text: '⚡ question\x1b]52;c;secret\x07' },
+    { type: 'text_delta', delta: '**first' },
+  );
+  assert.match(plain(transcript.render(55).join('')), /first/);
+  replay(
+    transcript,
+    { type: 'text_delta', delta: ' answer** [link](file:///tmp/demo)\x1b' },
+    { type: 'text_delta', delta: '[3J\u202e' },
+    { type: 'assistant_end', text: 'private' },
+    { type: 'user', text: '[worker 1234-5678 stop] 1\n2\n3\n4\n5\nlast line' },
+  );
+  const output = transcript.render(55).join('\n');
+  assert.match(output, /\x1b\[38;5;4m.*>.*\x1b\[39m ⚡ question/);
+  assert.match(output, /\x1b\[38;5;5m.*worker/);
+  assert.doesNotMatch(output, /\x1b\[48;/);
+  assert.match(output, /\x1b\[1mfirst answer/);
+  assert.doesNotMatch(output, /secret|private|last line|\x1b\]|\x1b\[3J|\u202e/);
+  transcript.toggle();
+  assert.match(plain(transcript.render(55).join('')), /last line/);
+  for (const width of [4, 9, 21, 40]) {
+    assert.ok(transcript.render(width).every((line) => visibleWidth(line) <= width));
+  }
+});
+
+test('streamed paragraphs and tool output keep only the intended row gaps', () => {
+  const transcript = new Transcript();
+  const rows = () => transcript.render(50).map((line) => plain(line).trim());
+  replay(transcript, { type: 'text_delta', delta: 'first\n\n' });
+  assert.deepEqual(rows(), ['first', '']);
+  replay(transcript, { type: 'text_delta', delta: 'second\n\n' }, end('x'));
+  transcript.message(result('x', '1\n2\n3\n4\n5\n', 0));
+  const expected = [
+    'first',
+    '',
+    'second',
+    '',
+    '',
+    'sample',
+    '',
+    '1',
+    '2',
+    '3',
+    '4',
+    '5',
+    '',
+    'Took 0.0s',
+    '',
+    '',
+  ];
+  assert.deepEqual(rows(), expected);
+  transcript.toggle();
+  assert.deepEqual(rows(), expected);
+});
+
+test('collapsed tools show readable arguments and expand to the original JSON', () => {
+  const transcript = new Transcript();
+  const command = 'echo "bash is working" && uname -a && pwd';
+  const args: JsonObject[] = [
+    { command },
+    {},
+    { count: 0 },
+    { text: 'two words', flag: false, n: null, data: { a: [1, 2] } },
+  ];
+  for (const [index, fields] of args.entries()) {
+    const id = String(index);
+    replay(transcript, end(id));
+    transcript.message(assistant(call(id, fields)));
+    transcript.message(result(id, ''));
+  }
+  const rows = () =>
+    transcript
+      .render(90)
+      .map((line) => plain(line).slice(1).trimEnd())
+      .filter(Boolean);
+  assert.deepEqual(rows(), [
+    `sample ${command}`,
+    'sample',
+    'sample count=0',
+    'sample text=two words  flag=false  n=null  data={"a":[1,2]}',
+  ]);
+  transcript.toggle();
+  assert.equal(
+    rows().join('\n'),
+    args.map((fields) => `sample\n${JSON.stringify(fields, null, 2)}`).join('\n'),
+  );
+});
+
+test('tool previews keep untrusted keys and multiline values on one row', () => {
+  const transcript = new Transcript();
+  replay(transcript, start('x'));
+  const args = { 'key\nextra': '⚡\ttext\r\nhidden', other: '\x1b[3Jok\u202e\u2028more' };
+  transcript.message(assistant(call('x', args)));
+  for (const width of [80, 16, 4]) {
+    const rows = transcript.render(width);
+    assert.ok(rows.every((line) => visibleWidth(line) <= width));
+    assert.doesNotMatch(rows.join(''), /\x1b\[3J|\u202e|\u2028|\r|\n/);
+    const text = rows.map((line) => plain(line).trim()).filter(Boolean);
+    assert.equal(text.length, 1);
+    if (width === 80) assert.equal(text[0], 'sample … key…=⚡ text…  other=ok…');
+  }
+});
+
+test('incremental replay pairs parallel calls, late results and reused IDs across clear', async (t) => {
+  const { ok, path } = home(t);
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const log = path(id, 'events.jsonl'),
+    history = path(id, 'messages.jsonl');
+  const transcript = new Transcript();
+  const refresh = () => transcript.refresh(path(id));
+  const render = () => plain(transcript.render(50).join('\n')).replace(/\s+/g, ' ');
+  appendFileSync(log, lines(start('a'), start('b'), end('b'), end('a')));
+  const calls = lines(
+    { role: 'assistant', stopReason: 'aborted', content: [call('a', { value: 'discarded' })] },
+    { role: 'assistant', stopReason: 'error', content: [call('b', { value: 'discarded' })] },
+    {
+      role: 'assistant',
+      stopReason: 'toolUse',
+      content: [call('a', { value: 'one' }), call('b', { value: 'two' })],
+    },
+  );
+  const results = lines(result('a', 'first\x1b[3J', 1230), result('b', 'second', 0));
+  writeFileSync(history, calls + results.slice(0, 50));
+  await refresh();
+  assert.match(render(), /sample .*one.*sample .*two/);
+  assert.doesNotMatch(render(), /discarded|Took/);
+  assert.equal(readFileSync(history, 'utf8'), calls + results.slice(0, 50));
+  appendFileSync(history, results.slice(50));
+  await refresh();
+  assert.match(render(), /one.*first Took 1.2s sample .*two.*second Took 0.0s/);
+  assert.equal(await refresh(), false);
+  appendFileSync(log, lines(start('a'), { ...end('a'), isError: true, error: 'failed\x07' }));
+  appendFileSync(
+    history,
+    lines(assistant(call('a', { value: 'three' })), result('a', 'third', 350)),
+  );
+  await refresh();
+  transcript.toggle();
+  assert.match(render(), /one.*first.*two.*second.*sample failed.*three.*third/);
+  assert.doesNotMatch(transcript.render(50).join(''), /private|\x07|\x1b\[3J/);
+
+  writeFileSync(
+    history,
+    lines(assistant(call('a', { value: 'after' })), result('a', 'new result', 100)),
+  );
+  appendFileSync(log, lines({ type: 'clear' }, start('a'), end('a')));
+  await refresh();
+  assert.match(render(), /\[cleared\] sample .*after.*new result/);
+  assert.doesNotMatch(render(), /first|second|third/);
+  const replay = new Transcript();
+  await replay.refresh(path(id));
+  replay.toggle();
+  assert.deepEqual(replay.render(50), transcript.render(50));
+  assert.equal(
+    ok(['attach', id]),
+    '[sample started]\n[sample started]\n[sample done]\n[sample done]\n' +
+      '[sample started]\n[sample failed: failed]\n[cleared]\n[sample started]\n[sample done]\n',
+  );
+});
+
+test('missing tool names and errors use the same defaults as plain attach', () => {
+  const transcript = new Transcript();
+  replay(
+    transcript,
+    { type: 'tool_execution_start' },
+    { type: 'tool_execution_end', isError: true },
+    { type: 'error' },
+  );
+  assert.match(
+    plain(transcript.render(50).join(' ')),
+    /tool failed\s+unknown error\s+Error: unknown error/,
+  );
+});

@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import {
@@ -7,83 +7,37 @@ import {
   openSync,
   readdirSync,
   readFileSync,
-  readlinkSync,
-  realpathSync,
   renameSync,
   rmSync,
   statSync,
   truncateSync,
   unlinkSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { extname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { AgentEvent, AgentMessage, AgentToolResult } from '@earendil-works/pi-agent-core';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
+import { isMissing } from './config.ts';
+import { type Lock, withDirLock } from './lock.ts';
+import { createEventWriter, firstRecord, lastRecord } from './log.ts';
 import {
-  eventLog,
-  firstRecord,
   type InboxRequest,
   idPattern,
-  lastRecord,
   loadSession,
-  missing,
-  publish,
   type RequestMessage,
+  readStatus,
   type Session,
   type SessionMessage,
   type SessionState,
   type SessionStatus,
   type SessionSummary,
   sessionDir,
-  sessions,
-  status,
+  sessionsDir,
+  writeJsonAtomic,
 } from './session.ts';
 
 function inbox(dir: string) {
   return readdirSync(join(dir, 'inbox')).sort();
-}
-
-export async function send(id: string, text: string, parentId?: string) {
-  const session = loadSession(id, parentId);
-  if (typeof text !== 'string') throw new TypeError('Expected prompt text');
-  if (!text.trim()) return;
-  if (!session.model) throw new Error('Select a model when creating the session');
-  const requestId = `${Date.now()}-${randomUUID()}`;
-  await own(session, 'wake', { requestId, data: { text, parentId } });
-  return requestId;
-}
-
-export function interrupt(id: string, parentId?: string) {
-  const dir = sessionDir(loadSession(id, parentId).id);
-  const current = status(dir);
-  if (current.state === 'running') publish(dir, `interrupt-${current.runId}`, true);
-}
-
-export function clear(id: string, parentId?: string) {
-  return own(loadSession(id, parentId), 'clear');
-}
-
-type Lock = (fd: number, flag: '-n' | '-u') => boolean;
-
-function flock(flag: '-x' | '-n' | '-u', ...fds: number[]) {
-  const child = spawnSync('flock', [flag, '3'], { stdio: ['ignore', 'ignore', 'pipe', ...fds] });
-  if (child.error) throw new Error(`flock ${flag}: ${child.error.message}`, { cause: child.error });
-  if (child.status === 1 && flag === '-n') return false;
-  if (child.status !== 0)
-    throw new Error(`flock: ${child.stderr.toString().trim() || child.signal || child.status}`);
-  return true;
-}
-
-// Keep this synchronous: a probe must never look like a runner to a sender.
-function gated<T>(dir: string, check: (lock: Lock) => T) {
-  const gate = openSync(dir, 'r');
-  try {
-    flock('-x', gate);
-    // A helper surviving its parent must keep the gate for as long as it holds the probe.
-    return check((fd, flag) => flock(flag, fd, gate));
-  } finally {
-    closeSync(gate);
-  }
 }
 
 function openLock(dir: string) {
@@ -91,17 +45,17 @@ function openLock(dir: string) {
     return openSync(join(dir, 'lock'), 'r');
   } catch (error) {
     // Fresh sessions have no lock.
-    if (missing(error)) return undefined;
+    if (isMissing(error)) return undefined;
     throw error;
   }
 }
 
 function observe(dir: string) {
-  return gated(dir, (lock) => {
+  return withDirLock(dir, (lock) => {
     const fd = openLock(dir);
     try {
       if (fd !== undefined && !lock(fd, '-n')) return false;
-      const current = status(dir);
+      const current = readStatus(dir);
       if (current.state === 'error') throw new Error(current.message || 'Runner failed');
       if (current.state === 'running') throw new Error('Runner stopped unexpectedly');
       if (inbox(dir).length) throw new Error('Pending requests without a runner');
@@ -126,13 +80,13 @@ function deriveState(current: SessionStatus, pending: boolean): SessionState {
 
 // Probe only sessions that claim to be running, and close the probe before releasing the gate.
 function readState(dir: string): { state: SessionState; pending: boolean } {
-  const initial = status(dir);
+  const initial = readStatus(dir);
   if (initial.state !== 'running') {
     const pending = inbox(dir).length > 0;
     return { state: deriveState(initial, pending), pending };
   }
-  return gated(dir, (lock): { state: SessionState; pending: boolean } => {
-    const current = status(dir);
+  return withDirLock(dir, (lock): { state: SessionState; pending: boolean } => {
+    const current = readStatus(dir);
     const pending = inbox(dir).length > 0;
     if (current.state !== 'running') return { state: deriveState(current, pending), pending };
     const fd = openLock(dir);
@@ -146,12 +100,12 @@ function readState(dir: string): { state: SessionState; pending: boolean } {
 }
 
 function disappeared(error: unknown, id: string) {
-  return missing(error) || (error instanceof Error && error.message === `Unknown session: ${id}`);
+  return isMissing(error) || (error instanceof Error && error.message === `Unknown session: ${id}`);
 }
 
 function withSessionLock<T>(session: Session, action: (dir: string, fd: number, lock: Lock) => T) {
   const dir = sessionDir(session.id);
-  return gated(dir, (lock) => {
+  return withDirLock(dir, (lock) => {
     const fd = openSync(join(dir, 'lock'), 'a', 0o600);
     try {
       return action(dir, fd, lock);
@@ -161,15 +115,15 @@ function withSessionLock<T>(session: Session, action: (dir: string, fd: number, 
   });
 }
 
-function loadSessions(): Session[] {
+function loadSessions(root?: Session): Session[] {
   let names: string[];
   try {
-    names = readdirSync(sessions());
+    names = readdirSync(sessionsDir());
   } catch (error) {
-    if (missing(error)) return [];
+    if (isMissing(error)) return [];
     throw error;
   }
-  return names
+  const sessions = names
     .filter((name) => idPattern.test(name))
     .flatMap((id) => {
       try {
@@ -179,165 +133,36 @@ function loadSessions(): Session[] {
         throw error;
       }
     });
-}
+  const ids = new Set(sessions.map((session) => session.id));
+  const children = new Map<string | undefined, Session[]>();
+  for (const session of sessions) {
+    const parent = session.parentId && ids.has(session.parentId) ? session.parentId : undefined;
+    const siblings = children.get(parent) ?? [];
+    siblings.push(session);
+    children.set(parent, siblings);
+  }
 
-export function listSessions(
-  parentId?: string,
-  {
-    cwd: cwdFilter,
-    state: stateFilter,
-    parentId: parentFilter,
-  }: { cwd?: string; state?: readonly SessionState[]; parentId?: string } = {},
-): SessionSummary[] {
-  const loaded = loadSessions();
-  const byId = new Map(loaded.map((session) => [session.id, session]));
-  const depth = (session: Session) => {
-    let depth = 0;
-    const seen = new Set<string>();
-    let owner = session.parentId;
-    while (owner !== undefined && !seen.has(owner)) {
-      seen.add(owner);
-      depth++;
-      owner = byId.get(owner)?.parentId;
-    }
-    return depth;
-  };
-  const ordered = loaded
-    .map((session) => ({ session, depth: depth(session) }))
-    .sort((a, b) => b.depth - a.depth);
   // Read workers before parents so a report cannot arrive after a parent looks idle.
-  const states = ordered.flatMap(({ session }) => {
-    const dir = sessionDir(session.id);
-    try {
-      return [{ session, dir, ...readState(dir) }];
-    } catch (error) {
-      if (disappeared(error, session.id)) return [];
-      throw error;
-    }
-  });
-  const waiting = new Set<string>();
-  for (const { session, state } of states) {
-    if (session.parentId && (state === 'running' || state === 'pending'))
-      waiting.add(session.parentId);
-  }
-  const derived = states.map(({ session, dir, state, pending }) => ({
-    session,
-    dir,
-    pending,
-    state: state === 'idle' && waiting.has(session.id) ? ('waiting' as const) : state,
-  }));
-  return derived
-    .filter(
-      ({ session, state }) =>
-        (!parentId || session.parentId === parentId) &&
-        (parentFilter === undefined || session.parentId === parentFilter) &&
-        (cwdFilter === undefined || session.cwd === cwdFilter) &&
-        (stateFilter === undefined || stateFilter.includes(state)),
-    )
-    .flatMap(({ session, dir, state, pending }) => {
-      try {
-        const { id, agent, cwd, parentId } = session;
-        const mtime = (name: string) => statSync(join(dir, name)).mtimeMs;
-        const activity = Math.max(
-          mtime('status.json'),
-          mtime('events.jsonl'),
-          pending ? mtime('inbox') : 0,
-        );
-        // The agent omits system messages, so each conversation starts with the user.
-        const first = firstRecord(join(dir, 'messages.jsonl'));
-        const content = first?.role === 'user' ? first.content : undefined;
-        const block = typeof content === 'string' ? content : content?.[0];
-        const prompt =
-          typeof block === 'string' ? block : block && 'text' in block ? (block.text ?? '') : '';
-        return [
-          {
-            id,
-            ...(parentId === undefined ? {} : { parentId }),
-            agent,
-            cwd,
-            activity,
-            state,
-            prompt,
-          },
-        ];
-      } catch (error) {
-        if (disappeared(error, session.id)) return [];
-        throw error;
-      }
-    })
-    .sort((a, b) => b.activity - a.activity || a.id.localeCompare(b.id));
-}
-
-export async function rm(id: string, parentId?: string) {
-  const target = loadSession(id, parentId);
-  const byId = new Map(loadSessions().map((session) => [session.id, session]));
-  const root = byId.get(target.id);
-  if (!root) throw new Error(`Unknown session: ${id}`);
-  const children = new Map<string, Session[]>();
-  for (const session of byId.values()) {
-    if (!session.parentId || session.parentId === session.id) continue;
-    const list = children.get(session.parentId);
-    if (list) list.push(session);
-    else children.set(session.parentId, [session]);
-  }
   const ordered: Session[] = [];
-  const seen = new Set<string>();
   const visit = (session: Session) => {
-    if (seen.has(session.id)) return;
-    seen.add(session.id);
     for (const child of children.get(session.id) ?? []) visit(child);
     ordered.push(session);
   };
-  visit(root);
-  const step = (session: Session, action: () => void) => {
-    try {
-      action();
-    } catch (error) {
-      if (!disappeared(error, session.id)) throw error;
-      if (session.id === target.id) throw new Error(`Unknown session: ${id}`);
-    }
-  };
-  for (const session of ordered) {
-    step(session, () => {
-      const busy = withSessionLock(session, (_dir, fd, lock) => !lock(fd, '-n'));
-      if (busy) throw new Error(`Session is busy: ${session.id}`);
-    });
-  }
-  // Workers already deleted stay deleted if a later session turns out to be busy.
-  for (const session of ordered) {
-    step(session, () => {
-      const hidden = join(sessions(), `.${session.id}`);
-      withSessionLock(session, (dir, fd, lock) => {
-        if (!lock(fd, '-n')) throw new Error(`Session is busy: ${session.id}`);
-        renameSync(dir, hidden);
-      });
-      rmSync(hidden, { recursive: true, force: true });
-    });
-  }
+  for (const session of root ? [root] : (children.get(undefined) ?? [])) visit(session);
+  return ordered;
 }
 
-export async function wait(id: string, parentId?: string) {
-  const dir = sessionDir(loadSession(id, parentId).id);
-  try {
-    while (observe(dir) === false) await sleep(50);
-  } catch (error) {
-    if (missing(error)) throw new Error(`Unknown session: ${id}`);
-    throw error;
-  }
-}
-
-export function last(id: string, parentId?: string) {
-  const record = observe(sessionDir(loadSession(id, parentId).id));
-  if (record === false) throw new Error('Session is busy');
-  const text = contentText(record?.content ?? []);
-  if (!text.trim()) throw new Error('No final answer');
-  return text;
-}
-
+// Launch, drain, ownership and delivery recurse through parent reports; keep this cluster together.
 async function launch(session: Session, dir: string, fd: number) {
+  const executable = join(
+    import.meta.dirname,
+    '..',
+    'bin',
+    `runner${extname(import.meta.filename)}`,
+  );
   const log = openSync(join(dir, 'runner.log'), 'a', 0o600);
   try {
-    const child = spawn(process.execPath, [import.meta.filename, session.id], {
+    const child = spawn(process.execPath, [executable, session.id], {
       cwd: session.cwd,
       detached: true,
       stdio: ['ignore', 'ignore', log, fd],
@@ -349,77 +174,16 @@ async function launch(session: Session, dir: string, fd: number) {
   }
 }
 
-async function own(
-  session: Session,
-  operation: 'run' | 'clear' | 'wake',
-  request?: { requestId: string; data: InboxRequest },
-) {
-  const dir = sessionDir(session.id);
-  const lockPath = join(dir, 'lock');
-  if (operation === 'run' && readlinkSync('/proc/self/fd/3') !== realpathSync(lockPath)) {
-    throw new Error('Runner must inherit the session lock');
-  }
-  const fd = operation === 'run' ? 3 : openSync(lockPath, 'a', 0o600);
-  const busy = new Error('Session is busy');
-  let failure: unknown;
-  try {
-    const acquired = gated(dir, (lock) => {
-      if (request) publish(dir, join('inbox', request.requestId), request.data);
-      if (operation === 'clear' && inbox(dir).length) throw busy;
-      return lock(fd, '-n');
-    });
-    if (!acquired) {
-      if (operation === 'clear') throw busy;
-      return;
-    }
-    for (;;) {
-      let transferred = false;
-      let blocked: Set<string> | undefined;
-      let retry = false;
-      try {
-        if (operation === 'run') {
-          await drain(session, dir);
-        } else if (operation === 'clear') {
-          operation = 'wake';
-          const emit = eventLog(dir);
-          truncateSync(join(dir, 'messages.jsonl'));
-          emit({ type: 'clear' });
-          publish(dir, 'status.json', { state: 'idle' });
-        } else if (inbox(dir).length) {
-          await launch(session, dir, fd);
-          transferred = true; // Close our copy without unlocking the runner's.
-          break;
-        }
-      } catch (error) {
-        failure = error;
-        blocked = new Set(inbox(dir)); // Don't spin on a startup failure. A new send can retry.
-        const message = error instanceof Error ? error.message : String(error);
-        publish(dir, 'status.json', { state: 'error', message });
-        eventLog(dir)({ type: 'error', message });
-      } finally {
-        // A sender may still hold a copy of this open description. Close alone isn't release.
-        if (!transferred)
-          retry = gated(dir, (lock) => {
-            lock(fd, '-u');
-            return inbox(dir).some((id) => !blocked?.has(id)) && lock(fd, '-n');
-          });
-      }
-      if (!retry) break;
-    }
-  } finally {
-    closeSync(fd);
-  }
-  if (failure) throw failure;
-}
-
 function requestIdOf(message: AgentMessage) {
   if (message.role === 'user' && 'requestId' in message && typeof message.requestId === 'string')
     return message.requestId;
 }
 
 async function drain(session: Session, dir: string) {
-  const emit = eventLog(dir);
-  const previous = status(dir);
+  const { getRuntime } = await import('./extensions.ts');
+  const runtime = await getRuntime();
+  const emit = createEventWriter(dir);
+  const previous = readStatus(dir);
   if (previous.state === 'running') {
     emit({
       type: 'error',
@@ -429,7 +193,7 @@ async function drain(session: Session, dir: string) {
   }
   const { createAgent } = await import('./agent.ts');
   let reportTo: string | undefined;
-  const agent = await createAgent(session, onEvent);
+  const agent = await createAgent(session, runtime, onEvent);
   const path = (id: string) => join(dir, 'inbox', id);
   const committed = new Set(agent.state.messages.map(requestIdOf));
   for (const id of inbox(dir)) {
@@ -506,7 +270,7 @@ async function drain(session: Session, dir: string) {
         agent.abort();
       }
     }
-    publish(dir, 'status.json', { state: 'running', runId, pid: process.pid });
+    writeJsonAtomic(dir, 'status.json', { state: 'running', runId, pid: process.pid });
     emit({ type: 'run_start', runId });
     reportTo = undefined;
     const unsubscribe = agent.subscribe(({ type }) => {
@@ -537,13 +301,195 @@ async function drain(session: Session, dir: string) {
       await send(reportTo, report.trimEnd());
     }
   }
-  publish(dir, 'status.json', { state: 'idle' });
+  writeJsonAtomic(dir, 'status.json', { state: 'idle' });
 }
 
-// Tools import management, which imports this module. Finish evaluation before loading the agent.
-if (process.argv[1] === import.meta.filename) {
-  own(loadSession(process.argv[2]), 'run').catch((error) => {
-    console.error(error);
-    process.exitCode = 1;
-  });
+export async function runAsOwner(
+  session: Session,
+  operation: 'run' | 'clear' | 'wake',
+  request?: { requestId: string; data: InboxRequest },
+) {
+  const dir = sessionDir(session.id);
+  const fd = operation === 'run' ? 3 : openSync(join(dir, 'lock'), 'a', 0o600);
+  const busy = new Error('Session is busy');
+  let failure: unknown;
+  try {
+    const acquired = withDirLock(dir, (lock) => {
+      if (request) writeJsonAtomic(dir, join('inbox', request.requestId), request.data);
+      if (operation === 'clear' && inbox(dir).length) throw busy;
+      return lock(fd, '-n');
+    });
+    if (!acquired) {
+      if (operation === 'clear') throw busy;
+      return;
+    }
+    for (;;) {
+      let transferred = false;
+      let blocked: Set<string> | undefined;
+      let retry = false;
+      try {
+        if (operation === 'run') {
+          await drain(session, dir);
+        } else if (operation === 'clear') {
+          operation = 'wake';
+          const emit = createEventWriter(dir);
+          truncateSync(join(dir, 'messages.jsonl'));
+          rmSync(join(dir, 'compaction.json'), { force: true });
+          emit({ type: 'clear' });
+          writeJsonAtomic(dir, 'status.json', { state: 'idle' });
+        } else if (inbox(dir).length) {
+          await launch(session, dir, fd);
+          transferred = true; // Close our copy without unlocking the runner's.
+          break;
+        }
+      } catch (error) {
+        failure = error;
+        blocked = new Set(inbox(dir)); // Don't spin on a startup failure. A new send can retry.
+        const message = error instanceof Error ? error.message : String(error);
+        writeJsonAtomic(dir, 'status.json', { state: 'error', message });
+        createEventWriter(dir)({ type: 'error', message });
+        const parentId = session.parentId;
+        // Only the sender that owns the wake sees the spawn error directly.
+        if (parentId && !request?.data.parentId) {
+          for (const id of blocked) {
+            let queued: InboxRequest;
+            try {
+              queued = JSON.parse(readFileSync(join(dir, 'inbox', id), 'utf8')) as InboxRequest;
+            } catch {
+              continue;
+            }
+            if (queued.parentId !== parentId) continue;
+            const text = message.slice(0, 2000);
+            const report = `[worker ${session.id} error] ${text}${message.length > 2000 ? '…' : ''}`;
+            try {
+              await send(parentId, report);
+            } catch {
+              // Keep the worker's startup error if its parent cannot be reached.
+            }
+            break;
+          }
+        }
+      } finally {
+        // A sender may still hold a copy of this open description. Close alone isn't release.
+        if (!transferred)
+          retry = withDirLock(dir, (lock) => {
+            lock(fd, '-u');
+            return inbox(dir).some((id) => !blocked?.has(id)) && lock(fd, '-n');
+          });
+      }
+      if (!retry) break;
+    }
+  } finally {
+    closeSync(fd);
+  }
+  if (failure) throw failure;
+}
+
+export async function send(id: string, text: string, parentId?: string) {
+  const session = loadSession(id, parentId);
+  if (typeof text !== 'string') throw new TypeError('Expected prompt text');
+  if (!text.trim()) return;
+  if (!session.model) throw new Error('Select a model when creating the session');
+  const requestId = `${Date.now()}-${randomUUID()}`;
+  await runAsOwner(session, 'wake', { requestId, data: { text, parentId } });
+  return requestId;
+}
+
+export function interrupt(id: string, parentId?: string) {
+  const dir = sessionDir(loadSession(id, parentId).id);
+  const current = readStatus(dir);
+  if (current.state === 'running') writeJsonAtomic(dir, `interrupt-${current.runId}`, true);
+}
+
+export function clear(id: string, parentId?: string) {
+  return runAsOwner(loadSession(id, parentId), 'clear');
+}
+
+export function listSessions(
+  parentId?: string,
+  {
+    cwd: cwdFilter,
+    state: stateFilter,
+    parent: parentFilter,
+  }: { cwd?: string; state?: readonly SessionState[]; parent?: string } = {},
+): SessionSummary[] {
+  const waiting = new Set<string>();
+  return loadSessions()
+    .flatMap((session): SessionSummary[] => {
+      const { id, agent, cwd } = session;
+      const dir = sessionDir(id);
+      try {
+        const { state: current, pending } = readState(dir);
+        if (session.parentId && (current === 'running' || current === 'pending'))
+          waiting.add(session.parentId);
+        const state = current === 'idle' && waiting.has(id) ? 'waiting' : current;
+        if (
+          (parentId && session.parentId !== parentId) ||
+          (parentFilter !== undefined && session.parentId !== parentFilter) ||
+          (cwdFilter !== undefined && cwd !== cwdFilter) ||
+          (stateFilter !== undefined && !stateFilter.includes(state))
+        )
+          return [];
+
+        const mtime = (name: string) => statSync(join(dir, name)).mtimeMs;
+        const activity = Math.max(
+          mtime('status.json'),
+          mtime('events.jsonl'),
+          pending ? mtime('inbox') : 0,
+        );
+        // The agent omits system messages, so each conversation starts with the user.
+        const first = firstRecord(join(dir, 'messages.jsonl'));
+        const prompt = first?.role === 'user' ? contentText(first.content) : '';
+        return [
+          {
+            id,
+            ...(session.parentId === undefined ? {} : { parentId: session.parentId }),
+            agent,
+            cwd,
+            activity,
+            state,
+            prompt,
+          },
+        ];
+      } catch (error) {
+        if (disappeared(error, session.id)) return [];
+        throw error;
+      }
+    })
+    .sort((a, b) => b.activity - a.activity || a.id.localeCompare(b.id));
+}
+
+export function rm(id: string, parentId?: string): void {
+  const ordered = loadSessions(loadSession(id, parentId));
+  for (const session of ordered) {
+    const busy = withSessionLock(session, (_dir, fd, lock) => !lock(fd, '-n'));
+    if (busy) throw new Error(`Session is busy: ${session.id}`);
+  }
+  // Workers already deleted stay deleted if a later session turns out to be busy.
+  for (const session of ordered) {
+    const hidden = join(sessionsDir(), `.${session.id}`);
+    withSessionLock(session, (dir, fd, lock) => {
+      if (!lock(fd, '-n')) throw new Error(`Session is busy: ${session.id}`);
+      renameSync(dir, hidden);
+    });
+    rmSync(hidden, { recursive: true, force: true });
+  }
+}
+
+export async function wait(id: string, parentId?: string) {
+  const dir = sessionDir(loadSession(id, parentId).id);
+  try {
+    while (observe(dir) === false) await sleep(50);
+  } catch (error) {
+    if (isMissing(error)) throw new Error(`Unknown session: ${id}`);
+    throw error;
+  }
+}
+
+export function last(id: string, parentId?: string) {
+  const record = observe(sessionDir(loadSession(id, parentId).id));
+  if (record === false) throw new Error('Session is busy');
+  const text = contentText(record?.content ?? []);
+  if (!text.trim()) throw new Error('No final answer');
+  return text;
 }

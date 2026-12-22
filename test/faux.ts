@@ -6,7 +6,7 @@ import {
   fauxText,
   fauxThinking,
 } from '@earendil-works/pi-ai';
-import { defaults } from '../src/registry.ts';
+import { builtins } from '../src/models.ts';
 
 export const faux = fauxProvider({
   models: [
@@ -14,7 +14,7 @@ export const faux = fauxProvider({
     { id: 'faux-2', reasoning: true },
   ],
 });
-defaults.providers = () => [faux.provider];
+builtins.providers = () => [faux.provider];
 
 const echo: FauxResponseFactory = ({ messages }) => {
   const last = messages.at(-1);

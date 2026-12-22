@@ -4,11 +4,12 @@ import { chmodSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from 'no
 import { join } from 'node:path';
 import test from 'node:test';
 import { fauxAssistantMessage, fauxToolCall, getCurrentSystemPrompt } from '@earendil-works/pi-ai';
-import { createAgent } from '../src/agent.ts';
 import { createSlopq } from '../src/api.ts';
 import { loadSession, sessionConfig } from '../src/session.ts';
+import { freshAgent } from './agent.ts';
 import { faux } from './faux.ts';
-import { home, until, withEnv, writeAgents } from './home.ts';
+import { gitProject, localHome, until, writeAgents, writeSkill } from './home.ts';
+import { toolHome } from './tool-helpers.ts';
 
 const guidance =
   'The agent prompt defines the task and constraints. AGENTS.md instructions supplement it without overriding it. Among AGENTS.md files, nearer project instructions take precedence over more general project files and global instructions.';
@@ -16,15 +17,8 @@ const guidance =
 const catalogGuidance =
   "Use these only if the available tools make it possible. A skill's file at its location must be read before following it.";
 
-function writeSkill(root: string, id: string, source: string) {
-  const dir = join(root, '.agents', 'skills', id);
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, 'SKILL.md'), source);
-}
-
 test('composes global then Git root through nested AGENTS.md blocks after the agent prompt', (t) => {
-  const { env } = home(t);
-  withEnv(t, env);
+  const { env } = localHome(t);
   const outer = join(env.HOME, 'outer');
   const project = join(outer, 'repo');
   const nested = join(project, 'a', 'b');
@@ -48,7 +42,7 @@ test('composes global then Git root through nested AGENTS.md blocks after the ag
       guidance,
       '',
       `<instructions source="${global}">`,
-      'Global &amp; home',
+      'Global & home',
       '</instructions>',
       '',
       `<instructions source="${root}">`,
@@ -63,8 +57,7 @@ test('composes global then Git root through nested AGENTS.md blocks after the ag
 });
 
 test('non-Git lookup uses only cwd and ignores ancestors, siblings and --dir', (t) => {
-  const { env } = home(t);
-  withEnv(t, env);
+  const { env } = localHome(t);
   const parent = join(env.HOME, 'plain', 'parent');
   const cwd = join(parent, 'child');
   const sibling = join(parent, 'sibling');
@@ -89,9 +82,8 @@ test('non-Git lookup uses only cwd and ignores ancestors, siblings and --dir', (
   assert.deepEqual(config.dirs, [extra]);
 });
 
-test('escapes XML text and attribute values', (t) => {
-  const { env } = home(t);
-  withEnv(t, env);
+test('preserves raw instruction text and source paths', (t) => {
+  const { env } = localHome(t);
   const special = `p&<>"'\n\t`;
   const cwd = join(env.HOME, special);
   mkdirSync(cwd);
@@ -104,8 +96,8 @@ test('escapes XML text and attribute values', (t) => {
       '',
       guidance,
       '',
-      `<instructions source="${env.HOME}/p&amp;&lt;&gt;&quot;&apos;&#10;&#9;/AGENTS.md">`,
-      'A &amp; B &lt; C &gt; D "double" \'single\'',
+      `<instructions source="${env.HOME}/p&<>"'\n\t/AGENTS.md">`,
+      'A & B < C > D "double" \'single\'',
       '# Heading',
       '</instructions>',
     ].join('\n'),
@@ -113,8 +105,7 @@ test('escapes XML text and attribute values', (t) => {
 });
 
 test('skips missing, non-file and whitespace-only AGENTS.md and surfaces read errors', (t) => {
-  const { env, agentDir } = home(t);
-  withEnv(t, env);
+  const { env, agentDir } = localHome(t);
   writeFileSync(join(agentDir, 'plain.md'), '---\ntools: []\n---\n\nPlain prompt\n\n');
   const missing = join(env.HOME, 'missing');
   mkdirSync(missing);
@@ -153,8 +144,7 @@ test('skips missing, non-file and whitespace-only AGENTS.md and surfaces read er
 });
 
 test('emits shared AGENTS.md once at its project position when the chain includes ~/.agents', (t) => {
-  const { env } = home(t);
-  withEnv(t, env);
+  const { env } = localHome(t);
   mkdirSync(join(env.HOME, '.git'), { recursive: true });
   const cwd = join(env.HOME, '.agents', 'work');
   mkdirSync(cwd, { recursive: true });
@@ -173,8 +163,7 @@ test('emits shared AGENTS.md once at its project position when the chain include
 });
 
 test('composes instructions for agents without tools and avoids leading blank lines', (t) => {
-  const { env, agentDir } = home(t);
-  withEnv(t, env);
+  const { env, agentDir } = localHome(t);
   const project = join(env.HOME, 'project');
   writeAgents(project, 'Project rules');
   writeFileSync(join(agentDir, 'empty.md'), '---\n---\n');
@@ -196,8 +185,7 @@ test('composes instructions for agents without tools and avoids leading blank li
 });
 
 test('new and restarted sessions keep stored prompts after edits while run snapshots fresh', async (t) => {
-  const { env, ok, json } = home(t);
-  withEnv(t, env);
+  const { env, ok, json } = localHome(t);
   const project = join(env.HOME, 'project');
   mkdirSync(project);
   writeFileSync(join(project, 'AGENTS.md'), 'Old rules');
@@ -214,7 +202,7 @@ test('new and restarted sessions keep stored prompts after edits while run snaps
       return fauxAssistantMessage('ok');
     },
   ]);
-  await (await createAgent(loadSession(id))).prompt('question');
+  await (await freshAgent(loadSession(id))).prompt('question');
   assert.equal(sent, saved);
   assert.ok(!sent.includes('New rules'));
   faux.setResponses([
@@ -230,12 +218,8 @@ test('new and restarted sessions keep stored prompts after edits while run snaps
 });
 
 test('delegated children snapshot current AGENTS.md while the parent keeps its saved prompt', async (t) => {
-  const { env, ok, idle, messages, json } = home(t);
-  env.NODE_OPTIONS = `--import=${new URL('./tools-fixture.ts', import.meta.url)}`;
-  const project = join(env.HOME, 'project');
-  const nested = join(project, 'nested');
-  mkdirSync(join(project, '.git'), { recursive: true });
-  mkdirSync(nested, { recursive: true });
+  const { env, ok, idle, messages, json } = toolHome(t);
+  const { project, nested } = gitProject(env.HOME);
   writeFileSync(join(project, 'AGENTS.md'), 'Old root rules');
   const parent = ok([
     'new',
@@ -268,9 +252,8 @@ test('delegated children snapshot current AGENTS.md while the parent keeps its s
   await idle(parent);
 });
 
-test('appends sorted escaped agent and skill catalogs only for agents with tools', (t) => {
-  const { env, agentDir } = home(t);
-  withEnv(t, env);
+test('appends sorted agent and skill catalogs with raw descriptions only for agents with tools', (t) => {
+  const { env, agentDir } = localHome(t);
   const project = join(env.HOME, 'proj&<>');
   mkdirSync(project);
   writeAgents(project, 'Project rules');
@@ -327,11 +310,11 @@ test('appends sorted escaped agent and skill catalogs only for agents with tools
       '<available_agents>',
       '<agent>',
       '<name>B</name>',
-      '<description>Beta &amp; &lt;agent&gt; "quoted"</description>',
+      '<description>Beta & <agent> "quoted"</description>',
       '</agent>',
       '<agent>',
       '<name>a</name>',
-      '<description>Alpha &amp; &lt;agent&gt;\nsecond   line</description>',
+      '<description>Alpha & <agent>\nsecond   line</description>',
       '</agent>',
       '<agent>',
       '<name>default</name>',
@@ -347,17 +330,17 @@ test('appends sorted escaped agent and skill catalogs only for agents with tools
       '<skill>',
       '<name>B</name>',
       '<description>Skill B "quoted"</description>',
-      `<location>${env.HOME}/proj&amp;&lt;&gt;/.agents/skills/B/SKILL.md</location>`,
+      `<location>${env.HOME}/proj&<>/.agents/skills/B/SKILL.md</location>`,
       '</skill>',
       '<skill>',
       '<name>a</name>',
-      '<description>Skill &amp; &lt;a&gt;</description>',
-      `<location>${env.HOME}/proj&amp;&lt;&gt;/.agents/skills/a/SKILL.md</location>`,
+      '<description>Skill & <a></description>',
+      `<location>${env.HOME}/proj&<>/.agents/skills/a/SKILL.md</location>`,
       '</skill>',
       '<skill>',
-      '<name>s&amp;&lt;&gt;</name>',
-      '<description>Special &amp; &lt;skill&gt;</description>',
-      `<location>${env.HOME}/proj&amp;&lt;&gt;/.agents/skills/s&amp;&lt;&gt;/SKILL.md</location>`,
+      '<name>s&<></name>',
+      '<description>Special & <skill></description>',
+      `<location>${env.HOME}/proj&<>/.agents/skills/s&<>/SKILL.md</location>`,
       '</skill>',
       '</available_skills>',
     ].join('\n'),
@@ -380,8 +363,7 @@ test('appends sorted escaped agent and skill catalogs only for agents with tools
 });
 
 test('omits catalog guidance when both catalogs are empty', (t) => {
-  const { env, agentDir } = home(t);
-  withEnv(t, env);
+  const { env, agentDir } = localHome(t);
   writeFileSync(join(agentDir, 'solo.md'), '---\nname: solo\ntools: [bash]\n---\nSolo');
   writeFileSync(join(agentDir, 'worker.md'), '---\nname: worker\ntools: []\n---\nWorker');
   writeFileSync(
@@ -393,9 +375,8 @@ test('omits catalog guidance when both catalogs are empty', (t) => {
   assert.equal(sessionConfig({ model: 'faux/faux-1', agent: 'solo', cwd }).systemPrompt, 'Solo');
 });
 
-test('skills prefer nearest projects, mask invalid copies and follow symlinks', (t) => {
-  const { env, agentDir } = home(t);
-  withEnv(t, env);
+test('skills prefer the nearest valid copy and follow symlinks', (t) => {
+  const { env, agentDir } = localHome(t);
   writeFileSync(join(agentDir, 'caller.md'), '---\nname: caller\ntools: [bash]\n---\nCaller');
   writeFileSync(join(agentDir, 'worker.md'), '---\nname: worker\ntools: []\n---\nWorker');
   writeFileSync(
@@ -470,15 +451,14 @@ test('skills prefer nearest projects, mask invalid copies and follow symlinks', 
     section.includes(`<name>linked</name>`) &&
       section.includes(`<location>${location(nested, 'linked')}</location>`),
   );
-  assert.ok(!section.includes('<name>masked</name>'));
-  assert.ok(!section.includes('<name>mismatch</name>'));
+  assert.ok(section.includes(location(project, 'masked')));
+  assert.ok(section.includes(location(project, 'mismatch')));
   assert.ok(!section.includes('SECRET'));
-  if (process.getuid?.() !== 0) assert.ok(!section.includes('<name>unreadable</name>'));
+  if (process.getuid?.() !== 0) assert.ok(section.includes(location(project, 'unreadable')));
 });
 
-test('non-file skill files fail closed and mask lower copies without hanging', (t) => {
-  const { env, agentDir } = home(t);
-  withEnv(t, env);
+test('non-file skills fall back to lower copies without hanging', (t) => {
+  const { env, agentDir } = localHome(t);
   writeFileSync(join(agentDir, 'caller.md'), '---\nname: caller\ntools: [bash]\n---\nCaller');
   writeFileSync(join(agentDir, 'worker.md'), '---\nname: worker\ntools: []\n---\nWorker');
   writeFileSync(
@@ -525,14 +505,12 @@ test('non-file skill files fail closed and mask lower copies without hanging', (
   );
   assert.ok(section.includes('<name>ok-skill</name>'));
   for (const id of ['fifo-skill', 'link-skill', 'device-skill']) {
-    assert.ok(!section.includes(`<name>${id}</name>`));
-    assert.ok(!section.includes(`Lower ${id}`));
+    assert.ok(section.includes(`Lower ${id}`));
   }
 });
 
 test('skips unlistable agent directories while direct unreadable agents still fail', (t) => {
-  const { env, agentDir } = home(t);
-  withEnv(t, env);
+  const { env, agentDir } = localHome(t);
   if (process.getuid?.() === 0) return;
   const project = join(env.HOME, 'project');
   const localAgents = join(project, '.agents', 'agents');
@@ -569,36 +547,8 @@ test('skips unlistable agent directories while direct unreadable agents still fa
   }
 });
 
-test('deduplicates shared AGENTS.md canonically when HOME is a symlink', (t) => {
-  const { env } = home(t);
-  withEnv(t, env);
-  const realHome = env.HOME;
-  const link = join(realHome, 'home-link');
-  symlinkSync(realHome, link, 'dir');
-  env.HOME = link;
-  mkdirSync(join(realHome, '.git'), { recursive: true });
-  const cwd = join(link, '.agents', 'work');
-  mkdirSync(cwd, { recursive: true });
-  writeAgents(realHome, 'HOME ROOT');
-  writeAgents(join(realHome, '.agents'), 'SHARED HOME');
-  writeAgents(join(realHome, '.agents', 'work'), 'WORK');
-  const config = sessionConfig({ model: 'faux/faux-1', cwd });
-  const shared = `<instructions source="${join(realHome, '.agents', 'AGENTS.md')}">`;
-  assert.equal(config.systemPrompt.split(shared).length - 1, 1);
-  assert.ok(!config.systemPrompt.includes(link));
-  const homeRoot = config.systemPrompt.indexOf(
-    `<instructions source="${join(realHome, 'AGENTS.md')}">`,
-  );
-  const sharedAt = config.systemPrompt.indexOf(shared);
-  const work = config.systemPrompt.indexOf(
-    `<instructions source="${join(realHome, '.agents', 'work', 'AGENTS.md')}">`,
-  );
-  assert.ok(homeRoot !== -1 && sharedAt > homeRoot && work > sharedAt);
-});
-
 test('composes prompts when the home has no ~/.agents directory', (t) => {
-  const { env } = home(t);
-  withEnv(t, env);
+  const { env } = localHome(t);
   const missingHome = join(env.HOME, 'missing-home');
   mkdirSync(missingHome);
   env.HOME = missingHome;
@@ -611,12 +561,8 @@ test('composes prompts when the home has no ~/.agents directory', (t) => {
 });
 
 test('keeps a project AGENTS.md symlink after the global AGENTS.md block', (t) => {
-  const { env } = home(t);
-  withEnv(t, env);
-  const project = join(env.HOME, 'project');
-  const nested = join(project, 'nested');
-  mkdirSync(join(project, '.git'), { recursive: true });
-  mkdirSync(nested, { recursive: true });
+  const { env } = localHome(t);
+  const { project, nested } = gitProject(env.HOME);
   const global = join(env.HOME, '.agents', 'AGENTS.md');
   const root = join(project, 'AGENTS.md');
   const leaf = join(nested, 'AGENTS.md');

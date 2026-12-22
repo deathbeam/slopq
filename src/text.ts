@@ -1,16 +1,32 @@
 import { stripVTControlCharacters } from 'node:util';
+import type { AssistantMessage } from '@earendil-works/pi-ai';
 
 // Even an escape sequence split across deltas must not reach the terminal.
-export function safe(text: string) {
+export function sanitizeText(text: string) {
   return stripVTControlCharacters(text).replace(
     /[\x00-\x08\x0b-\x1f\x7f-\x9f\p{Bidi_Control}]/gu,
     '',
   );
 }
 
-export const toolName = (event: { toolName?: string }) => safe(event.toolName ?? 'tool');
-export const errorText = (message?: string) => safe(message ?? 'unknown error');
+export const toolName = (event: { toolName?: string }) => sanitizeText(event.toolName ?? 'tool');
+export const errorText = (message?: string) => sanitizeText(message ?? 'unknown error');
+
+export function hasContent(block: AssistantMessage['content'][number]): boolean {
+  if (block.type === 'toolCall') return true;
+  if (block.type === 'text') return block.text.length > 0 || Boolean(block.textSignature);
+  return block.thinking.length > 0 || Boolean(block.thinkingSignature) || block.redacted === true;
+}
 
 export function oneLine(field: string) {
   return field.replace(/[\t-\r\x85\u2028\u2029]/g, ' ');
+}
+
+export function sessionSubject(prompt: string) {
+  return (
+    sanitizeText(oneLine(prompt))
+      .trim()
+      .replace(/\s+/gu, ' ')
+      .match(/^.{0,80}/u)?.[0] ?? ''
+  );
 }

@@ -1,19 +1,15 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import test, { type TestContext } from 'node:test';
-import { fauxToolCall, type ToolCall } from '@earendil-works/pi-ai';
-import { createSlopq } from '../src/api.ts';
-import { createRegistry, loadExtensions } from '../src/registry.ts';
-import { type SessionMessage, sessionConfig } from '../src/session.ts';
-import { home, until, withEnv, writeAgent } from './home.ts';
+import test from 'node:test';
+import type { ToolCall } from '@earendil-works/pi-ai';
+import type { SessionMessage } from '../src/session.ts';
+import { gitProject, until, writeAgent } from './home.ts';
+import { call, delegateById, toolHome as setup } from './tool-helpers.ts';
 
-const call = (name: string, args: ToolCall['arguments']) =>
-  JSON.stringify(fauxToolCall(name, args));
 const bash = (command: string) => call('bash', { command });
 const delegate = (task: string, agent?: string) =>
   call('delegate', agent === undefined ? { task } : { task, agent });
-const delegateById = (id: string, task: string) => call('delegate', { task, id });
 
 function text(message: SessionMessage | undefined) {
   assert.ok(message && typeof message.content !== 'string');
@@ -22,22 +18,13 @@ function text(message: SessionMessage | undefined) {
   return block.text;
 }
 
-function setup(t: TestContext) {
-  const h = home(t);
-  const { env } = h;
-  env.NODE_OPTIONS = `--import=${new URL('./tools-fixture.ts', import.meta.url)}`;
-  return h;
-}
-
 test('XDG tools register, but project extensions and unlisted tools stay unavailable', (t) => {
-  const { env, agentDir, cli, ok } = setup(t);
-  const extensions = join(env.XDG_CONFIG_HOME, 'slopq/extensions');
-  mkdirSync(extensions);
-  writeFileSync(
-    join(extensions, 'where.mjs'),
+  const { env, agentDir, cli, ok, extension } = setup(t);
+  extension(
+    'where.mjs',
     `export default api => api.registerTool({
     name: 'where', label: 'Where', description: 'Show agent and cwd', parameters: { type: 'object', properties: {} },
-    async execute() { return { content: [{ type: 'text', text: api.session.agent + ':' + api.session.cwd }] }; }
+    async execute(_id, _args, _signal, _update, ctx) { return { content: [{ type: 'text', text: ctx.session.agent + ':' + ctx.cwd }] }; }
   })`,
   );
   writeFileSync(join(agentDir, 'tester.md'), '---\ntools: [where]\n---\nTest');
@@ -276,141 +263,6 @@ test('failed worker reports status without presenting a partial answer as succes
   assert.equal(text(messages(parent).at(-2)), `[worker ${id} error]`);
 });
 
-test('delegate uses a static description and accepts described or worker targets unless self', async (t) => {
-  const { env } = home(t);
-  withEnv(t, env);
-  writeAgent(
-    env.HOME,
-    'reviewer',
-    '---\nname: reviewer\ndescription: Reviews code changes\ntools: [bash]\n---\nSECRET REVIEW PROMPT',
-  );
-  writeAgent(env.HOME, 'plain', '---\ntools: [bash]\n---\nSECRET PLAIN PROMPT');
-  writeAgent(env.HOME, 'default', '---\ndescription: Default replacement\n---\nSECRET DEFAULT');
-  writeAgent(env.HOME, 'orchestrator', '---\ndescription: Current agent\n---\nSECRET ORCHESTRATOR');
-  writeAgent(
-    env.HOME,
-    'delegator',
-    '---\ndescription: Can delegate\ntools: [delegate, bash]\n---\nSECRET DELEGATOR',
-  );
-  writeAgent(env.HOME, 'broken', '---\nname: wrong\ndescription: Broken\n---\nSECRET BROKEN');
-  writeAgent(env.HOME, 'worker', '---\ntools: [bash]\n---\nSECRET WORKER');
-  const session = {
-    ...sessionConfig({ model: 'faux/faux-1', agent: 'orchestrator', cwd: env.HOME }),
-    tools: ['delegate'],
-  };
-  const ctx = {
-    session,
-    slopq: createSlopq(session),
-    models: createRegistry(),
-    messages: [],
-    signal: undefined,
-  };
-  const { tools } = await loadExtensions(ctx);
-  const tool = tools.get('delegate');
-  assert.ok(tool);
-  const toolDescription = tool.description ?? '';
-  assert.match(toolDescription, /agent defaults to worker/);
-  assert.match(toolDescription, /id of an earlier worker/);
-  assert.doesNotMatch(toolDescription, /reviewer:|worker:|SECRET|Available agents/);
-  const parameters = tool.parameters as {
-    properties: { agent: { enum?: string[] }; id: { type?: string } };
-  };
-  assert.equal(parameters.properties.agent.enum, undefined);
-  assert.equal(parameters.properties.id.type, 'string');
-  const run = (agent?: string) =>
-    tool.execute(
-      'call',
-      agent === undefined ? { task: 'work' } : { task: 'work', agent },
-      undefined,
-      undefined,
-    );
-  for (const agent of ['orchestrator', 'plain', 'broken', 'missing']) {
-    await assert.rejects(run(agent), /Agent not available for delegation/);
-  }
-  for (const agent of ['reviewer', 'default', 'delegator', 'worker']) {
-    await assert.rejects(run(agent), /requires a persistent session/);
-  }
-  await assert.rejects(run(), /requires a persistent session/);
-  writeAgent(
-    env.HOME,
-    'reviewer',
-    '---\nname: reviewer\ndescription: Reviews code changes\ntools: [delegate]\n---\nSECRET',
-  );
-  await assert.rejects(run('reviewer'), /requires a persistent session/);
-  writeAgent(env.HOME, 'reviewer', '---\nname: reviewer\ntools: [bash]\n---\nSECRET');
-  await assert.rejects(run('reviewer'), /Agent not available for delegation/);
-  writeAgent(
-    env.HOME,
-    'worker',
-    '---\ndescription: Worker with delegate\ntools: [delegate]\n---\nSECRET',
-  );
-  await assert.rejects(run('worker'), /requires a persistent session/);
-  await assert.rejects(run(), /requires a persistent session/);
-  writeAgent(env.HOME, 'worker', '---\ntools: [bash]\n---\nSECRET');
-  await assert.rejects(run('worker'), /requires a persistent session/);
-  await assert.rejects(run(), /requires a persistent session/);
-});
-
-test('delegate rejects self even when the current agent can delegate', async (t) => {
-  const { env } = home(t);
-  withEnv(t, env);
-  writeAgent(
-    env.HOME,
-    'worker',
-    '---\nname: worker\ndescription: Delegating worker\ntools: [delegate, bash]\n---\nSECRET',
-  );
-  writeAgent(
-    env.HOME,
-    'reviewer',
-    '---\nname: reviewer\ndescription: Reviewer\ntools: [bash]\n---\nSECRET',
-  );
-  const session = {
-    ...sessionConfig({ model: 'faux/faux-1', agent: 'worker', cwd: env.HOME }),
-    tools: ['delegate'],
-  };
-  const { tools } = await loadExtensions({
-    session,
-    slopq: createSlopq(session),
-    models: createRegistry(),
-    messages: [],
-    signal: undefined,
-  });
-  const tool = tools.get('delegate');
-  assert.ok(tool);
-  await assert.rejects(
-    tool.execute('call', { task: 'work', agent: 'worker' }, undefined, undefined),
-    /Agent not available for delegation: worker/,
-  );
-  await assert.rejects(
-    tool.execute('call', { task: 'work', agent: 'reviewer' }, undefined, undefined),
-    /requires a persistent session/,
-  );
-});
-
-test('delegate registration does not read agent directories', async (t) => {
-  const { env, agentDir } = home(t);
-  withEnv(t, env);
-  rmSync(agentDir, { recursive: true });
-  writeFileSync(agentDir, 'not a directory');
-  const session = {
-    agent: 'default',
-    model: 'faux/faux-1',
-    thinking: 'off' as const,
-    tools: [],
-    systemPrompt: '',
-    cwd: env.HOME,
-    dirs: [],
-  };
-  const { tools } = await loadExtensions({
-    session,
-    slopq: createSlopq(session),
-    models: createRegistry(),
-    messages: [],
-    signal: undefined,
-  });
-  assert.ok(tools.get('delegate'));
-});
-
 test('delegate starts a selected described agent and receives its report', async (t) => {
   const { env, agentDir, ok, idle, messages, json } = setup(t);
   writeFileSync(
@@ -522,25 +374,29 @@ test('delegate with id continues an idle or running worker and reports once per 
   assert.deepEqual(reports(), [`[worker ${worker} stop] ack`, `[worker ${worker} stop] ack`]);
 });
 
-test('delegate with id recovers an error-state worker and sends no report for a startup failure', async (t) => {
-  const { agentDir, ok, idle, messages, events, json, path, pending } = setup(t);
+test('delegate with id reports a startup failure once and recovers without losing input', async (t) => {
+  const { agentDir, ok, idle, messages, events, json, path, pending, unlocked } = setup(t);
   writeFileSync(join(agentDir, 'worker.md'), '---\ntools: [bash]\nmodel: faux/missing\n---\nWork.');
   const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
   ok(['send', parent, delegate('first task')]);
   await idle(parent);
-  const worker = text(messages(parent).at(-1));
-  await until(() => json(worker, 'status').state === 'error');
+  const worker = text(messages(parent).find((message) => message.role === 'toolResult'));
+  // The worker publishes its error before queuing the report and releasing its lock.
+  await until(() => json(worker, 'status').state === 'error' && unlocked(worker));
+  await idle(parent);
   assert.equal(pending(worker).length, 1);
   assert.equal(
     events(worker).find((event) => event.type === 'error')?.message,
     'Unknown model: faux/missing',
   );
-  assert.equal(
-    messages(parent).some(
-      (message) => message.role === 'user' && text(message).startsWith(`[worker ${worker}`),
-    ),
-    false,
+  assert.deepEqual(
+    messages(parent)
+      .filter((message) => message.role === 'user')
+      .map(text)
+      .filter((value) => value.startsWith(`[worker ${worker}`)),
+    [`[worker ${worker} error] Unknown model: faux/missing`],
   );
+  assert.deepEqual(messages(worker), []);
 
   const metaPath = path(worker, 'meta.json');
   const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
@@ -563,11 +419,11 @@ test('delegate with id recovers an error-state worker and sends no report for a 
     .filter((message) => message.role === 'user')
     .map(text)
     .filter((value) => value.startsWith(`[worker ${worker}`));
-  assert.ok(reports.length >= 1);
+  assert.equal(reports.length, 2);
   assert.equal(reports.at(-1), `[worker ${worker} stop] ack`);
 });
 
-test('delegate with id rejects agent, unknown ids and another parent without creating sessions', async (t) => {
+test('delegate with id rejects creation options, unknown ids and another parent', async (t) => {
   const { ok, idle, messages, events } = setup(t);
   const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
   const other = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
@@ -597,10 +453,16 @@ test('delegate with id rejects agent, unknown ids and another parent without cre
     assert.deepEqual(sessions(), before);
     return end.error ?? '';
   };
-  assert.match(
-    await attempt({ task: 'x', id: worker, agent: 'worker' }),
-    /Cannot use agent with id/,
-  );
+  for (const options of [
+    { agent: 'worker' },
+    { model: 'faux/faux-2' },
+    { thinking: 'low' },
+  ] as ToolCall['arguments'][]) {
+    assert.match(
+      await attempt({ task: 'x', id: worker, ...options }),
+      /Cannot use agent, model or thinking with id/,
+    );
+  }
   assert.match(
     await attempt({ task: 'x', id: '00000000-0000-0000-0000-000000000000' }),
     /Unknown session: 00000000-0000-0000-0000-000000000000/,
@@ -608,60 +470,16 @@ test('delegate with id rejects agent, unknown ids and another parent without cre
   assert.match(await attempt({ task: 'x', id: worker }), /Not a child session/);
 });
 
-test('delegate discovery and revalidation use session cwd instead of process cwd', async (t) => {
-  const { env, agentDir } = home(t);
-  withEnv(t, env);
-  const project = join(env.HOME, 'project');
-  const localAgents = join(project, '.agents', 'agents');
-  mkdirSync(localAgents, { recursive: true });
-  writeFileSync(
-    join(localAgents, 'reviewer.md'),
-    '---\nname: reviewer\ndescription: Local reviewer\ntools: [bash]\n---\nLocal prompt',
-  );
-  writeFileSync(
-    join(agentDir, 'reviewer.md'),
-    '---\nname: reviewer\ndescription: Global reviewer\ntools: [bash]\n---\nGlobal prompt',
-  );
-  const session = {
-    ...sessionConfig({ model: 'faux/faux-1', agent: 'orchestrator', cwd: project }),
-    tools: ['delegate'],
-  };
-  const ctx = {
-    session,
-    slopq: createSlopq(session),
-    models: createRegistry(),
-    messages: [],
-    signal: undefined,
-  };
-  const { tools } = await loadExtensions(ctx);
-  const tool = tools.get('delegate');
-  assert.ok(tool);
-  assert.match(tool.description ?? '', /agent defaults to worker/);
-  await assert.rejects(
-    tool.execute('call', { task: 'work', agent: 'reviewer' }, undefined, undefined),
-    /requires a persistent session/,
-  );
-  writeFileSync(join(localAgents, 'reviewer.md'), '---\nname: wrong\n---\nBroken');
-  await assert.rejects(
-    tool.execute('call', { task: 'work', agent: 'reviewer' }, undefined, undefined),
-    /Agent not available for delegation/,
-  );
-});
-
 test('delegate resolves worker from inherited session cwd and passes it to the child', async (t) => {
   const { env, agentDir, ok, idle, messages, json } = setup(t);
-  const project = join(env.HOME, 'project');
-  const nested = join(project, 'nested');
-  mkdirSync(join(project, '.git'), { recursive: true });
-  mkdirSync(nested, { recursive: true });
+  const { nested } = gitProject(env.HOME);
   writeFileSync(
     join(agentDir, 'worker.md'),
     '---\nname: worker\ndescription: Global worker\ntools: [bash]\n---\nGlobal work.',
   );
-  const localAgents = join(nested, '.agents', 'agents');
-  mkdirSync(localAgents, { recursive: true });
-  writeFileSync(
-    join(localAgents, 'worker.md'),
+  writeAgent(
+    nested,
+    'worker',
     '---\nname: worker\ndescription: Local worker\nmodel: faux/faux-2\ntools: [bash]\n---\nLocal work.',
   );
   const parent = ok([

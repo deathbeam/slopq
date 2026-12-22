@@ -1,20 +1,15 @@
 import { join } from 'node:path';
-import { setTimeout as sleep } from 'node:timers/promises';
 import type { JsonObject } from '@earendil-works/pi-ai';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import {
   type Component,
   Container,
-  Editor,
   type EditorTheme,
   getTerminalColorMode,
   indexedColor,
-  isKeyRelease,
   Markdown,
   type MarkdownTheme,
-  matchesKey,
   mixColors,
-  ProcessTerminal,
   type RgbColor,
   rgbColor,
   Spacer,
@@ -23,30 +18,21 @@ import {
   type TerminalColors,
   Text,
   type TextStyle,
-  TuiMainScreen,
   truncateToWidth,
 } from '@earendil-works/pi-tui';
-import { slopq } from 'slopq';
-import {
-  logPollMs,
-  readBatches,
-  records,
-  type Session,
-  type SessionEvent,
-  type SessionMessage,
-  type SessionStatus,
-  sessionDir,
-  status,
-} from './session.ts';
-import { errorText, safe, toolName } from './text.ts';
+import { parseRecords, readBatches } from '../log.ts';
+import type { SessionEvent, SessionMessage } from '../session.ts';
+import { errorText, sanitizeText, toolName } from '../text.ts';
 
 // Display link destinations as text, never as terminal actions (even with PI_HYPERLINKS=1).
 setCapabilityOverrides({ hyperlinks: false, images: null });
 const style = (options: TextStyle) => (text: string) =>
   styleText(text, options, getTerminalColorMode());
-const dim = style({ dim: true }),
-  bold = style({ bold: true });
+export const dim = style({ dim: true });
+const bold = style({ bold: true });
 const rgb = ({ r, g, b }: RgbColor) => rgbColor(r, g, b);
+
+type Tone = ReturnType<typeof createTheme>['user'];
 
 function createTheme() {
   // Keep the callbacks held by Text, Markdown and Editor when the palette arrives.
@@ -110,8 +96,6 @@ function createTheme() {
   };
 }
 
-type Tone = ReturnType<typeof createTheme>['user'];
-
 class Panel extends Text {
   private content: () => string;
 
@@ -152,15 +136,15 @@ class Detail extends Text {
   render(width: number) {
     if (!this.tone) return [];
     if (width !== this.width) {
-      const clip = (line: string) => safe(truncateToWidth(line, width - 2, '…'));
+      const clip = (line: string) => sanitizeText(truncateToWidth(line, width - 2, '…'));
       let state = this.failed ? ' failed' : this.running ? ' …' : '';
       if (!state && !this.worker && !this.result) state = ' done';
       const preview = (text: string) =>
-        safe(text.replace(/[\n-\r\x85\u2028\u2029].*/s, '…').replaceAll('\t', ' '));
+        sanitizeText(text.replace(/[\n-\r\x85\u2028\u2029].*/s, '…').replaceAll('\t', ' '));
       const label = (this.expanded ? this.name : preview(this.name)) + state;
       let args = '';
       if (this.args && this.expanded) {
-        args = safe(JSON.stringify(this.args, null, 2));
+        args = sanitizeText(JSON.stringify(this.args, null, 2));
       } else if (this.args) {
         const entries = Object.entries(this.args);
         args = entries
@@ -245,14 +229,14 @@ export class Transcript extends Container {
         this.add(this.answer);
         this.text = '';
       }
-      this.text += safe(event.delta);
+      this.text += sanitizeText(event.delta);
       this.answer.setText(this.text.trimEnd());
       return;
     }
     this.answer = undefined;
     switch (event.type) {
       case 'user': {
-        const text = safe(event.text);
+        const text = sanitizeText(event.text);
         const report = text.match(/^\[worker [\w-]+ [\w-]+\]/);
         if (!report) return this.add(new Panel(this.theme.user, '>', text, 1));
         const block = new Detail();
@@ -312,7 +296,7 @@ export class Transcript extends Container {
     } else if (message.role === 'toolResult') {
       const group = this.group(message.toolCallId);
       const block = group.block(Math.max(0, group.calls - 1));
-      const text = safe(contentText(message.content ?? []));
+      const text = sanitizeText(contentText(message.content ?? []));
       block.update({ result: { text, durationMs: message.durationMs } });
       this.pending.delete(block);
     }
@@ -325,7 +309,7 @@ export class Transcript extends Container {
         offset: this.eventOffset,
         signal,
       })) {
-        for (const event of records<SessionEvent>(data)) this.event(event);
+        for (const event of parseRecords<SessionEvent>(data)) this.event(event);
         this.eventOffset = offset;
       }
     };
@@ -342,95 +326,10 @@ export class Transcript extends Container {
         // A concurrent clear may have replaced the bytes under our cursor.
         await events();
         if (generation !== this.tools) break;
-        for (const message of records<SessionMessage>(data)) this.message(message);
+        for (const message of parseRecords<SessionMessage>(data)) this.message(message);
         this.messageOffset = offset;
       }
     }
     return changed;
-  }
-}
-
-export async function interactive({ id, agent, model, thinking, cwd }: Session) {
-  const dir = sessionDir(id);
-  const controller = new AbortController();
-  const { signal } = controller;
-  const detach = () => controller.abort();
-  const fail = (error: unknown) => controller.abort(error);
-  class Screen extends TuiMainScreen {
-    render(width: number) {
-      // Pi's editor needs at least two content columns for wide characters.
-      return width < 4 ? ['…'] : super.render(width);
-    }
-
-    doRender() {
-      // Pi schedules redraws outside the log reader's try/finally.
-      try {
-        super.doRender();
-      } catch (error) {
-        fail(error);
-      }
-    }
-  }
-  const tui = new Screen(new ProcessTerminal());
-  const transcript = new Transcript();
-  const editor = new Editor(tui, transcript.theme.editor, { paddingX: 1 });
-  let footer = '';
-  tui.addChild(transcript);
-  tui.addChild(editor);
-  tui.addChild({ render: (width) => [truncateToWidth(footer, width)], invalidate() {} });
-  tui.setFocus(editor);
-  editor.onSubmit = (text) => {
-    if (!text) return;
-    editor.addToHistory(text);
-    slopq.send(id, text).catch((error: unknown) => {
-      transcript.error(error instanceof Error ? error.message : undefined);
-      tui.requestRender();
-    });
-  };
-  tui.addInputListener((data) => {
-    if (signal.aborted || isKeyRelease(data)) return { consume: true };
-    if (matchesKey(data, 'ctrl+o')) {
-      transcript.toggle();
-      tui.requestRender();
-      return { consume: true };
-    }
-    if (matchesKey(data, 'ctrl+c') || (matchesKey(data, 'ctrl+d') && !editor.getText())) {
-      detach();
-      return { consume: true };
-    }
-    return { data: data.replace(/[\x80-\x9f\p{Bidi_Control}]/gu, '') };
-  });
-  const signals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP'];
-  for (const name of signals) process.on(name, detach);
-  process.stdin.on('end', detach).on('close', detach).on('error', fail);
-  process.stdout.on('error', fail);
-  try {
-    tui.start();
-    const apply = (colors: TerminalColors) => {
-      if (signal.aborted || !transcript.theme.apply(colors)) return;
-      transcript.invalidate();
-      tui.requestRender();
-    };
-    tui.queryTerminalColors({ timeoutMs: 0, onLateReply: apply }).then(apply, () => {});
-    let state: SessionStatus['state'] | undefined;
-    while (!signal.aborted) {
-      const changed = await transcript.refresh(dir, signal);
-      const next = status(dir).state;
-      if (changed || state !== next) {
-        state = next;
-        const fields = [state, agent, model, thinking, 'Ctrl+O details', 'Ctrl+C detach', cwd];
-        footer = dim(safe(fields.filter(Boolean).join(' · ')).replace(/\s/g, ' '));
-        tui.requestRender();
-      }
-      await sleep(logPollMs);
-    }
-    const reason: unknown = signal.reason;
-    if (!(reason instanceof Error && reason.name === 'AbortError')) throw reason;
-  } finally {
-    detach();
-    tui.stop();
-    for (const name of signals) process.off(name, detach);
-    process.stdin.off('end', detach).off('close', detach).off('error', fail);
-    process.stdout.off('error', fail);
   }
 }

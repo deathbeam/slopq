@@ -1,20 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import {
-  appendFileSync,
-  closeSync,
-  fstatSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  readSync,
-  renameSync,
-  truncateSync,
-  writeFileSync,
-} from 'node:fs';
-import { open } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
-import { setTimeout as sleep } from 'node:timers/promises';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type {
   AssistantMessage,
   ModelThinkingLevel,
@@ -24,7 +10,8 @@ import type {
   UserMessage,
 } from '@earendil-works/pi-ai';
 import { MODEL_THINKING_LEVELS } from '@earendil-works/pi-ai/providers/model-schema';
-import { composeCatalog, composePrompt, directory, readAgent } from './context.ts';
+import { isMissing, requireDirectory, stateDir } from './config.ts';
+import { addInstructions, describeAgentsAndSkills, readAgent } from './project.ts';
 
 export interface SessionOptions {
   agent?: string;
@@ -57,7 +44,7 @@ export type SessionStatus =
   | { state: 'running'; runId: string; pid: number }
   | { state: 'error'; message?: string };
 
-export type SessionState = SessionStatus['state'] | 'pending' | 'waiting';
+export type SessionState = 'idle' | 'running' | 'error' | 'pending' | 'waiting';
 
 export interface SessionSummary {
   id: string;
@@ -83,7 +70,7 @@ export interface RequestMessage extends UserMessage {
 export type SessionMessage =
   (UserMessage & { requestId?: string; parentId?: string }) | AssistantMessage | ToolResultMessage;
 
-type EventInput =
+export type EventInput =
   | { type: 'user'; requestId: string; text: string }
   | { type: 'text_delta'; delta: string }
   | { type: 'assistant_end'; stopReason: StopReason }
@@ -103,31 +90,17 @@ type EventInput =
 
 export type SessionEvent = { seq: number } & EventInput;
 
-export function missing(error: unknown) {
-  return error instanceof Error && 'code' in error && error.code === 'ENOENT';
-}
+export const idPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
-function xdg(variable: string, fallback: string) {
-  const path = process.env[variable];
-  return join(path && isAbsolute(path) ? path : join(homedir(), fallback), 'slopq');
-}
-
-export function configDir() {
-  return xdg('XDG_CONFIG_HOME', '.config');
-}
-
-export function thinkingLevel(value: unknown): ModelThinkingLevel {
+function thinkingLevel(value: unknown): ModelThinkingLevel {
   const level = MODEL_THINKING_LEVELS.find((level) => level === value);
   if (!level) throw new Error(`Expected thinking level: ${MODEL_THINKING_LEVELS.join(', ')}`);
   return level;
 }
 
 export function sessionConfig(options: SessionOptions = {}, parent?: SessionConfig): SessionConfig {
-  if (!options || typeof options !== 'object' || Array.isArray(options))
-    throw new TypeError('Expected options object');
-  const requestedCwd = options.cwd === undefined ? (parent?.cwd ?? '.') : options.cwd;
-  const cwd = directory(requestedCwd);
-  const agent = options.agent ?? 'default';
+  const { cwd: requestedCwd = parent?.cwd ?? '.', agent = 'default' } = options;
+  const cwd = requireDirectory(requestedCwd);
   const {
     model: agentModel = parent?.model,
     thinking: agentThinking = parent?.thinking,
@@ -135,7 +108,6 @@ export function sessionConfig(options: SessionOptions = {}, parent?: SessionConf
     systemPrompt: agentPrompt,
   } = readAgent(agent, cwd);
   const { model = agentModel, thinking: level = agentThinking, dir = parent?.dirs ?? [] } = options;
-  if (!Array.isArray(dir)) throw new TypeError('Expected dir to be an array of paths');
   const thinking = thinkingLevel(level === undefined ? 'off' : level);
   if (model === undefined)
     throw new Error('Select a model with --model provider/model or configure the agent');
@@ -147,36 +119,40 @@ export function sessionConfig(options: SessionOptions = {}, parent?: SessionConf
     model,
     thinking,
     tools,
-    systemPrompt: [composePrompt(agentPrompt, cwd), composeCatalog(agent, tools, cwd)]
+    systemPrompt: [addInstructions(agentPrompt, cwd), describeAgentsAndSkills(agent, tools, cwd)]
       .filter(Boolean)
       .join('\n\n'),
     cwd,
-    dirs: Array.from(dir, directory),
+    dirs: dir.map(requireDirectory),
   };
 }
 
-export const idPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-
-export function sessions() {
-  return join(xdg('XDG_STATE_HOME', '.local/state'), 'sessions');
+export function sessionsDir() {
+  return join(stateDir(), 'sessions');
 }
 
 export function sessionDir(id: string) {
   if (typeof id !== 'string' || !idPattern.test(id)) throw new Error('Invalid session ID');
-  return join(sessions(), id);
+  return join(sessionsDir(), id);
+}
+
+export function writeJsonAtomic(dir: string, name: string, value: object | true) {
+  const tmp = join(dir, `.${randomUUID()}`);
+  writeFileSync(tmp, JSON.stringify(value), { mode: 0o600 });
+  renameSync(tmp, join(dir, name));
 }
 
 export function createSession(options?: SessionOptions, parent?: Session): Session {
   const config: SessionMeta = sessionConfig(options, parent);
   if (parent) config.parentId = parent.id;
   const id = randomUUID();
-  const tmp = join(sessions(), `.${id}`);
+  const tmp = join(sessionsDir(), `.${id}`);
   mkdirSync(tmp, { recursive: true, mode: 0o700 });
   writeFileSync(join(tmp, 'meta.json'), JSON.stringify(config), { mode: 0o600 });
   mkdirSync(join(tmp, 'inbox'), { mode: 0o700 });
   writeFileSync(join(tmp, 'messages.jsonl'), '', { mode: 0o600 });
   writeFileSync(join(tmp, 'events.jsonl'), '', { mode: 0o600 });
-  publish(tmp, 'status.json', { state: 'idle' });
+  writeJsonAtomic(tmp, 'status.json', { state: 'idle' });
   renameSync(tmp, sessionDir(id));
   return { ...config, id };
 }
@@ -187,130 +163,11 @@ export function loadSession(id: string, parentId?: string): Session {
     if (parentId && meta.parentId !== parentId) throw new Error(`Not a child session: ${id}`);
     return { ...meta, id };
   } catch (error) {
-    if (missing(error)) throw new Error(`Unknown session: ${id}`);
+    if (isMissing(error)) throw new Error(`Unknown session: ${id}`);
     throw error;
   }
 }
 
-export function status(dir: string): SessionStatus {
+export function readStatus(dir: string): SessionStatus {
   return JSON.parse(readFileSync(join(dir, 'status.json'), 'utf8'));
-}
-
-export function publish(dir: string, name: string, value: SessionStatus | InboxRequest | true) {
-  const tmp = join(dir, `.${randomUUID()}`);
-  writeFileSync(tmp, JSON.stringify(value), { mode: 0o600 });
-  renameSync(tmp, join(dir, name));
-}
-
-export const logPollMs = 50;
-const blockSize = 64 * 1024;
-
-// Resume at the last committed byte, never a torn tail the owner may replace.
-export async function* readBatches(
-  path: string,
-  {
-    offset = 0,
-    follow = false,
-    signal,
-  }: { offset?: number; follow?: boolean | (() => boolean); signal?: AbortSignal } = {},
-) {
-  if (signal?.aborted) return;
-  const file = await open(path, 'r');
-  try {
-    while (!signal?.aborted) {
-      const { size } = await file.stat();
-      let length = blockSize;
-      while (offset < size && !signal?.aborted) {
-        const buffer = Buffer.allocUnsafe(Math.min(length, size - offset));
-        const { bytesRead } = await file.read(buffer, 0, buffer.length, offset);
-        const end = buffer.subarray(0, bytesRead).lastIndexOf(10) + 1;
-        if (!end) {
-          if (bytesRead < length || offset + bytesRead === size) break;
-          length *= 2;
-          continue;
-        }
-        offset += end;
-        length = blockSize;
-        if (signal?.aborted) return;
-        yield { data: buffer.subarray(0, end), offset };
-      }
-      if (signal?.aborted || !(typeof follow === 'function' ? follow() : follow)) return;
-      await sleep(logPollMs);
-    }
-  } finally {
-    await file.close();
-  }
-}
-
-export function records<T extends SessionEvent | SessionMessage>(data: Buffer): T[] {
-  return data
-    .toString('utf8', 0, data.length - 1)
-    .split('\n')
-    .map((line) => JSON.parse(line));
-}
-
-export function firstRecord(path: string): SessionMessage | undefined {
-  const fd = openSync(path, 'r');
-  try {
-    const chunks = [];
-    for (;;) {
-      const buffer = Buffer.allocUnsafe(blockSize);
-      const chunk = buffer.subarray(0, readSync(fd, buffer));
-      if (!chunk.length) return;
-      const lf = chunk.indexOf(10);
-      if (lf !== -1)
-        return JSON.parse(Buffer.concat([...chunks, chunk.subarray(0, lf)]).toString('utf8'));
-      chunks.push(chunk);
-    }
-  } finally {
-    closeSync(fd);
-  }
-}
-
-// Scan backward to the last two LFs. Only decode the complete record, never the torn suffix.
-export function lastRecord<T extends SessionMessage | SessionEvent>(path: string) {
-  const fd = openSync(path, 'r');
-  try {
-    const size = fstatSync(fd).size;
-    const chunks = [];
-    let end = 0;
-    for (let offset = size; offset > 0; ) {
-      const length = Math.min(blockSize, offset);
-      offset -= length;
-      let chunk = Buffer.allocUnsafe(length);
-      if (readSync(fd, chunk, 0, length, offset) !== length) throw new Error(`Short read: ${path}`);
-      if (!end) {
-        const lf = chunk.lastIndexOf(10);
-        if (lf === -1) continue;
-        end = offset + lf + 1;
-        chunk = chunk.subarray(0, lf);
-      }
-      const start = chunk.lastIndexOf(10) + 1;
-      chunks.push(chunk.subarray(start));
-      if (start) break;
-    }
-    const record: T | undefined = end
-      ? JSON.parse(Buffer.concat(chunks.reverse()).toString('utf8'))
-      : undefined;
-    return { record, end, torn: end !== size };
-  } finally {
-    closeSync(fd);
-  }
-}
-
-// Only the owner repairs a torn final record, before appending again.
-export function readLog(path: string) {
-  const data = readFileSync(path);
-  const end = data.lastIndexOf(10) + 1;
-  if (end < data.length) truncateSync(path, end);
-  return data.toString('utf8', 0, end);
-}
-
-export function eventLog(dir: string) {
-  const path = join(dir, 'events.jsonl');
-  const { record, end, torn } = lastRecord<SessionEvent>(path);
-  if (torn) truncateSync(path, end);
-  let seq = record?.seq ?? 0;
-  return (event: EventInput) =>
-    appendFileSync(path, `${JSON.stringify({ seq: ++seq, ...event })}\n`);
 }

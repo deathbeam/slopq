@@ -1,4 +1,4 @@
-// Provider-free preload shared by observers, senders and workers.
+// Preload shared by observers, senders and workers.
 import cp from 'node:child_process';
 import fs from 'node:fs';
 import { registerHooks, syncBuiltinESMExports } from 'node:module';
@@ -25,7 +25,7 @@ if (observer) {
   };
   registerHooks({
     resolve(specifier, context, next) {
-      if (/\/(agent|registry)\.ts$|pi-agent-core|pi-ai$|providers\/all$/.test(specifier)) {
+      if (/\/(agent|registry)\.ts$|pi-agent-core/.test(specifier)) {
         throw new Error(`Observer loaded ${specifier}`);
       }
       return next(specifier, context);

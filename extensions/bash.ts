@@ -15,7 +15,7 @@ export default function register(api: ExtensionAPI) {
       required: ['command'],
       additionalProperties: false,
     },
-    async execute(_, { command }, signal) {
+    async execute(_toolCallId, { command }, signal, _onUpdate, ctx) {
       signal?.throwIfAborted();
       // This limits accidental leaks, not file access. Use an external sandbox for isolation.
       const env: NodeJS.ProcessEnv = {};
@@ -23,7 +23,7 @@ export default function register(api: ExtensionAPI) {
         if (process.env[key] !== undefined) env[key] = process.env[key];
       }
       const child = spawn('/bin/bash', ['--noprofile', '--norc', '-c', command], {
-        cwd: api.session.cwd,
+        cwd: ctx.cwd,
         env,
         detached: true,
         stdio: ['ignore', 'pipe', 'pipe'],

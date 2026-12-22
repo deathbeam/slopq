@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict';
+import type { TestContext } from 'node:test';
+import {
+  contentText,
+  fauxToolCall,
+  type JsonObject,
+  validateToolArguments,
+} from '@earendil-works/pi-ai';
+import { createSlopq } from '../src/api.ts';
+import { bindTools, createRuntime, type ExtensionContext } from '../src/extensions.ts';
+import { home } from './home.ts';
+
+export function toolHome(t: TestContext) {
+  const h = home(t);
+  h.env.NODE_OPTIONS = `--import=${new URL('./tools-fixture.ts', import.meta.url)}`;
+  return h;
+}
+
+export const call = (name: string, args: JsonObject) => JSON.stringify(fauxToolCall(name, args));
+export const delegateById = (id: string, task: string) => call('delegate', { task, id });
+
+export async function directTools(
+  session: ExtensionContext['session'],
+  slopq = createSlopq(session),
+) {
+  const { tools, registry } = await createRuntime();
+  return bindTools(tools, {
+    session,
+    cwd: session.cwd,
+    slopq,
+    registry,
+    messages: [],
+    signal: undefined,
+  });
+}
+
+export async function runTool(
+  tools: ReturnType<typeof bindTools>,
+  name: string,
+  args: JsonObject,
+  signal?: AbortSignal,
+) {
+  const tool = tools.get(name);
+  assert.ok(tool, name);
+  const call = fauxToolCall(name, args);
+  const result = await tool.execute(call.id, validateToolArguments(tool, call), signal, undefined);
+  return contentText(result.content);
+}

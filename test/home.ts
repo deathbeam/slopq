@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import type { SessionEvent, SessionMessage, SessionMeta, SessionStatus } from '../src/session.ts';
 
@@ -19,7 +20,20 @@ interface Logs {
   messages: SessionMessage;
 }
 
+export const noFetch = `globalThis.fetch = async (url) => { throw new Error('unexpected fetch ' + String(url)); };`;
 export const bin = fileURLToPath(new URL('../bin/slopq.ts', import.meta.url));
+
+const exec = promisify(execFile);
+
+export async function runChild(env: NodeJS.ProcessEnv, script: string, cwd = env.HOME) {
+  const { stdout } = await exec(process.execPath, ['--input-type=module', '-e', script], {
+    env,
+    cwd,
+    timeout: 20000,
+    killSignal: 'SIGKILL',
+  });
+  return stdout;
+}
 
 export function withEnv(t: TestContext, env: NodeJS.ProcessEnv) {
   const previous = process.env;
@@ -27,6 +41,22 @@ export function withEnv(t: TestContext, env: NodeJS.ProcessEnv) {
   t.after(() => {
     process.env = previous;
   });
+}
+
+export function gitProject(root: string) {
+  const project = join(root, 'project');
+  const nested = join(project, 'nested');
+  mkdirSync(join(project, '.git'), { recursive: true });
+  mkdirSync(nested);
+  return { project, nested };
+}
+
+export function writeSkill(root: string, id: string, source: string) {
+  const dir = join(root, '.agents', 'skills', id);
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, 'SKILL.md');
+  writeFileSync(path, source);
+  return path;
 }
 
 export function writeAgent(root: string, id: string, source: string) {
@@ -39,7 +69,9 @@ export function writeAgent(root: string, id: string, source: string) {
 
 export function writeAgents(root: string, content: string) {
   mkdirSync(root, { recursive: true });
-  writeFileSync(join(root, 'AGENTS.md'), content);
+  const file = join(root, 'AGENTS.md');
+  writeFileSync(file, content);
+  return file;
 }
 
 export function scriptSync(command: string, env: NodeJS.ProcessEnv, cwd?: string) {
@@ -62,16 +94,33 @@ export async function until(check: () => boolean | number, timeout = 10000) {
 export function home(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'slopq-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const env: NodeJS.ProcessEnv & { HOME: string; XDG_CONFIG_HOME: string; XDG_STATE_HOME: string } =
-    {
-      PATH: process.env.PATH,
-      HOME: root,
-      XDG_CONFIG_HOME: join(root, 'config'),
-      XDG_STATE_HOME: join(root, 'state'),
-    };
+  const env: NodeJS.ProcessEnv & {
+    HOME: string;
+    XDG_CONFIG_HOME: string;
+    XDG_STATE_HOME: string;
+    XDG_CACHE_HOME: string;
+  } = {
+    PATH: process.env.PATH,
+    HOME: root,
+    XDG_CONFIG_HOME: join(root, 'config'),
+    XDG_STATE_HOME: join(root, 'state'),
+    XDG_CACHE_HOME: join(root, 'cache'),
+  };
   const agentDir = join(root, '.agents', 'agents');
   mkdirSync(agentDir, { recursive: true });
   mkdirSync(join(env.XDG_CONFIG_HOME, 'slopq'), { recursive: true });
+
+  function settings(value: unknown) {
+    writeFileSync(join(env.XDG_CONFIG_HOME, 'slopq/settings.json'), JSON.stringify(value));
+  }
+
+  function extension(name: string, source: string) {
+    const dir = join(env.XDG_CONFIG_HOME, 'slopq/extensions');
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, name);
+    writeFileSync(file, source);
+    return file;
+  }
 
   function cli(args: readonly string[], input = '') {
     const child = spawnSync(process.execPath, [bin, ...args], {
@@ -90,6 +139,19 @@ export function home(t: TestContext) {
     assert.equal(child.status, 0, child.stderr);
     assert.equal(child.stderr, '');
     return child.stdout;
+  }
+
+  function fail(args: readonly string[], input?: string) {
+    const child = cli(args, input);
+    assert.equal(child.status, 1, args.join(' '));
+    assert.equal(child.stdout, '', args.join(' '));
+    return child.stderr;
+  }
+
+  function preload(source: string) {
+    const file = join(root, 'preload.mjs');
+    writeFileSync(file, source);
+    env.NODE_OPTIONS = `--import=${pathToFileURL(file).href} ${env.NODE_OPTIONS ?? ''}`.trim();
   }
 
   function fake(responses?: readonly AssistantMessage[]) {
@@ -117,9 +179,13 @@ export function home(t: TestContext) {
   return {
     env,
     agentDir,
+    extension,
+    settings,
     cli,
+    fail,
     ok,
     fake,
+    preload,
     path,
     json,
     pending,
@@ -128,4 +194,10 @@ export function home(t: TestContext) {
     events: (id: string) => log(id, 'events'),
     messages: (id: string) => log(id, 'messages'),
   };
+}
+
+export function localHome(t: TestContext) {
+  const h = home(t);
+  withEnv(t, h.env);
+  return h;
 }

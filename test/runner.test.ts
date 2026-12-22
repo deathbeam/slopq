@@ -804,7 +804,7 @@ test('wait reports Unknown session when its session disappears', async (t) => {
   });
 });
 
-test('rm closes the lock before the gate when rename fails', async (t) => {
+test('rm closes the lock before the gate when rename fails', (t) => {
   const s = session(t);
   withEnv(t, s.env);
   const victim = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
@@ -836,7 +836,7 @@ test('rm closes the lock before the gate when rename fails', async (t) => {
   }) as typeof fs.renameSync);
   syncBuiltinESMExports();
   try {
-    await assert.rejects(rm(victim.id), /rename failed/);
+    assert.throws(() => rm(victim.id), /rename failed/);
   } finally {
     t.mock.restoreAll();
     syncBuiltinESMExports();
@@ -860,10 +860,95 @@ test('wait and rm keep flock helper errors instead of treating sessions as gone'
   };
   try {
     await assert.rejects(wait(victim.id), check);
-    await assert.rejects(rm(victim.id), check);
+    assert.throws(() => rm(victim.id), check);
   } finally {
     t.mock.restoreAll();
     syncBuiltinESMExports();
   }
   assert.ok(existsSync(sessionDir(victim.id)));
+});
+
+test('a delegated spawn fails directly even when the parent is gone', async (t) => {
+  const s = session(t);
+  withEnv(t, s.env);
+  const parent = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
+  const cwd = s.file('removed');
+  mkdirSync(cwd);
+  const worker = createSession({ cwd, model: 'faux/faux-1' }, loadSession(parent.id));
+  rmSync(cwd, { recursive: true });
+  rmSync(sessionDir(parent.id), { recursive: true });
+
+  await assert.rejects(send(worker.id, 'delegated', parent.id), /spawn.*ENOENT/);
+  assert.equal(s.pending(worker.id).length, 1);
+  assert.equal(s.unlocked(worker.id), true);
+});
+
+test('a failed direct wake reports a concurrent delegated request once', async (t) => {
+  const h = home(t);
+  h.fake();
+  withEnv(t, h.env);
+  const parent = createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
+  const cwd = join(h.env.HOME, 'removed');
+  mkdirSync(cwd);
+  const worker = createSession({ cwd }, parent);
+  rmSync(cwd, { recursive: true });
+
+  // Both sends publish before the first spawn emits its asynchronous error.
+  const [, delegated] = await Promise.all([
+    assert.rejects(send(worker.id, 'direct'), /spawn.*ENOENT/),
+    send(worker.id, 'delegated', parent.id),
+  ]);
+  assert.ok(delegated && h.pending(worker.id).includes(delegated));
+  assert.equal(h.pending(worker.id).length, 2);
+  await h.idle(parent.id);
+  const reports = h.messages(parent.id).filter((message) => message.role === 'user');
+  assert.equal(reports.length, 1);
+  assert.match(
+    firstText(reports[0]),
+    new RegExp(`^\\[worker ${worker.id} error\\].*spawn.*ENOENT`),
+  );
+});
+
+test('a detached startup report stays queued once when the parent cannot start', async (t) => {
+  const h = home(t);
+  h.fake();
+  withEnv(t, h.env);
+  const cwd = join(h.env.HOME, 'removed');
+  mkdirSync(cwd);
+  const parent = createSession({ cwd, model: 'faux/faux-1' });
+  const worker = createSession({ cwd: h.env.HOME, model: 'faux/missing' }, parent);
+  rmSync(cwd, { recursive: true });
+  writeFileSync(h.path(worker.id, 'inbox/00-direct'), JSON.stringify({ text: 'older direct' }));
+
+  const request = await send(worker.id, 'delegated', parent.id);
+  assert.ok(request);
+  await until(() => h.json(worker.id, 'status').state === 'error' && h.unlocked(worker.id));
+  assert.deepEqual(h.pending(worker.id), ['00-direct', request].sort());
+  const parentPending = h.pending(parent.id);
+  assert.equal(parentPending.length, 1);
+  const report = JSON.parse(readFileSync(h.path(parent.id, `inbox/${parentPending[0]}`), 'utf8'));
+  assert.match(report.text, new RegExp(`^\\[worker ${worker.id} error\\].*Unknown model`));
+  assert.equal(h.unlocked(worker.id), true);
+  assert.equal(h.unlocked(parent.id), true);
+});
+
+test('malformed settings leave non-combo input pending until the next send', async (t) => {
+  const s = session(t);
+  const path = join(s.env.XDG_CONFIG_HOME, 'slopq', 'settings.json');
+  writeFileSync(path, '{"secret":"private"');
+  const first = s.send('original');
+  await until(() => s.unlocked(s.id));
+  assert.deepEqual(s.status(), { state: 'error', message: `Invalid JSON in settings ${path}` });
+  assert.deepEqual(s.pending(), [first]);
+  assert.deepEqual(s.messages(), []);
+
+  writeFileSync(path, '{"combos":{"unused":false}}');
+  const next = s.send('wake');
+  await s.idle();
+  const messages = s.messages();
+  assert.deepEqual(
+    messages.filter((m) => m.role === 'user').map((m) => m.requestId),
+    [first, next],
+  );
+  assert.deepEqual(messages.map(firstText), ['original', 'original', 'wake', 'wake']);
 });

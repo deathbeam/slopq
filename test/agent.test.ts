@@ -3,9 +3,9 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { listAgents } from '../src/context.ts';
+import { listAgents } from '../src/project.ts';
 import { sessionConfig } from '../src/session.ts';
-import { home, withEnv, writeAgent } from './home.ts';
+import { gitProject, home, localHome, writeAgent } from './home.ts';
 
 test('agent metadata validates optional matching name and nonempty description without storing it', (t) => {
   const { cli, ok, agentDir, json } = home(t);
@@ -31,8 +31,7 @@ test('agent metadata validates optional matching name and nonempty description w
 });
 
 test('agent discovery uses shared overrides, skips malformed agents and never falls back to bundled', (t) => {
-  const { env, agentDir } = home(t);
-  withEnv(t, env);
+  const { env, agentDir } = localHome(t);
   writeFileSync(
     join(agentDir, 'alpha.md'),
     '---\nname: alpha\ndescription: Alpha agent\n---\nSecret alpha prompt',
@@ -65,23 +64,12 @@ test('agent discovery uses shared overrides, skips malformed agents and never fa
     },
   );
   assert.equal(found.find((agent) => agent.id === 'plain')?.description, undefined);
-  assert.equal(
-    found.find((agent) => agent.id === 'worker'),
-    undefined,
-  );
-  assert.equal(
-    found.find((agent) => agent.id === 'broken'),
-    undefined,
-  );
-  assert.equal(
-    found.find((agent) => agent.id === 'empty'),
-    undefined,
-  );
+  for (const id of ['worker', 'broken', 'empty'])
+    assert.ok(!found.some((agent) => agent.id === id), id);
 });
 
 test('agent lookup uses the Git root through cwd for .git directories and files', (t) => {
-  const { env } = home(t);
-  withEnv(t, env);
+  const { env } = localHome(t);
   const outer = join(env.HOME, 'outer');
   const repo = join(outer, 'repo');
   const nested = join(repo, 'a', 'b');
@@ -135,8 +123,7 @@ test('agent lookup uses the Git root through cwd for .git directories and files'
 });
 
 test('agent lookup without Git uses only cwd and ignores parent .agents', (t) => {
-  const { env } = home(t);
-  withEnv(t, env);
+  const { env } = localHome(t);
   const parent = join(env.HOME, 'plain', 'parent');
   const child = join(parent, 'child');
   mkdirSync(child, { recursive: true });
@@ -156,12 +143,8 @@ test('agent lookup without Git uses only cwd and ignores parent .agents', (t) =>
 });
 
 test('agent lookup precedence is nearest local, parent project, global, then bundled', (t) => {
-  const { env, agentDir } = home(t);
-  withEnv(t, env);
-  const project = join(env.HOME, 'project');
-  const nested = join(project, 'nested');
-  mkdirSync(join(project, '.git'), { recursive: true });
-  mkdirSync(nested, { recursive: true });
+  const { env, agentDir } = localHome(t);
+  const { project, nested } = gitProject(env.HOME);
   const prompt = (cwd: string) =>
     sessionConfig({ model: 'faux/faux-1', agent: 'worker', cwd }).systemPrompt;
   assert.match(prompt(nested), /Complete the assigned task/);
@@ -178,12 +161,8 @@ test('agent lookup precedence is nearest local, parent project, global, then bun
 });
 
 test('malformed nearer agents mask lower-priority copies for selection and listing', (t) => {
-  const { env, agentDir } = home(t);
-  withEnv(t, env);
-  const project = join(env.HOME, 'project');
-  const nested = join(project, 'nested');
-  mkdirSync(join(project, '.git'), { recursive: true });
-  mkdirSync(nested, { recursive: true });
+  const { env, agentDir } = localHome(t);
+  const { project, nested } = gitProject(env.HOME);
   writeFileSync(join(agentDir, 'worker.md'), '---\ndescription: Global worker\n---\nGlobal prompt');
   writeAgent(project, 'worker', '---\nname: wrong\n---\nBroken');
   assert.throws(
@@ -206,8 +185,7 @@ test('malformed nearer agents mask lower-priority copies for selection and listi
 });
 
 test('old XDG agent directory is ignored', (t) => {
-  const { env } = home(t);
-  withEnv(t, env);
+  const { env } = localHome(t);
   const legacy = join(env.XDG_CONFIG_HOME, 'slopq', 'agents');
   mkdirSync(legacy, { recursive: true });
   writeFileSync(join(legacy, 'legacy.md'), 'Legacy prompt');
@@ -227,8 +205,7 @@ test('old XDG agent directory is ignored', (t) => {
 });
 
 test('regular .agents files do not break agent discovery', (t) => {
-  const { env, agentDir } = home(t);
-  withEnv(t, env);
+  const { env, agentDir } = localHome(t);
   writeFileSync(join(agentDir, 'shared.md'), 'Shared prompt');
   const agentsFile = join(env.HOME, 'agents-file');
   const agentsDirFile = join(env.HOME, 'agents-dir-file');
@@ -250,8 +227,7 @@ test('regular .agents files do not break agent discovery', (t) => {
 });
 
 test('non-file agent entries fail directly, are omitted from listings and mask lower copies', (t) => {
-  const { env, agentDir } = home(t);
-  withEnv(t, env);
+  const { env, agentDir } = localHome(t);
   for (const id of ['fifo-agent', 'link-agent', 'device-agent']) {
     writeFileSync(join(agentDir, `${id}.md`), `Lower ${id} prompt`);
   }
@@ -268,7 +244,7 @@ test('non-file agent entries fail directly, are omitted from listings and mask l
   symlinkSync(fifoTarget, join(localAgents, 'link-agent.md'));
   symlinkSync('/dev/null', join(localAgents, 'device-agent.md'));
   const source = new URL('../src/session.ts', import.meta.url).href;
-  const contextSource = new URL('../src/context.ts', import.meta.url).href;
+  const contextSource = new URL('../src/project.ts', import.meta.url).href;
   const script = `
     import { listAgents } from ${JSON.stringify(contextSource)};
     import { sessionConfig } from ${JSON.stringify(source)};

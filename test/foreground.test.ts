@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { text } from 'node:stream/consumers';
 import test from 'node:test';
-import { fauxToolCall } from '@earendil-works/pi-ai';
 import { bin, home, until } from './home.ts';
+import { call, toolHome } from './tool-helpers.ts';
 
 function killGroup(pid: number) {
   try {
@@ -18,12 +18,10 @@ function killGroup(pid: number) {
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   test(`run terminates on ${signal} during extension registration`, async (t) => {
-    const { env, fake } = home(t);
+    const { env, fake, extension } = home(t);
     fake();
-    const dir = join(env.XDG_CONFIG_HOME, 'slopq/extensions');
-    mkdirSync(dir);
-    writeFileSync(
-      join(dir, 'slow.mjs'),
+    extension(
+      'slow.mjs',
       `export default async () => {
       console.log('registering');
       await new Promise(resolve => process.stdin.once('data', resolve));
@@ -49,10 +47,9 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   });
 
   test(`run worker cancels the detached bash group on ${signal}`, async (t) => {
-    const { env } = home(t);
-    env.NODE_OPTIONS = `--import=${new URL('./tools-fixture.ts', import.meta.url)}`;
+    const { env } = toolHome(t);
     const command = `trap '' INT TERM; sleep 20 & echo "$$ $!" > pids; wait`;
-    const prompt = JSON.stringify(fauxToolCall('bash', { command }));
+    const prompt = call('bash', { command });
     const cli = spawn(
       process.execPath,
       [bin, 'run', prompt, '--agent', 'worker', '--model', 'faux/faux-1'],

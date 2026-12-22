@@ -1,21 +1,13 @@
 import assert from 'node:assert/strict';
-import fs, { mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
-import { syncBuiltinESMExports } from 'node:module';
+import { readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fauxAssistantMessage, fauxToolCall, type ThinkingLevel } from '@earendil-works/pi-ai';
 import { slopq } from 'slopq';
-import { createAgent } from '../src/agent.ts';
-import { listSessions } from '../src/runner.ts';
-import {
-  createSession,
-  eventLog,
-  lastRecord,
-  loadSession,
-  type SessionMeta,
-} from '../src/session.ts';
+import { createSession, loadSession, type SessionMeta } from '../src/session.ts';
+import { freshAgent } from './agent.ts';
 import { faux } from './faux.ts';
-import { home, withEnv, writeAgent } from './home.ts';
+import { gitProject, home, localHome, writeAgent } from './home.ts';
 
 test('new creates independent private sessions, not keyed by cwd', (t) => {
   const { env, agentDir, ok, path } = home(t);
@@ -45,54 +37,8 @@ test('new creates independent private sessions, not keyed by cwd', (t) => {
   assert.ok(!('role' in session));
 });
 
-test('listing, tail lookup and event recovery read only edge blocks, including oversized and torn records', (t) => {
-  const { env, ok, path } = home(t);
-  const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  const history = path(id, 'messages.jsonl');
-  const events = path(id, 'events.jsonl');
-  const text = '👋'.repeat(33000);
-  const first = JSON.stringify({ role: 'user', content: text });
-  const middle = JSON.stringify({ data: 'x'.repeat(4 * 1024 * 1024) });
-  const last = { role: 'assistant', content: text, seq: 42 };
-  const committed = Buffer.from(`${first}\n${middle}\n${JSON.stringify(last)}\n`);
-  const torn = Buffer.from(`{"text":"${text}`).subarray(0, -1);
-  const data = Buffer.concat([committed, torn]);
-  writeFileSync(history, data);
-  writeFileSync(events, data);
-
-  const previous = process.env;
-  process.env = env;
-  const reads = t.mock.method(fs, 'readSync');
-  const files = t.mock.method(fs, 'readFileSync');
-  syncBuiltinESMExports();
-  try {
-    assert.equal(listSessions()[0].prompt, text);
-    assert.deepEqual(lastRecord(history), { record: last, end: committed.length, torn: true });
-    eventLog(path(id))({ type: 'clear' });
-    let bytes = 0;
-    for (const { result } of [...reads.mock.calls, ...files.mock.calls]) {
-      assert.ok(result !== undefined);
-      bytes += typeof result === 'number' ? result : Buffer.byteLength(result);
-    }
-    assert.ok(bytes >= 3 * Buffer.byteLength(text) && bytes < 1024 * 1024, `read ${bytes} bytes`);
-  } finally {
-    process.env = previous;
-    t.mock.restoreAll();
-    syncBuiltinESMExports();
-  }
-  assert.deepEqual(readFileSync(history), data);
-  const repaired = Buffer.concat([committed, Buffer.from('{"seq":43,"type":"clear"}\n')]);
-  assert.deepEqual(readFileSync(events), repaired);
-  assert.deepEqual(lastRecord(events), {
-    record: { seq: 43, type: 'clear' },
-    end: repaired.length,
-    torn: false,
-  });
-});
-
 test('options override agent frontmatter and parent; thinking defaults to off', async (t) => {
-  const { env, agentDir, ok, json } = home(t);
-  withEnv(t, env);
+  const { agentDir, ok, json } = localHome(t);
   const saved = ok(['new', '--model', 'faux/faux-1']).trim();
   assert.equal(json(saved, 'meta').model, 'faux/faux-1');
   assert.equal(json(saved, 'meta').thinking, 'off');
@@ -135,18 +81,14 @@ test('options override agent frontmatter and parent; thinking defaults to off', 
         return fauxAssistantMessage('answer');
       },
     ]);
-    await (await createAgent(session, undefined)).prompt('question');
+    await (await freshAgent(session)).prompt('question');
     assert.deepEqual(request, [model, id, thinking === 'off' ? undefined : thinking]);
   }
 });
 
 test('--cwd selects local agents and child sessions inherit the parent cwd but default to default agent', (t) => {
-  const { env, cli, ok, json } = home(t);
-  withEnv(t, env);
-  const project = join(env.HOME, 'project');
-  const nested = join(project, 'nested');
-  mkdirSync(join(project, '.git'), { recursive: true });
-  mkdirSync(nested, { recursive: true });
+  const { env, cli, ok, json } = localHome(t);
+  const { nested } = gitProject(env.HOME);
   writeAgent(nested, 'local-agent', 'Local prompt');
   assert.match(
     cli(['new', '--agent', 'local-agent', '--model', 'faux/faux-1']).stderr,
@@ -172,16 +114,13 @@ test('--cwd selects local agents and child sessions inherit the parent cwd but d
 });
 
 test('message_end commits full tool data and replays under a single role baseline', async (t) => {
-  const { env, agentDir, ok, messages } = home(t);
-  withEnv(t, env);
+  const { extension, agentDir, ok, messages } = localHome(t);
   const agentFile = join(agentDir, 'tester.md');
   writeFileSync(agentFile, '---\nmodel: faux/faux-1\ntools: [echo]\n---\nOriginal prompt');
   const id = ok(['new', '--agent', 'tester']).trim();
   writeFileSync(agentFile, 'Changed prompt');
-  const extensions = join(env.XDG_CONFIG_HOME, 'slopq/extensions');
-  mkdirSync(extensions);
-  writeFileSync(
-    join(extensions, 'echo.mjs'),
+  extension(
+    'echo.mjs',
     `export default api => api.registerTool({
     name: 'echo', label: 'Echo', description: 'Return text',
     parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
@@ -192,7 +131,7 @@ test('message_end commits full tool data and replays under a single role baselin
     fauxAssistantMessage(fauxToolCall('echo', { text: 'result' }), { stopReason: 'toolUse' }),
     fauxAssistantMessage('answer'),
   ]);
-  const agent = await createAgent(loadSession(id), undefined);
+  const agent = await freshAgent(loadSession(id));
   await agent.prompt('question');
   const saved = messages(id);
   assert.deepEqual(
@@ -205,7 +144,7 @@ test('message_end commits full tool data and replays under a single role baselin
   assert.deepEqual(call.arguments, { text: 'result' });
   assert.equal(saved[2].role, 'toolResult');
   assert.deepEqual(saved[2].details, { done: true });
-  const restored = await createAgent(loadSession(id), undefined);
+  const restored = await freshAgent(loadSession(id));
   assert.equal(restored.state.systemPrompt, loadSession(id).systemPrompt);
   assert.ok(restored.state.systemPrompt.startsWith('Original prompt'));
   assert.deepEqual(restored.state.messages, [agent.state.messages[0], ...saved]);

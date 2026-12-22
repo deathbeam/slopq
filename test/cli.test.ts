@@ -7,19 +7,15 @@ import test from 'node:test';
 import { fauxAssistantMessage, fauxText, fauxThinking } from '@earendil-works/pi-ai';
 import { slopq } from 'slopq';
 import { sessionConfig } from '../src/session.ts';
-import { bin, home, scriptSync, withEnv } from './home.ts';
+import { bin, home, localHome, scriptSync, writeAgent } from './home.ts';
 
 test('CLI and API reject missing models even with old selection env vars and write no state', async (t) => {
-  const { env, cli } = home(t);
-  withEnv(t, env);
+  const { env, fail } = localHome(t);
   env.SLOPQ_MODEL = 'faux/faux-1';
   env.SLOPQ_THINKING = 'high';
   const guidance = /Select a model with --model provider\/model or configure the agent/;
   for (const args of [['new'], ['run', 'hello']]) {
-    const result = cli(args);
-    assert.equal(result.status, 1, args.join(' '));
-    assert.equal(result.stdout, '');
-    assert.match(result.stderr, guidance);
+    assert.match(fail(args), guidance);
   }
   assert.throws(() => slopq.new(), guidance);
   assert.throws(() => sessionConfig(), guidance);
@@ -28,29 +24,18 @@ test('CLI and API reject missing models even with old selection env vars and wri
 });
 
 test('invalid model and thinking settings fail before creating state', (t) => {
-  const { env, agentDir, cli } = home(t);
+  const { env, agentDir, fail } = home(t);
   writeFileSync(join(agentDir, 'bad.md'), '---\nmodel: faux/faux-1\nthinking: false\n---\nTest');
   writeFileSync(join(agentDir, 'bad-model.md'), '---\nmodel: missing-provider\n---\nTest');
   for (const [args, message] of [
     [['new', '--agent', 'bad', '--model', 'faux/faux-1'], /Expected thinking level/],
     [['new', '--agent', 'bad-model'], /Expected model as provider\/model/],
     [['new', '--thinking', 'none', '--model', 'faux/faux-1'], /Expected thinking level/],
-    [['new', '--model', 'missing-provider'], /Expected model as provider\/model/],
+    [['new', '--model', 'missing-provider'], /^slopq: Expected model as provider\/model/],
     [['run', '--thinking', 'huge', '--model', 'faux/faux-1', 'text'], /Expected thinking level/],
   ] as const) {
-    const result = cli([...args]);
-    assert.equal(result.status, 1, args.join(' '));
-    assert.equal(result.stdout, '');
-    assert.match(result.stderr, message);
+    assert.match(fail(args), message);
   }
-  // @ts-expect-error Exercise malformed JS model options.
-  assert.throws(() => sessionConfig({ model: 1 }), /Expected model as provider\/model/);
-  assert.throws(
-    () =>
-      // @ts-expect-error Exercise malformed JS thinking options.
-      sessionConfig({ model: 'faux/faux-1', thinking: 'none' }),
-    /Expected thinking level/,
-  );
   assert.ok(!existsSync(env.XDG_STATE_HOME));
 });
 
@@ -66,8 +51,8 @@ test('run rejects invalid thinking without waiting for open stdin', async (t) =>
   assert.equal(code, 1);
 });
 
-test('invalid paths, agents, models and unknown sessions fail without creating sessions', (t) => {
-  const { cli, ok, agentDir } = home(t);
+test('invalid paths, agents and unknown sessions fail without creating sessions', (t) => {
+  const { fail, ok, agentDir } = home(t);
   writeFileSync(join(agentDir, 'bad.md'), '---\ntools: bash\n---\nTest');
   for (const args of [
     ['new', '--agent', '../bad', '--model', 'faux/faux-1'],
@@ -75,17 +60,13 @@ test('invalid paths, agents, models and unknown sessions fail without creating s
     ['new', '--agent', 'missing', '--model', 'faux/faux-1'],
     ['new', '--cwd', 'missing', '--model', 'faux/faux-1'],
     ['new', '--dir', join(agentDir, 'bad.md'), '--model', 'faux/faux-1'],
-    ['new', '--model', 'missing-provider'],
     ['exec', '../bad', '--', 'true'],
     ['exec', '00000000-0000-0000-0000-000000000000', '--', 'true'],
     ['wait', '00000000-0000-0000-0000-000000000000'],
     ['last', '00000000-0000-0000-0000-000000000000'],
     ['run', 'no model'],
   ]) {
-    const child = cli(args);
-    assert.equal(child.status, 1, args.join(' '));
-    assert.equal(child.stdout, '');
-    assert.match(child.stderr, /^slopq: /);
+    assert.match(fail(args), /^slopq: /);
   }
   assert.equal(ok(['ls']), '');
 });
@@ -105,28 +86,19 @@ test('exec inherits cwd, stdin, stdout, stderr and status, with literal argument
 });
 
 test('exec requires a literal -- and passes --help and -- through unchanged', (t) => {
-  const { env, cli, ok } = home(t);
+  const { env, fail, ok } = home(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const marker = join(env.HOME, 'ran');
   for (const args of [
     ['exec', id, 'touch', marker],
     ['exec', id, '--help'],
   ]) {
-    const result = cli(args);
-    assert.equal(result.status, 1, args.join(' '));
-    assert.equal(result.stdout, '');
-    assert.match(result.stderr, /^slopq: Expected -- before command/);
+    assert.match(fail(args), /^slopq: Expected -- before command/);
   }
-  const noCommand = cli(['exec', id]);
-  assert.equal(noCommand.status, 1);
-  assert.equal(noCommand.stdout, '');
-  assert.match(noCommand.stderr, /^error: missing required argument 'command'/);
-  const missing = cli(['exec', id, '--']);
-  assert.equal(missing.status, 1);
-  assert.equal(missing.stdout, '');
-  assert.match(missing.stderr, /^slopq: Expected command after --/);
+  assert.match(fail(['exec', id]), /^error: missing required argument 'command'/);
+  assert.match(fail(['exec', id, '--']), /^slopq: Expected command after --/);
   assert.ok(!existsSync(marker));
-  const child = cli([
+  const output = ok([
     'exec',
     id,
     '--',
@@ -138,13 +110,11 @@ test('exec requires a literal -- and passes --help and -- through unchanged', (t
     '--',
     '-x',
   ]);
-  assert.equal(child.status, 0, child.stderr);
-  assert.equal(child.stderr, '');
-  assert.equal(child.stdout, '--help\n--\n-x\n');
+  assert.equal(output, '--help\n--\n-x\n');
 });
 
 test('run sends text, piped input, or both and prints only the final answer, without state', (t) => {
-  const { env, agentDir, fake, ok, cli } = home(t);
+  const { env, agentDir, fake, ok, fail } = home(t);
   writeFileSync(join(agentDir, 'writer.md'), '---\nmodel: faux/faux-1\n---\nWrite.');
   writeFileSync(join(agentDir, 'prompt-name.md'), '---\nmodel: missing/model\n---\nPrompt name.');
   fake();
@@ -162,10 +132,7 @@ test('run sends text, piped input, or both and prints only the final answer, wit
     ['run', '--model', 'faux/faux-1'],
     ['run', '--model', 'faux/faux-1', '  '],
   ]) {
-    const result = cli(args, ' \n');
-    assert.equal(result.status, 1, args.join(' '));
-    assert.equal(result.stdout, '');
-    assert.match(result.stderr, /Expected prompt text or piped stdin/);
+    assert.match(fail(args, ' \n'), /Expected prompt text or piped stdin/);
   }
   assert.equal(ok(['run', '--model', 'faux/faux-1', 'prompt-name']), 'prompt-name\n');
   assert.equal(
@@ -176,25 +143,18 @@ test('run sends text, piped input, or both and prints only the final answer, wit
   fake([fauxAssistantMessage([fauxThinking('hidden'), fauxText('final')])]);
   assert.equal(ok(['run', 'question', '--agent', 'writer']), 'final\n');
   fake([fauxAssistantMessage('partial', { stopReason: 'error', errorMessage: 'failed' })]);
-  const failed = cli(['run', '--model', 'faux/faux-1', 'question']);
-  assert.equal(failed.status, 1);
-  assert.equal(failed.stdout, '');
-  assert.match(failed.stderr, /failed/);
+  assert.match(fail(['run', '--model', 'faux/faux-1', 'question']), /failed/);
   assert.equal(ok(['ls']), '');
   assert.ok(!existsSync(env.XDG_STATE_HOME));
 });
 
 test('run selects a local project agent with --agent and rejects unknown agents', (t) => {
-  const { env, fake, ok, cli } = home(t);
+  const { env, fake, ok, fail, extension } = home(t);
   fake();
   const project = join(env.HOME, 'project');
-  const localAgents = join(project, '.agents', 'agents');
-  mkdirSync(localAgents, { recursive: true });
-  writeFileSync(join(localAgents, 'local-agent.md'), '---\nmodel: faux/faux-1\n---\nLocal.');
-  const extensions = join(env.XDG_CONFIG_HOME, 'slopq/extensions');
-  mkdirSync(extensions, { recursive: true });
-  writeFileSync(
-    join(extensions, 'who.mjs'),
+  writeAgent(project, 'local-agent', '---\nmodel: faux/faux-1\n---\nLocal.');
+  extension(
+    'who.mjs',
     `export default api => api.on('transformContext', (messages, ctx) => messages.map((m) =>
       m.role === 'user' ? { ...m, content: [{ type: 'text', text: ctx.session.agent + ':' + ctx.session.cwd }] } : m));`,
   );
@@ -206,36 +166,34 @@ test('run selects a local project agent with --agent and rejects unknown agents'
     ok(['run', 'question', '--cwd', project, '--model', 'faux/faux-1']),
     `default:${project}\n`,
   );
-  const unknown = cli(['run', 'question', '--agent', 'missing', '--model', 'faux/faux-1']);
-  assert.equal(unknown.status, 1);
-  assert.equal(unknown.stdout, '');
-  assert.match(unknown.stderr, /Unknown agent: missing/);
+  assert.match(
+    fail(['run', 'question', '--agent', 'missing', '--model', 'faux/faux-1']),
+    /Unknown agent: missing/,
+  );
   assert.ok(!existsSync(env.XDG_STATE_HOME));
 });
 
 test('new rejects positionals', (t) => {
-  const { env, cli, ok } = home(t);
+  const { env, fail, ok } = home(t);
   for (const args of [
     ['new', 'worker', '--model', 'faux/faux-1'],
     ['new', '--agent', 'worker', 'extra', '--model', 'faux/faux-1'],
   ]) {
-    const result = cli(args);
-    assert.equal(result.status, 1, args.join(' '));
-    assert.equal(result.stdout, '');
-    assert.match(result.stderr, /^error: too many arguments/);
+    assert.match(fail(args), /^error: too many arguments/);
   }
   assert.equal(ok(['ls']), '');
   assert.ok(!existsSync(env.XDG_STATE_HOME));
 });
 
-test('CLI help is side-effect free and no command prints usage on stderr', async (t) => {
-  const { env, cli, ok } = home(t);
+test('CLI help creates no state and no command prints usage on stderr', async (t) => {
+  const { env, fail, ok } = home(t);
   const commands = [
     'new',
     'ls',
     'agents',
     'skills',
     'instructions',
+    'models',
     'exec',
     'run',
     'send',
@@ -246,6 +204,8 @@ test('CLI help is side-effect free and no command prints usage on stderr', async
     'interrupt',
     'clear',
     'rm',
+    'login',
+    'logout',
   ];
   for (const args of [
     ['--help'],
@@ -256,21 +216,21 @@ test('CLI help is side-effect free and no command prints usage on stderr', async
       ['help', command],
     ]),
   ]) {
-    const result = cli(args);
-    assert.equal(result.status, 0, args.join(' '));
-    assert.equal(result.stderr, '', args.join(' '));
-    assert.match(result.stdout, /Usage: slopq/, args.join(' '));
-    assert.doesNotMatch(result.stdout, /SLOPQ_(MODEL|THINKING)/, args.join(' '));
+    const help = ok(args);
+    for (const name of ['agents', 'skills', 'instructions']) {
+      if (args[0] === '--help') assert.match(help, new RegExp(`^\\s+${name}\\b`, 'm'));
+      if (args[0] === name) assert.match(help, /--cwd <path>/);
+    }
+    assert.match(help, /Usage: slopq/, args.join(' '));
+    assert.doesNotMatch(help, /SLOPQ_(MODEL|THINKING)/, args.join(' '));
     if (args.length === 2) {
       const command = args[0] === 'help' ? args[1] : args[0];
-      assert.match(result.stdout, new RegExp(`Usage: slopq ${command}`), args.join(' '));
+      assert.match(help, new RegExp(`Usage: slopq ${command}`), args.join(' '));
     }
   }
-  const noArgs = cli([]);
-  assert.equal(noArgs.status, 1);
-  assert.equal(noArgs.stdout, '');
-  assert.match(noArgs.stderr, /^Usage: slopq /);
-  assert.match(noArgs.stderr, /Commands:/);
+  const noArgs = fail([]);
+  assert.match(noArgs, /^Usage: slopq /);
+  assert.match(noArgs, /Commands:/);
   assert.equal(ok(['ls']), '');
   assert.ok(!existsSync(env.XDG_STATE_HOME));
   for (const args of [['--help'], ['run', '--help'], ['exec', '--help']]) {

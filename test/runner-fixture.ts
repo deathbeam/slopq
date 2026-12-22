@@ -13,7 +13,7 @@ import {
   fauxText,
   fauxToolCall,
 } from '@earendil-works/pi-ai';
-import { status } from '../src/session.ts';
+import { readStatus } from '../src/session.ts';
 import { faux } from './faux.ts';
 import { file, mark, pause, waiting } from './gate-fixture.ts';
 
@@ -33,7 +33,7 @@ fs.renameSync = (from, to) => {
   if (
     to.endsWith('/status.json') &&
     waiting('settled') &&
-    status(dirname(to)).state !== 'running'
+    readStatus(dirname(to)).state !== 'running'
   ) {
     pause('settled');
   }

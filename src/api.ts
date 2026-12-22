@@ -1,22 +1,25 @@
 import { type SpawnSyncOptions, type SpawnSyncReturns, spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
+import type { AuthInteraction } from '@earendil-works/pi-ai';
+import { type LoginOptions, login, logout } from './auth.ts';
+import { requireDirectory } from './config.ts';
+import { parseRecords, readBatches } from './log.ts';
+import type { ListModelsOptions } from './models.ts';
 import {
   type AgentInfo,
-  directory,
   listAgents,
   listInstructions,
   listSkills,
   type SkillInfo,
-} from './context.ts';
+} from './project.ts';
 import { clear, interrupt, last, listSessions, rm, send, wait } from './runner.ts';
 import {
   createSession,
   loadSession,
-  readBatches,
-  records,
   type Session,
   type SessionConfig,
   type SessionEvent,
+  type SessionMeta,
   type SessionOptions,
   type SessionState,
   type SessionSummary,
@@ -28,14 +31,14 @@ export interface RunOptions extends SessionOptions {
   signal?: AbortSignal;
 }
 
-export interface ContextOptions {
+export interface InventoryOptions {
   cwd?: string;
 }
 
-export interface ListOptions {
+export interface ListSessionsOptions {
   cwd?: string;
   state?: readonly SessionState[];
-  parentId?: string;
+  parent?: string;
 }
 
 export interface EventsOptions {
@@ -45,49 +48,37 @@ export interface EventsOptions {
 
 export type Slopq = ReturnType<typeof createSlopq>;
 
-function checkOptions(options: unknown) {
-  if (!options || typeof options !== 'object' || Array.isArray(options))
-    throw new TypeError('Expected options object');
-  if (
-    'signal' in options &&
-    options.signal !== undefined &&
-    !(options.signal instanceof AbortSignal)
-  )
-    throw new TypeError('Expected AbortSignal');
+export interface SlopqContext {
+  /** Use ctx.slopq in extensions. In tools and hooks, its session methods reach only this session's
+   * direct workers and need a saved session.
+   * The imported slopq is for standalone scripts; using it in a tool creates unrelated sessions. */
+  readonly slopq: Slopq;
+  readonly cwd: string;
+  readonly signal: AbortSignal | undefined;
+  readonly session?: SessionMeta & { id?: string };
 }
 
-const sessionStates: readonly SessionState[] = ['running', 'pending', 'waiting', 'idle', 'error'];
+// Importing slopq must not load extensions.
+async function loadRuntime() {
+  const { getRuntime } = await import('./extensions.ts');
+  return getRuntime();
+}
 
-function listDirectory(path: unknown) {
+function resolveDirectory(path: string) {
   try {
-    return directory(path);
+    return requireDirectory(path);
   } catch (error) {
     if (
       error instanceof Error &&
       'code' in error &&
       (error.code === 'ENOENT' || error.code === 'ENOTDIR')
     )
-      return resolve(path as string);
+      return resolve(path);
     throw error;
   }
 }
 
-function listFilter(options: ListOptions) {
-  checkOptions(options);
-  const { cwd, state, parentId } = options;
-  if (state !== undefined) {
-    if (!Array.isArray(state)) throw new TypeError('Expected state array');
-    for (const value of state) {
-      if (!sessionStates.includes(value))
-        throw new Error(`Expected session state: ${sessionStates.join(', ')}`);
-    }
-  }
-  if (parentId !== undefined && typeof parentId !== 'string')
-    throw new TypeError('Expected parent ID');
-  return { cwd: cwd === undefined ? undefined : listDirectory(cwd), state, parentId };
-}
-
-export function createSlopq(session?: SessionConfig | Session, onPrompt?: () => void) {
+export function createSlopq(session?: SessionConfig | Session) {
   const parent = session && { ...session };
   function persistentParent(): Session | undefined {
     if (!parent) return;
@@ -96,25 +87,38 @@ export function createSlopq(session?: SessionConfig | Session, onPrompt?: () => 
     return parent;
   }
 
-  function resolveCwd(options: ContextOptions = {}) {
-    checkOptions(options);
-    const requested = options.cwd === undefined ? (parent?.cwd ?? process.cwd()) : options.cwd;
-    return directory(requested);
+  function resolveCwd({ cwd = parent?.cwd ?? process.cwd() }: InventoryOptions) {
+    return requireDirectory(cwd);
   }
 
   return {
+    async login(
+      provider: string,
+      interaction: AuthInteraction,
+      options: LoginOptions = {},
+    ): Promise<void> {
+      const { registry } = await loadRuntime();
+      return login(registry, provider, interaction, options);
+    },
+    logout,
+    async models(provider?: string, options: ListModelsOptions = {}): Promise<string[]> {
+      const { listModels } = await import('./models.ts');
+      const { registry } = await loadRuntime();
+      return listModels(registry, provider, options);
+    },
     new(options: SessionOptions = {}): string {
-      const owner = persistentParent();
-      checkOptions(options);
-      return createSession(options, owner).id;
+      return createSession(options, persistentParent()).id;
     },
-    ls: (options: ListOptions = {}): SessionSummary[] => {
-      const filter = listFilter(options);
-      return listSessions(persistentParent()?.id, filter);
-    },
-    agents: (options: ContextOptions = {}): AgentInfo[] => listAgents(resolveCwd(options)),
-    skills: (options: ContextOptions = {}): SkillInfo[] => listSkills(resolveCwd(options)),
-    instructions: (options: ContextOptions = {}): string[] => listInstructions(resolveCwd(options)),
+    ls: ({ cwd, state, parent }: ListSessionsOptions = {}): SessionSummary[] =>
+      listSessions(persistentParent()?.id, {
+        cwd: cwd === undefined ? undefined : resolveDirectory(cwd),
+        state,
+        parent,
+      }),
+    agents: (options: InventoryOptions = {}): AgentInfo[] => listAgents(resolveCwd(options)),
+    skills: (options: InventoryOptions = {}): SkillInfo[] => listSkills(resolveCwd(options)),
+    instructions: (options: InventoryOptions = {}): string[] =>
+      listInstructions(resolveCwd(options)),
     async send(id: string, text: string): Promise<string | undefined> {
       return send(id, text, persistentParent()?.id);
     },
@@ -126,19 +130,15 @@ export function createSlopq(session?: SessionConfig | Session, onPrompt?: () => 
     async clear(id: string): Promise<void> {
       return clear(id, persistentParent()?.id);
     },
-    async rm(id: string): Promise<void> {
-      return rm(id, persistentParent()?.id);
-    },
+    rm: (id: string): void => rm(id, persistentParent()?.id),
     async *events(
       id: string,
       options: EventsOptions = {},
     ): AsyncGenerator<SessionEvent, void, void> {
       const dir = sessionDir(loadSession(id, persistentParent()?.id).id);
-      checkOptions(options);
-      const { follow = false, signal } = options;
-      if (typeof follow !== 'boolean') throw new TypeError('Expected boolean follow');
+      const { follow, signal } = options;
       for await (const { data } of readBatches(join(dir, 'events.jsonl'), { follow, signal })) {
-        for (const event of records<SessionEvent>(data)) {
+        for (const event of parseRecords<SessionEvent>(data)) {
           if (signal?.aborted) return;
           yield event;
         }
@@ -150,10 +150,6 @@ export function createSlopq(session?: SessionConfig | Session, onPrompt?: () => 
       options: Omit<SpawnSyncOptions, 'encoding'> = {},
     ): SpawnSyncReturns<string | null | undefined> {
       const { cwd } = loadSession(id, persistentParent()?.id);
-      checkOptions(options);
-      if (!Array.isArray(argv) || !argv[0] || [...argv].some((arg) => typeof arg !== 'string')) {
-        throw new TypeError('Expected argv with a command and string arguments');
-      }
       return spawnSync(argv[0], argv.slice(1), {
         ...options,
         cwd,
@@ -162,14 +158,12 @@ export function createSlopq(session?: SessionConfig | Session, onPrompt?: () => 
       });
     },
     async run(text: string, options: RunOptions = {}): Promise<string> {
-      if (typeof text !== 'string' || !text.trim())
-        throw new Error('Expected prompt text or piped stdin');
-      checkOptions(options);
+      if (!text.trim()) throw new Error('Expected prompt text or piped stdin');
       const { signal } = options;
       signal?.throwIfAborted();
       const config = sessionConfig(options, parent);
       const { run } = await import('./agent.ts');
-      return run(config, text, signal, onPrompt);
+      return run(config, text, await loadRuntime(), signal);
     },
   };
 }

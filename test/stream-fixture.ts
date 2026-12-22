@@ -1,0 +1,75 @@
+import type { TestContext } from 'node:test';
+import {
+  type Api,
+  type AssistantMessage,
+  type AssistantMessageEvent,
+  type FauxProviderHandle,
+  fauxAssistantMessage,
+  lazyStream,
+  type Model,
+  type Provider,
+  type SimpleStreamOptions,
+  type TranscriptContext,
+} from '@earendil-works/pi-ai';
+import { clampMaxTokensToContext } from '@earendil-works/pi-ai/api/simple-options';
+import { builtins } from '../src/models.ts';
+import { localHome } from './home.ts';
+
+export type Call = {
+  context: TranscriptContext;
+  model: string;
+  toolChoice: string | undefined;
+  maxTokens: number | undefined;
+  signal: AbortSignal | undefined;
+};
+
+export const earlyError = (message: string) =>
+  fauxAssistantMessage([], { stopReason: 'error', errorMessage: message });
+
+export function streamHome(t: TestContext, providers: Provider[], settings?: unknown) {
+  const h = localHome(t);
+  if (settings !== undefined) h.settings(settings);
+  t.mock.method(builtins, 'providers', () => providers);
+  t.mock.method(globalThis, 'fetch', async () => {
+    throw new Error('Unexpected network request');
+  });
+  return h;
+}
+
+export function generatedStream(
+  model: Model<Api>,
+  options: SimpleStreamOptions | undefined,
+  generate: () => AsyncGenerator<AssistantMessageEvent>,
+) {
+  return lazyStream(model, async () => generate(), undefined, options?.signal);
+}
+
+export function script(
+  faux: FauxProviderHandle,
+  handler: (call: Call) => AssistantMessage | Promise<AssistantMessage>,
+) {
+  const calls: Call[] = [];
+  const response = (
+    context: TranscriptContext,
+    options: SimpleStreamOptions | undefined,
+    _state: unknown,
+    model: Model<Api>,
+  ) => {
+    const maxTokens =
+      options?.maxTokens === undefined
+        ? undefined
+        : clampMaxTokensToContext(model, context, options.maxTokens);
+    const current = {
+      context: structuredClone(context),
+      model: model.id,
+      toolChoice: options?.toolChoice,
+      maxTokens,
+      signal: options?.signal,
+    };
+    calls.push(current);
+    faux.appendResponses([response]);
+    return handler(current);
+  };
+  faux.setResponses([response]);
+  return calls;
+}

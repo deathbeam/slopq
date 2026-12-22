@@ -10,11 +10,10 @@
   },
   "scripts": {
     "build": "node scripts/build.ts",
-    "check": "npm run typecheck && biome check .",
+    "check": "tsc --noEmit && biome check .",
     "fix": "biome check --write .",
     "pack": "npm run build && npm pack ./dist",
-    "test": "node --test test/*.test.ts",
-    "typecheck": "tsc --noEmit"
+    "test": "node --test test/*.test.ts"
   },
   "dependencies": {
     "@earendil-works/pi-agent-core": "1.10.0",

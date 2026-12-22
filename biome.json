@@ -25,7 +25,7 @@
   },
   "overrides": [
     {
-      "includes": ["src/text.ts", "test/tui.test.ts"],
+      "includes": ["src/text.ts", "test/attach.test.ts", "test/transcript.test.ts"],
       "linter": { "rules": { "suspicious": { "noControlCharactersInRegex": "off" } } }
     }
   ]

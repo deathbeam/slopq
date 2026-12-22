@@ -1,23 +1,34 @@
 import { createSlopq, type Slopq } from './api.ts';
 
 export type {
-  ContextOptions,
   EventsOptions,
-  ListOptions,
+  InventoryOptions,
+  ListSessionsOptions,
   RunOptions,
   Slopq,
+  SlopqContext,
 } from './api.ts';
-export type { AgentInfo, SkillInfo } from './context.ts';
-export type { ExtensionAPI, ExtensionContext, ExtensionHooks, ExtensionTool } from './extension.ts';
+export type { LoginOptions } from './auth.ts';
+export { readSettings } from './config.ts';
+export type {
+  CommandContext,
+  CommandRegistrar,
+  ExtensionAPI,
+  ExtensionContext,
+  ExtensionHooks,
+  ExtensionTool,
+} from './extensions.ts';
+export type { FileLockOptions } from './lock.ts';
+export { withFileLock } from './lock.ts';
+export type { ListModelsOptions } from './models.ts';
+export type { AgentInfo, SkillInfo } from './project.ts';
 export type {
   Session,
   SessionConfig,
   SessionEvent,
-  SessionMessage,
   SessionOptions,
   SessionState,
-  SessionStatus,
   SessionSummary,
 } from './session.ts';
-
+export { hasContent, sessionSubject } from './text.ts';
 export const slopq: Slopq = createSlopq();

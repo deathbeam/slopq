@@ -1,7 +1,7 @@
 {
   "compilerOptions": {
     "target": "ES2023",
-    "lib": ["ES2023", "ES2026.Array"],
+    "lib": ["ES2024", "ES2026.Array"],
     "module": "NodeNext",
     "types": ["node"],
     "strict": true,

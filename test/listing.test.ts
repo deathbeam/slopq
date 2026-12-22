@@ -13,11 +13,12 @@ import fs, {
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
-import { type ListOptions, slopq } from 'slopq';
+import { type ListSessionsOptions, slopq } from 'slopq';
 import { createSlopq } from '../src/api.ts';
+import { lastRecord } from '../src/log.ts';
 import { listSessions } from '../src/runner.ts';
-import { createSession, lastRecord, loadSession } from '../src/session.ts';
-import { bin, home, scriptSync, withEnv } from './home.ts';
+import { createSession, loadSession } from '../src/session.ts';
+import { bin, home, localHome, scriptSync } from './home.ts';
 
 test('ls orders status and event activity, shows one line of the first committed prompt and resets on clear', (t) => {
   const { env, ok, path } = home(t);
@@ -52,8 +53,7 @@ test('ls orders status and event activity, shows one line of the first committed
 });
 
 test('ls reads workers before parents at every depth and computes waiting before scoping', (t) => {
-  const { env, path } = home(t);
-  withEnv(t, env);
+  const { env, path } = localHome(t);
   const parent = createSession({ model: 'faux/faux-1' });
   const child = createSession({}, loadSession(parent.id));
   const worker = createSession({}, loadSession(child.id));
@@ -91,8 +91,7 @@ test('ls reads workers before parents at every depth and computes waiting before
 });
 
 test('ls leaves session files unchanged and starts no flock when no session claims to be running', (t) => {
-  const { env, ok, path } = home(t);
-  withEnv(t, env);
+  const { env, ok, path } = localHome(t);
   const idle = createSession({ model: 'faux/faux-1' });
   const pending = createSession({ model: 'faux/faux-1' });
   writeFileSync(path(pending.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
@@ -141,8 +140,7 @@ test('ls leaves session files unchanged and starts no flock when no session clai
 });
 
 test('ls shows error for a running status with no lock and does not create the lock', (t) => {
-  const { env, path } = home(t);
-  withEnv(t, env);
+  const { path } = localHome(t);
   const id = createSession({ model: 'faux/faux-1' }).id;
   writeFileSync(
     path(id, 'status.json'),
@@ -153,14 +151,8 @@ test('ls shows error for a running status with no lock and does not create the l
 });
 
 test('ls filters by cwd and state for API and CLI and validates before listing', (t) => {
-  const { env, cli, ok, path } = home(t);
-  withEnv(t, env);
+  const { env, cli, ok, path } = localHome(t);
   const root = env.HOME;
-  const validate = /Expected session state: running, pending, waiting, idle, error/;
-  // @ts-expect-error An unknown state fails at runtime before listing.
-  assert.throws(() => slopq.ls({ state: ['bogus'] }), validate);
-  // @ts-expect-error A state list must be an array.
-  assert.throws(() => slopq.ls({ state: 'idle' }), TypeError);
   for (const cwd of ['', null, 1]) {
     // @ts-expect-error cwd must be a nonempty string.
     assert.throws(() => slopq.ls({ cwd }), {
@@ -199,7 +191,7 @@ test('ls filters by cwd and state for API and CLI and validates before listing',
   assert.deepEqual(ids(slopq.ls()), all);
   assert.deepEqual(ids(slopq.ls({ cwd: root })), [rootIdle]);
   assert.deepEqual(ids(slopq.ls({ cwd: link })), inDir);
-  const filter: ListOptions = { cwd: dir, state: ['idle', 'waiting'] };
+  const filter: ListSessionsOptions = { cwd: dir, state: ['idle', 'waiting'] };
   assert.deepEqual(ids(slopq.ls(filter)), sorted(dirIdle, dirWaiting));
   assert.deepEqual(
     ids(slopq.ls({ state: ['idle', 'pending'] })),
@@ -225,7 +217,7 @@ test('ls filters by cwd and state for API and CLI and validates before listing',
   const badState = cli(['ls', '--state', 'bogus']);
   assert.equal(badState.status, 1);
   assert.equal(badState.stdout, '');
-  assert.match(badState.stderr, validate);
+  assert.match(badState.stderr, /Allowed choices are running, pending, waiting, idle, error/);
   for (const args of [
     ['ls', 'extra'],
     ['ls', '--bogus'],
@@ -245,8 +237,7 @@ test('ls filters by cwd and state for API and CLI and validates before listing',
 });
 
 test('ls filters direct workers by parent and intersects with the bound scope', (t) => {
-  const { env, cli, ok, path } = home(t);
-  withEnv(t, env);
+  const { env, cli, ok, path } = localHome(t);
   const dir = join(env.HOME, 'dir');
   const other = join(env.HOME, 'other');
   mkdirSync(dir);
@@ -262,29 +253,24 @@ test('ls filters direct workers by parent and intersects with the bound scope', 
       .split('\n')
       .filter(Boolean)
       .map((line) => line.split('\t')[0]);
-  assert.deepEqual(ids(slopq.ls({ parentId: rootA })), [childA]);
-  assert.deepEqual(ids(slopq.ls({ parentId: rootA, cwd: dir })), [childA]);
-  assert.deepEqual(ids(slopq.ls({ parentId: rootA, cwd: other })), []);
-  assert.deepEqual(ids(slopq.ls({ parentId: rootA, state: ['idle'] })), [childA]);
-  assert.deepEqual(ids(slopq.ls({ parentId: rootA, state: ['pending'] })), []);
-  assert.deepEqual(ids(slopq.ls({ parentId: grandA })), []);
-  assert.deepEqual(ids(slopq.ls({ parentId: 'unknown' })), []);
+  assert.deepEqual(ids(slopq.ls({ parent: rootA })), [childA]);
+  assert.deepEqual(ids(slopq.ls({ parent: rootA, cwd: dir })), [childA]);
+  assert.deepEqual(ids(slopq.ls({ parent: rootA, cwd: other })), []);
+  assert.deepEqual(ids(slopq.ls({ parent: rootA, state: ['idle'] })), [childA]);
+  assert.deepEqual(ids(slopq.ls({ parent: rootA, state: ['pending'] })), []);
+  assert.deepEqual(ids(slopq.ls({ parent: grandA })), []);
+  assert.deepEqual(ids(slopq.ls({ parent: 'unknown' })), []);
   assert.deepEqual(cliIds(ok(['ls', '--parent', rootA])), [childA]);
   assert.deepEqual(cliIds(ok(['ls', '--parent', rootA, '--cwd', dir])), [childA]);
   assert.deepEqual(cliIds(ok(['ls', '--parent', rootA, '--state', 'idle'])), [childA]);
   assert.equal(ok(['ls', '--parent', 'unknown']), '');
   const bound = createSlopq(loadSession(rootA));
   assert.deepEqual(ids(bound.ls()), [childA]);
-  assert.deepEqual(ids(bound.ls({ parentId: rootA })), [childA]);
-  assert.deepEqual(ids(bound.ls({ parentId: rootB })), []);
-  assert.deepEqual(ids(bound.ls({ parentId: rootA, cwd: other })), []);
+  assert.deepEqual(ids(bound.ls({ parent: rootA })), [childA]);
+  assert.deepEqual(ids(bound.ls({ parent: rootB })), []);
+  assert.deepEqual(ids(bound.ls({ parent: rootA, cwd: other })), []);
   rmSync(path(rootA), { recursive: true });
-  assert.deepEqual(ids(slopq.ls({ parentId: rootA })), [childA]);
-  // @ts-expect-error JS callers cannot pass a non-string parent ID.
-  assert.throws(() => slopq.ls({ parentId: 1 }), {
-    name: 'TypeError',
-    message: 'Expected parent ID',
-  });
+  assert.deepEqual(ids(slopq.ls({ parent: rootA })), [childA]);
   const bad = cli(['ls', '--parent']);
   assert.equal(bad.status, 1);
   assert.equal(bad.stdout, '');
@@ -292,8 +278,7 @@ test('ls filters direct workers by parent and intersects with the bound scope', 
 });
 
 test('ls renders a terminal tree ordered by newest subtree activity and keeps pipes flat', (t) => {
-  const { env, ok, path } = home(t);
-  withEnv(t, env);
+  const { env, ok, path } = localHome(t);
   const dir = join(env.HOME, 'dir');
   const other = join(env.HOME, 'other');
   mkdirSync(dir);

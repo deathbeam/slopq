@@ -1,40 +1,32 @@
 import { randomUUID } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Agent, type AgentContext } from '@earendil-works/pi-agent-core';
+import { Agent } from '@earendil-works/pi-agent-core';
 import { contentText } from '@earendil-works/pi-ai';
 import { createSlopq } from './api.ts';
-import type { ExtensionContext } from './extension.ts';
-import { createRegistry, loadExtensions } from './registry.ts';
-import {
-  readLog,
-  type Session,
-  type SessionConfig,
-  type SessionMessage,
-  sessionDir,
-} from './session.ts';
-import { safe } from './text.ts';
-
-function hookInput<T extends { context: AgentContext }>(input: T) {
-  const tools = (input.context.tools ?? []).map(({ execute, prepareArguments, ...definition }) => ({
-    ...structuredClone(definition),
-    execute,
-    prepareArguments,
-  }));
-  return { ...input, context: { ...input.context, tools } };
-}
+import { createCompaction } from './compaction.ts';
+import { readSettings } from './config.ts';
+import { bindTools, type ExtensionContext, type Runtime } from './extensions.ts';
+import { repairAndReadLog } from './log.ts';
+import { loadCachedModels } from './models.ts';
+import { type Session, type SessionConfig, type SessionMessage, sessionDir } from './session.ts';
+import { sanitizeText } from './text.ts';
 
 export async function createAgent(
   session: SessionConfig | Session,
+  runtime: Runtime,
   onEvent?: Parameters<Agent['subscribe']>[0],
 ): Promise<Agent> {
+  if (runtime.errors[0]) throw runtime.errors[0];
   if (!session.model)
     throw new Error('Select a model with --model provider/model or configure the agent');
-  const registry = createRegistry();
+  readSettings(); // Fail before the runner commits input, not during compaction.
+  const { registry, hooks } = runtime;
   const ctx: ExtensionContext = {
     session: structuredClone(session),
+    cwd: session.cwd,
     slopq: createSlopq(session),
-    models: registry,
+    registry,
     get messages() {
       return agent.state.messages;
     },
@@ -42,7 +34,8 @@ export async function createAgent(
       return agent.signal;
     },
   };
-  const { tools: available, hooks } = await loadExtensions(ctx);
+  const available = bindTools(runtime.tools, ctx);
+  await loadCachedModels(registry);
   const slash = session.model.indexOf('/');
   const provider = session.model.slice(0, slash);
   const model = registry.getModel(provider, session.model.slice(slash + 1));
@@ -55,14 +48,15 @@ export async function createAgent(
   const id = 'id' in session ? session.id : undefined;
   const history = id && join(sessionDir(id), 'messages.jsonl');
   const messages: SessionMessage[] = history
-    ? readLog(history)
+    ? repairAndReadLog(history)
         .split('\n')
         .filter(Boolean)
         .map((line) => JSON.parse(line))
     : [];
+  const compaction = createCompaction(registry, id ? sessionDir(id) : undefined);
   const agent = new Agent({
     sessionId: id ?? randomUUID(),
-    streamFn: registry.streamSimple.bind(registry),
+    streamFn: compaction.streamFn,
     initialState: {
       systemPrompt: session.systemPrompt,
       model,
@@ -72,7 +66,6 @@ export async function createAgent(
     },
     async prepareRequest(request) {
       for (const handler of hooks.prepareRequest) {
-        request = hookInput(request);
         const update = await handler(request, ctx);
         request = {
           model: update?.model ?? request.model,
@@ -89,14 +82,14 @@ export async function createAgent(
     },
     async beforeToolCall(input) {
       for (const handler of hooks.beforeToolCall) {
-        const decision = await handler(hookInput(input), ctx);
+        const decision = await handler(input, ctx);
         if (decision?.block) return decision;
       }
     },
     async afterToolCall(input) {
       let { result, isError } = input;
       for (const handler of hooks.afterToolCall) {
-        const update = await handler({ ...hookInput(input), result, isError }, ctx);
+        const update = await handler({ ...input, result, isError }, ctx);
         if (!update) continue;
         result = { ...result };
         // As in Pi, replacing content invalidates any earlier structured content.
@@ -113,6 +106,9 @@ export async function createAgent(
       if (result !== input.result) return { ...result, isError };
     },
   });
+  agent.subscribe((event) => {
+    if (event.type === 'agent_start') compaction.startRun();
+  });
   if (history) {
     agent.subscribe((event) => {
       if (event.type === 'message_end' && event.message.role !== 'system') {
@@ -123,14 +119,14 @@ export async function createAgent(
   if (onEvent) agent.subscribe(onEvent);
   agent.subscribe(async (event) => {
     if (event.type !== 'message_end') return;
-    for (const handler of hooks.message_end) {
+    for (const handler of hooks.messageEnd) {
       try {
         await handler(event, ctx);
       } catch (error) {
         const message = error instanceof Error ? error.message : error;
         console.error(
           'slopq: message_end:',
-          process.stderr.isTTY ? safe(String(message)) : message,
+          process.stderr.isTTY ? sanitizeText(String(message)) : message,
         );
       }
     }
@@ -141,16 +137,15 @@ export async function createAgent(
 export async function run(
   config: SessionConfig,
   text: string,
+  runtime: Runtime,
   signal?: AbortSignal,
-  onPrompt?: () => void,
 ): Promise<string> {
   signal?.throwIfAborted();
-  const agent = await createAgent(config);
+  const agent = await createAgent(config, runtime);
   signal?.throwIfAborted();
   const cancel = () => agent.abort();
   signal?.addEventListener('abort', cancel, { once: true });
   try {
-    onPrompt?.();
     await agent.prompt(text);
   } finally {
     signal?.removeEventListener('abort', cancel);

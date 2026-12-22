@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import test from 'node:test';
 import { createSession, loadSession, sessionConfig } from '../src/session.ts';
+import { freshAgent } from './agent.ts';
 import { home, withEnv } from './home.ts';
 
 test('OpenCode Go sends a fresh x-opencode-session per run and reuses persistent IDs', async (t) => {
@@ -17,18 +18,17 @@ test('OpenCode Go sends a fresh x-opencode-session per run and reuses persistent
     ids.push(new Request(...args).headers.get('x-opencode-session'));
     return new Response(null, { status: 400 });
   });
-  const { createAgent } = await import('../src/agent.ts');
 
   const config = () =>
     sessionConfig({ model: 'opencode-go/deepseek-v4.1-flash', thinking: 'high' });
-  await (await createAgent(config(), undefined)).prompt('hello');
-  await (await createAgent(config(), undefined)).prompt('hello');
+  await (await freshAgent(config())).prompt('hello');
+  await (await freshAgent(config())).prompt('hello');
   assert.ok(ids[0] && ids[1], 'expected a session header on both runs');
   assert.notEqual(ids[0], ids[1]);
   assert.ok(!existsSync(env.XDG_STATE_HOME));
 
   const session = createSession({ model: 'opencode-go/deepseek-v4.1-flash', thinking: 'high' });
-  await (await createAgent(session, undefined)).prompt('hello');
-  await (await createAgent(loadSession(session.id), undefined)).prompt('again');
+  await (await freshAgent(session)).prompt('hello');
+  await (await freshAgent(loadSession(session.id))).prompt('again');
   assert.deepEqual(ids.slice(2), [session.id, session.id]);
 });

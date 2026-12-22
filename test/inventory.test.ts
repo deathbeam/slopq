@@ -1,55 +1,55 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { slopq } from 'slopq';
 import { createSlopq } from '../src/api.ts';
 import { loadSession, sessionConfig } from '../src/session.ts';
-import { oneLine, safe } from '../src/text.ts';
-import { bin, home, scriptSync, withEnv, writeAgent, writeAgents } from './home.ts';
+import { oneLine, sanitizeText } from '../src/text.ts';
+import {
+  bin,
+  gitProject,
+  home,
+  localHome,
+  scriptSync,
+  writeAgent,
+  writeAgents,
+  writeSkill,
+} from './home.ts';
 
-function agentSource(id: string, description: string, tools = ['bash']) {
-  return `---\nname: ${id}\ndescription: ${JSON.stringify(description)}\ntools: [${tools.join(', ')}]\n---\nSecret ${id}`;
+function describedAgent(root: string, id: string, description: string, tools = ['bash']) {
+  return writeAgent(
+    root,
+    id,
+    `---\nname: ${id}\ndescription: ${JSON.stringify(description)}\ntools: [${tools.join(', ')}]\n---\nSecret ${id}`,
+  );
 }
 
-function writeSkill(root: string, id: string, description: string) {
-  const dir = join(root, '.agents', 'skills', id);
-  mkdirSync(dir, { recursive: true });
-  const path = join(dir, 'SKILL.md');
-  writeFileSync(
-    path,
+function describedSkill(root: string, id: string, description: string) {
+  return writeSkill(
+    root,
+    id,
     `---\nname: ${JSON.stringify(id)}\ndescription: ${JSON.stringify(description)}\n---\nSECRET`,
   );
-  return path;
 }
 
 const bundled = (name: string) => fileURLToPath(new URL(`../agents/${name}`, import.meta.url));
 
 test('agents() reports effective agents sorted by ID with paths and masks invalid nearer copies', (t) => {
-  const { env, agentDir } = home(t);
-  withEnv(t, env);
-  const extensions = join(env.XDG_CONFIG_HOME, 'slopq', 'extensions');
-  mkdirSync(extensions, { recursive: true });
-  writeFileSync(join(extensions, 'boom.mjs'), `throw new Error('extension loaded')`);
-  const project = join(env.HOME, 'project');
-  const nested = join(project, 'nested');
-  mkdirSync(join(project, '.git'), { recursive: true });
-  mkdirSync(nested, { recursive: true });
-  const globalWorker = writeAgent(env.HOME, 'worker', agentSource('worker', 'Global worker'));
-  const projectWorker = writeAgent(project, 'worker', agentSource('worker', 'Project worker'));
-  const nestedWorker = writeAgent(
-    nested,
-    'worker',
-    agentSource('worker', 'Nested worker', ['bash', 'delegate']),
-  );
-  const projectMasked = writeAgent(project, 'masked', agentSource('masked', 'Project masked'));
-  writeAgent(env.HOME, 'masked', agentSource('masked', 'Global masked'));
+  const { env, extension } = localHome(t);
+  extension('boom.mjs', `throw new Error('extension loaded')`);
+  const { project, nested } = gitProject(env.HOME);
+  const globalWorker = describedAgent(env.HOME, 'worker', 'Global worker');
+  const projectWorker = describedAgent(project, 'worker', 'Project worker');
+  const nestedWorker = describedAgent(nested, 'worker', 'Nested worker', ['bash', 'delegate']);
+  const projectMasked = describedAgent(project, 'masked', 'Project masked');
+  describedAgent(env.HOME, 'masked', 'Global masked');
   writeAgent(nested, 'masked', '---\nname: wrong\ndescription: Broken\n---\nBroken');
   const plain = writeAgent(nested, 'plain', '---\ntools: [bash]\n---\nPlain');
-  const scope = createSlopq();
 
-  let agents = scope.agents({ cwd: nested });
+  let agents = slopq.agents({ cwd: nested });
   assert.deepEqual(
     agents.map((entry) => entry.id),
     [...agents.map((entry) => entry.id)].sort(),
@@ -80,102 +80,68 @@ test('agents() reports effective agents sorted by ID with paths and masks invali
   assert.equal(agents.find((entry) => entry.id === 'default')?.path, bundled('default.md'));
   assert.ok(existsSync(bundled('default.md')));
 
-  agents = scope.agents({ cwd: project });
+  agents = slopq.agents({ cwd: project });
   assert.equal(agents.find((entry) => entry.id === 'masked')?.path, projectMasked);
   assert.equal(agents.find((entry) => entry.id === 'worker')?.path, projectWorker);
 
   rmSync(nestedWorker);
   assert.equal(
-    scope.agents({ cwd: nested }).find((entry) => entry.id === 'worker')?.path,
+    slopq.agents({ cwd: nested }).find((entry) => entry.id === 'worker')?.path,
     projectWorker,
   );
   rmSync(projectWorker);
   assert.equal(
-    scope.agents({ cwd: nested }).find((entry) => entry.id === 'worker')?.path,
+    slopq.agents({ cwd: nested }).find((entry) => entry.id === 'worker')?.path,
     globalWorker,
   );
-  rmSync(join(agentDir, 'worker.md'));
+  rmSync(globalWorker);
   assert.deepEqual(
-    scope.agents({ cwd: nested }).find((entry) => entry.id === 'worker'),
+    slopq.agents({ cwd: nested }).find((entry) => entry.id === 'worker'),
     {
       id: 'worker',
       description: 'Complete an assigned task and return a short report.',
-      tools: ['bash'],
+      tools: ['bash', 'plan_get'],
       path: bundled('worker.md'),
     },
   );
   assert.ok(!existsSync(env.XDG_STATE_HOME));
 });
 
-test('skills() reports effective sorted skills and masks malformed nearer copies', (t) => {
-  const { env } = home(t);
-  withEnv(t, env);
-  const scope = createSlopq();
-  const project = join(env.HOME, 'project');
-  const nested = join(project, 'nested');
-  mkdirSync(join(project, '.git'), { recursive: true });
-  mkdirSync(nested, { recursive: true });
-  const globalOnly = writeSkill(env.HOME, 'global-only', 'Global only');
-  writeSkill(env.HOME, 'shared', 'Global shared');
-  const globalMasked = writeSkill(env.HOME, 'masked', 'Global masked');
-  writeSkill(project, 'shared', 'Root shared');
-  writeSkill(project, 'masked', 'Root masked');
-  const nestedShared = writeSkill(nested, 'shared', 'Nested shared');
-  const nearOnly = writeSkill(nested, 'near-only', 'Near only');
-  const malformed = join(nested, '.agents', 'skills', 'masked', 'SKILL.md');
-  mkdirSync(join(nested, '.agents', 'skills', 'masked'), { recursive: true });
-  writeFileSync(malformed, "---\nname: other\ndescription: 'Nested mask'\n---\nSECRET");
-  const skills = scope.skills({ cwd: nested });
-  assert.deepEqual(
-    skills.map((entry) => entry.id),
-    ['global-only', 'near-only', 'shared'],
-  );
+test('skills() reports sorted skills and skips malformed nearer copies', (t) => {
+  const { env } = localHome(t);
+  const { project, nested } = gitProject(env.HOME);
+  const globalOnly = describedSkill(env.HOME, 'global-only', 'Global only');
+  describedSkill(env.HOME, 'shared', 'Global shared');
+  const globalMasked = describedSkill(env.HOME, 'masked', 'Global masked');
+  describedSkill(project, 'shared', 'Root shared');
+  const rootMasked = describedSkill(project, 'masked', 'Root masked');
+  const nestedShared = describedSkill(nested, 'shared', 'Nested shared');
+  const nearOnly = describedSkill(nested, 'near-only', 'Near only');
+  writeSkill(nested, 'masked', "---\nname: other\ndescription: 'Nested mask'\n---\nSECRET");
+  const skills = slopq.skills({ cwd: nested });
+  assert.deepEqual(skills, [
+    { id: 'global-only', description: 'Global only', path: globalOnly },
+    { id: 'masked', description: 'Root masked', path: rootMasked },
+    { id: 'near-only', description: 'Near only', path: nearOnly },
+    { id: 'shared', description: 'Nested shared', path: nestedShared },
+  ]);
   assert.ok(skills.every((entry) => isAbsolute(entry.path)));
-  assert.deepEqual(
-    skills.find((entry) => entry.id === 'global-only'),
-    {
-      id: 'global-only',
-      description: 'Global only',
-      path: globalOnly,
-    },
-  );
-  assert.deepEqual(
-    skills.find((entry) => entry.id === 'near-only'),
-    {
-      id: 'near-only',
-      description: 'Near only',
-      path: nearOnly,
-    },
-  );
-  assert.deepEqual(
-    skills.find((entry) => entry.id === 'shared'),
-    {
-      id: 'shared',
-      description: 'Nested shared',
-      path: nestedShared,
-    },
-  );
   assert.ok(!skills.some((entry) => entry.path === globalMasked));
 });
 
 test('instructions() returns contributing AGENTS.md paths in prompt order', (t) => {
-  const { env } = home(t);
-  withEnv(t, env);
-  const scope = createSlopq();
+  const { env } = localHome(t);
   const project = join(env.HOME, 'project');
   const middle = join(project, 'a');
   const nested = join(middle, 'b');
   mkdirSync(join(project, '.git'), { recursive: true });
   mkdirSync(nested, { recursive: true });
-  const global = join(env.HOME, '.agents', 'AGENTS.md');
-  const root = join(project, 'AGENTS.md');
-  const leaf = join(nested, 'AGENTS.md');
-  writeAgents(join(env.HOME, '.agents'), 'Global rules');
-  writeAgents(project, 'Root rules');
+  const global = writeAgents(join(env.HOME, '.agents'), 'Global rules');
+  const root = writeAgents(project, 'Root rules');
   writeAgents(middle, ' \n\t ');
-  writeAgents(nested, 'Nested rules');
+  const leaf = writeAgents(nested, 'Nested rules');
   const expected = [global, root, leaf];
-  assert.deepEqual(scope.instructions({ cwd: nested }), expected);
+  assert.deepEqual(slopq.instructions({ cwd: nested }), expected);
   const prompt = sessionConfig({ model: 'faux/faux-1', cwd: nested }).systemPrompt;
   const sources = [...prompt.matchAll(/<instructions source="([^"]*)">/g)].map((match) => match[1]);
   assert.deepEqual(sources, expected);
@@ -184,35 +150,29 @@ test('instructions() returns contributing AGENTS.md paths in prompt order', (t) 
   mkdirSync(plain);
   const plainAgents = join(plain, 'AGENTS.md');
   writeAgents(plain, 'Plain rules');
-  assert.deepEqual(scope.instructions({ cwd: plain }), [global, plainAgents]);
+  assert.deepEqual(slopq.instructions({ cwd: plain }), [global, plainAgents]);
 
   rmSync(join(env.HOME, '.agents'), { recursive: true });
-  assert.deepEqual(scope.instructions({ cwd: nested }), [root, leaf]);
+  assert.deepEqual(slopq.instructions({ cwd: nested }), [root, leaf]);
 });
 
 test('inventory agrees with composed prompts for agents, skills and instructions', (t) => {
-  const { env } = home(t);
-  withEnv(t, env);
-  const project = join(env.HOME, 'project');
-  const nested = join(project, 'nested');
-  mkdirSync(join(project, '.git'), { recursive: true });
-  mkdirSync(nested, { recursive: true });
-  const global = join(env.HOME, '.agents', 'AGENTS.md');
-  const root = join(project, 'AGENTS.md');
-  const leaf = join(nested, 'AGENTS.md');
-  writeAgents(join(env.HOME, '.agents'), 'Global rules');
-  writeAgents(project, 'Root rules');
-  writeAgents(nested, 'Nested rules');
-  writeAgent(nested, 'caller', agentSource('caller', 'Caller agent', ['bash']));
-  writeAgent(nested, 'helper', agentSource('helper', 'Helper agent', []));
+  const { env } = localHome(t);
+  const { project, nested } = gitProject(env.HOME);
+  const global = writeAgents(join(env.HOME, '.agents'), 'Global rules');
+  const root = writeAgents(project, 'Root rules');
+  const leaf = writeAgents(nested, 'Nested rules');
+  describedAgent(nested, 'caller', 'Caller agent', ['bash']);
+  describedAgent(nested, 'helper', 'Helper agent', []);
   writeAgent(nested, 'plain', '---\ntools: []\n---\nPlain');
-  writeAgent(env.HOME, 'global-agent', agentSource('global-agent', 'Global agent', []));
-  writeSkill(nested, 'b-skill', 'Beta skill');
-  writeSkill(nested, 'a-skill', 'Alpha skill');
-  writeSkill(env.HOME, 'global-skill', 'Global skill');
+  describedAgent(env.HOME, 'global-agent', 'Global agent', []);
+  describedSkill(nested, 'b-skill', 'Beta skill');
+  describedSkill(nested, 'a-skill', 'Alpha skill');
+  describedSkill(env.HOME, 'global-skill', 'Global skill');
 
-  const scope = createSlopq(sessionConfig({ model: 'faux/faux-1', agent: 'caller', cwd: nested }));
-  const prompt = sessionConfig({ model: 'faux/faux-1', agent: 'caller', cwd: nested }).systemPrompt;
+  const config = sessionConfig({ model: 'faux/faux-1', agent: 'caller', cwd: nested });
+  const scope = createSlopq(config);
+  const prompt = config.systemPrompt;
   const instructions = scope.instructions();
   assert.deepEqual(instructions, [global, root, leaf]);
   assert.deepEqual(
@@ -244,17 +204,16 @@ test('inventory agrees with composed prompts for agents, skills and instructions
 });
 
 test('inventory uses bound session cwd, explicit cwd or process cwd and validates it', (t) => {
-  const { env, ok } = home(t);
-  withEnv(t, env);
+  const { env, ok } = localHome(t);
   const project = join(env.HOME, 'project');
   const other = join(env.HOME, 'other');
   mkdirSync(project);
   mkdirSync(other);
-  writeAgent(project, 'local-only', agentSource('local-only', 'Local agent', []));
-  writeSkill(project, 'local-skill', 'Local skill');
+  describedAgent(project, 'local-only', 'Local agent', []);
+  describedSkill(project, 'local-skill', 'Local skill');
   writeAgents(project, 'Project rules');
-  writeAgent(other, 'other-only', agentSource('other-only', 'Other agent', []));
-  writeSkill(other, 'other-skill', 'Other skill');
+  describedAgent(other, 'other-only', 'Other agent', []);
+  describedSkill(other, 'other-skill', 'Other skill');
   writeAgents(other, 'Other rules');
 
   const bound = createSlopq(sessionConfig({ model: 'faux/faux-1', cwd: project }));
@@ -281,14 +240,13 @@ test('inventory uses bound session cwd, explicit cwd or process cwd and validate
   const previous = process.cwd();
   process.chdir(other);
   try {
-    const stateless = createSlopq();
-    assert.ok(stateless.agents().some((entry) => entry.id === 'other-only'));
-    assert.ok(!stateless.agents().some((entry) => entry.id === 'local-only'));
+    assert.ok(slopq.agents().some((entry) => entry.id === 'other-only'));
+    assert.ok(!slopq.agents().some((entry) => entry.id === 'local-only'));
     assert.deepEqual(
-      stateless.skills().map((entry) => entry.id),
+      slopq.skills().map((entry) => entry.id),
       ['other-skill'],
     );
-    assert.deepEqual(stateless.instructions(), [join(other, 'AGENTS.md')]);
+    assert.deepEqual(slopq.instructions(), [join(other, 'AGENTS.md')]);
   } finally {
     process.chdir(previous);
   }
@@ -297,36 +255,22 @@ test('inventory uses bound session cwd, explicit cwd or process cwd and validate
   // @ts-expect-error JS callers may pass a non-string cwd.
   assert.throws(() => bound.skills({ cwd: null }), /Expected a directory path/);
   assert.throws(() => bound.instructions({ cwd: join(project, 'AGENTS.md') }), /Not a directory/);
-  // @ts-expect-error JS callers may pass a non-object options value.
-  assert.throws(() => bound.agents(null), /Expected options object/);
 });
 
 test('CLI prints headerless inventories with --cwd or process cwd and leaves ls session-only', (t) => {
-  const { env, ok } = home(t);
-  withEnv(t, env);
-  const project = join(env.HOME, 'project');
-  const nested = join(project, 'nested');
-  mkdirSync(join(project, '.git'), { recursive: true });
-  mkdirSync(nested, { recursive: true });
-  const global = join(env.HOME, '.agents', 'AGENTS.md');
-  const root = join(project, 'AGENTS.md');
-  const leaf = join(nested, 'AGENTS.md');
-  writeAgents(join(env.HOME, '.agents'), 'Global rules');
-  writeAgents(project, 'Root rules');
-  writeAgents(nested, 'Nested rules');
-  const agentPath = writeAgent(
-    nested,
-    'local-agent',
-    agentSource('local-agent', 'Local agent', ['bash', 'delegate']),
-  );
-  const skillPath = writeSkill(nested, 'skill-one', 'Skill one');
-  const scope = createSlopq();
+  const { env, ok } = localHome(t);
+  const { project, nested } = gitProject(env.HOME);
+  const global = writeAgents(join(env.HOME, '.agents'), 'Global rules');
+  const root = writeAgents(project, 'Root rules');
+  const leaf = writeAgents(nested, 'Nested rules');
+  const agentPath = describedAgent(nested, 'local-agent', 'Local agent', ['bash', 'delegate']);
+  const skillPath = describedSkill(nested, 'skill-one', 'Skill one');
   const row = (fields: string[]) => fields.map(oneLine).join('\t');
-  const expectedAgents = `${scope
+  const expectedAgents = `${slopq
     .agents({ cwd: nested })
     .map(({ id, path }) => row([id, path]))
     .join('\n')}\n`;
-  const expectedSkills = `${scope
+  const expectedSkills = `${slopq
     .skills({ cwd: nested })
     .map(({ id, path }) => row([id, path]))
     .join('\n')}\n`;
@@ -352,8 +296,8 @@ test('CLI inventory escapes tabs, newlines and control characters like ls', (t) 
   const cwd = join(env.HOME, 'dir\twith\nbreaks\x1b[31m');
   mkdirSync(cwd);
   const description = 'first\tsecond\nthird \x1b[31mred\x1b[0m\x07\u202eend';
-  const agentPath = writeAgent(cwd, 'odd', agentSource('odd', description));
-  const skillPath = writeSkill(cwd, 'odd-skill', description);
+  const agentPath = describedAgent(cwd, 'odd', description);
+  const skillPath = describedSkill(cwd, 'odd-skill', description);
   writeAgents(cwd, 'Rules');
   const agents = ok(['agents', '--cwd', cwd]);
   const odd = agents.split('\n').find((line) => line.startsWith('odd\t'));
@@ -377,24 +321,19 @@ test('CLI inventory escapes tabs, newlines and control characters like ls', (t) 
   assert.ok(!tty.stdout.includes('\x07'));
   assert.ok(!tty.stdout.includes('\u202e'));
   assert.ok(tty.stdout.includes('odd'));
-  assert.ok(tty.stdout.includes(safe(oneLine(agentPath)).replace(env.HOME, '~')));
+  assert.ok(tty.stdout.includes(sanitizeText(oneLine(agentPath)).replace(env.HOME, '~')));
 });
 
 test('CLI agents and skills align IDs and shorten home paths in a terminal, while pipes stay full TSV', (t) => {
-  const { env, ok } = home(t);
-  withEnv(t, env);
-  const project = join(env.HOME, 'project');
-  const nested = join(project, 'nested');
-  mkdirSync(join(project, '.git'), { recursive: true });
-  mkdirSync(nested, { recursive: true });
+  const { env, ok } = localHome(t);
+  const { nested } = gitProject(env.HOME);
   for (const id of ['default', 'orchestrator', 'worker'])
     writeAgent(nested, id, '---\nname: wrong\n---\nBroken');
-  writeAgent(nested, 'a', agentSource('a', 'Short', []));
-  writeAgent(nested, 'longer-id', agentSource('longer-id', 'Longer', ['bash']));
-  writeSkill(nested, 's', 'Short skill');
-  writeSkill(nested, 'long-skill', 'Long skill');
+  describedAgent(nested, 'a', 'Short', []);
+  describedAgent(nested, 'longer-id', 'Longer', ['bash']);
+  describedSkill(nested, 's', 'Short skill');
+  describedSkill(nested, 'long-skill', 'Long skill');
   writeAgents(nested, 'Nested rules');
-  const scope = createSlopq();
   const terminal = (command: string, cwd: string) => {
     const child = scriptSync(`exec "$NODE" "$BIN" ${command} --cwd "$CWD"`, {
       ...env,
@@ -408,7 +347,7 @@ test('CLI agents and skills align IDs and shorten home paths in a terminal, whil
   };
   const short = (path: string) => `~${path.slice(env.HOME.length)}`;
 
-  const agents = scope.agents({ cwd: nested });
+  const agents = slopq.agents({ cwd: nested });
   assert.deepEqual(
     agents.map(({ id }) => id),
     ['a', 'longer-id'],
@@ -422,7 +361,7 @@ test('CLI agents and skills align IDs and shorten home paths in a terminal, whil
     `${agents.map(({ id, path }) => `${id}\t${path}`).join('\n')}\n`,
   );
 
-  const skills = scope.skills({ cwd: nested });
+  const skills = slopq.skills({ cwd: nested });
   assert.deepEqual(
     skills.map(({ id }) => id),
     ['long-skill', 's'],
@@ -442,7 +381,7 @@ test('CLI agents and skills align IDs and shorten home paths in a terminal, whil
 
   const sibling = `${env.HOME}2`;
   mkdirSync(sibling);
-  const outsidePath = writeAgent(sibling, 'outside', agentSource('outside', 'Outside', []));
+  const outsidePath = describedAgent(sibling, 'outside', 'Outside', []);
   const outside = terminal('agents', sibling);
   assert.ok(outside.includes(outsidePath));
   assert.ok(!outside.includes('~2'));
@@ -450,7 +389,7 @@ test('CLI agents and skills align IDs and shorten home paths in a terminal, whil
 });
 
 test('CLI inventory rejects unknown options and extra arguments', (t) => {
-  const { cli } = home(t);
+  const { fail, cli } = home(t);
   for (const args of [
     ['agents', 'extra'],
     ['agents', '--bad'],
@@ -462,41 +401,26 @@ test('CLI inventory rejects unknown options and extra arguments', (t) => {
     ['instructions', '--bad'],
     ['instructions', '--cwd'],
   ]) {
-    const result = cli(args);
-    assert.equal(result.status, 1, args.join(' '));
-    assert.equal(result.stdout, '');
-    assert.match(result.stderr, /^error: /);
-  }
-  const help = cli(['--help']);
-  assert.equal(help.status, 0);
-  assert.equal(help.stderr, '');
-  for (const command of ['agents', 'skills', 'instructions']) {
-    assert.match(help.stdout, new RegExp(`^\\s+${command}\\b`, 'm'));
-    const sub = cli([command, '--help']);
-    assert.equal(sub.status, 0);
-    assert.equal(sub.stderr, '');
-    assert.match(sub.stdout, new RegExp(`Usage: slopq ${command}`));
-    assert.match(sub.stdout, /--cwd <path>/);
+    assert.match(fail(args), /^error: /);
   }
   const missing = cli(['agents', '--cwd', 'missing']);
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, /ENOENT/);
 });
 
-test('CLI inventory prints nothing for no entries without state or extensions', (t) => {
-  const { env, ok, cli } = home(t);
+test('CLI inventory prints no entries but warns about broken extensions without state', (t) => {
+  const { env, cli, extension } = home(t);
   const project = join(env.HOME, 'project');
   mkdirSync(project);
   for (const id of ['default', 'orchestrator', 'worker'])
     writeAgent(project, id, '---\nname: wrong\n---\nBroken');
-  const extensions = join(env.XDG_CONFIG_HOME, 'slopq', 'extensions');
-  mkdirSync(extensions, { recursive: true });
-  writeFileSync(join(extensions, 'boom.mjs'), `throw new Error('extension loaded')`);
+  const boom = extension('boom.mjs', `throw new Error('extension loaded')`);
+  const warning = `slopq: warning: ${boom}: extension loaded`;
   for (const command of ['agents', 'skills', 'instructions']) {
     const result = cli([command, '--cwd', project]);
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout, '');
-    assert.equal(result.stderr, '');
+    assert.equal(result.stderr, `${warning}\n`);
     const tty = scriptSync(`exec "$NODE" "$BIN" ${command} --cwd "$CWD"`, {
       ...env,
       NODE: process.execPath,
@@ -505,8 +429,11 @@ test('CLI inventory prints nothing for no entries without state or extensions', 
     });
     assert.equal(tty.error, undefined);
     assert.equal(tty.status, 0, tty.stderr);
-    assert.equal(tty.stdout, '');
+    assert.equal(tty.stdout, `${warning}\r\n`);
   }
-  assert.equal(ok(['ls']), '');
+  const listed = cli(['ls']);
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.equal(listed.stdout, '');
+  assert.equal(listed.stderr, `${warning}\n`);
   assert.ok(!existsSync(env.XDG_STATE_HOME));
 });
