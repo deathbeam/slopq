@@ -3,13 +3,13 @@ import { constants } from 'node:os';
 import { text as readText } from 'node:stream/consumers';
 import { parseArgs } from 'node:util';
 import { slopq } from 'slopq';
-import { thinkingLevel } from '../src/session.ts';
+import { type SessionState, thinkingLevel } from '../src/session.ts';
 import { createSlopq } from '../src/slopq.ts';
-import { displayPath, fileRows, safe, sessionRow, view } from '../src/view.ts';
+import { displayPath, fileRows, safe, sessionRows, view } from '../src/view.ts';
 
 const usage = `Usage:
   slopq new [--agent name] [options]
-  slopq ls
+  slopq ls [--cwd path] [--state state]... [--parent id]
   slopq agents [--cwd path]           List effective agents
   slopq skills [--cwd path]           List effective skills
   slopq instructions [--cwd path]     List AGENTS.md files in prompt order
@@ -22,6 +22,7 @@ const usage = `Usage:
   slopq attach ID                     Type to send, Ctrl-D to detach
   slopq interrupt ID
   slopq clear ID
+  slopq rm ID...
 
 Options for new and run:
   --agent name             Agent to use (default: "default")
@@ -47,8 +48,28 @@ function inventoryArgs(args: string[]) {
 
 async function main([command, ...args]: string[]) {
   if (command === '--help') return console.log(usage);
-  if (command === 'ls' && !args.length) {
-    for (const session of slopq.ls()) console.log(display(sessionRow(session)));
+  if (command === 'ls') {
+    let values: { cwd?: string; state?: string[]; parent?: string };
+    try {
+      values = parseArgs({
+        args,
+        options: {
+          cwd: { type: 'string' },
+          state: { type: 'string', multiple: true },
+          parent: { type: 'string' },
+        },
+      }).values;
+    } catch {
+      throw new Error(usage);
+    }
+    for (const row of sessionRows(
+      slopq.ls({
+        cwd: values.cwd,
+        state: values.state as SessionState[] | undefined,
+        parentId: values.parent,
+      }),
+    ))
+      console.log(display(row));
     return;
   }
   if (command === 'agents' || command === 'skills') {
@@ -72,6 +93,11 @@ async function main([command, ...args]: string[]) {
   if (command === 'last' && args.length === 1) return console.log(display(slopq.last(args[0])));
   if (command === 'interrupt' && args.length === 1) return slopq.interrupt(args[0]);
   if (command === 'clear' && args.length === 1) return slopq.clear(args[0]);
+  if (command === 'rm') {
+    if (!args.length) throw new Error(usage);
+    for (const id of args) await slopq.rm(id);
+    return;
+  }
   if (command === 'attach' && args.length === 1) return view(args[0], { attach: true });
   if (command === 'events') {
     const { values, positionals } = parseArgs({

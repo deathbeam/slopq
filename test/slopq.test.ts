@@ -94,10 +94,47 @@ test('child scope checks every target before reading, executing or writing; run 
     await assert.rejects(scope.wait(foreign), error);
     await assert.rejects(scope.send(foreign, ' '), error);
     await assert.rejects(scope.clear(foreign), error);
+    await assert.rejects(scope.rm(foreign), error);
     await assert.rejects(scope.events(foreign).next(), error);
   }
+  assert.ok(existsSync(path(foreign)));
   assert.deepEqual(pending(foreign), []);
   assert.ok(!existsSync(path(foreign, 'lock')));
+});
+
+test('rm deletes fresh, crashed and idle sessions with their descendants', async (t) => {
+  const { env, path } = setup(t);
+  const root = slopq.new({ cwd: env.HOME });
+  const child = createSession({}, loadSession(root)).id;
+  const grandchild = createSession({}, loadSession(child)).id;
+  const crashed = createSession({ cwd: env.HOME });
+  writeFileSync(
+    path(crashed.id, 'status.json'),
+    JSON.stringify({ state: 'running', runId: 'stale', pid: 999999 }),
+  );
+  writeFileSync(path(crashed.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
+  assert.ok(!existsSync(path(root, 'lock')));
+  assert.ok(!existsSync(path(crashed.id, 'lock')));
+  await slopq.rm(root);
+  await slopq.rm(crashed.id);
+  for (const id of [root, child, grandchild, crashed.id]) assert.ok(!existsSync(path(id)), id);
+  await assert.rejects(slopq.rm(root), new RegExp(`Unknown session: ${root}`));
+});
+
+test('a bound session deletes only its own workers and their descendants', async (t) => {
+  const { env, path } = setup(t);
+  const parent = slopq.new({ cwd: env.HOME });
+  const worker = createSession({}, loadSession(parent)).id;
+  const grandchild = createSession({}, loadSession(worker)).id;
+  const other = slopq.new({ cwd: env.HOME });
+  const bound = createSlopq(loadSession(parent));
+  await assert.rejects(bound.rm(other), /Not a child/);
+  await assert.rejects(bound.rm(parent), /Not a child/);
+  await bound.rm(worker);
+  assert.ok(!existsSync(path(worker)));
+  assert.ok(!existsSync(path(grandchild)));
+  assert.ok(existsSync(path(parent)));
+  assert.ok(existsSync(path(other)));
 });
 
 test('invalid JS inputs cannot create state, submit non-text messages or launch a command', async (t) => {

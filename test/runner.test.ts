@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import {
+import cp, { execFile } from 'node:child_process';
+import fs, {
   appendFileSync,
   existsSync,
   mkdirSync,
@@ -9,14 +9,30 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from '@earendil-works/pi-ai';
-import type { SessionMessage, SessionStatus } from '../src/session.ts';
+import { listSessions, rm, send, wait } from '../src/runner.ts';
+import {
+  createSession,
+  loadSession,
+  type SessionMessage,
+  type SessionStatus,
+  sessionDir,
+} from '../src/session.ts';
 import { bin, home, until } from './home.ts';
 
 const gate = `--import=${new URL('./gate-fixture.ts', import.meta.url)}`;
+
+function withEnv(t: TestContext, env: NodeJS.ProcessEnv) {
+  const previous = process.env;
+  process.env = env;
+  t.after(() => {
+    process.env = previous;
+  });
+}
 
 function session(t: TestContext, agent = 'default') {
   const h = home(t);
@@ -572,4 +588,275 @@ test('spawn, model and runner startup failures are visible and release ownership
   ]);
   assert.equal(s.pending(bad).length, 1);
   assert.match(s.ok(['ls']), new RegExp(`^${bad}\\tdefault\\terror\\t`, 'm'));
+});
+
+test('ls reports waiting, then pending and running after a worker report arrives', async (t) => {
+  const s = session(t);
+  withEnv(t, s.env);
+  const parent = createSession({ cwd: s.env.HOME });
+  const worker = createSession({}, loadSession(parent.id));
+  const stateOf = (id: string) => listSessions().find((row) => row.id === id)?.state;
+  writeFileSync(join(sessionDir(worker.id), 'inbox', 'queued'), JSON.stringify({ text: 'queued' }));
+  assert.equal(stateOf(worker.id), 'pending');
+  assert.equal(stateOf(parent.id), 'waiting');
+  rmSync(join(sessionDir(worker.id), 'inbox', 'queued'));
+  assert.equal(stateOf(parent.id), 'idle');
+
+  s.hold('tool');
+  await send(worker.id, 'tool', { parentId: parent.id });
+  await s.wait('tool-ready');
+  assert.equal(stateOf(worker.id), 'running');
+  assert.equal(stateOf(parent.id), 'waiting');
+  const workerPid = running(s.json(worker.id, 'status')).pid;
+
+  s.hold('publish');
+  s.release('tool');
+  await s.wait('publish-ready');
+  assert.equal(stateOf(worker.id), 'running');
+  assert.equal(stateOf(parent.id), 'pending');
+
+  s.hold('final');
+  s.release('publish');
+  await s.wait('final-ready');
+  assert.equal(stateOf(parent.id), 'running');
+  const parentPid = running(s.json(parent.id, 'status')).pid;
+
+  s.release('final');
+  await until(
+    () =>
+      s.json(parent.id, 'status').state === 'idle' &&
+      !s.pending(parent.id).length &&
+      s.unlocked(parent.id),
+  );
+  await until(() => !existsSync(`/proc/${parentPid}`));
+  assert.equal(stateOf(parent.id), 'idle');
+  await until(
+    () =>
+      s.json(worker.id, 'status').state === 'idle' &&
+      !s.pending(worker.id).length &&
+      s.unlocked(worker.id),
+  );
+  await until(() => !existsSync(`/proc/${workerPid}`));
+  assert.equal(stateOf(worker.id), 'idle');
+});
+
+test('ls keeps a live runner running, shows a SIGKILLed runner as error, and stops waiting', async (t) => {
+  const s = session(t);
+  withEnv(t, s.env);
+  const parent = createSession({ cwd: s.env.HOME });
+  const worker = createSession({}, loadSession(parent.id));
+  const stateOf = (id: string) => listSessions().find((row) => row.id === id)?.state;
+  s.hold('tool');
+  await send(worker.id, 'tool', { parentId: parent.id });
+  await s.wait('tool-ready');
+  assert.equal(stateOf(worker.id), 'running');
+  assert.equal(stateOf(parent.id), 'waiting');
+  const pid = running(s.json(worker.id, 'status')).pid;
+  process.kill(pid, 'SIGKILL');
+  await until(() => !existsSync(`/proc/${pid}`) && s.unlocked(worker.id));
+  assert.equal(s.json(worker.id, 'status').state, 'running');
+  assert.equal(stateOf(worker.id), 'error');
+  assert.equal(stateOf(parent.id), 'idle');
+
+  const missing = createSession();
+  writeFileSync(
+    join(sessionDir(missing.id), 'status.json'),
+    JSON.stringify({ state: 'running', runId: 'stale', pid: 999999 }),
+  );
+  assert.equal(stateOf(missing.id), 'error');
+  assert.ok(!existsSync(join(sessionDir(missing.id), 'lock')));
+});
+
+test('rm refuses while any session in the tree is busy and deletes nothing', async (t) => {
+  const s = session(t);
+  withEnv(t, s.env);
+  const worker = createSession({}, loadSession(s.id)).id;
+  const grandchild = createSession({}, loadSession(worker)).id;
+  const tree = [s.id, worker, grandchild];
+  s.hold('tool');
+  await send(s.id, 'tool');
+  await s.wait('tool-ready');
+  const parentBusy = s.cli(['rm', s.id]);
+  assert.equal(parentBusy.status, 1);
+  assert.equal(parentBusy.stdout, '');
+  assert.match(parentBusy.stderr, new RegExp(`Session is busy: ${s.id}`));
+  for (const id of tree) assert.ok(existsSync(sessionDir(id)));
+  s.release('tool');
+  await s.idle();
+
+  rmSync(s.file('tool-ready'), { force: true });
+  s.hold('tool');
+  await send(worker, 'tool');
+  await s.wait('tool-ready');
+  const workerBusy = s.cli(['rm', s.id]);
+  assert.equal(workerBusy.status, 1);
+  assert.match(workerBusy.stderr, new RegExp(`Session is busy: ${worker}`));
+  for (const id of tree) assert.ok(existsSync(sessionDir(id)));
+  s.release('tool');
+  await until(
+    () =>
+      !s.pending(worker).length && s.json(worker, 'status').state === 'idle' && s.unlocked(worker),
+  );
+});
+
+test('rm handles several IDs in order and stops at the first unknown ID', (t) => {
+  const s = session(t);
+  const pathOf = (id: string) => join(s.env.XDG_STATE_HOME, 'slopq', 'sessions', id);
+  const first = s.ok(['new']).trim();
+  const second = s.ok(['new']).trim();
+  const third = s.ok(['new']).trim();
+  assert.equal(s.ok(['rm', first, second]), '');
+  assert.ok(!existsSync(pathOf(first)));
+  assert.ok(!existsSync(pathOf(second)));
+  const unknown = '00000000-0000-0000-0000-000000000000';
+  for (const id of [first, unknown]) {
+    const result = s.cli(['rm', id]);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, new RegExp(`Unknown session: ${id}`));
+  }
+  const usage = s.cli(['rm']);
+  assert.equal(usage.status, 1);
+  assert.match(usage.stderr, /^slopq: Usage:/);
+  const stopped = s.cli(['rm', first, third]);
+  assert.equal(stopped.status, 1);
+  assert.equal(stopped.stdout, '');
+  assert.match(stopped.stderr, new RegExp(`Unknown session: ${first}`));
+  assert.ok(existsSync(pathOf(third)));
+  assert.ok(existsSync(pathOf(s.id)));
+});
+
+test('a send racing with rm fails without restoring the deleted session', async (t) => {
+  const s = session(t);
+  withEnv(t, s.env);
+  s.hold('rm-rename');
+  let removing: Promise<string> | undefined;
+  let sending: Promise<string> | undefined;
+  try {
+    removing = s.start('rm', s.id);
+    await s.wait('rm-rename-ready');
+    s.hold('contend');
+    sending = s.start('send', s.id, 'race');
+    await s.wait('send-blocked');
+  } finally {
+    rmSync(s.file('rm-rename'), { force: true });
+  }
+  assert.ok(removing);
+  assert.ok(sending);
+  await assert.rejects(sending, { code: 1, stdout: '', stderr: /ENOENT|Unknown session/ });
+  assert.equal(await removing, '');
+  assert.ok(!existsSync(sessionDir(s.id)));
+  assert.ok(
+    !fs
+      .readdirSync(join(s.env.XDG_STATE_HOME, 'slopq', 'sessions'))
+      .some((name) => name.endsWith(s.id)),
+  );
+});
+
+test('ls skips a session that disappears while it is being read', (t) => {
+  const s = session(t);
+  withEnv(t, s.env);
+  const alive = createSession({ cwd: s.env.HOME });
+  const victim = createSession({ cwd: s.env.HOME });
+  const victimStatus = join(sessionDir(victim.id), 'status.json');
+  const readFile = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', ((file: unknown, options?: unknown) => {
+    if (file === victimStatus) {
+      rmSync(sessionDir(victim.id), { recursive: true, force: true });
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    }
+    return (readFile as (...args: unknown[]) => unknown)(file, options);
+  }) as typeof fs.readFileSync);
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual(
+      listSessions()
+        .map((row) => row.id)
+        .sort(),
+      [alive.id, s.id].sort(),
+    );
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});
+
+test('wait reports Unknown session when its session disappears', async (t) => {
+  const s = session(t);
+  withEnv(t, s.env);
+  s.ok(['clear', s.id]);
+  s.hold('observe');
+  const waiter = s.start('wait', s.id);
+  await s.wait('observe-ready');
+  rmSync(sessionDir(s.id), { recursive: true, force: true });
+  s.release('observe');
+  await assert.rejects(waiter, {
+    code: 1,
+    stdout: '',
+    stderr: new RegExp(`Unknown session: ${s.id}`),
+  });
+});
+
+test('rm closes the lock before the gate when rename fails', async (t) => {
+  const s = session(t);
+  withEnv(t, s.env);
+  const victim = createSession({ cwd: s.env.HOME });
+  const dir = sessionDir(victim.id);
+  const lockPath = join(dir, 'lock');
+  const openPaths = new Map<number, unknown>();
+  const order: string[] = [];
+  let failing = false;
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', ((...args: unknown[]) => {
+    const fd = (open as (...value: unknown[]) => number)(...args);
+    openPaths.set(fd, args[0]);
+    return fd;
+  }) as typeof fs.openSync);
+  const close = fs.closeSync;
+  t.mock.method(fs, 'closeSync', ((fd: number) => {
+    const path = openPaths.get(fd);
+    openPaths.delete(fd);
+    if (failing) order.push(path === lockPath ? 'lock' : path === dir ? 'gate' : 'other');
+    close(fd);
+  }) as typeof fs.closeSync);
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', ((from: unknown, to: unknown) => {
+    if (from === dir) {
+      failing = true;
+      throw Object.assign(new Error('rename failed'), { code: 'EACCES' });
+    }
+    return (rename as (...args: unknown[]) => void)(from, to);
+  }) as typeof fs.renameSync);
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(rm(victim.id), /rename failed/);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(order, ['lock', 'gate']);
+  assert.ok(existsSync(dir));
+});
+
+test('wait and rm keep flock helper errors instead of treating sessions as gone', async (t) => {
+  const s = session(t);
+  withEnv(t, s.env);
+  const victim = createSession({ cwd: s.env.HOME });
+  const cause = Object.assign(new Error('spawn flock ENOENT'), { code: 'ENOENT' });
+  t.mock.method(cp, 'spawnSync', (() => ({ error: cause })) as unknown as typeof cp.spawnSync);
+  syncBuiltinESMExports();
+  const check = (error: unknown) => {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /^flock -x: spawn flock ENOENT$/);
+    assert.equal(error.cause, cause);
+    return true;
+  };
+  try {
+    await assert.rejects(wait(victim.id), check);
+    await assert.rejects(rm(victim.id), check);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+  assert.ok(existsSync(sessionDir(victim.id)));
 });

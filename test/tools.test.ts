@@ -13,6 +13,7 @@ const call = (name: string, args: ToolCall['arguments']) =>
 const bash = (command: string) => call('bash', { command });
 const delegate = (task: string, agent?: string) =>
   call('delegate', agent === undefined ? { task } : { task, agent });
+const delegateById = (id: string, task: string) => call('delegate', { task, id });
 
 function text(message: SessionMessage | undefined) {
   assert.ok(message && typeof message.content !== 'string');
@@ -278,9 +279,13 @@ test('delegate uses a static description and accepts described or worker targets
   assert.ok(tool);
   const toolDescription = tool.description ?? '';
   assert.match(toolDescription, /agent defaults to worker/);
+  assert.match(toolDescription, /id of an earlier worker/);
   assert.doesNotMatch(toolDescription, /reviewer:|worker:|SECRET|Available agents/);
-  const parameters = tool.parameters as { properties: { agent: { enum?: string[] } } };
+  const parameters = tool.parameters as {
+    properties: { agent: { enum?: string[] }; id: { type?: string } };
+  };
   assert.equal(parameters.properties.agent.enum, undefined);
+  assert.equal(parameters.properties.id.type, 'string');
   const run = (agent?: string) =>
     tool.execute(
       'call',
@@ -397,56 +402,171 @@ test('delegate starts a selected described agent and receives its report', async
   assert.deepEqual(messages(parent).slice(-2).map(text), [report, 'ack']);
 });
 
-test('delegate defaults to worker without description and supports nested delegation', async (t) => {
-  const { env, agentDir, ok, idle, messages, json } = setup(t);
-  const worker = join(agentDir, 'worker.md');
+test('delegate defaults to worker without description and refuses delegation from a worker', async (t) => {
+  const { env, agentDir, ok, idle, messages, events, json } = setup(t);
   writeFileSync(
     join(agentDir, 'reviewer.md'),
     '---\nname: reviewer\ndescription: Reviews tasks\ntools: [bash]\n---\nReview.',
   );
-  writeFileSync(worker, '---\ntools: [bash]\n---\nWork.');
+  writeFileSync(join(agentDir, 'worker.md'), '---\ntools: [delegate, bash]\n---\nWork.');
   const parent = ok(['new', '--agent', 'orchestrator']).trim();
   ok(['send', parent, delegate('assigned task')]);
   await idle(parent);
   const child = text(messages(parent).at(-1));
   assert.equal(json(child, 'meta').agent, 'worker');
+  assert.deepEqual(json(child, 'meta').tools, ['delegate', 'bash']);
   await until(() => existsSync(join(env.HOME, 'ready')));
   writeFileSync(join(env.HOME, 'release'), '');
   await idle(child);
   await idle(parent);
   assert.equal(text(messages(parent).at(-2)), `[worker ${child} stop] done${'.'.repeat(1996)}…`);
-  rmSync(join(env.HOME, 'ready'));
-  rmSync(join(env.HOME, 'release'));
-  writeFileSync(
-    worker,
-    '---\nname: worker\ndescription: Delegating worker\ntools: [delegate, bash]\n---\nWork.',
-  );
-  ok(['send', parent, delegate('assigned task', 'worker')]);
-  await idle(parent);
-  const nested = text(messages(parent).at(-1));
-  assert.notEqual(nested, child);
-  assert.equal(json(nested, 'meta').agent, 'worker');
-  assert.deepEqual(json(nested, 'meta').tools, ['delegate', 'bash']);
-  await until(() => existsSync(join(env.HOME, 'ready')));
-  writeFileSync(join(env.HOME, 'release'), '');
-  await idle(nested);
-  await idle(parent);
-  ok(['send', nested, delegate('nested task', 'reviewer')]);
-  await idle(nested);
-  const grandchild = text(messages(nested).at(-1));
-  const grandMeta = json(grandchild, 'meta');
-  assert.equal(grandMeta.agent, 'reviewer');
-  assert.equal(grandMeta.parentId, nested);
-  assert.deepEqual(grandMeta.tools, ['bash']);
-  await idle(grandchild);
+  ok(['send', child, delegate('nested task', 'reviewer')]);
+  await idle(child);
+  const end = events(child).find((event) => event.type === 'tool_execution_end');
+  assert.ok(end);
+  assert.equal(end.isError, true);
+  assert.match(end.error ?? '', /Workers cannot delegate/);
   assert.deepEqual(
     ok(['ls'])
       .trim()
       .split('\n')
       .map((row) => row.split('\t')[0])
       .sort(),
-    [parent, child, nested, grandchild].sort(),
+    [parent, child].sort(),
   );
+});
+
+test('delegate with id continues an idle or running worker and reports once per run', async (t) => {
+  const { env, ok, idle, messages, events, json, pending } = setup(t);
+  const parent = ok(['new', '--agent', 'orchestrator']).trim();
+  ok(['send', parent, delegate('assigned task')]);
+  await idle(parent);
+  const worker = text(messages(parent).at(-1));
+  await until(() => existsSync(join(env.HOME, 'ready')));
+  assert.equal(json(worker, 'status').state, 'running');
+
+  ok(['send', parent, delegateById(worker, 'steered task')]);
+  await idle(parent);
+  await until(() => pending(worker).length === 1);
+  const steered = pending(worker)[0];
+  await until(() => existsSync(join(env.HOME, `steer-${steered}`)));
+  writeFileSync(join(env.HOME, 'release'), '');
+  await idle(worker);
+  await idle(parent);
+
+  assert.equal(events(worker).filter((event) => event.type === 'run_start').length, 1);
+  assert.deepEqual(
+    messages(worker)
+      .filter((message) => message.role === 'user')
+      .map(text),
+    ['assigned task', 'steered task'],
+  );
+  const reports = () =>
+    messages(parent)
+      .filter((message) => message.role === 'user')
+      .map(text)
+      .filter((value) => value.startsWith(`[worker ${worker}`));
+  assert.deepEqual(reports(), [`[worker ${worker} stop] ack`]);
+
+  ok(['send', parent, delegateById(worker, 'idle follow up')]);
+  await idle(parent);
+  await idle(worker);
+  await idle(parent);
+
+  assert.equal(events(worker).filter((event) => event.type === 'run_start').length, 2);
+  assert.deepEqual(
+    messages(worker)
+      .filter((message) => message.role === 'user')
+      .map(text),
+    ['assigned task', 'steered task', 'idle follow up'],
+  );
+  assert.deepEqual(reports(), [`[worker ${worker} stop] ack`, `[worker ${worker} stop] ack`]);
+});
+
+test('delegate with id recovers an error-state worker and sends no report for a startup failure', async (t) => {
+  const { agentDir, ok, idle, messages, events, json, path, pending } = setup(t);
+  writeFileSync(join(agentDir, 'worker.md'), '---\ntools: [bash]\nmodel: faux/missing\n---\nWork.');
+  const parent = ok(['new', '--agent', 'orchestrator']).trim();
+  ok(['send', parent, delegate('first task')]);
+  await idle(parent);
+  const worker = text(messages(parent).at(-1));
+  await until(() => json(worker, 'status').state === 'error');
+  assert.equal(pending(worker).length, 1);
+  assert.equal(
+    events(worker).find((event) => event.type === 'error')?.message,
+    'Unknown model: faux/missing',
+  );
+  assert.equal(
+    messages(parent).some(
+      (message) => message.role === 'user' && text(message).startsWith(`[worker ${worker}`),
+    ),
+    false,
+  );
+
+  const metaPath = path(worker, 'meta.json');
+  const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
+  meta.model = 'faux/faux-1';
+  writeFileSync(metaPath, JSON.stringify(meta));
+  ok(['send', parent, delegateById(worker, 'second task')]);
+  await idle(parent);
+  await idle(worker);
+  await idle(parent);
+
+  assert.equal(json(worker, 'status').state, 'idle');
+  assert.deepEqual(pending(worker), []);
+  assert.deepEqual(
+    messages(worker)
+      .filter((message) => message.role === 'user')
+      .map(text),
+    ['first task', 'second task'],
+  );
+  const reports = messages(parent)
+    .filter((message) => message.role === 'user')
+    .map(text)
+    .filter((value) => value.startsWith(`[worker ${worker}`));
+  assert.ok(reports.length >= 1);
+  assert.equal(reports.at(-1), `[worker ${worker} stop] ack`);
+});
+
+test('delegate with id rejects agent, unknown ids and another parent without creating sessions', async (t) => {
+  const { ok, idle, messages, events } = setup(t);
+  const parent = ok(['new', '--agent', 'orchestrator']).trim();
+  const other = ok(['new', '--agent', 'orchestrator']).trim();
+  ok(['send', parent, delegate('first')]);
+  await idle(parent);
+  const worker = text(messages(parent).find((message) => message.role === 'toolResult'));
+  await idle(worker);
+  await idle(parent);
+  const sessions = () =>
+    ok(['ls'])
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map((row) => row.split('\t')[0])
+      .sort();
+  const before = [parent, other, worker].sort();
+  assert.deepEqual(sessions(), before);
+  const attempt = async (args: ToolCall['arguments']) => {
+    const count = events(other).filter((event) => event.type === 'tool_execution_end').length;
+    ok(['send', other, call('delegate', args)]);
+    await idle(other);
+    const ends = events(other).filter((event) => event.type === 'tool_execution_end');
+    assert.equal(ends.length, count + 1);
+    const end = ends.at(-1);
+    if (end?.type !== 'tool_execution_end') assert.fail('expected tool_execution_end');
+    assert.equal(end.isError, true);
+    assert.deepEqual(sessions(), before);
+    return end.error ?? '';
+  };
+  assert.match(
+    await attempt({ task: 'x', id: worker, agent: 'worker' }),
+    /Cannot use agent with id/,
+  );
+  assert.match(
+    await attempt({ task: 'x', id: '00000000-0000-0000-0000-000000000000' }),
+    /Unknown session: 00000000-0000-0000-0000-000000000000/,
+  );
+  assert.match(await attempt({ task: 'x', id: worker }), /Not a child session/);
 });
 
 test('delegate discovery and revalidation use session cwd instead of process cwd', async (t) => {

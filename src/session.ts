@@ -5,11 +5,9 @@ import {
   fstatSync,
   mkdirSync,
   openSync,
-  readdirSync,
   readFileSync,
   readSync,
   renameSync,
-  statSync,
   truncateSync,
   writeFileSync,
 } from 'node:fs';
@@ -59,12 +57,15 @@ export type SessionStatus =
   | { state: 'running'; runId: string; pid: number }
   | { state: 'error'; message?: string };
 
+export type SessionState = SessionStatus['state'] | 'pending' | 'waiting';
+
 export interface SessionSummary {
   id: string;
+  parentId?: string;
   agent: string;
   cwd: string;
   activity: number;
-  state: SessionStatus['state'] | 'pending';
+  state: SessionState;
   prompt: string;
 }
 
@@ -101,7 +102,7 @@ export type SessionEvent = { seq: number } & (
   | { type: 'clear' }
 );
 
-function missing(error: unknown) {
+export function missing(error: unknown) {
   return error instanceof Error && 'code' in error && error.code === 'ENOENT';
 }
 
@@ -155,9 +156,9 @@ export function sessionConfig(options: SessionOptions = {}, parent?: SessionConf
   };
 }
 
-const idPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+export const idPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
-function sessions() {
+export function sessions() {
   return join(xdg('XDG_STATE_HOME', '.local/state'), 'sessions');
 }
 
@@ -194,46 +195,6 @@ export function loadSession(id: string, parentId?: string): Session {
 
 export function status(dir: string): SessionStatus {
   return JSON.parse(readFileSync(join(dir, 'status.json'), 'utf8'));
-}
-
-export function listSessions(parentId?: string): SessionSummary[] {
-  let names: string[];
-  try {
-    names = readdirSync(sessions());
-  } catch (error) {
-    if (missing(error)) return [];
-    throw error;
-  }
-  return names
-    .filter((name) => idPattern.test(name))
-    .flatMap<SessionSummary>((id) => {
-      const { agent, cwd, parentId: owner } = loadSession(id);
-      if (parentId && owner !== parentId) return [];
-      const dir = sessionDir(id);
-      const { state } = status(dir);
-      const pending = readdirSync(join(dir, 'inbox')).length > 0;
-      const mtime = (name: string) => statSync(join(dir, name)).mtimeMs;
-      const activity = Math.max(
-        mtime('status.json'),
-        mtime('events.jsonl'),
-        pending ? mtime('inbox') : 0,
-      );
-      // The agent omits system messages, so each conversation starts with the user.
-      const first = firstRecord(join(dir, 'messages.jsonl'));
-      const content = first?.role === 'user' ? first.content : undefined;
-      const block = typeof content === 'string' ? content : content?.[0];
-      const prompt =
-        typeof block === 'string' ? block : block && 'text' in block ? (block.text ?? '') : '';
-      return {
-        id,
-        agent,
-        cwd,
-        activity,
-        state: pending && state === 'idle' ? 'pending' : state,
-        prompt,
-      };
-    })
-    .sort((a, b) => b.activity - a.activity || a.id.localeCompare(b.id));
 }
 
 export function publish(dir: string, name: string, value: SessionStatus | InboxRequest | true) {
@@ -291,7 +252,7 @@ export function records<T extends SessionEvent | SessionMessage>(data: Buffer): 
     .map((line) => JSON.parse(line));
 }
 
-function firstRecord(path: string): SessionMessage | undefined {
+export function firstRecord(path: string): SessionMessage | undefined {
   const fd = openSync(path, 'r');
   try {
     const chunks = [];

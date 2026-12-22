@@ -53,8 +53,18 @@ not load agents, `AGENTS.md`, or skills into the prompt. It does not restrict fi
 commands accept optional `--cwd path` and default to the current directory.
 
 - `slopq new [--agent name] [options]` creates a session and prints its ID.
-- `slopq ls` prints headerless TSV, newest activity first: ID, agent, status, age, cwd, and the first 80
-  characters of the initial prompt.
+- `slopq ls [--cwd path] [--state state]... [--parent id]` lists sessions. Each row has ID, agent,
+  status, age, cwd, and the first 80 characters of the initial prompt. Status is `running`, `pending`
+  (idle with queued prompts), `waiting` (idle with a running or pending direct worker), `idle`, or
+  `error` (a failed run or a crashed runner). `--cwd` matches sessions in exactly that directory,
+  including a deleted directory by its path. Repeat `--state` to match any of those states.
+  `--parent` matches direct workers only. Filters combine with AND. With no filters, `ls` lists every
+  session. With no matches, it prints nothing and exits 0.
+  When stdout is a terminal, `ls` groups matching sessions under any visible parent and prefixes
+  child IDs with `├─`, `└─`, and `│`. A session whose parent is missing or filtered out appears as
+  a root. Roots and sibling subtrees sort by the newest visible descendant activity, newest first,
+  and columns align with spaces. When piped, `ls` prints flat headerless TSV in newest-activity-first
+  order with no tree prefixes.
 - `slopq agents [--cwd path]` prints effective agents, sorted by ID. Each line contains the ID and path.
   In a terminal, the ID column is padded to the widest ID plus two spaces, and the home directory prefix
   in the path is shortened to `~`. When piped, each line is the ID, a tab, and the full path.
@@ -80,6 +90,9 @@ commands accept optional `--cwd path` and default to the current directory.
   Interrupt a worker by its own ID.
 - `slopq clear ID` resets model history only when idle with an empty queue. It keeps settings and the event log
   and resets the `ls` subject.
+- `slopq rm ID...` deletes each session and all its workers. Deletion cannot be undone. Interrupt a busy
+  session first; `rm` refuses if any session in the tree is busy. It handles IDs in order and stops at
+  the first error.
 
 ## State, agents, and extensions
 
@@ -118,7 +131,11 @@ skill bodies. An agent needs a tool that can read files to use a skill, and a to
 use agents. Skills grant no tools or permissions.
 
 An agent with a nonempty `description` can be delegated to, except for the current agent. `worker` is the
-fallback target and does not need a description. Delegation can nest.
+fallback target and does not need a description. The bundled `delegate` tool starts a new worker without
+`id`. With the `id` of an earlier worker it continues that worker, or steers it while it runs. A worker
+cannot delegate, so the bundled tool allows one level. Extensions can use the session API to build other
+schemes: a worker reports once at the end of each run that included a prompt from its parent, without
+waiting for its own workers.
 
 Executable extensions load only from the bundled set and `$XDG_CONFIG_HOME/slopq/extensions` or
 `~/.config/slopq/extensions`. slopq never loads executable extensions from the project.
@@ -135,10 +152,12 @@ same access. Use an external sandbox such as `bwrap` if you need isolation.
 
 The package exports `slopq` and TypeScript declarations from `slopq`. Its methods mirror the
 commands. Session methods take session IDs. Pass `{ agent }` to `slopq.new` and `slopq.run` to select an
-agent. `slopq.agents()`, `slopq.skills()`, and `slopq.instructions()` accept an optional `{ cwd }`. They
-default to the current directory, or to the session's cwd inside an extension. They also return metadata
-that the commands omit, such as descriptions and agent tools. See `agents/` and `extensions/` for bundled
-agent and tool examples.
+agent. `slopq.ls()` accepts optional `{ cwd, state, parentId }` filters and always returns a flat
+newest-activity-first array; `parentId` matches direct workers only. `slopq.rm(id)` deletes a session
+and its workers. `slopq.agents()`, `slopq.skills()`,
+and `slopq.instructions()` accept an optional `{ cwd }`. They default to the current directory, or to
+the session's cwd inside an extension. They also return metadata that the commands omit, such as
+descriptions and agent tools. See `agents/` and `extensions/` for bundled agent and tool examples.
 
 ```sh
 npm run check   # typecheck and Biome

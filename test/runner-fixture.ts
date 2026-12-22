@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { dirname } from 'node:path';
+import { basename, dirname } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Agent, type AgentTool } from '@earendil-works/pi-agent-core';
 import {
@@ -19,6 +19,14 @@ import { file, mark, pause, waiting } from './gate-fixture.ts';
 
 const { renameSync } = fs;
 fs.renameSync = (from, to) => {
+  if (
+    waiting('rm-rename') &&
+    typeof from === 'string' &&
+    typeof to === 'string' &&
+    dirname(from).endsWith('/sessions') &&
+    basename(to) === `.${basename(from)}`
+  )
+    pause('rm-rename');
   renameSync(from, to);
   if (typeof to !== 'string') return;
   if (dirname(to).endsWith('/inbox') && waiting('publish')) pause('publish');

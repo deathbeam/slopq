@@ -8,9 +8,16 @@ export type {
   SessionEvent,
   SessionMessage,
   SessionOptions,
+  SessionState,
   SessionStatus,
   SessionSummary,
 } from './session.ts';
-export type { ContextOptions, EventsOptions, RunOptions, Slopq } from './slopq.ts';
+export type {
+  ContextOptions,
+  EventsOptions,
+  ListOptions,
+  RunOptions,
+  Slopq,
+} from './slopq.ts';
 
 export const slopq: Slopq = createSlopq();

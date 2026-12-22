@@ -1,5 +1,5 @@
 import { type SpawnSyncOptions, type SpawnSyncReturns, spawnSync } from 'node:child_process';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import {
   type AgentInfo,
   directory,
@@ -8,10 +8,9 @@ import {
   listSkills,
   type SkillInfo,
 } from './context.ts';
-import { clear, interrupt, last, send, wait } from './runner.ts';
+import { clear, interrupt, last, listSessions, rm, send, wait } from './runner.ts';
 import {
   createSession,
-  listSessions,
   loadSession,
   readBatches,
   records,
@@ -19,6 +18,7 @@ import {
   type SessionConfig,
   type SessionEvent,
   type SessionOptions,
+  type SessionState,
   type SessionSummary,
   sessionConfig,
   sessionDir,
@@ -30,6 +30,12 @@ export interface RunOptions extends SessionOptions {
 
 export interface ContextOptions {
   cwd?: string;
+}
+
+export interface ListOptions {
+  cwd?: string;
+  state?: readonly SessionState[];
+  parentId?: string;
 }
 
 export interface EventsOptions {
@@ -55,6 +61,37 @@ function checkOptions(options: unknown) {
     throw new TypeError('Expected AbortSignal');
 }
 
+const sessionStates: readonly SessionState[] = ['running', 'pending', 'waiting', 'idle', 'error'];
+
+function listDirectory(path: unknown) {
+  try {
+    return directory(path);
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      'code' in error &&
+      (error.code === 'ENOENT' || error.code === 'ENOTDIR')
+    )
+      return resolve(path as string);
+    throw error;
+  }
+}
+
+function listFilter(options: ListOptions) {
+  checkOptions(options);
+  const { cwd, state, parentId } = options;
+  if (state !== undefined) {
+    if (!Array.isArray(state)) throw new TypeError('Expected state array');
+    for (const value of state) {
+      if (!sessionStates.includes(value))
+        throw new Error(`Expected session state: ${sessionStates.join(', ')}`);
+    }
+  }
+  if (parentId !== undefined && typeof parentId !== 'string')
+    throw new TypeError('Expected parent ID');
+  return { cwd: cwd === undefined ? undefined : listDirectory(cwd), state, parentId };
+}
+
 export function createSlopq(session?: SessionConfig | Session, onPrompt?: () => void) {
   const parent = session && { ...session };
   function persistentParent(): Session | undefined {
@@ -76,7 +113,10 @@ export function createSlopq(session?: SessionConfig | Session, onPrompt?: () => 
       checkOptions(options);
       return createSession(options, owner).id;
     },
-    ls: (): SessionSummary[] => listSessions(persistentParent()?.id),
+    ls: (options: ListOptions = {}): SessionSummary[] => {
+      const filter = listFilter(options);
+      return listSessions(persistentParent()?.id, filter);
+    },
     agents: (options: ContextOptions = {}): AgentInfo[] => listAgents(resolveCwd(options)),
     skills: (options: ContextOptions = {}): SkillInfo[] => listSkills(resolveCwd(options)),
     instructions: (options: ContextOptions = {}): string[] => listInstructions(resolveCwd(options)),
@@ -90,6 +130,9 @@ export function createSlopq(session?: SessionConfig | Session, onPrompt?: () => 
     interrupt: (id: string): void => interrupt(id, persistentParent()?.id),
     async clear(id: string): Promise<void> {
       return clear(id, persistentParent()?.id);
+    },
+    async rm(id: string): Promise<void> {
+      return rm(id, persistentParent()?.id);
     },
     async *events(
       id: string,

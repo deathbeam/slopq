@@ -9,7 +9,9 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
+  statSync,
   truncateSync,
   unlinkSync,
 } from 'node:fs';
@@ -19,14 +21,21 @@ import type { AgentEvent, AgentMessage, AgentToolResult } from '@earendil-works/
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import {
   eventLog,
+  firstRecord,
   type InboxRequest,
+  idPattern,
   lastRecord,
   loadSession,
+  missing,
   publish,
   type RequestMessage,
   type Session,
   type SessionMessage,
+  type SessionState,
+  type SessionStatus,
+  type SessionSummary,
   sessionDir,
+  sessions,
   status,
 } from './session.ts';
 
@@ -62,7 +71,7 @@ type Lock = (fd: number, flag: '-n' | '-u') => boolean;
 
 function flock(flag: '-x' | '-n' | '-u', ...fds: number[]) {
   const child = spawnSync('flock', [flag, '3'], { stdio: ['ignore', 'ignore', 'pipe', ...fds] });
-  if (child.error) throw child.error;
+  if (child.error) throw new Error(`flock ${flag}: ${child.error.message}`, { cause: child.error });
   if (child.status === 1 && flag === '-n') return false;
   if (child.status !== 0)
     throw new Error(`flock: ${child.stderr.toString().trim() || child.signal || child.status}`);
@@ -111,9 +120,216 @@ function observe(dir: string) {
   });
 }
 
+function deriveState(current: SessionStatus, pending: boolean): SessionState {
+  return pending && current.state === 'idle' ? 'pending' : current.state;
+}
+
+// Probe only sessions that claim to be running, and close the probe before releasing the gate.
+function readState(dir: string): { state: SessionState; pending: boolean } {
+  const initial = status(dir);
+  if (initial.state !== 'running') {
+    const pending = inbox(dir).length > 0;
+    return { state: deriveState(initial, pending), pending };
+  }
+  return gated(dir, (lock): { state: SessionState; pending: boolean } => {
+    const current = status(dir);
+    const pending = inbox(dir).length > 0;
+    if (current.state !== 'running') return { state: deriveState(current, pending), pending };
+    let fd: number | undefined;
+    try {
+      try {
+        fd = openSync(join(dir, 'lock'), 'r');
+      } catch (error) {
+        // Fresh sessions have no lock.
+        if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+      }
+      if (fd === undefined || lock(fd, '-n')) return { state: 'error', pending };
+      return { state: 'running', pending };
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+  });
+}
+
+function disappeared(error: unknown, id: string) {
+  return missing(error) || (error instanceof Error && error.message === `Unknown session: ${id}`);
+}
+
+function withSessionLock<T>(session: Session, action: (dir: string, fd: number, lock: Lock) => T) {
+  const dir = sessionDir(session.id);
+  return gated(dir, (lock) => {
+    const fd = openSync(join(dir, 'lock'), 'a', 0o600);
+    try {
+      return action(dir, fd, lock);
+    } finally {
+      closeSync(fd);
+    }
+  });
+}
+
+function loadSessions(): Session[] {
+  let names: string[];
+  try {
+    names = readdirSync(sessions());
+  } catch (error) {
+    if (missing(error)) return [];
+    throw error;
+  }
+  return names
+    .filter((name) => idPattern.test(name))
+    .flatMap((id) => {
+      try {
+        return [loadSession(id)];
+      } catch (error) {
+        if (disappeared(error, id)) return [];
+        throw error;
+      }
+    });
+}
+
+export function listSessions(
+  parentId?: string,
+  {
+    cwd: cwdFilter,
+    state: stateFilter,
+    parentId: parentFilter,
+  }: { cwd?: string; state?: readonly SessionState[]; parentId?: string } = {},
+): SessionSummary[] {
+  const loaded = loadSessions();
+  const byId = new Map(loaded.map((session) => [session.id, session]));
+  const depth = (session: Session) => {
+    let depth = 0;
+    const seen = new Set<string>();
+    let owner = session.parentId;
+    while (owner !== undefined && !seen.has(owner)) {
+      seen.add(owner);
+      depth++;
+      owner = byId.get(owner)?.parentId;
+    }
+    return depth;
+  };
+  const ordered = loaded
+    .map((session) => ({ session, depth: depth(session) }))
+    .sort((a, b) => b.depth - a.depth);
+  // Read workers before parents so a report cannot arrive after a parent looks idle.
+  const states = ordered.flatMap(({ session }) => {
+    const dir = sessionDir(session.id);
+    try {
+      return [{ session, dir, ...readState(dir) }];
+    } catch (error) {
+      if (disappeared(error, session.id)) return [];
+      throw error;
+    }
+  });
+  const waiting = new Set<string>();
+  for (const { session, state } of states) {
+    if (session.parentId && (state === 'running' || state === 'pending'))
+      waiting.add(session.parentId);
+  }
+  const derived = states.map(({ session, dir, state, pending }) => ({
+    session,
+    dir,
+    pending,
+    state: state === 'idle' && waiting.has(session.id) ? ('waiting' as const) : state,
+  }));
+  return derived
+    .filter(
+      ({ session, state }) =>
+        (!parentId || session.parentId === parentId) &&
+        (parentFilter === undefined || session.parentId === parentFilter) &&
+        (cwdFilter === undefined || session.cwd === cwdFilter) &&
+        (stateFilter === undefined || stateFilter.includes(state)),
+    )
+    .flatMap(({ session, dir, state, pending }) => {
+      try {
+        const { id, agent, cwd, parentId } = session;
+        const mtime = (name: string) => statSync(join(dir, name)).mtimeMs;
+        const activity = Math.max(
+          mtime('status.json'),
+          mtime('events.jsonl'),
+          pending ? mtime('inbox') : 0,
+        );
+        // The agent omits system messages, so each conversation starts with the user.
+        const first = firstRecord(join(dir, 'messages.jsonl'));
+        const content = first?.role === 'user' ? first.content : undefined;
+        const block = typeof content === 'string' ? content : content?.[0];
+        const prompt =
+          typeof block === 'string' ? block : block && 'text' in block ? (block.text ?? '') : '';
+        return [
+          {
+            id,
+            ...(parentId === undefined ? {} : { parentId }),
+            agent,
+            cwd,
+            activity,
+            state,
+            prompt,
+          },
+        ];
+      } catch (error) {
+        if (disappeared(error, session.id)) return [];
+        throw error;
+      }
+    })
+    .sort((a, b) => b.activity - a.activity || a.id.localeCompare(b.id));
+}
+
+export async function rm(id: string, parentId?: string) {
+  const target = loadSession(id, parentId);
+  const byId = new Map(loadSessions().map((session) => [session.id, session]));
+  const root = byId.get(target.id);
+  if (!root) throw new Error(`Unknown session: ${id}`);
+  const children = new Map<string, Session[]>();
+  for (const session of byId.values()) {
+    if (!session.parentId || session.parentId === session.id) continue;
+    const list = children.get(session.parentId);
+    if (list) list.push(session);
+    else children.set(session.parentId, [session]);
+  }
+  const ordered: Session[] = [];
+  const seen = new Set<string>();
+  const visit = (session: Session) => {
+    if (seen.has(session.id)) return;
+    seen.add(session.id);
+    for (const child of children.get(session.id) ?? []) visit(child);
+    ordered.push(session);
+  };
+  visit(root);
+  const step = (session: Session, action: () => void) => {
+    try {
+      action();
+    } catch (error) {
+      if (!disappeared(error, session.id)) throw error;
+      if (session.id === target.id) throw new Error(`Unknown session: ${id}`);
+    }
+  };
+  for (const session of ordered) {
+    step(session, () => {
+      const busy = withSessionLock(session, (_dir, fd, lock) => !lock(fd, '-n'));
+      if (busy) throw new Error(`Session is busy: ${session.id}`);
+    });
+  }
+  // Workers already deleted stay deleted if a later session turns out to be busy.
+  for (const session of ordered) {
+    step(session, () => {
+      const hidden = join(sessions(), `.${session.id}`);
+      withSessionLock(session, (dir, fd, lock) => {
+        if (!lock(fd, '-n')) throw new Error(`Session is busy: ${session.id}`);
+        renameSync(dir, hidden);
+      });
+      rmSync(hidden, { recursive: true, force: true });
+    });
+  }
+}
+
 export async function wait(id: string, parentId?: string) {
   const dir = sessionDir(loadSession(id, parentId).id);
-  while (observe(dir) === false) await sleep(50);
+  try {
+    while (observe(dir) === false) await sleep(50);
+  } catch (error) {
+    if (missing(error)) throw new Error(`Unknown session: ${id}`);
+    throw error;
+  }
 }
 
 export function last(id: string, parentId?: string) {
