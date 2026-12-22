@@ -4,9 +4,9 @@ import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { JsonObject } from '@earendil-works/pi-ai';
-import { sessionConfig } from '../src/session.ts';
-import { localHome } from './home.ts';
-import { directTools, runTool } from './tool-helpers.ts';
+import { sessionConfig } from '../../src/session.ts';
+import { localHome } from '../home.ts';
+import { directTools, runTool } from '../tool-helpers.ts';
 
 async function setup(t: TestContext) {
   const h = localHome(t);

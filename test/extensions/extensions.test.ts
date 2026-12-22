@@ -8,12 +8,12 @@ import {
   fauxProvider,
   fauxToolCall,
 } from '@earendil-works/pi-ai';
-import { run } from '../src/agent.ts';
-import { createRuntime, type Runtime } from '../src/extensions.ts';
-import { builtins } from '../src/models.ts';
-import { type SessionOptions, sessionConfig } from '../src/session.ts';
-import { bin, home, localHome, noFetch, scriptSync } from './home.ts';
-import { toolHome } from './tool-helpers.ts';
+import { run } from '../../src/agent.ts';
+import { createRuntime, type Runtime } from '../../src/extensions.ts';
+import { builtins } from '../../src/models.ts';
+import { type SessionOptions, sessionConfig } from '../../src/session.ts';
+import { bin, home, localHome, noFetch, scriptSync } from '../home.ts';
+import { toolHome } from '../tool-helpers.ts';
 
 const pi = import.meta.resolve('@earendil-works/pi-ai');
 
@@ -408,7 +408,7 @@ test('copied user extensions resolve slopq and pi-ai from the source package', (
   mkdirSync(directory, { recursive: true });
   for (const name of ['inferhub', 'mistral', 'plan']) {
     copyFileSync(
-      new URL(`../extensions/${name}.ts`, import.meta.url),
+      new URL(`../../extensions/${name}.ts`, import.meta.url),
       join(directory, `${name}.ts`),
     );
   }

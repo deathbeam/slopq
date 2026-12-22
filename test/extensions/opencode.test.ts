@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import test from 'node:test';
-import { createSession, loadSession, sessionConfig } from '../src/session.ts';
-import { freshAgent } from './agent.ts';
-import { home, withEnv } from './home.ts';
+import { createSession, loadSession, sessionConfig } from '../../src/session.ts';
+import { freshAgent } from '../agent.ts';
+import { home, withEnv } from '../home.ts';
 
 test('OpenCode Go sends a fresh x-opencode-session per run and reuses persistent IDs', async (t) => {
   const { env } = home(t);

@@ -4,12 +4,17 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { contentText, type JsonObject } from '@earendil-works/pi-ai';
-import { createSlopq } from '../src/api.ts';
-import { send } from '../src/runner.ts';
-import { createSession, loadSession, type SessionMessage, sessionConfig } from '../src/session.ts';
-import './faux.ts';
-import { localHome, until, withEnv, writeAgent } from './home.ts';
-import { call, delegateById, directTools, runTool, toolHome } from './tool-helpers.ts';
+import { createSlopq } from '../../src/api.ts';
+import { send } from '../../src/runner.ts';
+import {
+  createSession,
+  loadSession,
+  type SessionMessage,
+  sessionConfig,
+} from '../../src/session.ts';
+import '../faux.ts';
+import { localHome, until, withEnv, writeAgent } from '../home.ts';
+import { call, delegateById, directTools, runTool, toolHome } from '../tool-helpers.ts';
 
 function text(message: SessionMessage | undefined) {
   assert.ok(message && typeof message.content !== 'string');

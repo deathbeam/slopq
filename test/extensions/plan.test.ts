@@ -16,11 +16,11 @@ import {
   fauxToolCall,
   type JsonObject,
 } from '@earendil-works/pi-ai';
-import { listAgents } from '../src/project.ts';
-import { sessionConfig } from '../src/session.ts';
-import { home, localHome, runChild } from './home.ts';
-import { emptyPlan, writePlan } from './plan-fixture.ts';
-import { directTools, runTool } from './tool-helpers.ts';
+import { listAgents } from '../../src/project.ts';
+import { sessionConfig } from '../../src/session.ts';
+import { home, localHome, runChild } from '../home.ts';
+import { emptyPlan, writePlan } from '../plan-fixture.ts';
+import { directTools, runTool } from '../tool-helpers.ts';
 
 async function planTools(t: TestContext) {
   const h = localHome(t);
@@ -529,7 +529,7 @@ test('concurrent writers serialize task ids and atomic writes across processes',
     }),
     'race-plan Race plan 0/0',
   );
-  const extensionUrl = new URL('../extensions/plan.ts', import.meta.url).href;
+  const extensionUrl = new URL('../../extensions/plan.ts', import.meta.url).href;
   const script = `
     import { fauxToolCall, validateToolArguments } from ${JSON.stringify(import.meta.resolve('@earendil-works/pi-ai'))};
     const tools = new Map();

@@ -18,10 +18,10 @@ import {
   type Model,
 } from '@earendil-works/pi-ai';
 import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai/providers/faux';
-import { run } from '../src/agent.ts';
-import { FileCredentialStore } from '../src/auth-store.ts';
-import { cacheDir, stateDir } from '../src/config.ts';
-import { createRuntime } from '../src/extensions.ts';
+import { run } from '../../src/agent.ts';
+import { FileCredentialStore } from '../../src/auth-store.ts';
+import { cacheDir, stateDir } from '../../src/config.ts';
+import { createRuntime } from '../../src/extensions.ts';
 import {
   builtins,
   createRegistry,
@@ -29,10 +29,10 @@ import {
   type ListModelsOptions,
   listModels,
   loadCachedModels,
-} from '../src/models.ts';
-import { sessionConfig } from '../src/session.ts';
-import { freshAgent } from './agent.ts';
-import { home, localHome, noFetch, runChild, until } from './home.ts';
+} from '../../src/models.ts';
+import { sessionConfig } from '../../src/session.ts';
+import { freshAgent } from '../agent.ts';
+import { home, localHome, noFetch, runChild, until } from '../home.ts';
 
 async function listFreshModels(provider?: string, options: ListModelsOptions = {}) {
   return listModels((await createRuntime()).registry, provider, options);
@@ -300,7 +300,7 @@ test('Mistral refresh adds only new chat models and preserves known cards offlin
 test('InferHub maps verified metadata, aliases, limits and reasoning with stored keys', async (t) => {
   const h = localHome(t);
   h.env.INFERHUB_API_KEY = 'env-inferhub-secret';
-  const { FileCredentialStore } = await import('../src/auth-store.ts');
+  const { FileCredentialStore } = await import('../../src/auth-store.ts');
   await new FileCredentialStore().modify('inferhub', async () => ({
     type: 'api_key',
     key: 'stored-inferhub-secret',
@@ -563,7 +563,7 @@ test('concurrent explicit refreshes leave one complete cache file', async (t) =>
   const h = home(t);
   const ready = join(h.env.HOME, 'ready');
   const counter = join(h.env.HOME, 'fetch-count');
-  const url = import.meta.resolve('../src/index.ts');
+  const url = import.meta.resolve('../../src/index.ts');
   const script = (index: number) => `
     import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
     import { setTimeout as sleep } from 'node:timers/promises';

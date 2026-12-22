@@ -3,9 +3,9 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import type { ToolCall } from '@earendil-works/pi-ai';
-import type { SessionMessage } from '../src/session.ts';
-import { gitProject, until, writeAgent } from './home.ts';
-import { call, delegateById, toolHome as setup } from './tool-helpers.ts';
+import type { SessionMessage } from '../../src/session.ts';
+import { gitProject, until, writeAgent } from '../home.ts';
+import { call, delegateById, toolHome as setup } from '../tool-helpers.ts';
 
 const bash = (command: string) => call('bash', { command });
 const delegate = (task: string, agent?: string) =>
