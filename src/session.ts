@@ -18,7 +18,6 @@ const local = new Map<string, unknown>();
 export interface SessionOptions {
   agent?: string;
   model?: string;
-  thinking?: ModelThinkingLevel;
   cwd?: string;
   dir?: readonly string[];
 }
@@ -95,28 +94,33 @@ export type SessionEvent = { seq: number } & EventInput;
 
 export const idPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
-function thinkingLevel(value: unknown): ModelThinkingLevel {
-  const level = MODEL_THINKING_LEVELS.find((level) => level === value);
-  if (!level) throw new Error(`Expected thinking level: ${MODEL_THINKING_LEVELS.join(', ')}`);
-  return level;
+export function parseModel(value: unknown) {
+  if (typeof value !== 'string') throw new Error('Expected model as provider/model');
+  const slash = value.indexOf('/');
+  const colon = value.lastIndexOf(':');
+  const candidate = value.slice(colon + 1);
+  const level = MODEL_THINKING_LEVELS.find((level) => level === candidate);
+  const hasThinking = colon > slash && level !== undefined;
+  const model = hasThinking ? value.slice(0, colon) : value;
+  if (!/^[\w.-]+\/[^\s/][^\s]*$/.test(model)) {
+    throw new Error('Expected model as provider/model');
+  }
+  return { model, thinking: hasThinking ? level : undefined };
 }
 
 export function sessionConfig(options: SessionOptions = {}, parent?: SessionConfig): SessionConfig {
   const { cwd: requestedCwd = parent?.cwd ?? '.', agent = 'default' } = options;
   const cwd = requireDirectory(requestedCwd);
-  const {
-    model: agentModel = parent?.model,
-    thinking: agentThinking = parent?.thinking,
-    tools,
-    systemPrompt: agentPrompt,
-  } = readAgent(agent, cwd);
-  const { model = agentModel, thinking: level = agentThinking, dir = parent?.dirs ?? [] } = options;
-  const thinking = thinkingLevel(level === undefined ? 'off' : level);
-  if (model === undefined)
+  const { model: agentModel, tools, systemPrompt: agentPrompt } = readAgent(agent, cwd);
+  const reference = options.model === undefined ? agentModel : options.model;
+  const selected =
+    reference === undefined
+      ? parent && { model: parent.model, thinking: parent.thinking }
+      : parseModel(reference);
+  if (!selected)
     throw new Error('Select a model with --model provider/model or configure the agent');
-  if (typeof model !== 'string' || !/^[\w.-]+\/[^\s/][^\s]*$/.test(model)) {
-    throw new Error('Expected model as provider/model');
-  }
+  const { model, thinking = 'off' } = selected;
+  const { dir = parent?.dirs ?? [] } = options;
   return {
     agent,
     model,

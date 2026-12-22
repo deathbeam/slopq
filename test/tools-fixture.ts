@@ -29,9 +29,10 @@ const respond: FauxResponseFactory = async ({ messages }) => {
     const call: ToolCall = JSON.parse(text);
     return fauxAssistantMessage(call, { stopReason: 'toolUse' });
   }
+  if (text === 'long task') return fauxAssistantMessage(`done${'.'.repeat(50 * 1024)}`);
   if (text === 'assigned task') {
     writeFileSync('ready', '');
-    for (let i = 0; !existsSync('release') && i < 500; i++) await sleep(20);
+    for (let i = 0; !existsSync('release') && i < 3000; i++) await sleep(20);
     return fauxAssistantMessage([
       fauxThinking('worker private'),
       fauxText(`done${'.'.repeat(3000)}`),

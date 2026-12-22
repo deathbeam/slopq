@@ -1,8 +1,30 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import type { ExtensionAPI } from 'slopq';
+import { createOutputCollector, type ExtensionAPI } from 'slopq';
 
-const limit = 32 * 1024;
+// Nobody can answer a prompt, close an editor or quit a pager here.
+const nonInteractive = {
+  EDITOR: 'true',
+  VISUAL: 'true',
+  GIT_EDITOR: 'true',
+  GIT_SEQUENCE_EDITOR: 'true',
+  GIT_MERGE_AUTOEDIT: 'no',
+  PAGER: 'cat',
+  MANPAGER: 'cat',
+  GIT_PAGER: 'cat',
+  GH_PAGER: 'cat',
+  AWS_PAGER: '',
+  SYSTEMD_PAGER: 'cat',
+  GIT_TERMINAL_PROMPT: '0',
+  GIT_ASKPASS: '/bin/false',
+  SSH_ASKPASS: '/bin/false',
+  SSH_ASKPASS_REQUIRE: 'never',
+  GCM_INTERACTIVE: 'never',
+  GH_PROMPT_DISABLED: '1',
+  DEBIAN_FRONTEND: 'noninteractive',
+  PIP_NO_INPUT: '1',
+  npm_config_yes: 'true',
+};
 
 export default function register(api: ExtensionAPI) {
   api.registerTool<{ command: string }>({
@@ -17,20 +39,15 @@ export default function register(api: ExtensionAPI) {
     },
     async execute(_toolCallId, { command }, signal, _onUpdate, ctx) {
       signal?.throwIfAborted();
-      // This limits accidental leaks, not file access. Use an external sandbox for isolation.
-      const env: NodeJS.ProcessEnv = {};
-      for (const key of ['PATH', 'HOME', 'LANG', 'TERM', 'TMPDIR']) {
-        if (process.env[key] !== undefined) env[key] = process.env[key];
-      }
       const child = spawn('/bin/bash', ['--noprofile', '--norc', '-c', command], {
         cwd: ctx.cwd,
-        env,
+        env: { ...process.env, ...nonInteractive },
         detached: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
-      let output = '';
+      const output = createOutputCollector({ save: true });
       function collect(chunk: string) {
-        if (output.length <= limit) output += chunk.slice(0, limit + 1 - output.length);
+        output.write(chunk);
       }
       child.stdout.setEncoding('utf8').on('data', collect);
       child.stderr.setEncoding('utf8').on('data', collect);
@@ -49,11 +66,10 @@ export default function register(api: ExtensionAPI) {
       try {
         const [code, killed] = await once(child, 'close');
         if (signal?.aborted) throw new Error('Bash cancelled');
-        const text =
-          output.length > limit ? `${output.slice(0, limit)}\n[output truncated]` : output;
-        if (code !== 0) throw new Error(`Bash exited with ${killed || code}\n${text}`);
-        return { content: [{ type: 'text', text }] };
+        if (code !== 0) throw new Error(`Bash exited with ${killed || code}\n${output.text()}`);
+        return { content: [{ type: 'text', text: output.text() }] };
       } finally {
+        output.close();
         signal?.removeEventListener('abort', cancel);
       }
     },

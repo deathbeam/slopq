@@ -9,7 +9,6 @@ const BASE_URL = 'https://api.mistral.ai';
 const CLI_NAME = 'vibe_rs';
 const CLI_VERSION = '3.2.4';
 const CALL_SOURCE = 'vibe_code';
-// shortcut: every call reads as a turn's first, since pi exposes no per-turn completion count; upgrade when it does.
 const CALL_TYPE = 'main_call';
 const HOST_KIND = 'local';
 const zeroCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };

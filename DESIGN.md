@@ -20,6 +20,15 @@ with each other, with humans and with existing Unix programs.”
 - Keep pipes useful. For example, run an external review tool with `exec` in a session's working
   directory and pipe its comments to `send`. The review UI belongs to that tool.
 
+Model choices use `provider/model[:thinking]`; an omitted suffix means `off`. Resolved sessions store `model` and `thinking` separately so the agent loop can consume them directly.
+
+The output limit is 50 KiB of kept text plus the marker. Core allows 2 KiB of headroom before cutting
+executed tool results and tool-thrown errors, preserves text/image block order, and saves joined text to
+mode 0600 files in `os.tmpdir()`. Delegate reports use `capText`; bash uses `createOutputCollector({ save: true })`
+with a 10 MiB file bound. Files are left for OS temp cleanup.
+Argument-validation errors, blocked calls, and hook-thrown errors bypass `afterToolCall` and are not capped.
+Validation errors can echo full arguments.
+
 ## Where to add a feature
 
 If it manages sessions, make it work without a terminal first. If it changes how an agent works,
@@ -39,7 +48,8 @@ through the OpenCode header and gate-tool shaping, with a dynamic catalog for un
 `anthropic` wraps Anthropic OAuth traffic at the transport seam, prepends the Claude Code
 billing-header system block, and leaves prompts, messages, and API-key requests untouched.
 `combos` registers the `combo` provider from settings, dispatching to ordered member models
-through their own providers.
+through their own providers. A member suffix pins its thinking; an unpinned member uses the combo
+request's level. `compaction.model` accepts the same suffix for summary requests.
 
 `src/session.ts` owns generic provider data within session metadata. Named sessions persist it in
 `meta.json` under `providerData`, keyed by provider, instead of adding another state file. One-off

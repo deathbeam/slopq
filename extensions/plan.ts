@@ -1,7 +1,3 @@
-/*
- * Adapted from @deathbeam/pi-plan (src/store.ts and index.ts).
- * Copyright (c) 2026 Tomas Slusny, MIT License. See LICENSE.
- */
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {

@@ -158,6 +158,7 @@ test('compacts content, preserves raw logs, and reuses then extends the private 
   assert.equal(summaryCalls(calls).length, 1);
   assert.equal(mainCalls(calls).length, 1);
   assert.equal(summaryCalls(calls)[0].model, 'main');
+  assert.equal(summaryCalls(calls)[0].reasoning, undefined);
   assert.equal(summaryCalls(calls)[0].sessionId, session.id);
   assert.equal(mainCalls(calls)[0].sessionId, session.id);
   assert.equal(summaryCalls(calls)[0].disableContinuation, true);
@@ -358,17 +359,17 @@ export default api => api.registerTool({
   );
 });
 
-test('settings selects one direct summary model with no tools', async (t) => {
+test('settings selects the summary model and thinking', async (t) => {
   const { faux, config } = environment(t, 300, {
-    compaction: { model: 'faux/summary' },
+    compaction: { model: 'faux/summary:high' },
   });
   const calls = script(faux, (call) =>
     fauxAssistantMessage(call.model === 'summary' ? 'configured summary' : 'answer'),
   );
-  const session = save(config, largeHistory());
-  await (await freshAgent(session)).prompt('goal');
+  await (await freshAgent(save(config, largeHistory()))).prompt('goal');
   assert.equal(summaryCalls(calls).length, 1);
   assert.equal(summaryCalls(calls)[0].model, 'summary');
+  assert.equal(summaryCalls(calls)[0].reasoning, 'high');
   assert.equal(summaryCalls(calls)[0].toolChoice, 'none');
   assert.ok((summaryCalls(calls)[0].maxTokens ?? 0) > 0);
   assert.deepEqual(

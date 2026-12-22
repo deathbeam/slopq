@@ -32,14 +32,24 @@ async function planTools(t: TestContext) {
   return { ...h, project, tools };
 }
 
-test('bundled agents expose their orchestrator, worker and default tool inventories', async (t) => {
+test('bundled agents expose their tool inventories', async (t) => {
   const { env, ok, json, project, tools } = await planTools(t);
   const agents = listAgents(env.HOME);
+  assert.deepEqual(
+    agents.map(({ id }) => id),
+    ['default', 'explorer', 'orchestrator', 'researcher', 'reviewer', 'worker'],
+  );
   assert.ok(!existsSync(join(project, '.pi')));
   const plans = ['plan', 'plan_task', 'plan_update', 'plan_get', 'plan_list'];
   for (const [agent, expected] of [
     ['default', []],
-    ['orchestrator', ['delegate', 'delegate_list', 'delegate_cancel', ...plans, 'read']],
+    ['explorer', ['read', 'grep', 'find', 'ls', 'bash']],
+    [
+      'orchestrator',
+      ['delegate', 'delegate_list', 'delegate_cancel', ...plans, 'read', 'ls', 'find', 'grep'],
+    ],
+    ['researcher', ['read', 'web_search', 'web_fetch']],
+    ['reviewer', ['read', 'grep', 'find', 'ls', 'bash']],
     ['worker', ['bash', 'plan_get']],
   ] as const) {
     assert.deepEqual(agents.find((entry) => entry.id === agent)?.tools, expected);

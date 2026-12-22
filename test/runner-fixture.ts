@@ -11,6 +11,7 @@ import {
   type FauxResponseFactory,
   fauxAssistantMessage,
   fauxText,
+  fauxThinking,
   fauxToolCall,
 } from '@earendil-works/pi-ai';
 import { readStatus } from '../src/session.ts';
@@ -72,6 +73,16 @@ Agent.prototype.prompt = async function (...args) {
   }
   this.state.tools = [tool];
   const off = this.subscribe(async (event) => {
+    if (event.type === 'message_update') {
+      const update = event.assistantMessageEvent;
+      if ('contentIndex' in update) {
+        const gate = `hold-${update.type}-${update.contentIndex}`;
+        if (waiting(gate)) {
+          mark(`${update.type}-${update.contentIndex}-ready`);
+          for (let i = 0; waiting(gate) && i < 1000; i++) await sleep(10);
+        }
+      }
+    }
     if (event.type === 'agent_end' && waiting('final')) {
       mark('final-ready');
       for (let i = 0; waiting('final') && i < 1000; i++) await sleep(10);
@@ -94,6 +105,26 @@ const respond: FauxResponseFactory = ({ messages }) => {
   const last = messages.at(-1);
   assert.ok(last);
   const text = contentText(last.content);
+  if (text === 'live-replace')
+    return fauxAssistantMessage([
+      fauxThinking('first'),
+      fauxThinking('second'),
+      fauxText('answer'),
+    ]);
+  if (text === 'live-lines')
+    return fauxAssistantMessage([
+      fauxThinking(Array.from({ length: 12 }, (_, i) => `THOUGHT-${i + 1}.`).join('\n')),
+      fauxText('answer'),
+    ]);
+  if (text === 'live-long')
+    return fauxAssistantMessage([fauxThinking(`${'a'.repeat(100)}😀${'b'.repeat(4090)}👋`)], {
+      stopReason: 'error',
+      errorMessage: 'live failed',
+    });
+  if (text === 'live-tool')
+    return fauxAssistantMessage([fauxThinking('tool thought'), fauxToolCall('gate', {})], {
+      stopReason: 'toolUse',
+    });
   if (text === 'tool')
     return fauxAssistantMessage(fauxToolCall('gate', {}), { stopReason: 'toolUse' });
   if (text === 'history')

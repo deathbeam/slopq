@@ -99,7 +99,8 @@ test('agents() reports effective agents sorted by ID with paths and masks invali
     slopq.agents({ cwd: nested }).find((entry) => entry.id === 'worker'),
     {
       id: 'worker',
-      description: 'Complete an assigned task and return a short report.',
+      description:
+        'Multi-step implementation, debugging loops (reproduce, fix, verify), wide repetitive edits, and test or build runs whose output you need summarized.',
       tools: ['bash', 'plan_get'],
       path: bundled('worker.md'),
     },
@@ -345,16 +346,23 @@ test('CLI agents and skills align IDs and shorten home paths in a terminal, whil
     assert.equal(child.status, 0, child.stderr);
     return child.stdout.replace(/\r\n/g, '\n').replace(/\n$/, '');
   };
-  const short = (path: string) => `~${path.slice(env.HOME.length)}`;
+  const short = (path: string) =>
+    path.startsWith(`${env.HOME}/`) ? `~${path.slice(env.HOME.length)}` : path;
 
   const agents = slopq.agents({ cwd: nested });
   assert.deepEqual(
     agents.map(({ id }) => id),
-    ['a', 'longer-id'],
+    ['a', 'explorer', 'longer-id', 'researcher', 'reviewer'],
   );
+  assert.equal(agents[1].path, bundled('explorer.md'));
+  assert.equal(agents[3].path, bundled('researcher.md'));
+  assert.equal(agents[4].path, bundled('reviewer.md'));
   assert.deepEqual(terminal('agents', nested).split('\n'), [
-    `a${' '.repeat(10)}${short(agents[0].path)}`,
-    `longer-id  ${short(agents[1].path)}`,
+    `a${' '.repeat(11)}${short(agents[0].path)}`,
+    `explorer${' '.repeat(4)}${short(agents[1].path)}`,
+    `longer-id${' '.repeat(3)}${short(agents[2].path)}`,
+    `researcher${' '.repeat(2)}${short(agents[3].path)}`,
+    `reviewer${' '.repeat(4)}${short(agents[4].path)}`,
   ]);
   assert.equal(
     ok(['agents', '--cwd', nested]),
@@ -412,7 +420,7 @@ test('CLI inventory prints no entries but warns about broken extensions without 
   const { env, cli, extension } = home(t);
   const project = join(env.HOME, 'project');
   mkdirSync(project);
-  for (const id of ['default', 'orchestrator', 'worker'])
+  for (const id of ['default', 'explorer', 'orchestrator', 'researcher', 'reviewer', 'worker'])
     writeAgent(project, id, '---\nname: wrong\n---\nBroken');
   const boom = extension('boom.mjs', `throw new Error('extension loaded')`);
   const warning = `slopq: warning: ${boom}: extension loaded`;

@@ -8,6 +8,7 @@ import {
   createProvider,
   type FauxContentBlock,
   type FauxProviderHandle,
+  type FauxResponseFactory,
   fauxAssistantMessage,
   fauxProvider,
   fauxText,
@@ -16,6 +17,7 @@ import {
   getSupportedThinkingLevels,
   type Provider,
   type SimpleStreamOptions,
+  type StreamOptions,
 } from '@earendil-works/pi-ai';
 import { run } from '../../src/agent.ts';
 import { createRuntime } from '../../src/extensions.ts';
@@ -67,14 +69,20 @@ async function setup(t: TestContext, value: unknown, providers: Provider[] = [])
   return { h, models };
 }
 
-async function request(models: ReturnType<typeof createRegistry>, options?: SimpleStreamOptions) {
+async function request(
+  models: ReturnType<typeof createRegistry>,
+  options?: SimpleStreamOptions,
+  method: 'stream' | 'streamSimple' = 'streamSimple',
+) {
   const model = models.getModel('combo', 'cheap');
   assert.ok(model);
-  const stream = models.streamSimple(
-    model,
-    { messages: [{ role: 'user', content: 'question', timestamp: Date.now() }] },
-    options,
-  );
+  const context = {
+    messages: [{ role: 'user' as const, content: 'question', timestamp: Date.now() }],
+  };
+  const stream =
+    method === 'stream'
+      ? models.stream(model, context, options as StreamOptions)
+      : models.streamSimple(model, context, options);
   const events: AssistantMessageEvent[] = [];
   for await (const event of stream) events.push(event);
   return { message: await stream.result(), events };
@@ -227,7 +235,7 @@ test('1. rejects an empty combo name with a settings path and field', async (t) 
   );
 });
 
-test('2. metadata uses available members, common capabilities and the first slash', async (t) => {
+test('2. metadata uses available members, common capabilities and thinking suffixes', async (t) => {
   const first = fauxProvider({
     provider: 'meta-a',
     models: [
@@ -268,7 +276,7 @@ test('2. metadata uses available members, common capabilities and the first slas
     t,
     {
       combos: {
-        cheap: ['missing/nope', 'meta-a/nested/model', 'meta-b/other'],
+        cheap: ['missing/nope', 'meta-a/nested/model:high', 'meta-b/other'],
         other: ['meta-b/other'],
       },
       future: { ignored: true },
@@ -280,7 +288,7 @@ test('2. metadata uses available members, common capabilities and the first slas
   assert.equal(combo.contextWindow, 1000);
   assert.equal(combo.maxTokens, 100);
   assert.deepEqual(combo.input, ['text']);
-  assert.deepEqual(getSupportedThinkingLevels(combo), ['off', 'medium']);
+  assert.deepEqual(getSupportedThinkingLevels(combo), ['off', 'minimal', 'medium', 'high', 'max']);
   assert.deepEqual(
     models.getModels('combo').map((model) => model.id),
     ['cheap', 'other'],
@@ -296,9 +304,16 @@ test('2. a combo with no available members names the combo and every configured 
   assert.match(message.errorMessage ?? '', /also-missing\/b\/c/);
 });
 
-test('3. members run in order through shared models with their own auth, headers and endpoint', async (t) => {
-  const first = fauxProvider({ provider: 'auth-a', models: [{ id: 'one' }] });
-  const second = fauxProvider({ provider: 'auth-b', models: [{ id: 'two' }] });
+test('3. members run in order with pinned and requested thinking', async (t) => {
+  const first = fauxProvider({
+    provider: 'auth-a',
+    models: [{ id: 'one', reasoning: true }],
+  });
+  first.models[0].thinkingLevelMap = { xhigh: null, max: null };
+  const second = fauxProvider({
+    provider: 'auth-b',
+    models: [{ id: 'two', reasoning: true }],
+  });
   const seen: string[] = [];
   for (const [faux, name] of [
     [first, 'a'],
@@ -317,13 +332,13 @@ test('3. members run in order through shared models with their own auth, headers
     faux.setResponses([
       (_, options, _state, model) => {
         seen.push(
-          `${model.provider}:${options?.maxTokens}:${options?.apiKey}:${options?.headers?.['x-member']}:${options?.env?.MEMBER}:${model.baseUrl}`,
+          `${model.provider}:${options?.maxTokens}:${options?.apiKey}:${options?.headers?.['x-member']}:${options?.env?.MEMBER}:${model.baseUrl}:${options?.reasoning ?? 'off'}`,
         );
         return faux === first ? earlyError('first early') : fauxAssistantMessage('second answered');
       },
     ]);
   }
-  const { models } = await setup(t, settings('auth-a/one', 'auth-b/two'), [
+  const { models } = await setup(t, settings('auth-a/one:max', 'auth-b/two'), [
     first.provider,
     second.provider,
   ]);
@@ -332,14 +347,33 @@ test('3. members run in order through shared models with their own auth, headers
     apiKey: 'combo-key',
     headers: { 'x-member': 'combo' },
     env: { MEMBER: 'combo' },
+    reasoning: 'low',
   });
   assert.equal(contentText(message.content), 'second answered');
   assert.equal(message.provider, 'auth-b');
   assert.equal(message.model, 'two');
   assert.deepEqual(seen, [
-    'auth-a:20000:fake-key-a:a:a:https://a.invalid',
-    'auth-b:20000:fake-key-b:b:b:https://b.invalid',
+    'auth-a:20000:fake-key-a:a:a:https://a.invalid:high',
+    'auth-b:20000:fake-key-b:b:b:https://b.invalid:low',
   ]);
+});
+
+test('3. full stream applies pinned thinking and off through simple member options', async (t) => {
+  const member = fauxProvider({
+    provider: 'full-stream',
+    models: [{ id: 'one', reasoning: true }],
+  });
+  const seen: unknown[] = [];
+  const respond: FauxResponseFactory = (_, options) => {
+    seen.push(options?.reasoning);
+    return fauxAssistantMessage('done');
+  };
+  member.setResponses([respond, respond]);
+  const { h, models } = await setup(t, settings('full-stream/one:low'), [member.provider]);
+  await request(models, undefined, 'stream');
+  h.settings(settings('full-stream/one:off'));
+  await request(models, undefined, 'stream');
+  assert.deepEqual(seen, ['low', undefined]);
 });
 
 test('3. a real agent hook keeps member auth and headers isolated', async (t) => {

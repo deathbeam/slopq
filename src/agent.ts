@@ -11,6 +11,7 @@ import { repairAndReadLog } from './log.ts';
 import { loadCachedModels } from './models.ts';
 import { type Session, type SessionConfig, type SessionMessage, sessionDir } from './session.ts';
 import { sanitizeText } from './text.ts';
+import { capToolResult } from './truncate.ts';
 
 export async function createAgent(
   session: SessionConfig | Session,
@@ -104,6 +105,7 @@ export async function createAgent(
         if (update.terminate != null) result.terminate = update.terminate;
         isError = update.isError ?? isError;
       }
+      result = capToolResult(result) ?? result;
       if (result !== input.result) return { ...result, isError };
     },
   });

@@ -75,6 +75,14 @@ function firstText(message: SessionMessage | undefined) {
   assert.ok(block && typeof block !== 'string' && block.type === 'text');
   return block.text;
 }
+function liveText(s: ReturnType<typeof session>) {
+  try {
+    const value = JSON.parse(readFileSync(s.path('thinking.json'), 'utf8')) as { text?: unknown };
+    return typeof value.text === 'string' ? value.text : '';
+  } catch {
+    return '';
+  }
+}
 
 function rejects(
   s: ReturnType<typeof session>,
@@ -247,6 +255,136 @@ test('concurrent sends commit each ID once, including identical text; deltas are
   );
   assert.doesNotMatch(JSON.stringify(events), /private|partial|usage/);
 });
+test('live thinking is replaceable, temporary and absent from events', async (t) => {
+  const s = session(t);
+  for (const name of ['hold-thinking_delta-0', 'hold-thinking_delta-1', 'hold-text_start-2'])
+    s.hold(name);
+  s.send('live-replace');
+  await s.wait('thinking_delta-0-ready');
+  await until(() => liveText(s) === 'first');
+  const { runId } = running(s.status());
+  const saved = JSON.parse(readFileSync(s.path('thinking.json'), 'utf8')) as {
+    runId: string;
+    text: string;
+  };
+  assert.equal(saved.runId, runId);
+  assert.equal(fs.statSync(s.path('thinking.json')).mode & 0o777, 0o600);
+
+  s.release('hold-thinking_delta-0');
+  await s.wait('thinking_delta-1-ready');
+  await until(() => liveText(s) === 'second');
+  assert.ok(!liveText(s).includes('first'));
+  s.release('hold-thinking_delta-1');
+  await s.wait('text_start-2-ready');
+  await until(() => !existsSync(s.path('thinking.json')));
+  s.release('hold-text_start-2');
+  await s.idle();
+  assert.equal(liveText(s), '');
+  assert.doesNotMatch(readFileSync(s.path('events.jsonl'), 'utf8'), /first|second|thinking/);
+});
+
+test('live thinking is kept whole and disappears on error', async (t) => {
+  const s = session(t);
+  s.hold('hold-thinking_end-0');
+  s.send('live-long');
+  await s.wait('thinking_end-0-ready');
+  const expected = `${'a'.repeat(100)}😀${'b'.repeat(4090)}👋`;
+  await until(() => liveText(s) === expected);
+  assert.equal(fs.statSync(s.path('thinking.json')).mode & 0o777, 0o600);
+  s.release('hold-thinking_end-0');
+  await s.idle();
+  const last = s.messages().at(-1);
+  assert.ok(last?.role === 'assistant');
+  assert.equal(last.stopReason, 'error');
+  assert.equal(liveText(s), '');
+  assert.doesNotMatch(readFileSync(s.path('events.jsonl'), 'utf8'), /😀|👋|a{100}/);
+});
+
+test('live thinking survives tools and is cleared on interrupt, clear and the next run', async (t) => {
+  const s = session(t);
+  s.hold('tool');
+  s.send('live-tool');
+  await s.wait('tool-ready');
+  await until(() => liveText(s) === 'tool thought');
+  s.ok(['interrupt', s.id]);
+  await s.wait('aborted');
+  await until(() => liveText(s) === '');
+  s.release('tool');
+  await s.idle();
+
+  writeFileSync(s.path('thinking.json'), JSON.stringify({ runId: 'stale', text: 'stale thought' }));
+  s.ok(['clear', s.id]);
+  assert.equal(liveText(s), '');
+  writeFileSync(s.path('thinking.json'), JSON.stringify({ runId: 'stale', text: 'stale thought' }));
+  s.hold('hold-thinking_start-0');
+  s.send('live-replace');
+  await s.wait('thinking_start-0-ready');
+  assert.equal(liveText(s), '');
+  s.release('hold-thinking_start-0');
+  await s.idle();
+  assert.equal(liveText(s), '');
+});
+
+for (const [clock, secondNow] of [
+  ['equal timestamps', 1_700_000_000_000],
+  ['a rolling-back clock', 1_699_999_999_999],
+] as const) {
+  test(`send preserves publication order with ${clock}`, async (t) => {
+    const h = home(t);
+    h.fake();
+    const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
+    h.preload(`import crypto from 'node:crypto';
+import { syncBuiltinESMExports } from 'node:module';
+if (process.argv[2] === 'send') {
+  Date.now = () => Number(process.env.SEND_NOW);
+  crypto.randomUUID = () => process.env.SEND_UUID;
+  syncBuiltinESMExports();
+}`);
+    const sendAt = (text: string, now: number, uuid: string) => {
+      h.env.SEND_NOW = String(now);
+      h.env.SEND_UUID = uuid;
+      return h.ok(['send', id, text]).trim();
+    };
+    const fd = fs.openSync(h.path(id, 'lock'), 'a', 0o600);
+    const flock = (flag: '-x' | '-u') => {
+      const child = cp.spawnSync('flock', [flag, '3'], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'ignore', 'pipe', fd],
+      });
+      assert.equal(child.status, 0, child.stderr);
+    };
+    const published: string[] = [];
+    let queued: string[] = [];
+    try {
+      flock('-x');
+      published.push(sendAt('first', 1_700_000_000_000, 'ffffffff-ffff-ffff-ffff-ffffffffffff'));
+      published.push(sendAt('second', secondNow, '00000000-0000-0000-0000-000000000000'));
+      queued = h.pending(id);
+    } finally {
+      try {
+        flock('-u');
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
+    const [first, second] = published;
+    const wake = sendAt('wake', 1_700_000_001_000, '11111111-1111-1111-1111-111111111111');
+    await h.idle(id);
+    assert.equal(new Set([first, second, wake]).size, 3);
+    assert.deepEqual(queued, [first, second]);
+    assert.deepEqual(
+      h
+        .messages(id)
+        .filter((message) => message.role === 'user')
+        .map((message) => [firstText(message), message.requestId]),
+      [
+        ['first', first],
+        ['second', second],
+        ['wake', wake],
+      ],
+    );
+  });
+}
 
 test('unlock, rescan and reacquisition exclude wait and send even with the client descriptor still open', async (t) => {
   const s = session(t);

@@ -216,6 +216,57 @@ test('PTY streams while editing, expands offscreen details, and detaches without
   await idle(id);
   assert.ok(!existsSync(join(env.HOME, 'aborted')));
 });
+test('PTY shows all live thinking above the editor until the answer starts', async (t) => {
+  const h = home(t);
+  const { env, ok, path, idle } = h;
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  env.NODE_OPTIONS = `--import=${new URL('./runner-fixture.ts', import.meta.url).href}`;
+  const gate = (name: string) => join(env.HOME, name);
+  writeFileSync(gate('hold-thinking_end-0'), '');
+  writeFileSync(gate('hold-text_start-1'), '');
+  ok(['send', id, 'live-lines']);
+  await until(() => existsSync(gate('thinking_end-0-ready')));
+  await until(() => existsSync(path(id, 'thinking.json')));
+
+  const screen = tty(t, env, id);
+  const text = () => plain(screen.text());
+  await until(() => text().includes('THOUGHT-12.') && text().includes('running'));
+  const raw = screen.text();
+  const frame = plain(raw.slice(Math.max(0, raw.lastIndexOf(fullRedraw))));
+  const rows = frame.split('\n');
+  // Twelve lines on a ten-row terminal.
+  for (let i = 1; i <= 12; i++) assert.ok(frame.includes(`THOUGHT-${i}.`), frame);
+  const last = rows.findIndex((row) => row.includes('THOUGHT-12.'));
+  assert.ok(rows.findIndex((row, index) => index > last && row.includes('─')) > last, frame);
+
+  const before = screen.text().length;
+  rmSync(gate('hold-thinking_end-0'));
+  await until(() => existsSync(gate('text_start-1-ready')));
+  await until(() => plain(screen.text().slice(before)).includes('running'));
+  const redraw = plain(screen.text().slice(before));
+  assert.ok(!redraw.includes('THOUGHT-'), redraw);
+  rmSync(gate('hold-text_start-1'));
+  await until(() => text().includes('answer'));
+  await idle(id);
+  assert.doesNotMatch(readFileSync(path(id, 'events.jsonl'), 'utf8'), /THOUGHT-/);
+  screen.type('\x03');
+  await screen.done();
+
+  writeFileSync(
+    path(id, 'status.json'),
+    JSON.stringify({ state: 'running', runId: 'stale', pid: 999999 }),
+  );
+  writeFileSync(
+    path(id, 'thinking.json'),
+    JSON.stringify({ runId: 'stale', text: 'THOUGHT-STALE' }),
+  );
+  const reattached = tty(t, env, id);
+  const replay = () => plain(reattached.text());
+  await until(() => replay().includes('running'));
+  assert.ok(!replay().includes('THOUGHT-'), replay());
+  reattached.type('\x03');
+  await reattached.done();
+});
 
 test('PTY restores terminal settings on SIGTERM', async (t) => {
   const { ok, env } = home(t);
@@ -705,10 +756,10 @@ test('PTY new inherits the session settings and lets options win', async (t) => 
   const extra = join(env.HOME, 'extra');
   mkdirSync(cwd);
   mkdirSync(extra);
-  writeAgent(env.HOME, 'one', '---\nmodel: faux/faux-1\nthinking: low\n---\nOne.');
-  writeAgent(env.HOME, 'two', '---\nmodel: faux/faux-1\nthinking: medium\n---\nTwo.');
+  writeAgent(env.HOME, 'one', '---\nmodel: faux/faux-1:low\n---\nOne.');
+  writeAgent(env.HOME, 'two', '---\nmodel: faux/faux-1:medium\n---\nTwo.');
   writeAgent(env.HOME, 'bare', 'Bare.');
-  const options = ['--agent', 'one', '--model', 'faux/faux-2', '--thinking', 'high'];
+  const options = ['--agent', 'one', '--model', 'faux/faux-2:high'];
   const id = ok(['new', ...options, '--cwd', cwd, '--dir', extra]).trim();
   const original = json(id, 'meta');
   const parentId = ok(['new', ...options]).trim();
@@ -723,6 +774,7 @@ test('PTY new inherits the session settings and lets options win', async (t) => 
     return created;
   };
   const screen = await attached(t, env, id);
+  await until(() => screen.text().includes('faux/faux-2:high'));
 
   await screen.shows('/new\r', 'Ctrl+C detach');
   const copy = created();
@@ -733,14 +785,22 @@ test('PTY new inherits the session settings and lets options win', async (t) => 
   assert.deepEqual(messages(id), []);
 
   await screen.shows('/new --agent bare\r', 'Select a model');
-  await screen.shows('/new --thinking off\r', 'faux/faux-2 · off');
+  const beforeOff = screen.text().length;
+  await screen.shows('/new --model faux/faux-2\r', 'Ctrl+C detach');
+  const offFrame = screen.text().slice(beforeOff);
+  assert.ok(offFrame.includes('faux/faux-2'));
+  assert.ok(!offFrame.includes('faux/faux-2:off'));
   assert.deepEqual(json(created(), 'meta'), { ...original, thinking: 'off' });
-  await screen.shows('/new --agent two\r', 'faux/faux-1 · medium');
+  await screen.shows('/new --agent two\r', 'faux/faux-1:medium');
   const { agent, dirs, cwd: newCwd } = json(created(), 'meta');
   assert.deepEqual({ agent, dirs, newCwd }, { agent: 'two', dirs: [extra], newCwd: cwd });
   // Naming the current agent still selects that agent's own model.
-  await screen.shows(`/attach ${id}\r`, 'faux/faux-2 · high');
-  await screen.shows('/new --agent one\r', 'faux/faux-1 · low');
+  await screen.shows(`/attach ${id}\r`, 'faux/faux-2:high');
+  await screen.shows('/new --agent one\r', 'faux/faux-1:low');
+
+  const beforeHelp = screen.text().length;
+  await screen.shows('/new --help\r', '--model <provider/model[:thinking]>');
+  assert.doesNotMatch(screen.text().slice(beforeHelp), /--thinking/);
   screen.type('\x03');
   await screen.done();
 });

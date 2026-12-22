@@ -2,12 +2,20 @@ import assert from 'node:assert/strict';
 import { readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { fauxAssistantMessage, fauxToolCall, type ThinkingLevel } from '@earendil-works/pi-ai';
-import { slopq } from 'slopq';
+import {
+  contentText,
+  fauxAssistantMessage,
+  fauxText,
+  fauxThinking,
+  fauxToolCall,
+  type ThinkingLevel,
+} from '@earendil-works/pi-ai';
+import { parseModel, slopq } from 'slopq';
 import { createSession, loadSession, type SessionMeta } from '../src/session.ts';
 import { freshAgent } from './agent.ts';
 import { faux } from './faux.ts';
 import { gitProject, home, localHome, writeAgent } from './home.ts';
+import { script } from './stream-fixture.ts';
 
 test('new creates independent private sessions, not keyed by cwd', (t) => {
   const { env, agentDir, ok, path } = home(t);
@@ -37,41 +45,56 @@ test('new creates independent private sessions, not keyed by cwd', (t) => {
   assert.ok(!('role' in session));
 });
 
-test('options override agent frontmatter and parent; thinking defaults to off', async (t) => {
+test('model suffixes set precedence and missing suffixes default to off', async (t) => {
   const { agentDir, ok, json } = localHome(t);
+  for (const [reference, model, thinking] of [
+    ['openrouter/qwen3:free', 'openrouter/qwen3:free', undefined],
+    ['faux/faux-2:custom', 'faux/faux-2:custom', undefined],
+    ['openrouter/qwen3:free:high', 'openrouter/qwen3:free', 'high'],
+    ['x/y:low:off', 'x/y:low', 'off'],
+  ] as const) {
+    const parsed = parseModel(reference);
+    assert.equal(parsed.model, model);
+    assert.equal(parsed.thinking, thinking);
+  }
+
   const saved = ok(['new', '--model', 'faux/faux-1']).trim();
   assert.equal(json(saved, 'meta').model, 'faux/faux-1');
   assert.equal(json(saved, 'meta').thinking, 'off');
-  const api = slopq.new({ model: 'faux/faux-1' });
-  assert.equal(loadSession(api).thinking, 'off');
+  const api = slopq.new({ model: 'faux/faux-1:high' });
+  assert.equal(loadSession(api).thinking, 'high');
+
   const agentFile = join(agentDir, 'writer.md');
-  writeFileSync(agentFile, '---\nmodel: faux/faux-2\nthinking: max\n---\nWrite.');
+  writeFileSync(agentFile, '---\nmodel: faux/faux-2:max\n---\nWrite.');
   const writer = ok(['new', '--agent', 'writer']).trim();
-  const override = ok([
-    'new',
-    '--agent',
-    'writer',
-    '--model',
-    'faux/faux-1',
-    '--thinking',
-    'off',
-  ]).trim();
+  const override = ok(['new', '--agent', 'writer', '--model', 'faux/faux-1']).trim();
+  const overrideSuffix = ok(['new', '--agent', 'writer', '--model', 'faux/faux-1:low']).trim();
+
   const parent = loadSession(writer);
   const inherited = createSession({}, parent);
   assert.equal(inherited.model, 'faux/faux-2');
   assert.equal(inherited.thinking, 'max');
-  const childOverride = createSession({ model: 'faux/faux-1', thinking: 'off' }, parent);
+  const childOverride = createSession({ model: 'faux/faux-1' }, parent);
   assert.equal(childOverride.model, 'faux/faux-1');
   assert.equal(childOverride.thinking, 'off');
+  writeFileSync(agentFile, '---\nmodel: faux/faux-2\n---\nWrite.');
+  const agentDefault = createSession({ agent: 'writer' }, parent);
+  assert.equal(agentDefault.model, 'faux/faux-2');
+  assert.equal(agentDefault.thinking, 'off');
   writeFileSync(agentFile, 'Changed');
 
   for (const [id, model, thinking] of [
-    [saved, 'faux-1', 'off'],
-    [writer, 'faux-2', 'max'],
-    [override, 'faux-1', 'off'],
+    [saved, 'faux/faux-1', 'off'],
+    [api, 'faux/faux-1', 'high'],
+    [writer, 'faux/faux-2', 'max'],
+    [override, 'faux/faux-1', 'off'],
+    [overrideSuffix, 'faux/faux-1', 'low'],
+    [inherited.id, 'faux/faux-2', 'max'],
+    [childOverride.id, 'faux/faux-1', 'off'],
+    [agentDefault.id, 'faux/faux-2', 'off'],
   ] as const) {
     const session = loadSession(id);
-    assert.equal(session.model, `faux/${model}`);
+    assert.equal(session.model, model);
     assert.equal(session.thinking, thinking);
     let request: [string, string, ThinkingLevel | undefined] | undefined;
     faux.setResponses([
@@ -82,7 +105,11 @@ test('options override agent frontmatter and parent; thinking defaults to off', 
       },
     ]);
     await (await freshAgent(session)).prompt('question');
-    assert.deepEqual(request, [model, id, thinking === 'off' ? undefined : thinking]);
+    assert.deepEqual(request, [
+      model.slice(model.indexOf('/') + 1),
+      id,
+      thinking === 'off' ? undefined : thinking,
+    ]);
   }
 });
 
@@ -148,4 +175,32 @@ test('message_end commits full tool data and replays under a single role baselin
   assert.equal(restored.state.systemPrompt, loadSession(id).systemPrompt);
   assert.ok(restored.state.systemPrompt.startsWith('Original prompt'));
   assert.deepEqual(restored.state.messages, [agent.state.messages[0], ...saved]);
+});
+test('thinking text and signatures replay on the next turn and after restart', async (t) => {
+  const { ok, messages } = localHome(t);
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const thought = { ...fauxThinking('private thought'), thinkingSignature: 'thought-signature' };
+  const calls = script(faux, () =>
+    fauxAssistantMessage(
+      calls.length === 1 ? [thought, fauxText('first answer')] : `answer ${calls.length}`,
+    ),
+  );
+  const agent = await freshAgent(loadSession(id));
+  await agent.prompt('first');
+  await agent.prompt('second');
+  await (await freshAgent(loadSession(id))).prompt('third');
+  assert.equal(calls.length, 3);
+
+  const saved = messages(id).find(
+    (message) => message.role === 'assistant' && contentText(message.content) === 'first answer',
+  );
+  assert.ok(saved && saved.role === 'assistant');
+  assert.deepEqual(saved.content[0], thought);
+  for (const call of calls.slice(1)) {
+    const previous = call.context.messages.find(
+      (message) => message.role === 'assistant' && contentText(message.content) === 'first answer',
+    );
+    assert.ok(previous && previous.role === 'assistant');
+    assert.deepEqual(previous.content[0], thought);
+  }
 });

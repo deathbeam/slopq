@@ -3,7 +3,13 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { contentText, type JsonObject } from '@earendil-works/pi-ai';
+import {
+  contentText,
+  fauxAssistantMessage,
+  fauxToolCall,
+  type JsonObject,
+  type TranscriptContext,
+} from '@earendil-works/pi-ai';
 import { createSlopq } from '../../src/api.ts';
 import { send } from '../../src/runner.ts';
 import {
@@ -12,7 +18,8 @@ import {
   type SessionMessage,
   sessionConfig,
 } from '../../src/session.ts';
-import '../faux.ts';
+import { freshAgent } from '../agent.ts';
+import { faux } from '../faux.ts';
 import { localHome, until, withEnv, writeAgent } from '../home.ts';
 import { call, delegateById, directTools, runTool, toolHome } from '../tool-helpers.ts';
 
@@ -44,8 +51,7 @@ async function delegateTools(t: TestContext, settings: unknown) {
   h.settings(settings);
   const parent = createSession({
     agent: 'orchestrator',
-    model: 'faux/faux-1',
-    thinking: 'xhigh',
+    model: 'faux/faux-1:xhigh',
     cwd: h.env.HOME,
   });
   const session = loadSession(parent.id);
@@ -83,10 +89,16 @@ test('delegate uses a static description and accepts described or worker targets
   assert.match(toolDescription, /id of an earlier worker/);
   assert.doesNotMatch(toolDescription, /reviewer:|worker:|SECRET|Available agents/);
   const parameters = tool.parameters as {
-    properties: { agent: { enum?: string[] }; id: { type?: string } };
+    properties: {
+      agent: { enum?: string[] };
+      id: { type?: string };
+      thinking?: { type?: string };
+    };
   };
   assert.equal(parameters.properties.agent.enum, undefined);
   assert.equal(parameters.properties.id.type, 'string');
+  assert.equal(parameters.properties.thinking, undefined);
+  assert.match(toolDescription, /provider\/model\[:thinking\]/);
   const run = (agent?: string) =>
     runTool(tools, 'delegate', agent === undefined ? { task: 'work' } : { task: 'work', agent });
   for (const agent of ['orchestrator', 'plain', 'broken', 'missing']) {
@@ -114,6 +126,51 @@ test('delegate uses a static description and accepts described or worker targets
   writeAgent(env.HOME, 'worker', '---\ntools: [bash]\n---\nSECRET');
   await assert.rejects(run('worker'), /requires a persistent session/);
   await assert.rejects(run(), /requires a persistent session/);
+});
+
+test('the orchestrator delegates to bundled agents, but not to an override without a description', async (t) => {
+  const h = await delegateTools(t, {});
+  for (const [agent, expected] of [
+    ['explorer', ['read', 'grep', 'find', 'ls', 'bash']],
+    ['researcher', ['read', 'web_search', 'web_fetch']],
+    ['reviewer', ['read', 'grep', 'find', 'ls', 'bash']],
+  ] as const) {
+    const child = loadSession(await runTool(h.tools, 'delegate', { task: 'look', agent }));
+    assert.equal(child.agent, agent);
+    assert.equal(child.model, 'faux/faux-1');
+    assert.deepEqual(child.tools, expected);
+  }
+  writeAgent(h.env.HOME, 'researcher', '---\nname: researcher\ntools: [web_search]\n---\nResearch');
+  await assert.rejects(
+    runTool(h.tools, 'delegate', { task: 'research', agent: 'researcher' }),
+    /Agent not available for delegation: researcher/,
+  );
+  assert.equal(h.slopq.ls().length, 3);
+});
+
+test('only child sessions get the delegate instructions, once per request', async (t) => {
+  const { env } = localHome(t);
+  const options = { agent: 'explorer', model: 'faux/faux-1', cwd: env.HOME };
+  const parent = createSession(options);
+  for (const [session, count] of [
+    [parent, 0],
+    [createSession(options, parent), 1],
+  ] as const) {
+    const prompts: string[] = [];
+    const record =
+      (reply: Parameters<typeof fauxAssistantMessage>[0]) =>
+      ({ messages }: TranscriptContext) => {
+        prompts.push(JSON.stringify(messages));
+        return fauxAssistantMessage(reply);
+      };
+    faux.setResponses([record(fauxToolCall('ls', {})), record('done')]);
+    await (await freshAgent(session)).prompt('look');
+    assert.equal(prompts.length, 2);
+    for (const prompt of prompts) {
+      assert.equal(prompt.split('The orchestrator wrote your task.').length - 1, count);
+      assert.ok(prompt.includes('You are a read-only codebase exploration agent.'));
+    }
+  }
 });
 
 test('delegate rejects self even when the current agent can delegate', async (t) => {
@@ -191,17 +248,14 @@ test('delegate discovery and revalidation use session cwd instead of process cwd
   );
 });
 
-test('delegate resolves models and thinking through aliases and the existing session defaults', async (t) => {
+test('delegate resolves model suffixes over agent and parent defaults', async (t) => {
   const h = await delegateTools(t, {
     combos: { cheap: ['faux/faux-2'] },
-    delegate: {
-      models: { cheap: 'combo/cheap:low', plain: 'faux/faux-2', colon: 'faux/faux-2:custom' },
-    },
   });
-  const worker = (thinking?: string) =>
+  const worker = (model?: string) =>
     writeFileSync(
       join(h.agentDir, 'worker.md'),
-      `---\nmodel: faux/faux-1\n${thinking ? `thinking: ${thinking}\n` : ''}---\nWork.`,
+      `---${model ? `\nmodel: ${model}` : ''}\n---\nWork.`,
     );
   const check = async (args: JsonObject, model: string, thinking: string) => {
     const child = loadSession(await runTool(h.tools, 'delegate', { task: 'work', ...args }));
@@ -209,52 +263,39 @@ test('delegate resolves models and thinking through aliases and the existing ses
     assert.equal(child.thinking, thinking);
   };
 
-  worker('high');
-  await check({ model: 'cheap' }, 'combo/cheap', 'low');
-  await check({ model: 'cheap', thinking: 'max' }, 'combo/cheap', 'max');
-  await check({ model: 'plain' }, 'faux/faux-2', 'high');
-  await check({ model: 'combo/cheap' }, 'combo/cheap', 'high');
+  worker('faux/faux-1:high');
+  await check({ model: 'combo/cheap' }, 'combo/cheap', 'off');
+  await check({ model: 'combo/cheap:max' }, 'combo/cheap', 'max');
   await check({ model: 'faux/faux-2:medium' }, 'faux/faux-2', 'medium');
-  await check({ model: 'colon' }, 'faux/faux-2:custom', 'high');
+  await check({ model: 'faux/faux-2:custom' }, 'faux/faux-2:custom', 'off');
 
+  worker('faux/faux-1');
+  await check({}, 'faux/faux-1', 'off');
   worker();
-  await check({ model: 'plain' }, 'faux/faux-2', 'xhigh');
-  await check({ thinking: 'off' }, 'faux/faux-1', 'off');
   await check({}, 'faux/faux-1', 'xhigh');
 });
 
-test('unknown aliases list choices and id rejects every creation option without changing the session', async (t) => {
-  const h = await delegateTools(t, {
-    delegate: { models: { cheap: 'faux/faux-2:low', other: 'faux/faux-1' } },
-  });
+test('bare model names fail and id rejects every creation option without changing the session', async (t) => {
+  const h = await delegateTools(t, {});
   await assert.rejects(
-    runTool(h.tools, 'delegate', { task: 'work', model: 'missing' }),
-    (error: unknown) => {
-      assert.ok(error instanceof Error);
-      assert.match(error.message, /Unknown delegate model alias: missing/);
-      assert.match(error.message, /cheap, other/);
-      return true;
-    },
+    runTool(h.tools, 'delegate', { task: 'work', model: 'cheap' }),
+    /Expected model as provider\/model/,
   );
   assert.equal(h.slopq.ls().length, 0);
 
-  const id = await runTool(h.tools, 'delegate', { task: 'work', model: 'cheap' });
+  const id = await runTool(h.tools, 'delegate', { task: 'work', model: 'faux/faux-2' });
   const before = loadSession(id);
-  for (const options of [
-    { agent: 'worker' },
-    { model: 'faux/faux-1' },
-    { thinking: 'high' },
-  ] as JsonObject[]) {
+  for (const options of [{ agent: 'worker' }, { model: 'faux/faux-1' }] as JsonObject[]) {
     await assert.rejects(
       runTool(h.tools, 'delegate', { task: 'steer', id, ...options }),
-      /Cannot use agent, model or thinking with id/,
+      /Cannot use agent or model with id/,
     );
   }
   assert.deepEqual(loadSession(id), before);
   assert.equal(h.slopq.ls().length, 1);
 });
 
-test('pi-ai validates delegate thinking from the tool schema before execution', async (t) => {
+test('pi-ai rejects removed delegate thinking input before execution', async (t) => {
   const { ok, idle, events } = toolHome(t);
   const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
   ok(['send', parent, call('delegate', { task: 'work', thinking: 'extreme' })]);

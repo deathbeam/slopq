@@ -11,6 +11,7 @@ import {
   type Message,
   type Model,
   type Models,
+  type ModelThinkingLevel,
   normalizeContext,
   type SimpleStreamOptions,
   type TranscriptContext,
@@ -22,7 +23,7 @@ import {
   estimateTextTokens,
 } from '@earendil-works/pi-ai/utils/estimate';
 import { isMissing, readSettings } from './config.ts';
-import { writeJsonAtomic } from './session.ts';
+import { parseModel, writeJsonAtomic } from './session.ts';
 import { hasContent } from './text.ts';
 
 const VERSION = 1;
@@ -147,17 +148,17 @@ function summaryMessages(messages: readonly Message[], indices: number[]) {
 
 function summaryModel(models: Models, fallback: Model<Api>) {
   const { compaction } = readSettings();
-  if (compaction === undefined) return fallback;
+  if (compaction === undefined) return { model: fallback, thinking: undefined };
   if (!isRecord(compaction)) throw new Error('Invalid settings: compaction must be an object');
   const reference = compaction.model;
-  if (reference === undefined) return fallback;
+  if (reference === undefined) return { model: fallback, thinking: undefined };
   if (typeof reference !== 'string')
     throw new Error('Invalid settings: compaction.model must be a string');
-  const slash = reference.indexOf('/');
-  const selected =
-    slash > 0 ? models.getModel(reference.slice(0, slash), reference.slice(slash + 1)) : undefined;
+  const { model, thinking } = parseModel(reference);
+  const slash = model.indexOf('/');
+  const selected = models.getModel(model.slice(0, slash), model.slice(slash + 1));
   if (!selected) throw new Error(`Unknown compaction model: ${reference}`);
-  return selected;
+  return { model: selected, thinking };
 }
 
 export function createCompaction(models: Models, sessionId: string, dir?: string) {
@@ -170,6 +171,7 @@ export function createCompaction(models: Models, sessionId: string, dir?: string
     previous: Cache | undefined,
     signal: AbortSignal | undefined,
     selected: Model<Api>,
+    thinking: ModelThinkingLevel | undefined,
     maxTokens: number,
   ) {
     let prompt: string | undefined;
@@ -200,6 +202,7 @@ export function createCompaction(models: Models, sessionId: string, dir?: string
     let message: AssistantMessage;
     try {
       message = await models.completeSimple(selected, summaryContext, {
+        reasoning: thinking === 'off' ? undefined : thinking,
         signal,
         toolChoice: 'none',
         maxRetries: 0,
@@ -230,6 +233,7 @@ export function createCompaction(models: Models, sessionId: string, dir?: string
     context: TranscriptContext,
     model: Model<Api>,
     selected: Model<Api>,
+    thinking: ModelThinkingLevel | undefined,
     signal: AbortSignal | undefined,
     force: boolean,
   ): Promise<Prepared> {
@@ -285,7 +289,7 @@ export function createCompaction(models: Models, sessionId: string, dir?: string
       estimateTextTokens(previous.summary) <= summaryAllowance;
     const summary = reuse
       ? previous.summary
-      : await summarize(messages, indices, previous, signal, selected, summaryAllowance);
+      : await summarize(messages, indices, previous, signal, selected, thinking, summaryAllowance);
 
     const firstAfterGoal = indices.find((index) => index > goal);
     const insertion = firstAfterGoal ?? indices[0];
@@ -318,8 +322,8 @@ export function createCompaction(models: Models, sessionId: string, dir?: string
     options: SimpleStreamOptions | undefined,
   ): AsyncGenerator<AssistantMessageEvent> {
     const signal = options?.signal;
-    const selected = summaryModel(models, model);
-    let prepared = await prepare(context, model, selected, signal, false);
+    const { model: selected, thinking } = summaryModel(models, model);
+    let prepared = await prepare(context, model, selected, thinking, signal, false);
     for (;;) {
       const pending: AssistantMessageEvent[] = [];
       let output = false;
@@ -340,7 +344,7 @@ export function createCompaction(models: Models, sessionId: string, dir?: string
           !signal?.aborted &&
           isContextOverflow(message, model.contextWindow)
         ) {
-          const forced = await prepare(context, model, selected, signal, true);
+          const forced = await prepare(context, model, selected, thinking, signal, true);
           if (forced.context !== context && forced.key !== prepared.key) {
             retryUsed = true;
             prepared = forced;

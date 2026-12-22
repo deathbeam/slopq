@@ -1,19 +1,22 @@
 import {
   type Api,
   type AssistantMessageEvent,
+  clampThinkingLevel,
   getSupportedThinkingLevels,
   isContextOverflow,
   lazyStream,
   type Model,
+  type ModelThinkingLevel,
   type StreamOptions,
   type TranscriptContext,
 } from '@earendil-works/pi-ai';
 import { isRecord } from '@earendil-works/pi-ai/api/json-request';
 import { MODEL_THINKING_LEVELS } from '@earendil-works/pi-ai/providers/model-schema';
-import { type ExtensionAPI, hasContent, readSettings } from 'slopq';
+import { type ExtensionAPI, hasContent, parseModel, readSettings } from 'slopq';
 
 // Keeps the members a run started with when settings change.
 type ComboModel = Model<Api> & { refs: string[] };
+type ComboMember = { model: Model<Api>; thinking: ModelThinkingLevel | undefined };
 
 const COOLDOWN_MS = 60_000;
 const cooldowns = new Map<string, number>();
@@ -26,7 +29,14 @@ function readCombos() {
   const combos = new Map<string, string[]>();
   for (const [name, refs] of Object.entries(configured ?? {})) {
     if (!name) throw new Error('Invalid settings.json combos: combo name must not be empty');
-    const valid = (ref: unknown) => typeof ref === 'string' && /^(?!combo\/)[^/]+\/./.test(ref);
+    const valid = (ref: unknown) => {
+      if (typeof ref !== 'string') return false;
+      try {
+        return !parseModel(ref).model.startsWith('combo/');
+      } catch {
+        return false;
+      }
+    };
     if (!Array.isArray(refs) || !refs.length || !refs.every(valid))
       throw new Error(`Combo ${name} must be a list of provider/model IDs, without other combos`);
     combos.set(name, [...new Set<string>(refs)]);
@@ -36,10 +46,12 @@ function readCombos() {
 
 export default function register(api: ExtensionAPI) {
   // Looked up on every use: other extensions and saved catalogs load after this one.
-  function available(refs: string[]) {
+  function available(refs: string[]): ComboMember[] {
     return refs.flatMap((ref) => {
-      const slash = ref.indexOf('/');
-      return api.registry.getModel(ref.slice(0, slash), ref.slice(slash + 1)) ?? [];
+      const { model: reference, thinking } = parseModel(ref);
+      const slash = reference.indexOf('/');
+      const model = api.registry.getModel(reference.slice(0, slash), reference.slice(slash + 1));
+      return model ? [{ model, thinking }] : [];
     });
   }
 
@@ -47,7 +59,10 @@ export default function register(api: ExtensionAPI) {
   function comboModel([name, refs]: [string, string[]]): ComboModel {
     const members = available(refs);
     const levels = MODEL_THINKING_LEVELS.filter((level) =>
-      members.every((member) => getSupportedThinkingLevels(member).includes(level)),
+      members.every(
+        ({ model, thinking }) =>
+          thinking !== undefined || getSupportedThinkingLevels(model).includes(level),
+      ),
     );
     return {
       id: name,
@@ -57,23 +72,22 @@ export default function register(api: ExtensionAPI) {
       provider: 'combo',
       baseUrl: 'combo',
       input: (['text', 'image'] as const).filter((input) =>
-        members.every((member) => member.input.includes(input)),
+        members.every(({ model }) => model.input.includes(input)),
       ),
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       reasoning: levels.some((level) => level !== 'off'),
       thinkingLevelMap: Object.fromEntries(
         MODEL_THINKING_LEVELS.map((level) => [level, levels.includes(level) ? level : null]),
       ),
-      contextWindow: Math.min(...members.map((member) => member.contextWindow)),
-      maxTokens: Math.min(...members.map((member) => member.maxTokens)),
+      contextWindow: Math.min(...members.map(({ model }) => model.contextWindow)),
+      maxTokens: Math.min(...members.map(({ model }) => model.maxTokens)),
     };
   }
 
   async function* dispatch(
-    method: 'stream' | 'streamSimple',
     model: Model<Api>,
     context: TranscriptContext,
-    options: StreamOptions = {},
+    options: StreamOptions & { reasoning?: ModelThinkingLevel } = {},
   ): AsyncGenerator<AssistantMessageEvent> {
     const { id: name, refs } = model as ComboModel;
     const members = available(refs);
@@ -87,12 +101,15 @@ export default function register(api: ExtensionAPI) {
       env: _env,
       model: _model,
       ...shared
-    } = options as StreamOptions & { model?: Model<Api> };
+    } = options as StreamOptions & { reasoning?: ModelThinkingLevel; model?: Model<Api> };
     const now = Date.now();
-    const ready = members.filter((member) => (cooldowns.get(memberKey(member)) ?? 0) <= now);
+    const ready = members.filter(({ model }) => (cooldowns.get(memberKey(model)) ?? 0) <= now);
     const failures: string[] = [];
     let last: Extract<AssistantMessageEvent, { type: 'error' }> | undefined;
-    for (const member of [...ready, ...members.filter((member) => !ready.includes(member))]) {
+    for (const { model: member, thinking: pinned } of [
+      ...ready,
+      ...members.filter((member) => !ready.includes(member)),
+    ]) {
       if (last && options.signal?.aborted) break;
       const key = memberKey(member);
       const requestModel = {
@@ -100,6 +117,8 @@ export default function register(api: ExtensionAPI) {
         contextWindow: Math.min(member.contextWindow, model.contextWindow),
         maxTokens: Math.min(member.maxTokens, model.maxTokens),
       };
+      const requested = pinned ?? options.reasoning ?? 'off';
+      const level = requested === 'off' ? 'off' : clampThinkingLevel(requestModel, requested);
       const attempt = new AbortController();
       const signal = options.signal
         ? AbortSignal.any([options.signal, attempt.signal])
@@ -108,10 +127,11 @@ export default function register(api: ExtensionAPI) {
       let answering = false;
       let failed = false;
       // Pi reports every failure, including missing credentials, as an error event.
-      for await (const event of api.registry[method](requestModel, context, {
+      for await (const event of api.registry.streamSimple(requestModel, context, {
         ...shared,
         model: requestModel,
         signal,
+        reasoning: level === 'off' ? undefined : level,
       } as object)) {
         if (event.type === 'error') {
           answering ||= event.error.content.some(hasContent);
@@ -152,8 +172,8 @@ export default function register(api: ExtensionAPI) {
     auth: { apiKey: { name: 'Combo members', resolve: async () => ({ auth: {} }) } },
     getModels: () => [...readCombos()].map(comboModel),
     stream: (model, context, options) =>
-      lazyStream(model, async () => dispatch('stream', model, context, options)),
+      lazyStream(model, async () => dispatch(model, context, options)),
     streamSimple: (model, context, options) =>
-      lazyStream(model, async () => dispatch('streamSimple', model, context, options)),
+      lazyStream(model, async () => dispatch(model, context, options)),
   });
 }

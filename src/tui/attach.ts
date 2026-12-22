@@ -1,4 +1,5 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
   type AutocompleteItem,
@@ -12,6 +13,7 @@ import {
   Text,
   TuiMainScreen,
   truncateToWidth,
+  wrapTextWithAnsi,
 } from '@earendil-works/pi-tui';
 import { Command, CommanderError } from 'commander';
 import { createSlopq } from '../api.ts';
@@ -45,6 +47,46 @@ const commandItem = (command: Command): AutocompleteItem => ({
 
 // Includes Commander's implicit help command and omits hidden ones.
 const visibleCommands = (command: Command) => command.createHelp().visibleCommands(command);
+
+function readLiveThinking(dir: string, { runId, pid }: { runId: string; pid: number }) {
+  try {
+    const value: unknown = JSON.parse(readFileSync(join(dir, 'thinking.json'), 'utf8'));
+    process.kill(pid, 0); // Throws when the runner crashed and left the file behind.
+    if (!value || typeof value !== 'object') return '';
+    const { runId: savedRunId, text } = value as { runId?: unknown; text?: unknown };
+    return savedRunId === runId && typeof text === 'string' ? text : '';
+  } catch {
+    return '';
+  }
+}
+
+class ThinkingIndicator {
+  private text = '';
+  private width?: number;
+  private lines: readonly string[] = [];
+
+  update(text: string) {
+    const next = sanitizeText(text);
+    if (next === this.text) return false;
+    this.text = next;
+    this.invalidate();
+    return true;
+  }
+
+  invalidate() {
+    this.width = undefined;
+  }
+
+  render(width: number) {
+    if (this.width === width) return this.lines;
+    this.width = width;
+    this.lines =
+      width > 2 && this.text.trim()
+        ? wrapTextWithAnsi(this.text.trimEnd(), width - 2).map((line) => dim(` ${line}`))
+        : [];
+    return this.lines;
+  }
+}
 
 function completion(
   menu: readonly Command[],
@@ -92,6 +134,7 @@ export async function attach(
   router: CommandRouter,
 ): Promise<Session | undefined> {
   const { id, agent, model, thinking, cwd } = session;
+  const displayModel = thinking === 'off' ? model : `${model}:${thinking}`;
   const slopq = createSlopq();
   const dir = sessionDir(id);
   const controller = new AbortController();
@@ -123,12 +166,33 @@ export async function attach(
   const tui = new Screen(new ProcessTerminal());
   const blankFrame = tui.captureRenderState();
   const transcript = new Transcript();
+  const liveThinking = new ThinkingIndicator();
   const editor = new Editor(tui, transcript.theme.editor, { paddingX: 1 });
-  let footer = '';
+  let state: SessionStatus['state'] | undefined;
   let running = false;
   tui.addChild(transcript);
+  tui.addChild(liveThinking);
   tui.addChild(editor);
-  tui.addChild({ render: (width) => [truncateToWidth(footer, width)], invalidate() {} });
+  tui.addChild({
+    render(width) {
+      if (!state) return [''];
+      const { failure, tool, user, markdown } = transcript.theme;
+      const stateColor = { idle: tool.fg, running: markdown.code, error: failure.fg }[state];
+      const fields: [string | undefined, (text: string) => string][] = [
+        [state, stateColor],
+        [agent, (text) => text],
+        [displayModel, user.fg],
+        ['Ctrl+O details', dim],
+        ['Ctrl+C detach', dim],
+        [cwd, (text) => text],
+      ];
+      const footer = fields
+        .flatMap(([text, color]) => (text ? color(sanitizeText(text).replace(/\s/g, ' ')) : []))
+        .join(dim(' · '));
+      return [truncateToWidth(footer, width)];
+    },
+    invalidate() {},
+  });
   tui.setFocus(editor);
 
   const showOutput = (output: string) => {
@@ -169,7 +233,9 @@ export async function attach(
       command.description('Create a session and switch to it');
       addSessionOptions(command, agent).action((options: SessionOptions) => {
         const inherited =
-          command.getOptionValueSource('agent') === 'default' ? { model, thinking } : {};
+          command.getOptionValueSource('agent') === 'default'
+            ? { model: `${model}:${thinking}` }
+            : {};
         const path = pathFrom(context);
         switchTo(
           slopq.new({
@@ -322,14 +388,15 @@ export async function attach(
       tui.requestRender();
     };
     tui.queryTerminalColors({ timeoutMs: 0, onLateReply: apply }).then(apply, () => {});
-    let state: SessionStatus['state'] | undefined;
     while (!signal.aborted) {
       const changed = await transcript.refresh(dir, signal);
-      const current = readStatus(dir).state;
-      if (changed || state !== current) {
+      const status = readStatus(dir);
+      const current = status.state;
+      const thinkingChanged = liveThinking.update(
+        status.state === 'running' ? readLiveThinking(dir, status) : '',
+      );
+      if (changed || state !== current || thinkingChanged) {
         state = current;
-        const fields = [state, agent, model, thinking, 'Ctrl+O details', 'Ctrl+C detach', cwd];
-        footer = dim(sanitizeText(fields.filter(Boolean).join(' · ')).replace(/\s/g, ' '));
         tui.requestRender();
       }
       await sleep(logPollMs, undefined, { signal }).catch(() => {});

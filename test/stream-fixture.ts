@@ -20,6 +20,7 @@ export type Call = {
   model: string;
   toolChoice: string | undefined;
   maxTokens: number | undefined;
+  reasoning: SimpleStreamOptions['reasoning'];
   signal: AbortSignal | undefined;
   sessionId: string | undefined;
   disableContinuation: boolean | undefined;
@@ -67,6 +68,7 @@ export function script(
       model: model.id,
       toolChoice: options?.toolChoice,
       maxTokens,
+      reasoning: options?.reasoning,
       signal: options?.signal,
       sessionId: options?.sessionId,
       disableContinuation: options?.disableContinuation,

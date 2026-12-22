@@ -138,8 +138,10 @@ export function pathFrom({ session, cwd }: CommandContext) {
 export function addSessionOptions(command: Command, agent = 'default') {
   return command
     .option('--agent <name>', 'agent to use', agent)
-    .option('--model <provider/model>', 'override agent model')
-    .option('--thinking <level>', 'override agent thinking')
+    .option(
+      '--model <provider/model[:thinking]>',
+      'override agent model and thinking (default: off)',
+    )
     .option('--cwd <path>', 'working directory')
     .option('--dir <path>', 'additional directory (repeatable)', collect);
 }

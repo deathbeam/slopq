@@ -324,6 +324,18 @@ test('appends sorted agent and skill catalogs with raw descriptions only for age
       '<name>delegator</name>',
       '<description>Can delegate</description>',
       '</agent>',
+      '<agent>',
+      '<name>explorer</name>',
+      '<description>Read-only codebase search for anything beyond one targeted search, or before editing unfamiliar code.</description>',
+      '</agent>',
+      '<agent>',
+      '<name>researcher</name>',
+      '<description>Web research with cited sources for external docs, versions, or current facts, instead of searching and fetching pages yourself.</description>',
+      '</agent>',
+      '<agent>',
+      '<name>reviewer</name>',
+      '<description>Independent review of a diff, plan, or finished change before claiming non-trivial work is done.</description>',
+      '</agent>',
       '</available_agents>',
       '',
       '<available_skills>',
@@ -366,6 +378,12 @@ test('omits catalog guidance when both catalogs are empty', (t) => {
   const { env, agentDir } = localHome(t);
   writeFileSync(join(agentDir, 'solo.md'), '---\nname: solo\ntools: [bash]\n---\nSolo');
   writeFileSync(join(agentDir, 'worker.md'), '---\nname: worker\ntools: []\n---\nWorker');
+  writeFileSync(join(agentDir, 'explorer.md'), '---\nname: explorer\ntools: []\n---\nExplorer');
+  writeFileSync(
+    join(agentDir, 'researcher.md'),
+    '---\nname: researcher\ntools: []\n---\nResearcher',
+  );
+  writeFileSync(join(agentDir, 'reviewer.md'), '---\nname: reviewer\ntools: []\n---\nReviewer');
   writeFileSync(
     join(agentDir, 'orchestrator.md'),
     '---\nname: orchestrator\ntools: []\n---\nOrchestrator',
@@ -521,6 +539,12 @@ test('skips unlistable agent directories while direct unreadable agents still fa
   );
   writeFileSync(join(agentDir, 'caller.md'), '---\nname: caller\ntools: [bash]\n---\nCaller');
   writeFileSync(join(agentDir, 'worker.md'), '---\nname: worker\ntools: []\n---\nWorker');
+  writeFileSync(join(agentDir, 'explorer.md'), '---\nname: explorer\ntools: []\n---\nExplorer');
+  writeFileSync(
+    join(agentDir, 'researcher.md'),
+    '---\nname: researcher\ntools: []\n---\nResearcher',
+  );
+  writeFileSync(join(agentDir, 'reviewer.md'), '---\nname: reviewer\ntools: []\n---\nReviewer');
   writeFileSync(
     join(agentDir, 'orchestrator.md'),
     '---\nname: orchestrator\ntools: []\n---\nOrchestrator',

@@ -23,23 +23,24 @@ test('CLI and API reject missing models even with old selection env vars and wri
   assert.ok(!existsSync(env.XDG_STATE_HOME));
 });
 
-test('invalid model and thinking settings fail before creating state', (t) => {
+test('invalid models and removed --thinking fail before creating state', (t) => {
   const { env, agentDir, fail } = home(t);
-  writeFileSync(join(agentDir, 'bad.md'), '---\nmodel: faux/faux-1\nthinking: false\n---\nTest');
   writeFileSync(join(agentDir, 'bad-model.md'), '---\nmodel: missing-provider\n---\nTest');
   for (const [args, message] of [
-    [['new', '--agent', 'bad', '--model', 'faux/faux-1'], /Expected thinking level/],
     [['new', '--agent', 'bad-model'], /Expected model as provider\/model/],
-    [['new', '--thinking', 'none', '--model', 'faux/faux-1'], /Expected thinking level/],
+    [['new', '--thinking', 'high', '--model', 'faux/faux-1'], /unknown option '--thinking'/],
     [['new', '--model', 'missing-provider'], /^slopq: Expected model as provider\/model/],
-    [['run', '--thinking', 'huge', '--model', 'faux/faux-1', 'text'], /Expected thinking level/],
+    [
+      ['run', '--thinking', 'high', '--model', 'faux/faux-1', 'text'],
+      /unknown option '--thinking'/,
+    ],
   ] as const) {
     assert.match(fail(args), message);
   }
   assert.ok(!existsSync(env.XDG_STATE_HOME));
 });
 
-test('run rejects invalid thinking without waiting for open stdin', async (t) => {
+test('run rejects removed --thinking without waiting for open stdin', async (t) => {
   const { env } = home(t);
   const child = spawn(
     process.execPath,
@@ -118,10 +119,7 @@ test('run sends text, piped input, or both and prints only the final answer, wit
   writeFileSync(join(agentDir, 'writer.md'), '---\nmodel: faux/faux-1\n---\nWrite.');
   writeFileSync(join(agentDir, 'prompt-name.md'), '---\nmodel: missing/model\n---\nPrompt name.');
   fake();
-  assert.equal(
-    ok(['run', '--model', 'faux/faux-1', '--thinking', 'minimal', 'argv text']),
-    'argv text\n',
-  );
+  assert.equal(ok(['run', '--model', 'faux/faux-1:minimal', 'argv text']), 'argv text\n');
   assert.equal(ok(['run', '--model', 'faux/faux-1'], 'piped text'), 'piped text\n');
   assert.equal(
     ok(['run', '--model', 'faux/faux-1', 'argv text'], 'piped text'),
@@ -228,6 +226,11 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
       const command = args[0] === 'help' ? args[1] : args[0];
       assert.match(help, new RegExp(`Usage: slopq ${command}`), args.join(' '));
     }
+  }
+  for (const command of ['new', 'run']) {
+    const help = ok([command, '--help']);
+    assert.match(help, /--model <provider\/model\[:thinking\]>/);
+    assert.doesNotMatch(help, /--thinking/);
   }
   const noArgs = fail([]);
   assert.match(noArgs, /^Usage: slopq /);

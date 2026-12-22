@@ -30,6 +30,7 @@ export type {
   SessionState,
   SessionSummary,
 } from './session.ts';
-export { providerData } from './session.ts';
+export { parseModel, providerData } from './session.ts';
 export { hasContent, sessionSubject } from './text.ts';
+export { createOutputCollector } from './truncate.ts';
 export const slopq: Slopq = createSlopq();

@@ -147,7 +147,7 @@ test('agent lookup precedence is nearest local, parent project, global, then bun
   const { project, nested } = gitProject(env.HOME);
   const prompt = (cwd: string) =>
     sessionConfig({ model: 'faux/faux-1', agent: 'worker', cwd }).systemPrompt;
-  assert.match(prompt(nested), /Complete the assigned task/);
+  assert.match(prompt(nested), /You are a delegated coding agent/);
   writeFileSync(join(agentDir, 'worker.md'), '---\ndescription: Global worker\n---\nGlobal prompt');
   assert.equal(prompt(nested), 'Global prompt');
   writeAgent(project, 'worker', '---\ndescription: Root worker\n---\nRoot prompt');
@@ -200,7 +200,7 @@ test('old XDG agent directory is ignored', (t) => {
   assert.ok(!listAgents(env.HOME).some((agent) => agent.id === 'legacy'));
   assert.match(
     sessionConfig({ model: 'faux/faux-1', agent: 'worker', cwd: env.HOME }).systemPrompt,
-    /Complete the assigned task/,
+    /You are a delegated coding agent/,
   );
 });
 
@@ -220,7 +220,7 @@ test('regular .agents files do not break agent discovery', (t) => {
     );
     assert.match(
       sessionConfig({ model: 'faux/faux-1', agent: 'worker', cwd }).systemPrompt,
-      /Complete the assigned task/,
+      /You are a delegated coding agent/,
     );
     assert.ok(listAgents(cwd).some((agent) => agent.id === 'shared'));
   }
@@ -271,5 +271,5 @@ test('non-file agent entries fail directly, are omitted from listings and mask l
     assert.ok(!result.listed.includes(id));
   }
   assert.ok(result.listed.includes('lower-agent'));
-  assert.match(result.bundled, /Complete the assigned task/);
+  assert.match(result.bundled, /You are a delegated coding agent/);
 });

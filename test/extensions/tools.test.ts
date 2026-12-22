@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import type { ToolCall } from '@earendil-works/pi-ai';
@@ -61,14 +61,40 @@ test('XDG tools register, but project extensions and unlisted tools stay unavail
   assert.match(cli(['new', '--agent', 'tester', '--model', 'faux/faux-1']).stderr, /Agent tools/);
 });
 
-test('worker bash limits environment and output, respects cwd and surfaces errors', (t) => {
+test('orchestrator selects filesystem tools while the default agent denies them', (t) => {
   const { env, ok } = setup(t);
-  env.OPENAI_API_KEY = env.OTHER_SECRET = 'sentinel';
-  env.BASH_ENV = join(env.HOME, 'profile');
-  writeFileSync(env.BASH_ENV, 'echo profile-loaded');
-  env.LANG = 'C';
-  env.TERM = 'dumb';
-  env.TMPDIR = env.HOME;
+  const cwd = join(env.HOME, 'session');
+  mkdirSync(cwd);
+  const file = join(cwd, 'file.txt');
+  writeFileSync(file, 'content\n');
+  for (const [name, args, expected] of [
+    ['ls', { path: '.' }, 'file.txt'],
+    ['find', { pattern: '*.txt' }, file],
+    ['grep', { pattern: 'content' }, `${file}:1:content`],
+  ] as const) {
+    const input = call(name, args);
+    const selected = ok([
+      'run',
+      input,
+      '--agent',
+      'orchestrator',
+      '--cwd',
+      cwd,
+      '--model',
+      'faux/faux-1',
+    ]);
+    assert.ok(selected.includes(expected), `${name}: ${selected}`);
+    assert.match(
+      ok(['run', input, '--agent', 'default', '--cwd', cwd, '--model', 'faux/faux-1']),
+      new RegExp(`Tool ${name} not found`),
+    );
+  }
+});
+
+test('worker bash forwards the environment, disables prompts, caps output, respects cwd and surfaces errors', (t) => {
+  const { env, ok } = setup(t);
+  env.CUSTOM = 'forwarded';
+  env.EDITOR = 'nvim';
   const result = ok([
     'run',
     '--agent',
@@ -80,19 +106,19 @@ test('worker bash limits environment and output, respects cwd and surfaces error
     'faux/faux-1',
   ]);
   assert.equal(result.split('\n')[0], env.XDG_CONFIG_HOME);
-  assert.doesNotMatch(result, /sentinel|profile-loaded|BASH_ENV|NODE_OPTIONS|XDG_/);
-  for (const key of ['PATH', 'HOME', 'LANG', 'TERM', 'TMPDIR'])
-    assert.ok(result.includes(`${key}=${env[key]}\n`));
+  for (const line of ['CUSTOM=forwarded', `HOME=${env.HOME}`, 'EDITOR=true', 'GIT_PAGER=cat'])
+    assert.ok(result.split('\n').includes(line), line);
   const failed = ok([
     'run',
     '--agent',
     'worker',
-    bash("printf '%50000s' x >&2; exit 23"),
+    bash("printf '%60000s' x >&2; exit 23"),
     '--model',
     'faux/faux-1',
   ]);
-  assert.match(failed, /^Bash exited with 23\n +\n\[output truncated\]\n$/);
-  assert.ok(failed.length < 33000);
+  assert.match(failed, /^Bash exited with 23\n +\n\[output truncated; full output: /);
+  assert.equal(failed.split('[output truncated').length - 1, 1);
+  assert.ok(Buffer.byteLength(failed) <= 50 * 1024 + 2048 + 1);
 });
 
 test('interrupt kills the bash group even after the shell exits with a child holding pipes', async (t) => {
@@ -124,17 +150,18 @@ test('interrupt kills the bash group even after the shell exits with a child hol
 
 test('delegate returns before completion; only the short worker result wakes the idle parent once', async (t) => {
   const { env, agentDir, ok, idle, messages, events, json } = setup(t);
-  writeFileSync(join(agentDir, 'worker.md'), '---\nmodel: faux/faux-2\ntools: [bash]\n---\nWork.');
+  writeFileSync(
+    join(agentDir, 'worker.md'),
+    '---\nmodel: faux/faux-2:xhigh\ntools: [bash]\n---\nWork.',
+  );
   const parent = ok([
     'new',
     '--agent',
     'orchestrator',
     '--dir',
     'config',
-    '--thinking',
-    'xhigh',
     '--model',
-    'faux/faux-1',
+    'faux/faux-1:xhigh',
   ]).trim();
   ok(['send', parent, 'parent private']);
   await idle(parent);
@@ -172,7 +199,7 @@ test('delegate returns before completion; only the short worker result wakes the
   assert.equal(reply.model, 'faux-1');
   assert.doesNotMatch(JSON.stringify(worker), /parent private/);
   assert.doesNotMatch(JSON.stringify(messages(parent)), /worker private/);
-  const report = `[worker ${id} stop] done${'.'.repeat(1996)}…`;
+  const report = `[worker ${id} stop] done${'.'.repeat(3000)}`;
   assert.deepEqual(messages(parent).slice(-2).map(text), [report, 'ack']);
   assert.equal(events(parent).filter((e) => e.type === 'run_start').length, 3);
   ok(['send', id, 'ordinary message']);
@@ -187,16 +214,11 @@ test('the final worker result steers a busy parent once without cancelling bash'
   const file = (name: string) => join(env.HOME, name);
   const wait = (name: string) => until(() => existsSync(file(name)));
   writeFileSync(join(agentDir, 'tester.md'), '---\ntools: [delegate, bash]\n---\nTest.');
-  writeFileSync(join(agentDir, 'worker.md'), '---\nthinking: off\ntools: [bash]\n---\nWork.');
-  const parent = ok([
-    'new',
-    '--agent',
-    'tester',
-    '--model',
-    'faux/faux-2',
-    '--thinking',
-    'medium',
-  ]).trim();
+  writeFileSync(
+    join(agentDir, 'worker.md'),
+    '---\nmodel: faux/faux-2:off\ntools: [bash]\n---\nWork.',
+  );
+  const parent = ok(['new', '--agent', 'tester', '--model', 'faux/faux-2:medium']).trim();
   ok(['send', parent, delegate('assigned task')]);
   await idle(parent);
   const initial = messages(parent);
@@ -289,7 +311,7 @@ test('delegate starts a selected described agent and receives its report', async
   const answer = reply.content.find((block) => block.type === 'text');
   assert.equal(answer?.type, 'text');
   assert.match(answer.text, /^done\.+$/);
-  const report = `[worker ${id} stop] done${'.'.repeat(1996)}…`;
+  const report = `[worker ${id} stop] done${'.'.repeat(3000)}`;
   assert.deepEqual(messages(parent).slice(-2).map(text), [report, 'ack']);
 });
 
@@ -310,7 +332,7 @@ test('delegate defaults to worker without description and refuses delegation fro
   writeFileSync(join(env.HOME, 'release'), '');
   await idle(child);
   await idle(parent);
-  assert.equal(text(messages(parent).at(-2)), `[worker ${child} stop] done${'.'.repeat(1996)}…`);
+  assert.equal(text(messages(parent).at(-2)), `[worker ${child} stop] done${'.'.repeat(3000)}`);
   ok(['send', child, delegate('nested task', 'reviewer')]);
   await idle(child);
   const end = events(child).find((event) => event.type === 'tool_execution_end');
@@ -456,11 +478,10 @@ test('delegate with id rejects creation options, unknown ids and another parent'
   for (const options of [
     { agent: 'worker' },
     { model: 'faux/faux-2' },
-    { thinking: 'low' },
   ] as ToolCall['arguments'][]) {
     assert.match(
       await attempt({ task: 'x', id: worker, ...options }),
-      /Cannot use agent, model or thinking with id/,
+      /Cannot use agent or model with id/,
     );
   }
   assert.match(
@@ -505,5 +526,72 @@ test('delegate resolves worker from inherited session cwd and passes it to the c
   writeFileSync(join(meta.cwd, 'release'), '');
   await idle(child);
   await idle(parent);
-  assert.equal(text(messages(parent).at(-2)), `[worker ${child} stop] done${'.'.repeat(1996)}…`);
+  assert.equal(text(messages(parent).at(-2)), `[worker ${child} stop] done${'.'.repeat(3000)}`);
+});
+
+test('delegate saves long reports and the parent can read them after worker removal', async (t) => {
+  const { env, ok, idle, messages } = setup(t);
+  const spill = join(env.HOME, 'tmp');
+  mkdirSync(spill);
+  env.TMPDIR = spill;
+  const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
+  ok(['send', parent, delegate('long task')]);
+  await until(() => messages(parent).some((message) => message.role === 'toolResult'));
+  const worker = text(messages(parent).find((message) => message.role === 'toolResult'));
+  const reports = () =>
+    messages(parent)
+      .filter((message) => message.role === 'user')
+      .map(text)
+      .filter((value) => value.startsWith(`[worker ${worker}`));
+  await until(() => reports().length === 1);
+  await idle(worker);
+  await idle(parent);
+
+  const first = reports()[0];
+  const match = /\[output truncated; full output: ([^\n]+)\]/.exec(first);
+  assert.ok(match, first.slice(-300));
+  const path = match[1];
+  const full = `[worker ${worker} stop] done${'.'.repeat(50 * 1024)}`;
+  assert.equal(readFileSync(path, 'utf8'), full);
+  assert.equal(statSync(path).mode & 0o777, 0o600);
+  assert.ok(Buffer.byteLength(first) <= 50 * 1024 + 2048);
+
+  ok(['rm', worker]);
+  assert.equal(readFileSync(path, 'utf8'), full);
+});
+
+test('delegate startup errors use the same saved cap', async (t) => {
+  const { env, extension, ok, idle, messages, unlocked } = setup(t);
+  const spill = join(env.HOME, 'tmp');
+  mkdirSync(spill);
+  env.TMPDIR = spill;
+  const message = `startup ${'x'.repeat(50 * 1024)}`;
+  extension(
+    'startup.mjs',
+    `import { fauxProvider } from '@earendil-works/pi-ai';
+     export default api => {
+       const faux = fauxProvider({ provider: 'noauth', models: [{ id: 'long' }] });
+       faux.provider.getModels = () => { throw new Error(${JSON.stringify(message)}); };
+       api.registerProvider(faux.provider);
+     }`,
+  );
+  const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
+  ok(['send', parent, call('delegate', { task: 'first', model: 'noauth/long' })]);
+  await until(() => messages(parent).some((entry) => entry.role === 'toolResult'));
+  const worker = text(messages(parent).find((entry) => entry.role === 'toolResult'));
+  const reports = () =>
+    messages(parent)
+      .filter((entry) => entry.role === 'user')
+      .map(text)
+      .filter((value) => value.startsWith(`[worker ${worker}`));
+  await until(() => reports().length === 1 && unlocked(worker));
+  await idle(parent);
+
+  const first = reports()[0];
+  const match = /\[output truncated; full output: ([^\n]+)\]/.exec(first);
+  assert.ok(match, first.slice(-300));
+  const path = match[1];
+  const full = `[worker ${worker} error] ${message}`;
+  assert.equal(readFileSync(path, 'utf8'), full);
+  assert.equal(statSync(path).mode & 0o777, 0o600);
 });

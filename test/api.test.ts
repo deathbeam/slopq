@@ -12,7 +12,7 @@ import { localHome } from './home.ts';
 test('package and CLI share sessions, but only a scoped send requests a worker report', async (t) => {
   const { env, fake, messages, ok, events } = localHome(t);
   fake();
-  const id = ok(['new', '--dir', 'config', '--thinking', 'high', '--model', 'faux/faux-1']).trim();
+  const id = ok(['new', '--dir', 'config', '--model', 'faux/faux-1:high']).trim();
   const children = createSlopq(loadSession(id));
   const child = children.new({
     agent: 'worker',
@@ -129,16 +129,13 @@ test('a bound session deletes only its own workers and their descendants', (t) =
   assert.ok(existsSync(path(other)));
 });
 
-test('invalid models, thinking levels, prompts, IDs and empty commands fail', async (t) => {
+test('invalid models, prompts, IDs and empty commands fail', async (t) => {
   const { env, pending } = localHome(t);
-  for (const [options, expected] of [
-    [{ model: 1 }, /Expected model as provider\/model/],
-    [{ model: 'faux/faux-1', thinking: 'none' }, /Expected thinking level/],
-  ] as const) {
-    // @ts-expect-error Exercise malformed JS model and thinking options.
-    assert.throws(() => slopq.new(options), expected);
+  for (const options of [{ model: 1 }, { model: 'missing-provider' }] as const) {
+    // @ts-expect-error Exercise malformed JS model options.
+    assert.throws(() => slopq.new(options), /Expected model as provider\/model/);
     // @ts-expect-error The same validation applies to sessionConfig.
-    assert.throws(() => sessionConfig(options), expected);
+    assert.throws(() => sessionConfig(options), /Expected model as provider\/model/);
   }
   await assert.rejects(slopq.run('  '), /prompt text/);
   assert.ok(!existsSync(env.XDG_STATE_HOME));

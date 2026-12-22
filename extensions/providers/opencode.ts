@@ -31,7 +31,6 @@ const PROTOCOL_APIS: Record<string, Api> = {
 };
 const CLI_VERSION = '1.19.0';
 const ID_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
-// Zen's free lane answers a request without these names with 429 FreeUsageLimitError.
 const GATE_TOOLS = ['bash', 'edit', 'glob', 'grep', 'read'].map((name) => ({
   type: 'function',
   function: {
@@ -44,8 +43,6 @@ const GATE_TOOLS = ['bash', 'edit', 'glob', 'grep', 'read'].map((name) => ({
 let lastMs = 0;
 let counter = 0;
 
-// OpenCode ids are ULIDs: 12 hex timestamp chars then 14 base62 chars. Sessions use the
-// inverted timestamp, requests the forward one.
 function generatedId(descending: boolean): string {
   const now = Date.now();
   if (now !== lastMs) {
@@ -65,7 +62,6 @@ function generatedId(descending: boolean): string {
   );
 }
 
-// shortcut: Zen's free lane is every zero-cost openai-completions model, which today is the -free ids and big-pickle.
 function isFreeModel(model: FreeModel): boolean {
   return (
     model.provider === 'opencode' &&
@@ -79,7 +75,6 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-// HTTP header names are case-insensitive, but a duplicate key would send both values.
 function openCodeHeaders(
   headers: Record<string, string | null> | undefined,
   session: string,
@@ -104,7 +99,6 @@ function withGateTools(payload: unknown): unknown {
   const declared = new Set(tools.map((tool) => tool?.function?.name));
   const missing = GATE_TOOLS.filter((tool) => !declared.has(tool.function.name));
   if (missing.length === 0) return payload;
-  // A tool-less loop request (e.g. --no-tools) must not start calling the stand-ins.
   return {
     ...payload,
     tools: [...tools, ...missing],
@@ -141,7 +135,6 @@ async function fetchModelList(key: string | undefined, signal: AbortSignal): Pro
   return payload.data as ModelEntry[];
 }
 
-/** Chat models Zen serves that the built-in catalog does not list yet, on the endpoint of a sibling with the same api. */
 async function fetchUnknownModels(
   key: string | undefined,
   signal: AbortSignal,

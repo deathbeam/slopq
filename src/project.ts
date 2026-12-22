@@ -45,7 +45,7 @@ function parseAgent(agent: string, source: string) {
   const header: Record<string, unknown> = parse(frontmatter.header) ?? {};
   if (typeof header !== 'object' || Array.isArray(header))
     throw new Error('Expected agent frontmatter mapping');
-  const { name, description, model, thinking, tools = [] } = header;
+  const { name, description, model, tools = [] } = header;
   if (name !== undefined && name !== agent) throw new Error('Agent name must match its filename');
   if (description !== undefined && (typeof description !== 'string' || !description.trim()))
     throw new Error('Agent description must be nonempty text');
@@ -60,7 +60,6 @@ function parseAgent(agent: string, source: string) {
   }
   return {
     model,
-    thinking,
     tools: tools as string[],
     description: description?.trim(),
     systemPrompt: frontmatter.body.trim(),

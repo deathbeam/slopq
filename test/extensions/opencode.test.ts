@@ -230,15 +230,14 @@ test('OpenCode Go sends a fresh x-opencode-session per run and reuses persistent
     return new Response(null, { status: 400 });
   });
 
-  const config = () =>
-    sessionConfig({ model: 'opencode-go/deepseek-v4.1-flash', thinking: 'high' });
+  const config = () => sessionConfig({ model: 'opencode-go/deepseek-v4.1-flash:high' });
   await (await freshAgent(config())).prompt('hello');
   await (await freshAgent(config())).prompt('hello');
   assert.ok(ids[0] && ids[1], 'expected a session header on both runs');
   assert.notEqual(ids[0], ids[1]);
   assert.ok(!existsSync(env.XDG_STATE_HOME));
 
-  const session = createSession({ model: 'opencode-go/deepseek-v4.1-flash', thinking: 'high' });
+  const session = createSession({ model: 'opencode-go/deepseek-v4.1-flash:high' });
   await (await freshAgent(session)).prompt('hello');
   await (await freshAgent(loadSession(session.id))).prompt('again');
   assert.deepEqual(ids.slice(2), [session.id, session.id]);

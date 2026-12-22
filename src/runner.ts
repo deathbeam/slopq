@@ -36,6 +36,17 @@ import {
   sessionsDir,
   writeJsonAtomic,
 } from './session.ts';
+import { capText } from './truncate.ts';
+
+const thinkingFile = 'thinking.json';
+
+function removeThinking(dir: string) {
+  try {
+    rmSync(join(dir, thinkingFile), { force: true });
+  } catch {
+    // This file is only a display hint.
+  }
+}
 
 function inbox(dir: string) {
   return readdirSync(join(dir, 'inbox')).sort();
@@ -181,6 +192,7 @@ function requestIdOf(message: AgentMessage) {
 }
 
 async function drain(session: Session, dir: string) {
+  removeThinking(dir);
   const { getRuntime } = await import('./extensions.ts');
   const runtime = await getRuntime();
   const emit = createEventWriter(dir);
@@ -193,6 +205,20 @@ async function drain(session: Session, dir: string) {
     });
   }
   const { createAgent } = await import('./agent.ts');
+  let activeRunId: string | undefined;
+  let currentThinking = '';
+  let writtenThinking = '';
+  const flushThinking = () => {
+    if (activeRunId === undefined || currentThinking === writtenThinking) return;
+    const text = currentThinking;
+    writtenThinking = text;
+    try {
+      if (text) writeJsonAtomic(dir, thinkingFile, { runId: activeRunId, text });
+      else rmSync(join(dir, thinkingFile), { force: true });
+    } catch {
+      // Display failures must not fail the run.
+    }
+  };
   let reportTo: string | undefined;
   const agent = await createAgent(session, runtime, onEvent);
   const path = (id: string) => join(dir, 'inbox', id);
@@ -216,6 +242,30 @@ async function drain(session: Session, dir: string) {
 
   function onEvent(event: AgentEvent) {
     const { type } = event;
+    if (type === 'message_update') {
+      const update = event.assistantMessageEvent;
+      if (
+        update.type === 'thinking_start' ||
+        update.type === 'thinking_delta' ||
+        update.type === 'thinking_end'
+      ) {
+        const block = update.partial.content[update.contentIndex];
+        const redacted = block?.type === 'thinking' && block.redacted === true;
+        if (update.type === 'thinking_start') {
+          currentThinking = '';
+        } else if (update.type === 'thinking_delta') {
+          currentThinking = redacted ? '' : currentThinking + update.delta;
+        } else {
+          currentThinking = redacted ? '' : update.content;
+        }
+      } else if (
+        update.type === 'text_start' ||
+        update.type === 'text_delta' ||
+        update.type === 'text_end'
+      ) {
+        currentThinking = '';
+      }
+    }
     if (type === 'message_end' && event.message.role === 'user') {
       const { message } = event;
       const requestId = requestIdOf(message);
@@ -229,6 +279,12 @@ async function drain(session: Session, dir: string) {
       emit({ type: 'text_delta', delta: event.assistantMessageEvent.delta });
     } else if (type === 'message_end' && event.message.role === 'assistant') {
       const { message } = event;
+      if (
+        message.stopReason === 'error' ||
+        message.stopReason === 'aborted' ||
+        contentText(message.content)
+      )
+        currentThinking = '';
       emit({ type: 'assistant_end', stopReason: message.stopReason });
       if (message.stopReason === 'error')
         emit({ type: 'error', message: message.errorMessage || 'Model failed' });
@@ -255,6 +311,7 @@ async function drain(session: Session, dir: string) {
       if (agent.signal?.aborted) return;
       try {
         if (existsSync(cancel)) {
+          currentThinking = '';
           agent.clearAllQueues();
           agent.abort();
           emit({ type: 'interrupt', runId });
@@ -269,8 +326,14 @@ async function drain(session: Session, dir: string) {
         failure = error;
         agent.clearAllQueues();
         agent.abort();
+      } finally {
+        flushThinking();
       }
     }
+    activeRunId = runId;
+    currentThinking = '';
+    writtenThinking = '';
+    removeThinking(dir);
     writeJsonAtomic(dir, 'status.json', { state: 'running', runId, pid: process.pid });
     emit({ type: 'run_start', runId });
     reportTo = undefined;
@@ -289,6 +352,9 @@ async function drain(session: Session, dir: string) {
       // Pi may have finished its last queue poll, or aborted without draining.
       agent.clearAllQueues();
       rmSync(cancel, { force: true });
+      currentThinking = '';
+      flushThinking();
+      activeRunId = undefined;
     }
     const last = agent.state.messages.at(-1);
     if (!last) throw new Error('Missing final message');
@@ -298,8 +364,8 @@ async function drain(session: Session, dir: string) {
     if (reportTo) {
       const reason = stopReason && stopReason !== 'toolUse' ? stopReason : 'error';
       const text = reason === 'stop' || reason === 'length' ? contentText(last.content) : '';
-      const report = `[worker ${session.id} ${reason}] ${text.slice(0, 2000)}${text.length > 2000 ? '…' : ''}`;
-      await send(reportTo, report.trimEnd());
+      const report = capText(`[worker ${session.id} ${reason}] ${text}`).trimEnd();
+      await send(reportTo, report);
     }
   }
   writeJsonAtomic(dir, 'status.json', { state: 'idle' });
@@ -308,21 +374,29 @@ async function drain(session: Session, dir: string) {
 export async function runAsOwner(
   session: Session,
   operation: 'run' | 'clear' | 'wake',
-  request?: { requestId: string; data: InboxRequest },
+  request?: { data: InboxRequest },
 ) {
   const dir = sessionDir(session.id);
   const fd = operation === 'run' ? 3 : openSync(join(dir, 'lock'), 'a', 0o600);
   const busy = new Error('Session is busy');
   let failure: unknown;
+  let published: string | undefined;
   try {
     const acquired = withDirLock(dir, (lock) => {
-      if (request) writeJsonAtomic(dir, join('inbox', request.requestId), request.data);
+      if (request) {
+        const now = inbox(dir).reduce((latest, id) => {
+          const prefix = /^(\d+)-/.exec(id)?.[1];
+          return prefix ? Math.max(latest, Number(prefix) + 1) : latest;
+        }, Date.now());
+        published = `${String(now).padStart(13, '0')}-${randomUUID()}`;
+        writeJsonAtomic(dir, join('inbox', published), request.data);
+      }
       if (operation === 'clear' && inbox(dir).length) throw busy;
       return lock(fd, '-n');
     });
     if (!acquired) {
       if (operation === 'clear') throw busy;
-      return;
+      return published;
     }
     for (;;) {
       let transferred = false;
@@ -337,6 +411,7 @@ export async function runAsOwner(
           const emit = createEventWriter(dir);
           truncateSync(join(dir, 'messages.jsonl'));
           rmSync(join(dir, 'compaction.json'), { force: true });
+          removeThinking(dir);
           emit({ type: 'clear' });
           writeJsonAtomic(dir, 'status.json', { state: 'idle' });
         } else if (inbox(dir).length) {
@@ -345,6 +420,7 @@ export async function runAsOwner(
           break;
         }
       } catch (error) {
+        removeThinking(dir);
         failure = error;
         blocked = new Set(inbox(dir)); // Don't spin on a startup failure. A new send can retry.
         const message = error instanceof Error ? error.message : String(error);
@@ -361,8 +437,7 @@ export async function runAsOwner(
               continue;
             }
             if (queued.parentId !== parentId) continue;
-            const text = message.slice(0, 2000);
-            const report = `[worker ${session.id} error] ${text}${message.length > 2000 ? '…' : ''}`;
+            const report = capText(`[worker ${session.id} error] ${message}`);
             try {
               await send(parentId, report);
             } catch {
@@ -385,6 +460,7 @@ export async function runAsOwner(
     closeSync(fd);
   }
   if (failure) throw failure;
+  return published;
 }
 
 export async function send(id: string, text: string, parentId?: string) {
@@ -392,9 +468,7 @@ export async function send(id: string, text: string, parentId?: string) {
   if (typeof text !== 'string') throw new TypeError('Expected prompt text');
   if (!text.trim()) return;
   if (!session.model) throw new Error('Select a model when creating the session');
-  const requestId = `${Date.now()}-${randomUUID()}`;
-  await runAsOwner(session, 'wake', { requestId, data: { text, parentId } });
-  return requestId;
+  return runAsOwner(session, 'wake', { data: { text, parentId } });
 }
 
 export function interrupt(id: string, parentId?: string) {
@@ -403,8 +477,8 @@ export function interrupt(id: string, parentId?: string) {
   if (current.state === 'running') writeJsonAtomic(dir, `interrupt-${current.runId}`, true);
 }
 
-export function clear(id: string, parentId?: string) {
-  return runAsOwner(loadSession(id, parentId), 'clear');
+export async function clear(id: string, parentId?: string): Promise<void> {
+  await runAsOwner(loadSession(id, parentId), 'clear');
 }
 
 export function listSessions(

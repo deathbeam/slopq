@@ -1,40 +1,30 @@
-import type { ModelThinkingLevel } from '@earendil-works/pi-ai';
-import { MODEL_THINKING_LEVELS } from '@earendil-works/pi-ai/providers/model-schema';
-import { type ExtensionAPI, readSettings, sessionSubject } from 'slopq';
+import { type ExtensionAPI, sessionSubject } from 'slopq';
 
 interface DelegateArgs {
   task: string;
   agent?: string;
   id?: string;
   model?: string;
-  thinking?: ModelThinkingLevel;
 }
 
-function modelOptions(model: string | undefined, thinking: ModelThinkingLevel | undefined) {
-  if (model === undefined) return { model, thinking };
-  const aliases =
-    (readSettings().delegate as { models?: Record<string, string> } | undefined)?.models ?? {};
-  const alias = Object.hasOwn(aliases, model);
-  if (!alias && !model.includes('/')) {
-    const available = Object.keys(aliases).join(', ') || 'none';
-    throw new Error(`Unknown delegate model alias: ${model}. Available aliases: ${available}`);
-  }
-  const reference = alias ? aliases[model] : model;
-  const colon = reference.lastIndexOf(':');
-  const suffix = reference.slice(colon + 1) as ModelThinkingLevel;
-  const hasThinking = colon > reference.indexOf('/') && MODEL_THINKING_LEVELS.includes(suffix);
-  return {
-    model: hasThinking ? reference.slice(0, colon) : reference,
-    thinking: thinking ?? (hasThinking ? suffix : undefined),
-  };
-}
+const delegatePrompt =
+  "The orchestrator wrote your task. You cannot see its conversation or ask it questions, so treat the task as the user's whole request. Stay within its scope and fill its gaps with your tools; if you are still blocked, stop and report what you tried and the exact blocker. The orchestrator sees only your final message, none of your tool calls, so make your report self-contained. List every file you changed, including through shell commands, formatters or generators; list each verification command with its result; and name what remains unverified.";
 
 export default function register(api: ExtensionAPI) {
+  api.on('transformContext', (messages, ctx) => {
+    if (!ctx.session.parentId) return;
+    const [first, ...rest] = messages;
+    const sections = { delegate: delegatePrompt };
+    return first?.role === 'system'
+      ? [{ ...first, sections: { ...first.sections, ...sections } }, ...rest]
+      : [{ role: 'system', content: '', sections, timestamp: Date.now() }, ...messages];
+  });
+
   api.registerTool<DelegateArgs>({
     name: 'delegate',
     label: 'Delegate',
     description:
-      'Start a new worker for a task, or pass the id of an earlier worker to continue it or steer it while it runs. Its final report will arrive later. The agent defaults to worker. On creation, model accepts provider/model, a combo, or a settings alias; thinking overrides the alias suffix and role defaults.',
+      'Start a new worker for a task, or pass the id of an earlier worker to continue it or steer it while it runs. Its final report will arrive later. The agent defaults to worker. On creation, model takes provider/model[:thinking] or combo/name[:thinking]; without a suffix, thinking is off.',
     parameters: {
       type: 'object',
       properties: {
@@ -42,22 +32,15 @@ export default function register(api: ExtensionAPI) {
         agent: { type: 'string' },
         id: { type: 'string' },
         model: { type: 'string' },
-        thinking: { type: 'string', enum: [...MODEL_THINKING_LEVELS] },
       },
       required: ['task'],
       additionalProperties: false,
     },
-    async execute(
-      _toolCallId,
-      { task, agent, id: worker, model, thinking },
-      _signal,
-      _onUpdate,
-      ctx,
-    ) {
+    async execute(_toolCallId, { task, agent, id: worker, model }, _signal, _onUpdate, ctx) {
       if (ctx.session.parentId) throw new Error('Workers cannot delegate');
       if (worker !== undefined) {
-        if (agent !== undefined || model !== undefined || thinking !== undefined)
-          throw new Error('Cannot use agent, model or thinking with id');
+        if (agent !== undefined || model !== undefined)
+          throw new Error('Cannot use agent or model with id');
         await ctx.slopq.send(worker, task);
         return { content: [{ type: 'text', text: worker }] };
       }
@@ -69,7 +52,7 @@ export default function register(api: ExtensionAPI) {
         (!candidate.description && candidate.id !== 'worker')
       )
         throw new Error(`Agent not available for delegation: ${target}`);
-      const id = ctx.slopq.new({ agent: target, ...modelOptions(model, thinking) });
+      const id = ctx.slopq.new({ agent: target, model });
       await ctx.slopq.send(id, task);
       return { content: [{ type: 'text', text: id }] };
     },
