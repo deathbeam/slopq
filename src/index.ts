@@ -9,6 +9,8 @@ export type {
   SlopqContext,
 } from './api.ts';
 export type { LoginOptions } from './auth.ts';
+export type { CompletionKind } from './commands.ts';
+export { withCompletionKind } from './commands.ts';
 export { readSettings } from './config.ts';
 export type {
   CommandContext,

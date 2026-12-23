@@ -14,7 +14,8 @@ with each other, with humans and with existing Unix programs.”
 - Keep the inbox, messages and events on disk. A viewer can replay and follow a session without
   owning the runner. An idle session needs no resident process.
 - Give people, programs and agents the same operations. The CLI, `attach` and extension commands
-  use the JavaScript client. In tools and hooks, session operations target direct workers.
+  use the JavaScript client. Hosts give built-in and extension commands the same `CommandContext`.
+  In tools and hooks, session operations target direct workers.
   Removing a worker also removes its descendants.
   A worker is an ordinary session you can inspect and steer directly.
 - Keep pipes useful. For example, run an external review tool with `exec` in a session's working
@@ -96,6 +97,7 @@ and constants. Put private helpers before their callers and keep mutually recurs
 command types that extensions use. The CLI loads it at startup. The JavaScript client and detached
 runner load it on demand so importing `slopq` installs no Node resolver hooks.
 
-`src/commands.ts` defines shared commands and formats their output. `src/session.ts` stores
+`src/commands.ts` defines shared commands, their output and completion kinds. Extensions use
+`withCompletionKind` from `slopq` to share attach's completion metadata. `src/session.ts` stores
 provider data in session metadata or process memory. Only `src/view.ts` and
 `bin/slopq.ts` load `src/tui/`, for interactive attach and login.

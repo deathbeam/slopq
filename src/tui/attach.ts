@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
@@ -16,25 +17,25 @@ import {
   truncateToWidth,
   wrapTextWithAnsi,
 } from '@earendil-works/pi-tui';
-import { Command, CommanderError, type Option } from 'commander';
+import { type Argument, Command, CommanderError, type Option } from 'commander';
 import { createSlopq } from '../api.ts';
 import {
-  addSessionOptions,
   builtinCommands,
   type CommandRouter,
+  getCompletionKind,
   installCommand,
   pathFrom,
 } from '../commands.ts';
 import { isMissing } from '../config.ts';
-import type { CommandContext, CommandRegistrar } from '../extensions.ts';
+import type { CommandContext } from '../extensions.ts';
 import { logPollMs } from '../log.ts';
 import { readSessionState } from '../runner.ts';
 import {
   loadSession,
   readStatus,
   type Session,
-  type SessionOptions,
   type SessionState,
+  type SessionSummary,
   sessionDir,
 } from '../session.ts';
 import { sanitizeText, sessionSubject } from '../text.ts';
@@ -51,6 +52,28 @@ const commandItem = (command: Command): AutocompleteItem => ({
 const visibleCommands = (command: Command) => command.createHelp().visibleCommands(command);
 const hasOptionName = (option: Option, name: string) =>
   option.short === name || option.long === name;
+
+export function tokenize(text: string) {
+  const open = !/^(?:\s|[^\s"']|"[^"]*"|'[^']*')*$/.test(text);
+  const words = [...text.matchAll(/(?:[^\s"']|"[^"]*"?|'[^']*'?)+/g)].map((match) => {
+    const raw = match[0];
+    return { raw, value: raw.replace(/"([^"]*)"?|'([^']*)'?/g, (_, a, b) => a ?? b) };
+  });
+  const inWord = open || (text.length > 0 && !/\s$/.test(text));
+  return { words, open, inWord };
+}
+
+const completionValue = (value: string) =>
+  tokenize(value)
+    .words.map((w) => w.value)
+    .join(' ');
+
+const quoteWord = (value: string) => {
+  if (value.includes('"') && value.includes("'")) return undefined;
+  if (value.includes('"')) return `'${value}'`;
+  if (value.includes("'") || /\s/.test(value)) return `"${value}"`;
+  return value;
+};
 
 function readLiveThinking(dir: string, { runId, pid }: { runId: string; pid: number }) {
   try {
@@ -98,7 +121,6 @@ function parseWords(command: Command, words: string[]) {
   let valueOption: Option | undefined;
   let hasValue = false;
   let optionsEnded = false;
-  let cwdGiven = false;
   for (const word of words) {
     const optionWord = word.length > 1 && word.startsWith('-');
     if (valueOption && (!optionWord || (valueOption.required && !hasValue))) {
@@ -113,7 +135,6 @@ function parseWords(command: Command, words: string[]) {
     }
     if (!optionsEnded && optionWord) {
       const option = current.options.find((item) => hasOptionName(item, word));
-      cwdGiven ||= option?.long === '--cwd';
       if (option?.required || option?.optional) {
         valueOption = option;
         hasValue = false;
@@ -126,7 +147,7 @@ function parseWords(command: Command, words: string[]) {
     if (subcommand) current = subcommand;
     else given = true;
   }
-  return { command: current, given, valueOption, hasValue, optionsEnded, cwdGiven };
+  return { command: current, given, valueOption, hasValue, optionsEnded };
 }
 
 class CompletionEditor extends Editor {
@@ -143,31 +164,31 @@ function completion(
   editor: CompletionEditor,
   menu: readonly Command[],
   isCommand: (name: string) => boolean,
-  argumentItems: (
-    command: Command,
-  ) => AutocompleteItem[] | undefined | Promise<AutocompleteItem[] | undefined>,
-  optionItems: (
-    command: Command,
-    option: Option,
+  completionItems: (
+    value: Argument | Option,
     prefix: string,
-    cwdGiven: boolean,
-    signal: AbortSignal,
   ) => AutocompleteItem[] | undefined | Promise<AutocompleteItem[] | undefined>,
   pi: CombinedAutocompleteProvider,
 ): AutocompleteProvider {
   const suggest: AutocompleteProvider['getSuggestions'] = async (lines, row, column, options) => {
     const current = lines[row].slice(0, column);
     try {
-      const [first, ...rest] = current.trimStart().split(/\s+/);
-      if (row || !first.startsWith('/'))
+      const parsed = tokenize(current.trimStart());
+      if (!parsed.inWord) parsed.words.push({ value: '', raw: '' });
+      const [first, ...rest] = parsed.words;
+      const firstRaw = first?.raw ?? '';
+      if (row || !firstRaw.startsWith('/'))
         return await pi.getSuggestions(lines, row, column, options);
-      const command = menu.find((item) => item.name() === first.slice(1));
+      const command = menu.find((item) => item.name() === firstRaw.slice(1));
       // Pi would match //ls as /ls and /run as /instructions, and Enter would run the match.
-      if (first.startsWith('//') || (!command && isCommand(first.slice(1)))) return null;
-      const typed = rest.pop();
-      if (!command || typed === undefined)
-        return await pi.getSuggestions(lines, row, column, options);
-      const state = parseWords(command, rest.filter(Boolean));
+      if (firstRaw.startsWith('//') || (!command && isCommand(firstRaw.slice(1)))) return null;
+      const typedWord = rest.pop();
+      if (!command || !typedWord) return await pi.getSuggestions(lines, row, column, options);
+      const { value: typed, raw: rawTyped } = typedWord;
+      const state = parseWords(
+        command,
+        rest.map((word) => word.value),
+      );
       const selected = state.command;
       const optionWord = typed.length > 1 && typed.startsWith('-');
       const valueOption = state.valueOption;
@@ -179,40 +200,40 @@ function completion(
             value ? [{ value, label: value, description: option.description }] : [],
           ),
         );
-        const matches = items.filter((item) => item.value.startsWith(typed));
+        const matches = items.filter((item) => completionValue(item.value).startsWith(typed));
         const option = visible.find((item) => hasOptionName(item, typed));
         // Enter applies an open menu instead of submitting, so open none once the input can run as is.
         if (!matches.length || (option && !option.required)) return null;
-        return { items: matches, prefix: typed };
+        return { items: matches, prefix: rawTyped };
       }
       if (takingValue && valueOption) {
-        const items = await optionItems(
-          selected,
-          valueOption,
-          typed,
-          state.cwdGiven,
-          options.signal,
-        );
+        const items = valueOption.argChoices
+          ? valueOption.argChoices.map((value) => ({ value, label: value }))
+          : await completionItems(valueOption, typed);
         if (!items) return null;
         const complete = typed
-          ? items.some((item) => item.value === typed)
+          ? items.some((item) => completionValue(item.value) === typed)
           : !valueOption.required || state.hasValue;
         if (complete) return null;
         return {
-          items: items.filter((item) => item.value.startsWith(typed)),
-          prefix: typed,
+          items: items.filter((item) => completionValue(item.value).startsWith(typed)),
+          prefix: rawTyped,
         };
       }
       const argument = selected.registeredArguments[0];
-      const items = !state.given || argument?.variadic ? await argumentItems(selected) : undefined;
+      let items: AutocompleteItem[] | undefined;
+      if (!state.given) {
+        if (selected.commands.length) items = visibleCommands(selected).map(commandItem);
+        else if (argument) items = await completionItems(argument, typed);
+      }
       if (!items) return await pi.getSuggestions(lines, row, column, options);
       const complete = typed
-        ? items.some((item) => item.value === typed)
+        ? items.some((item) => completionValue(item.value) === typed)
         : state.given || argument?.required === false;
       if (complete) return null;
       return {
-        items: items.filter((item) => item.value.startsWith(typed)),
-        prefix: typed,
+        items: items.filter((item) => completionValue(item.value).startsWith(typed)),
+        prefix: rawTyped,
       };
     } catch {
       return null; // Pi does not catch completion errors, so a bad read would end attach.
@@ -258,7 +279,8 @@ export async function attach(
   const { signal } = controller;
   let next: Session | undefined;
   let deleted = false;
-  const switchTo = (target: string) => {
+  const switchTo = async (target: string) => {
+    signal.throwIfAborted();
     next = loadSession(target);
     controller.abort();
   };
@@ -289,6 +311,7 @@ export async function attach(
   let state: SessionState | undefined;
   let stateLoop: Promise<void> | undefined;
   let running = false;
+  let interaction: ReturnType<typeof createTerminalInteraction> | undefined;
   tui.addChild(transcript);
   tui.addChild(liveThinking);
   tui.addChild(commandOutput);
@@ -327,6 +350,7 @@ export async function attach(
     tui.requestRender();
   };
   const showOutput = (output: string, error?: string) => {
+    if (signal.aborted) return;
     const text = sanitizeText(output).trimEnd();
     const blocks = [
       ...(text ? [new Text(text, 1, 0)] : []),
@@ -342,7 +366,6 @@ export async function attach(
   };
   const login = async (provider: string, options: { apiKey?: boolean }) => {
     signal.throwIfAborted();
-    let interaction: ReturnType<typeof createTerminalInteraction> | undefined;
     try {
       // The auth prompt owns stdin and stdout until the editor resumes.
       tui.stop();
@@ -351,6 +374,7 @@ export async function attach(
       await slopq.login(provider, interaction, options);
     } finally {
       interaction?.close();
+      interaction = undefined;
       if (!running && !signal.aborted) {
         running = true;
         tui.start();
@@ -361,63 +385,62 @@ export async function attach(
     }
   };
 
-  const commands: Readonly<Record<string, CommandRegistrar>> = {
-    ...builtinCommands,
-    attach(command) {
-      command
-        .description('Switch to another session')
-        .argument('<id>', 'session ID')
-        .action((target: string) => switchTo(target));
-    },
-    new(command, context) {
-      command.description('Create a session and switch to it');
-      addSessionOptions(command, agent).action((options: SessionOptions) => {
-        const inherited =
-          command.getOptionValueSource('agent') === 'default'
-            ? { model: `${model}:${thinking}` }
-            : {};
-        const path = pathFrom(context);
-        switchTo(
-          slopq.new({
-            ...inherited,
-            ...options,
-            cwd: path(options.cwd ?? cwd),
-            dir: options.dir?.map(path) ?? session.dirs,
-          }),
-        );
-      });
-    },
+  const context: CommandContext = {
+    slopq,
+    cwd,
+    session,
+    signal,
+    print() {},
+    login,
+    attach: switchTo,
   };
-  const context: CommandContext = { slopq, cwd, session, signal, print() {}, login };
-  const definitions = new Command();
-  for (const [name, registrar] of Object.entries(commands))
-    installCommand(definitions, name, registrar, context);
-  const menu = [
-    ...definitions.commands,
-    new Command('help').description('List commands'),
-    ...router.program.commands.filter((command) => router.commands.has(command.name())),
+  const commands = [
+    ...Object.entries(builtinCommands).map(([name, registrar]) => ({
+      name,
+      registrar,
+      source: '',
+    })),
+    ...router.commands.values(),
   ];
+  const definitions = new Command();
+  const menu: Command[] = [];
+  for (const command of commands) {
+    try {
+      menu.push(installCommand(definitions, command.name, command.registrar, context));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      transcript.error(command.source ? `${command.source}: ${message}` : message);
+    }
+  }
+  menu.push(new Command('help').description('List commands').argument('[command]'));
   const isCommand = (name: string) =>
     visibleCommands(router.program).some((command) => command.name() === name);
   const pi = new CombinedAutocompleteProvider(menu.map(commandItem), cwd);
-  let sessionItems: Promise<AutocompleteItem[]> | undefined;
+  let sessionItems: Promise<SessionSummary[]> | undefined;
   let agentItems: AutocompleteItem[] | undefined;
-  const sessionCompletionItems = (): AutocompleteItem[] | Promise<AutocompleteItem[]> => {
+  const sessionCompletionItems = async (related = true): Promise<AutocompleteItem[]> => {
     if (signal.aborted) return [];
-    sessionItems ??= slopq
-      .ls({ signal })
-      .then((items) =>
-        items.map((item) => ({
-          value: item.id,
-          label: item.id,
-          description: sessionSubject(item.prompt),
-        })),
-      )
-      .catch(() => {
-        sessionItems = undefined;
-        return []; // An unreadable session must not end attach.
-      });
-    return sessionItems;
+    sessionItems ??= slopq.ls({ signal }).catch(() => {
+      sessionItems = undefined;
+      return []; // An unreadable session must not end attach.
+    });
+    let items = await sessionItems;
+    if (related) {
+      const family = new Set([id]);
+      if (session.parentId !== undefined) family.add(session.parentId);
+      const parent = session.parentId ?? id;
+      items = items
+        .filter(
+          (item) =>
+            family.has(item.id) || (item.parentId !== undefined && family.has(item.parentId)),
+        )
+        .sort((a, b) => Number(b.id === parent) - Number(a.id === parent));
+    }
+    return items.map((item) => ({
+      value: item.id,
+      label: item.id,
+      description: sessionSubject(item.prompt),
+    }));
   };
   const agentCompletionItems = () => {
     agentItems ??= slopq.agents({ cwd }).map((agent) => ({
@@ -427,67 +450,77 @@ export async function attach(
     }));
     return agentItems;
   };
-  const argumentItems = (
-    command: Command,
-  ): AutocompleteItem[] | undefined | Promise<AutocompleteItem[] | undefined> => {
-    if (command.commands.length) return visibleCommands(command).map(commandItem);
-    if (!Object.hasOwn(commands, command.name())) return;
-    switch (command.registeredArguments[0]?.name()) {
+  const completionItems = async (value: Argument | Option, prefix: string) => {
+    switch (getCompletionKind(value)) {
+      case 'related-session':
+        return sessionCompletionItems();
+      case 'any-session':
+        return sessionCompletionItems(false);
+      case 'agent':
+        return agentCompletionItems();
       case 'provider':
         return router.runtime.registry.getProviders().map((provider) => ({
           value: provider.id,
           label: provider.id,
           description: provider.name,
         }));
-      case 'id':
-        return sessionCompletionItems();
-    }
-  };
-  const optionItems = async (
-    command: Command,
-    option: Option,
-    prefix: string,
-    cwdGiven: boolean,
-    signal: AbortSignal,
-  ): Promise<AutocompleteItem[] | undefined> => {
-    if (option.argChoices) return option.argChoices.map((value) => ({ value, label: value }));
-    if (Object.hasOwn(commands, command.name())) {
-      if (command.name() === 'ls' && option.long === '--parent') return sessionCompletionItems();
-      if (command.name() === 'new' && option.long === '--agent' && !cwdGiven)
-        return agentCompletionItems();
-      if (option.long === '--cwd' || option.long === '--dir') {
-        const suggestions = await pi.getSuggestions([prefix], 0, prefix.length, {
-          signal,
-          force: true,
-        });
-        const items = suggestions?.items.filter((item) => item.label.endsWith('/'));
+      case 'directory': {
+        const slash = prefix.lastIndexOf('/');
+        const base = prefix.slice(0, slash + 1);
+        const partial = prefix.slice(slash + 1);
+        const directory = pathFrom(context)(base || '.');
+        const entries = (await readdir(directory, { withFileTypes: true }))
+          .flatMap((entry) => {
+            if (!entry.name.toLowerCase().startsWith(partial.toLowerCase())) return [];
+            if (entry.isDirectory()) return [entry];
+            if (!entry.isSymbolicLink()) return [];
+            try {
+              return statSync(join(directory, entry.name)).isDirectory() ? [entry] : [];
+            } catch {
+              return [];
+            }
+          })
+          .sort((a, b) => a.name.localeCompare(b.name));
         // A directory name without its trailing slash is already a valid value.
-        return items?.some((item) => item.value === `${prefix}/`) ? undefined : items;
+        if (entries.some((entry) => `${base}${entry.name}/` === `${prefix}/`)) return undefined;
+        return entries.flatMap((entry) => {
+          const value = quoteWord(`${base}${entry.name}/`);
+          return value === undefined ? [] : [{ value, label: `${entry.name}/` }];
+        });
       }
     }
     // Model catalogs need an async cache refresh, so completing them could delay every key.
   };
-  const autocomplete = completion(editor, menu, isCommand, argumentItems, optionItems, pi);
+
+  const autocomplete = completion(editor, menu, isCommand, completionItems, pi);
   editor.setAutocompleteProvider(autocomplete);
 
   for (const error of router.runtime.errors) transcript.error(error.message);
 
   const runCommand = (text: string) => {
-    const args = text.slice(1).trim().split(/\s+/).filter(Boolean);
+    const parsed = tokenize(text.slice(1));
+    const args = parsed.words.map((word, index) => (index === 0 ? word.raw : word.value));
     const name = args[0];
-    const extension = router.commands.get(name);
-    const registrar = Object.hasOwn(commands, name) ? commands[name] : extension?.registrar;
-    if (!registrar) {
-      if (!isCommand(name)) return;
-      if (name === 'help') {
+    if (parsed.open && (commands.some((command) => command.name === name) || isCommand(name))) {
+      showOutput('', 'Unmatched quote');
+      return Promise.resolve();
+    }
+    const helpTarget = name === 'help' ? args[1] : undefined;
+    const target = helpTarget ?? name;
+    const registered = commands.find((command) => command.name === target);
+    if (!registered) {
+      if (!isCommand(target)) {
+        if (!helpTarget) return;
+        showOutput('', `Unknown command '${target}'`);
+      } else if (name === 'help' && !helpTarget) {
         const rows = menu.map((command) => [
           command.createHelp().subcommandTerm(command),
           command.description(),
         ]);
         rows.push(['/text', 'Send /text to the model']);
         showOutput(rows.map(([term, text]) => `/${term.padEnd(28)} ${text}`).join('\n'));
-      } else showOutput('', `/${name} only works in the shell`);
-      return { name, task: Promise.resolve() };
+      } else showOutput('', `/${target} only works in the shell`);
+      return Promise.resolve();
     }
     let output = '';
     const print = (value: string) => {
@@ -508,24 +541,23 @@ export async function attach(
       })
       .exitOverride();
     let failure: string | undefined;
-    const task = Promise.resolve()
-      .then(() => {
-        installCommand(parser, name, registrar, { ...context, print });
-        return parser.parseAsync(args, { from: 'user' });
-      })
+    const task = (async () => {
+      installCommand(parser, target, registered.registrar, { ...context, print });
+      return parser.parseAsync(helpTarget ? [target, '--help'] : args, { from: 'user' });
+    })()
       .catch((error: unknown) => {
         if (error instanceof CommanderError) return;
         const message = error instanceof Error ? error.message : String(error);
-        failure = extension ? `${extension.source}: ${message}` : message;
+        failure = registered.source ? `${registered.source}: ${message}` : message;
       })
       .finally(() => showOutput(output, failure));
-    return { name, task };
+    return task;
   };
 
-  const send = (text: string, history = text) => {
+  const send = (text: string) => {
     clearOutput();
-    editor.addToHistory(history);
     slopq.send(id, text).catch((error: unknown) => {
+      if (signal.aborted) return;
       transcript.error(error instanceof Error ? error.message : undefined);
       tui.requestRender();
     });
@@ -535,22 +567,21 @@ export async function attach(
     sessionItems = undefined;
     agentItems = undefined;
     if (!text) return;
-    if (text.startsWith('//')) return send(text.slice(1), text);
-    const command = text.startsWith('/') && runCommand(text);
-    if (!command) return send(text);
+    editor.addToHistory(text);
+    if (text.startsWith('//')) return send(text.slice(1));
+    const task = text.startsWith('/') && runCommand(text);
+    if (!task) return send(text);
     editor.disableSubmit = true;
-    const task = command.task
+    activeTask = task
       .finally(() => {
         activeTask = undefined;
         editor.disableSubmit = false;
-        tui.requestRender();
+        if (!signal.aborted) tui.requestRender();
       })
       .catch(fail);
-    activeTask = { name: command.name, task };
   };
   tui.addInputListener((data) => {
-    if (!running || activeTask?.name === 'login' || signal.aborted || isKeyRelease(data))
-      return { consume: true };
+    if (!running || signal.aborted || isKeyRelease(data)) return { consume: true };
     if (matchesKey(data, 'escape') && !editor.isShowingAutocomplete()) clearOutput();
     if (matchesKey(data, 'ctrl+o')) {
       transcript.toggle();
@@ -607,7 +638,8 @@ export async function attach(
   } finally {
     editor.setAutocompleteProvider(autocomplete);
     controller.abort();
-    await activeTask?.task;
+    interaction?.close();
+    if (activeTask) await Promise.race([activeTask, sleep(100)]);
     await stateLoop;
     if (running) tui.stop();
     running = false;

@@ -117,7 +117,12 @@ test('a held gate lets timers run and cancellation reaps each blocked flock', as
     helpers.mock.resetCalls();
     const controller = new AbortController();
     const { signal } = controller;
-    const pending = [last(id, undefined, signal), listSessions(undefined, { signal })];
+    const pending = [
+      last(id, undefined, signal),
+      listSessions(undefined, { signal }),
+      rm(id, undefined, signal),
+      clear(id, undefined, signal),
+    ];
     await until(() => helpers.mock.callCount() === pending.length);
     assert.equal(holder.exitCode, null);
     controller.abort();
@@ -1490,31 +1495,56 @@ test('rm refuses while any session in the tree is busy and deletes nothing', asy
   );
 });
 
-test('rm handles several IDs in order and stops at the first unknown ID', (t) => {
+test('rm takes one ID and rejects several without deleting anything', (t) => {
   const s = session(t);
   const pathOf = (id: string) => join(s.env.XDG_STATE_HOME, 'slopq', 'sessions', id);
   const first = s.ok(['new', '--model', 'faux/faux-1']).trim();
   const second = s.ok(['new', '--model', 'faux/faux-1']).trim();
-  const third = s.ok(['new', '--model', 'faux/faux-1']).trim();
-  assert.equal(s.ok(['rm', first, second]), '');
-  assert.ok(!existsSync(pathOf(first)));
-  assert.ok(!existsSync(pathOf(second)));
+  const several = s.cli(['rm', first, second]);
+  assert.equal(several.status, 1);
+  assert.equal(several.stdout, '');
+  assert.match(several.stderr, /too many arguments/);
+  assert.ok(existsSync(pathOf(first)) && existsSync(pathOf(second)));
+
   const unknown = '00000000-0000-0000-0000-000000000000';
-  for (const id of [first, unknown]) {
-    const result = s.cli(['rm', id]);
-    assert.equal(result.status, 1);
-    assert.equal(result.stdout, '');
-    assert.match(result.stderr, new RegExp(`Unknown session: ${id}`));
-  }
+  const missing = s.cli(['rm', unknown]);
+  assert.equal(missing.status, 1);
+  assert.equal(missing.stdout, '');
+  assert.match(missing.stderr, new RegExp(`Unknown session: ${unknown}`));
   const usage = s.cli(['rm']);
   assert.equal(usage.status, 1);
   assert.match(usage.stderr, /^error: missing required argument 'id'/);
-  const stopped = s.cli(['rm', first, third]);
-  assert.equal(stopped.status, 1);
-  assert.equal(stopped.stdout, '');
-  assert.match(stopped.stderr, new RegExp(`Unknown session: ${first}`));
-  assert.ok(existsSync(pathOf(third)));
-  assert.ok(existsSync(pathOf(s.id)));
+
+  assert.equal(s.ok(['rm', first]), '');
+  assert.ok(!existsSync(pathOf(first)) && existsSync(pathOf(second)));
+});
+
+test('rm finishes child deletion and cache cleanup before aborting the parent', async (t) => {
+  const h = localHome(t);
+  const parent = createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
+  const child = createSession({ cwd: h.env.HOME, model: 'faux/faux-1' }, parent);
+  providerData('test', child.id, () => 'cached');
+  const controller = new AbortController();
+  const rename = fsp.rename;
+  t.mock.method(fsp, 'rename', async (from: fs.PathLike, to: fs.PathLike) => {
+    const result = await rename(from, to);
+    if (from === sessionDir(child.id)) controller.abort();
+    return result;
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(rm(parent.id, undefined, controller.signal), { name: 'AbortError' });
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+  assert.ok(!existsSync(sessionDir(child.id)));
+  assert.ok(!existsSync(join(sessionsDir(), `.${child.id}`)));
+  assert.equal(
+    providerData('test', child.id, () => 'fresh'),
+    'fresh',
+  );
+  assert.ok(existsSync(sessionDir(parent.id)));
 });
 
 test('a send racing with rm fails without restoring the deleted session', async (t) => {

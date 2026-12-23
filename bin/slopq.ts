@@ -38,15 +38,16 @@ async function main() {
     console.error(display(`slopq: warning: ${error.message}`, process.stderr));
   });
   const installed = new Map<string, RegisteredCommand>();
+  const program = new Command();
+  const router: CommandRouter = { program, runtime, commands: installed };
   const commandContext: CommandContext = {
     slopq,
     cwd: process.cwd(),
     signal: undefined,
     print: (text) => console.log(display(text)),
     login,
+    attach: (id) => view(id, { router }),
   };
-  const program = new Command();
-  const router: CommandRouter = { program, runtime, commands: installed };
 
   program
     .name('slopq')
@@ -59,18 +60,8 @@ async function main() {
     })
     .exitOverride();
 
-  addSessionOptions(program.command('new').description('Create a session and print its ID')).action(
-    (options) => {
-      console.log(slopq.new(options));
-    },
-  );
-
-  installCommand(program, 'ls', builtinCommands.ls, commandContext);
-  installCommand(program, 'agents', builtinCommands.agents, commandContext);
-  installCommand(program, 'skills', builtinCommands.skills, commandContext);
-  installCommand(program, 'instructions', builtinCommands.instructions, commandContext);
-  installCommand(program, 'models', builtinCommands.models, commandContext);
-  installCommand(program, 'providers', builtinCommands.providers, commandContext);
+  for (const [name, registrar] of Object.entries(builtinCommands))
+    installCommand(program, name, registrar, commandContext);
 
   program
     .command('exec')
@@ -127,26 +118,12 @@ async function main() {
     .argument('<id>', 'session ID')
     .action((id) => slopq.wait(id));
 
-  installCommand(program, 'last', builtinCommands.last, commandContext);
-
   program
     .command('events')
     .description('Print raw NDJSON')
     .argument('<id>', 'session ID')
     .option('--follow', 'keep reading new events')
     .action((id, options) => view(id, { follow: options.follow }));
-
-  program
-    .command('attach')
-    .description('Type to send, Ctrl+C to detach')
-    .argument('<id>', 'session ID')
-    .action((id) => view(id, { router }));
-
-  installCommand(program, 'interrupt', builtinCommands.interrupt, commandContext);
-  installCommand(program, 'clear', builtinCommands.clear, commandContext);
-  installCommand(program, 'login', builtinCommands.login, commandContext);
-  installCommand(program, 'logout', builtinCommands.logout, commandContext);
-  installCommand(program, 'rm', builtinCommands.rm, commandContext);
 
   for (const command of runtime.commands) {
     try {

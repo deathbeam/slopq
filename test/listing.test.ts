@@ -252,7 +252,7 @@ test('ls filters by cwd and state for API and CLI and validates before listing',
   assert.deepEqual(cliIds(ok(['ls', '--cwd', gone])), [goneId]);
 });
 
-test('ls filters direct workers by parent and intersects with the bound scope', async (t) => {
+test('ls filters a parent and its direct workers and intersects with the bound scope', async (t) => {
   const { env, cli, ok, path } = localHome(t);
   const dir = join(env.HOME, 'dir');
   const other = join(env.HOME, 'other');
@@ -261,6 +261,7 @@ test('ls filters direct workers by parent and intersects with the bound scope', 
   const rootA = createSession({ cwd: dir, model: 'faux/faux-1' }).id;
   const childA = createSession({ cwd: dir }, loadSession(rootA)).id;
   const grandA = createSession({ cwd: other }, loadSession(childA)).id;
+  writeFileSync(path(grandA, 'status.json'), JSON.stringify({ state: 'error' }));
   const rootB = createSession({ cwd: dir, model: 'faux/faux-1' }).id;
   const ids = (rows: readonly { id: string }[]) => rows.map(({ id }) => id);
   const cliIds = (text: string) =>
@@ -269,16 +270,20 @@ test('ls filters direct workers by parent and intersects with the bound scope', 
       .split('\n')
       .filter(Boolean)
       .map((line) => line.split('\t')[0]);
-  assert.deepEqual(ids(await slopq.ls({ parent: rootA })), [childA]);
-  assert.deepEqual(ids(await slopq.ls({ parent: rootA, cwd: dir })), [childA]);
+  assert.deepEqual(ids(await slopq.ls({ parent: rootA })), [rootA, childA]);
+  assert.deepEqual(ids(await slopq.ls({ parent: rootA, cwd: dir })), [rootA, childA]);
   assert.deepEqual(ids(await slopq.ls({ parent: rootA, cwd: other })), []);
-  assert.deepEqual(ids(await slopq.ls({ parent: rootA, state: ['idle'] })), [childA]);
+  assert.deepEqual(ids(await slopq.ls({ parent: rootA, state: ['idle'] })), [rootA, childA]);
   assert.deepEqual(ids(await slopq.ls({ parent: rootA, state: ['pending'] })), []);
-  assert.deepEqual(ids(await slopq.ls({ parent: grandA })), []);
+  assert.deepEqual(ids(await slopq.ls({ parent: childA, cwd: dir })), [childA]);
+  assert.deepEqual(ids(await slopq.ls({ parent: childA, cwd: other })), [grandA]);
+  assert.deepEqual(ids(await slopq.ls({ parent: childA, state: ['idle'] })), [childA]);
+  assert.deepEqual(ids(await slopq.ls({ parent: childA, state: ['error'] })), [grandA]);
+  assert.deepEqual(ids(await slopq.ls({ parent: grandA })), [grandA]);
   assert.deepEqual(ids(await slopq.ls({ parent: 'unknown' })), []);
-  assert.deepEqual(cliIds(ok(['ls', '--parent', rootA])), [childA]);
-  assert.deepEqual(cliIds(ok(['ls', '--parent', rootA, '--cwd', dir])), [childA]);
-  assert.deepEqual(cliIds(ok(['ls', '--parent', rootA, '--state', 'idle'])), [childA]);
+  assert.deepEqual(cliIds(ok(['ls', '--parent', rootA])), [rootA, childA]);
+  assert.deepEqual(cliIds(ok(['ls', '--parent', rootA, '--cwd', dir])), [rootA, childA]);
+  assert.deepEqual(cliIds(ok(['ls', '--parent', rootA, '--state', 'idle'])), [rootA, childA]);
   assert.equal(ok(['ls', '--parent', 'unknown']), '');
   const bound = createSlopq(loadSession(rootA));
   assert.deepEqual(ids(await bound.ls()), [childA]);
@@ -361,6 +366,13 @@ test('ls renders a terminal tree ordered by newest subtree activity and keeps pi
   assert.ok(!tree.includes('\t'));
   assert.ok(tree.includes('  '));
   assert.deepEqual(shape(tree), ['P', '├─ C1', '│  └─ G1', '└─ C2', 'Q', 'M', 'V']);
+  const parentFlat = ok(['ls', '--parent', P]).split('\n').slice(0, -1);
+  assert.deepEqual(
+    parentFlat.map((line) => line.split('\t')[0]),
+    [P, C1, C2],
+  );
+  assert.ok(parentFlat.every((line) => line.split('\t').length === 6));
+  assert.ok(!parentFlat.some((line) => /[├└│─]/.test(line)));
   const workers = tty('ls --parent "$P"', { P });
-  assert.deepEqual(shape(workers), ['C1', 'C2']);
+  assert.deepEqual(shape(workers), ['P', '├─ C1', '└─ C2']);
 });

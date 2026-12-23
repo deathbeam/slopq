@@ -28,6 +28,7 @@ export interface CommandContext extends SlopqContext {
   readonly session?: Session;
   print(text: string): void;
   login(provider: string, options: LoginOptions): Promise<void>;
+  attach(id: string): Promise<void>;
 }
 
 export type CommandRegistrar = (command: Command, ctx: CommandContext) => void;

@@ -28,7 +28,7 @@ export async function* readBatches(
   const file = await open(path, 'r');
   try {
     while (!signal?.aborted) {
-      const { size } = await file.stat();
+      const { size, nlink } = await file.stat();
       let length = blockSize;
       while (offset < size && !signal?.aborted) {
         const buffer = Buffer.allocUnsafe(Math.min(length, size - offset));
@@ -45,6 +45,7 @@ export async function* readBatches(
         yield { data: buffer.subarray(0, end), offset };
       }
       if (signal?.aborted || !(typeof follow === 'function' ? follow() : follow)) return;
+      if (nlink === 0) return;
       await sleep(logPollMs);
     }
   } finally {

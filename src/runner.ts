@@ -254,13 +254,17 @@ async function snapshot(root: Session) {
 }
 
 // Concurrent helpers can acquire out of order; queue only local publication and handoff, not runs.
-async function ownerGate(dir: string, check: (lock: Lock) => Promise<boolean>) {
+async function ownerGate(
+  dir: string,
+  check: (lock: Lock) => Promise<boolean>,
+  signal?: AbortSignal,
+) {
   const previous = ownerGates.get(dir);
   const { promise, resolve } = Promise.withResolvers<void>();
   ownerGates.set(dir, promise);
   try {
     await previous;
-    return await withDirLock(dir, check);
+    return await withDirLock(dir, check, { signal });
   } finally {
     resolve();
     if (ownerGates.get(dir) === promise) ownerGates.delete(dir);
@@ -478,6 +482,7 @@ export async function runAsOwner(
   session: Session,
   operation: 'run' | 'clear' | 'wake',
   request?: { data: InboxRequest },
+  signal?: AbortSignal,
 ) {
   const dir = sessionDir(session.id);
   const fd = operation === 'run' ? 3 : openSync(join(dir, 'lock'), 'a', 0o600);
@@ -485,18 +490,22 @@ export async function runAsOwner(
   let failure: unknown;
   let published: string | undefined;
   try {
-    const acquired = await ownerGate(dir, (lock) => {
-      if (request) {
-        const now = inbox(dir).reduce((latest, id) => {
-          const prefix = /^(\d+)-/.exec(id)?.[1];
-          return prefix ? Math.max(latest, Number(prefix) + 1) : latest;
-        }, Date.now());
-        published = `${String(now).padStart(13, '0')}-${randomUUID()}`;
-        writeJsonAtomic(dir, join('inbox', published), request.data);
-      }
-      if (operation === 'clear' && inbox(dir).length) throw busy;
-      return lock(fd, '-n');
-    });
+    const acquired = await ownerGate(
+      dir,
+      (lock) => {
+        if (request) {
+          const now = inbox(dir).reduce((latest, id) => {
+            const prefix = /^(\d+)-/.exec(id)?.[1];
+            return prefix ? Math.max(latest, Number(prefix) + 1) : latest;
+          }, Date.now());
+          published = `${String(now).padStart(13, '0')}-${randomUUID()}`;
+          writeJsonAtomic(dir, join('inbox', published), request.data);
+        }
+        if (operation === 'clear' && inbox(dir).length) throw busy;
+        return lock(fd, '-n');
+      },
+      signal,
+    );
     if (!acquired) {
       if (operation === 'clear') throw busy;
       return published;
@@ -582,8 +591,9 @@ export function interrupt(id: string, parentId?: string) {
   if (current.state === 'running') writeJsonAtomic(dir, `interrupt-${current.runId}`, true);
 }
 
-export async function clear(id: string, parentId?: string): Promise<void> {
-  await runAsOwner(loadSession(id, parentId), 'clear');
+export async function clear(id: string, parentId?: string, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  await runAsOwner(loadSession(id, parentId), 'clear', undefined, signal);
 }
 
 export async function listSessions(
@@ -600,7 +610,9 @@ export async function listSessions(
     const { id, agent, cwd } = session;
     if (
       (parentId && session.parentId !== parentId) ||
-      (parentFilter !== undefined && session.parentId !== parentFilter) ||
+      (parentFilter !== undefined &&
+        session.id !== parentFilter &&
+        session.parentId !== parentFilter) ||
       (cwdFilter !== undefined && cwd !== cwdFilter) ||
       (stateFilter !== undefined && !stateFilter.includes(state))
     )
@@ -629,25 +641,34 @@ export async function listSessions(
       if (!disappeared(error, id)) throw error;
     }
   }
-  return summaries.sort((a, b) => b.activity - a.activity || a.id.localeCompare(b.id));
+  return summaries.sort(
+    (a, b) =>
+      Number(b.id === parentFilter) - Number(a.id === parentFilter) ||
+      b.activity - a.activity ||
+      a.id.localeCompare(b.id),
+  );
 }
 
-export async function rm(id: string, parentId?: string): Promise<void> {
-  const ordered = await loadSessions(await readSession(id, parentId));
+export async function rm(id: string, parentId?: string, signal?: AbortSignal): Promise<void> {
+  const ordered = await loadSessions(await readSession(id, parentId, signal), signal);
   // Workers already deleted stay deleted if a later session turns out to be busy.
   for (const deleting of [false, true]) {
     for (const session of ordered) {
       const dir = sessionDir(session.id);
       const hidden = join(sessionsDir(), `.${session.id}`);
-      await withDirLock(dir, async (lock) => {
-        const file = await open(join(dir, 'lock'), 'a', 0o600);
-        try {
-          if (!(await lock(file.fd, '-n'))) throw new Error(`Session is busy: ${session.id}`);
-          if (deleting) await rename(dir, hidden);
-        } finally {
-          await file.close();
-        }
-      });
+      await withDirLock(
+        dir,
+        async (lock) => {
+          const file = await open(join(dir, 'lock'), 'a', 0o600);
+          try {
+            if (!(await lock(file.fd, '-n'))) throw new Error(`Session is busy: ${session.id}`);
+            if (deleting) await rename(dir, hidden);
+          } finally {
+            await file.close();
+          }
+        },
+        { signal },
+      );
       if (deleting) {
         await remove(hidden, { recursive: true, force: true });
         forgetProviderData(session.id);

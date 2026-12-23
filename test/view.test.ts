@@ -111,3 +111,22 @@ test('EOF detaches the last viewer without cancelling an active tool or its runn
   assert.ok(!existsSync(join(env.HOME, 'aborted')));
   assert.equal(ok(['attach', id]), '> tool\n[gate started]\n[gate done]\nresult\n');
 });
+
+test('event and non-TTY attach followers drain events and exit after session deletion', async (t) => {
+  const { env, ok, path } = home(t);
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const log = path(id, 'events.jsonl');
+  const first = `${JSON.stringify({ seq: 1, type: 'user', text: 'first' })}\n`;
+  const last = `${JSON.stringify({ seq: 2, type: 'user', text: 'last' })}\n`;
+  writeFileSync(log, first);
+  const raw = viewer(t, env, 'events', id, '--follow');
+  const attached = viewer(t, env, 'attach', id);
+  await until(() => raw.text() === first && attached.text() === '> first\n');
+  appendFileSync(log, last);
+  ok(['rm', id]);
+  await raw.done();
+  await attached.done();
+  assert.equal(raw.text(), first + last);
+  assert.equal(attached.text(), '> first\n> last\n');
+  assert.ok(!existsSync(path(id)));
+});

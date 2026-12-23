@@ -1,11 +1,11 @@
 import { homedir } from 'node:os';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { visibleWidth } from '@earendil-works/pi-tui';
-import { Command, Option } from 'commander';
+import { Argument, Command, Option } from 'commander';
 import type { LoginOptions } from './auth.ts';
 import type { CommandContext, CommandRegistrar, RegisteredCommand, Runtime } from './extensions.ts';
 import type { ProviderStatus } from './models.ts';
-import type { SessionSummary } from './session.ts';
+import type { SessionOptions, SessionSummary } from './session.ts';
 import { oneLine, sanitizeText, sessionSubject } from './text.ts';
 
 export interface CommandRouter {
@@ -115,6 +115,19 @@ function fileRows(files: readonly { id: string; path: string }[]) {
   );
 }
 
+export type CompletionKind = 'related-session' | 'any-session' | 'agent' | 'provider' | 'directory';
+
+const completionKinds = new WeakMap<Argument | Option, CompletionKind>();
+
+export function withCompletionKind<T extends Argument | Option>(value: T, kind: CompletionKind): T {
+  completionKinds.set(value, kind);
+  return value;
+}
+
+export function getCompletionKind(value: Argument | Option) {
+  return completionKinds.get(value);
+}
+
 export function installCommand(
   parser: Command,
   name: string,
@@ -124,26 +137,40 @@ export function installCommand(
   const command = new Command(name).copyInheritedSettings(parser);
   registrar(command, context);
   parser.addCommand(command);
+  return command;
 }
 
 function collect(value: string, previous: string[] = []) {
   return [...previous, value];
 }
 
-/** Resolves relative paths from the attached session. The shell already runs in its own directory. */
+/** Resolves paths from the attached session. The shell expands paths itself. */
 export function pathFrom({ session, cwd }: CommandContext) {
-  return (path: string) => (session && path ? resolve(cwd, path) : path);
+  const home = process.env.HOME || homedir();
+  return (path: string) => {
+    if (!session || !path) return path;
+    if (path === '~') return home;
+    if (path.startsWith('~/')) return join(home, path.slice(2));
+    return resolve(cwd, path);
+  };
 }
 
 export function addSessionOptions(command: Command, agent = 'default') {
   return command
-    .option('--agent <name>', 'agent to use', agent)
+    .addOption(
+      withCompletionKind(new Option('--agent <name>', 'agent to use').default(agent), 'agent'),
+    )
     .option(
       '--model <provider/model[:thinking]>',
       'override agent model and thinking (default: off)',
     )
-    .option('--cwd <path>', 'working directory')
-    .option('--dir <path>', 'additional directory (repeatable)', collect);
+    .addOption(withCompletionKind(new Option('--cwd <path>', 'working directory'), 'directory'))
+    .addOption(
+      withCompletionKind(
+        new Option('--dir <path>', 'additional directory (repeatable)').argParser(collect),
+        'directory',
+      ),
+    );
 }
 
 function sessionCommand(
@@ -154,17 +181,57 @@ function sessionCommand(
 ) {
   command.description(description);
   const id = context.session?.id;
-  if (id === undefined) command.argument('<id>', 'session ID').action(operation);
+  if (id === undefined)
+    command
+      .addArgument(withCompletionKind(new Argument('<id>', 'session ID'), 'related-session'))
+      .action(operation);
   else
     command
-      .argument('[id]', 'session ID')
+      .addArgument(withCompletionKind(new Argument('[id]', 'session ID'), 'related-session'))
       .action((target: string | undefined) => operation(target ?? id));
 }
+
+const attachCommand: CommandRegistrar = (command, context) => {
+  command
+    .description('Attach to a session')
+    .addArgument(withCompletionKind(new Argument('<id>', 'session ID'), 'related-session'))
+    .action((id: string) => context.attach(id));
+};
+
+const newCommand: CommandRegistrar = (command, context) => {
+  const { session } = context;
+  command.description('Create a session');
+  addSessionOptions(command, session?.agent).action((options: SessionOptions) => {
+    const inherited =
+      session && command.getOptionValueSource('agent') === 'default'
+        ? { model: `${session.model}:${session.thinking}` }
+        : {};
+    const path = pathFrom(context);
+    const id = context.slopq.new({
+      ...inherited,
+      ...options,
+      ...(session
+        ? {
+            cwd: path(options.cwd ?? session.cwd),
+            dir: options.dir?.map(path) ?? session.dirs,
+          }
+        : {}),
+    });
+    return session ? context.attach(id) : context.print(id);
+  });
+};
 
 const lsCommand: CommandRegistrar = (command, context) => {
   command
     .description('List sessions')
-    .option('--cwd <path>', 'filter by exact working directory', pathFrom(context))
+    .addOption(
+      withCompletionKind(
+        new Option('--cwd <path>', 'filter by exact working directory').argParser(
+          pathFrom(context),
+        ),
+        'directory',
+      ),
+    )
     .addOption(
       new Option('--state <state...>', 'match a session state (repeatable)').choices([
         'running',
@@ -174,7 +241,12 @@ const lsCommand: CommandRegistrar = (command, context) => {
         'error',
       ]),
     )
-    .option('--parent <id>', 'match direct workers of a parent')
+    .addOption(
+      withCompletionKind(
+        new Option('--parent <id>', 'match parent and direct workers'),
+        'any-session',
+      ),
+    )
     .action(async (options) => {
       const sessions = await context.slopq.ls({
         parent: context.session?.id,
@@ -188,7 +260,12 @@ const lsCommand: CommandRegistrar = (command, context) => {
 const agentsCommand: CommandRegistrar = (command, context) => {
   command
     .description('List effective agents')
-    .option('--cwd <path>', 'working directory', pathFrom(context))
+    .addOption(
+      withCompletionKind(
+        new Option('--cwd <path>', 'working directory').argParser(pathFrom(context)),
+        'directory',
+      ),
+    )
     .action(({ cwd = context.cwd }) => {
       for (const row of fileRows(context.slopq.agents({ cwd }))) context.print(row);
     });
@@ -197,7 +274,12 @@ const agentsCommand: CommandRegistrar = (command, context) => {
 const skillsCommand: CommandRegistrar = (command, context) => {
   command
     .description('List effective skills')
-    .option('--cwd <path>', 'working directory', pathFrom(context))
+    .addOption(
+      withCompletionKind(
+        new Option('--cwd <path>', 'working directory').argParser(pathFrom(context)),
+        'directory',
+      ),
+    )
     .action(({ cwd = context.cwd }) => {
       for (const row of fileRows(context.slopq.skills({ cwd }))) context.print(row);
     });
@@ -206,7 +288,12 @@ const skillsCommand: CommandRegistrar = (command, context) => {
 const instructionsCommand: CommandRegistrar = (command, context) => {
   command
     .description('List AGENTS.md files in prompt order')
-    .option('--cwd <path>', 'working directory', pathFrom(context))
+    .addOption(
+      withCompletionKind(
+        new Option('--cwd <path>', 'working directory').argParser(pathFrom(context)),
+        'directory',
+      ),
+    )
     .action(({ cwd = context.cwd }) => {
       for (const path of context.slopq.instructions({ cwd })) context.print(displayPath(path));
     });
@@ -215,7 +302,7 @@ const instructionsCommand: CommandRegistrar = (command, context) => {
 const modelsCommand: CommandRegistrar = (command, context) => {
   command
     .description('List models and optionally refresh catalogs')
-    .argument('[provider]', 'provider ID')
+    .addArgument(withCompletionKind(new Argument('[provider]', 'provider ID'), 'provider'))
     .option('--refresh', 'refresh catalogs from the network')
     .action(async (provider: string | undefined, options: { refresh?: boolean }) => {
       for (const model of await context.slopq.models(provider, {
@@ -244,13 +331,15 @@ const interruptCommand: CommandRegistrar = (command, context) => {
 };
 
 const clearCommand: CommandRegistrar = (command, context) => {
-  sessionCommand(command, 'Clear model history', context, (id) => context.slopq.clear(id));
+  sessionCommand(command, 'Clear model history', context, (id) =>
+    context.slopq.clear(id, { signal: context.signal }),
+  );
 };
 
 const loginCommand: CommandRegistrar = (command, context) => {
   command
     .description('Sign in to a provider')
-    .argument('<provider>', 'provider ID')
+    .addArgument(withCompletionKind(new Argument('<provider>', 'provider ID'), 'provider'))
     .option('--api-key', 'use API key login instead of OAuth')
     .action(async (provider: string, options: LoginOptions) => {
       await context.login(provider, options);
@@ -261,7 +350,7 @@ const loginCommand: CommandRegistrar = (command, context) => {
 const logoutCommand: CommandRegistrar = (command, context) => {
   command
     .description('Remove a saved provider credential')
-    .argument('<provider>', 'provider ID')
+    .addArgument(withCompletionKind(new Argument('<provider>', 'provider ID'), 'provider'))
     .action(async (provider: string) => {
       await context.slopq.logout(provider);
       context.print(`Logged out of ${provider}`);
@@ -270,12 +359,14 @@ const logoutCommand: CommandRegistrar = (command, context) => {
 
 const rmCommand: CommandRegistrar = (command, context) => {
   command
-    .description('Delete sessions and their workers')
-    .argument('<id...>', 'session IDs')
-    .action(async (ids: string[]) => {
+    .description('Delete a session and its workers')
+    .addArgument(withCompletionKind(new Argument('<id>', 'session ID'), 'related-session'))
+    .action(async (id: string) => {
       const attached = context.session?.id;
-      if (attached && ids.includes(attached)) throw new Error('Cannot delete the attached session');
-      for (const id of ids) await context.slopq.rm(id);
+      const parent = context.session?.parentId;
+      if (attached && (id === attached || id === parent))
+        throw new Error('Cannot delete the attached session or its parent');
+      await context.slopq.rm(id, { signal: context.signal });
     });
 };
 
@@ -292,4 +383,6 @@ export const builtinCommands: Readonly<Record<string, CommandRegistrar>> = {
   login: loginCommand,
   logout: logoutCommand,
   rm: rmCommand,
+  new: newCommand,
+  attach: attachCommand,
 };

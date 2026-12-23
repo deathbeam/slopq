@@ -84,3 +84,21 @@ test('readers resume at LF byte offsets, preserve raw JSON and stop following on
   controller.abort();
   assert.ok((await pending).done);
 });
+
+test('event followers drain committed events and end when their session is deleted', async (t) => {
+  const { path } = localHome(t);
+  const id = slopq.new({ model: 'faux/faux-1' });
+  const log = path(id, 'events.jsonl');
+  const first = { seq: 1, type: 'user', text: 'first' } as const;
+  const last = { seq: 2, type: 'user', text: 'last' } as const;
+  writeFileSync(log, `${JSON.stringify(first)}\n`);
+  const signal = AbortSignal.timeout(5000);
+  const stream = slopq.events(id, { follow: true, signal });
+  assert.deepEqual((await stream.next()).value, first);
+  appendFileSync(log, `${JSON.stringify(last)}\n`);
+  await slopq.rm(id);
+  assert.deepEqual((await stream.next()).value, last);
+  const ending = await stream.next();
+  assert.equal(signal.aborted, false, 'follower did not end after session deletion');
+  assert.ok(ending.done);
+});

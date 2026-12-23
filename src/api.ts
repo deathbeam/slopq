@@ -137,11 +137,11 @@ export function createSlopq(session?: SessionConfig | Session) {
       return last(id, persistentParent()?.id, signal);
     },
     interrupt: (id: string): void => interrupt(id, persistentParent()?.id),
-    async clear(id: string): Promise<void> {
-      return clear(id, persistentParent()?.id);
+    async clear(id: string, { signal }: { signal?: AbortSignal } = {}): Promise<void> {
+      return clear(id, persistentParent()?.id, signal);
     },
-    async rm(id: string): Promise<void> {
-      return rm(id, persistentParent()?.id);
+    async rm(id: string, { signal }: { signal?: AbortSignal } = {}): Promise<void> {
+      return rm(id, persistentParent()?.id, signal);
     },
     async *events(
       id: string,

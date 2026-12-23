@@ -8,6 +8,8 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -24,6 +26,7 @@ import {
   type SessionMessage,
   type SessionState,
 } from '../src/session.ts';
+import { tokenize } from '../src/tui/attach.ts';
 import { authPath, readAuth } from './auth-fixture.ts';
 import {
   bin,
@@ -449,6 +452,7 @@ async function lsThroughCommandContext(session: Session, args: string[] = []) {
       output += `${text}\n`;
     },
     login: () => Promise.resolve(),
+    attach: () => Promise.resolve(),
   });
   await parser.parseAsync(['ls', ...args], { from: 'user' });
   return output;
@@ -463,7 +467,57 @@ function listedIds(output: string) {
     .sort();
 }
 
-test('attached ls lists direct workers by default and supports explicit scopes', async (t) => {
+test('slash command tokenizer handles quotes and raw words', () => {
+  const cases = [
+    {
+      input: 'plain  words',
+      values: ['plain', 'words'],
+      raw: ['plain', 'words'],
+      open: false,
+      inWord: true,
+    },
+    {
+      input: '"double quoted" \'single quoted\'',
+      values: ['double quoted', 'single quoted'],
+      raw: ['"double quoted"', "'single quoted'"],
+      open: false,
+      inWord: true,
+    },
+    {
+      input: `"it's" 'say "hi"'`,
+      values: ["it's", 'say "hi"'],
+      raw: [`"it's"`, `'say "hi"'`],
+      open: false,
+      inWord: true,
+    },
+    {
+      input: 'pre"mid dle"post "" $HOME',
+      values: ['premid dlepost', '', '$HOME'],
+      raw: ['pre"mid dle"post', '""', '$HOME'],
+      open: false,
+      inWord: true,
+    },
+    { input: '"open', values: ['open'], raw: ['"open'], open: true, inWord: true },
+    { input: "'open", values: ['open'], raw: ["'open"], open: true, inWord: true },
+    {
+      input: 'my\\ dir',
+      values: ['my\\', 'dir'],
+      raw: ['my\\', 'dir'],
+      open: false,
+      inWord: true,
+    },
+    { input: 'foo ', values: ['foo'], raw: ['foo'], open: false, inWord: false },
+  ];
+  for (const { input, values, raw, open, inWord } of cases) {
+    assert.deepEqual(
+      tokenize(input),
+      { words: values.map((value, index) => ({ value, raw: raw[index] })), open, inWord },
+      input,
+    );
+  }
+});
+
+test('attached ls lists the session and its direct workers by default', async (t) => {
   const { env } = localHome(t);
   const parent = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
   const worker = createSession({ cwd: env.HOME }, parent);
@@ -472,19 +526,21 @@ test('attached ls lists direct workers by default and supports explicit scopes',
   const otherWorker = createSession({ cwd: env.HOME }, otherParent);
 
   const direct = await lsThroughCommandContext(parent);
-  assert.deepEqual(listedIds(direct), [worker.id]);
+  assert.deepEqual(listedIds(direct), [parent.id, worker.id].sort());
   assert.doesNotMatch(direct, new RegExp(grandchild.id));
-  assert.equal(await lsThroughCommandContext(grandchild), '');
+  assert.deepEqual(listedIds(await lsThroughCommandContext(grandchild)), [grandchild.id]);
 
   const explicit = await lsThroughCommandContext(parent, ['--parent', otherParent.id]);
-  assert.deepEqual(listedIds(explicit), [otherWorker.id]);
-  assert.deepEqual(listedIds(await lsThroughCommandContext(parent, ['--cwd', env.HOME])), [
-    worker.id,
-  ]);
+  assert.deepEqual(listedIds(explicit), [otherParent.id, otherWorker.id].sort());
+  assert.deepEqual(
+    listedIds(await lsThroughCommandContext(parent, ['--cwd', env.HOME])),
+    [parent.id, worker.id].sort(),
+  );
   assert.equal(await lsThroughCommandContext(parent, ['--cwd', join(env.HOME, 'missing')]), '');
-  assert.deepEqual(listedIds(await lsThroughCommandContext(parent, ['--state', 'idle'])), [
-    worker.id,
-  ]);
+  assert.deepEqual(
+    listedIds(await lsThroughCommandContext(parent, ['--state', 'idle'])),
+    [parent.id, worker.id].sort(),
+  );
   assert.equal(await lsThroughCommandContext(parent, ['--state', 'pending']), '');
 });
 
@@ -1052,7 +1108,8 @@ test('PTY commands reuse CLI operations and preserve literal slash prompts', asy
   await until(() => text().slice(before).includes(other));
   const listing = text().slice(before);
   assert.match(listing, new RegExp(other));
-  assert.doesNotMatch(listing, new RegExp(id));
+  assert.match(listing, new RegExp(id));
+  assert.match(listing, /└─/);
   before = text().length;
   screen.type('/last one two\r');
   await until(() => text().slice(before).includes('too many arguments'));
@@ -1081,13 +1138,21 @@ test('PTY commands reuse CLI operations and preserve literal slash prompts', asy
     /\/models|\/last one two|too many arguments|HTTP 401|fake-mistral-secret/,
   );
 
-  before = text().length;
-  screen.type('\x1b[A');
-  await until(() => text().slice(before).includes('//ls'));
-  assert.doesNotMatch(text().slice(before), /\/models|\/last/);
-  before = text().length;
-  screen.type('\x1b[A');
-  await until(() => text().slice(before).includes('after'));
+  for (const expected of [
+    '//ls',
+    'after',
+    '/toString',
+    '/constructor',
+    '/unknown literal',
+    '/last one two',
+    '/ls',
+    '/last',
+    '/models mistral --refresh',
+  ]) {
+    before = text().length;
+    screen.type('\x1b[A');
+    await until(() => text().slice(before).includes(expected));
+  }
   screen.type('\x03');
   await screen.done();
 });
@@ -1195,10 +1260,8 @@ test('PTY rebuilds extension commands and contains callback failures', async (t)
            if (!hold) setTimeout(() => ctx.print('late-' + value), 100);
          });
        });
-       let calls = 0;
        api.registerCommand('explode', (command, ctx) => {
-         calls++;
-         if (calls === 2) throw new Error('attach callback boom');
+         if (ctx.session) throw new Error('attach callback boom');
          command.action(() => ctx.print('must not run'));
        });
      }`,
@@ -1261,7 +1324,8 @@ test('PTY isolates extension callback failures to the requested command', async 
   await until(() => text().slice(before).includes(worker), 2000);
   const listing = text().slice(before);
   assert.match(listing, /default/);
-  assert.doesNotMatch(listing, new RegExp(id));
+  assert.match(listing, new RegExp(id));
+  assert.match(listing, /└─/);
   before = text().length;
   screen.type('/good\r');
   await until(() => text().slice(before).includes(`good ${id}`), 2000);
@@ -1343,13 +1407,12 @@ test('PTY login failures and cancellation are ephemeral and restore the editor',
     .join('\n');
   assert.doesNotMatch(saved, /\/login|\/logout|SECRET|Fake login rejected/);
 
-  before = text().length;
-  screen.type('\x1b[A');
-  await until(() => text().slice(before).includes('after'));
-  before = text().length;
-  screen.type('\x1b[A');
-  await until(() => text().slice(before).includes('before'));
-  assert.doesNotMatch(text().slice(before), /\/login|\/logout|SECRET/);
+  for (const expected of ['after', '/login fake --api-key', '/logout fake', 'before']) {
+    before = text().length;
+    screen.type('\x1b[A');
+    await until(() => text().slice(before).includes(expected));
+  }
+  assert.doesNotMatch(text().slice(before), /SECRET/);
   assert.doesNotMatch(screen.text(), /\x1b\[3J/);
   screen.type('\x03');
   await screen.done();
@@ -1533,7 +1596,7 @@ test('PTY rm deletes other sessions but rejects the attached ID', async (t) => {
   await sleep(100);
   screen.type(`/rm ${id}\r`);
   const rejected = await until(
-    () => screen.text().includes('Cannot delete the attached session'),
+    () => screen.text().includes('Cannot delete the attached session or its parent'),
     1000,
   ).then(
     () => true,
@@ -1549,17 +1612,14 @@ test('PTY rm deletes other sessions but rejects the attached ID', async (t) => {
   assert.ok(!existsSync(path(other)) && existsSync(path(id)));
 });
 
-test('PTY rm checks every ID before deleting anything', async (t) => {
+test('PTY rm rejects several IDs without deleting anything', async (t) => {
   const h = home(t);
   const { env, ok, path } = h;
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const other = ok(['new', '--model', 'faux/faux-1']).trim();
   const screen = await attached(t, env, id);
   screen.type(`/rm ${other} ${id}\r`);
-  const rejected = await until(
-    () => screen.text().includes('Cannot delete the attached session'),
-    1000,
-  ).then(
+  const rejected = await until(() => screen.text().includes('too many arguments'), 1000).then(
     () => true,
     () => false,
   );
@@ -1571,6 +1631,30 @@ test('PTY rm checks every ID before deleting anything', async (t) => {
   await screen.done();
   assert.ok(rejected);
   assert.ok(existsSync(path(id)) && existsSync(path(other)));
+});
+
+test('PTY rm rejects the attached parent', async (t) => {
+  const h = home(t);
+  const { env, ok, path, json } = h;
+  const parent = ok(['new', '--model', 'faux/faux-1']).trim();
+  const worker = ok(['new', '--model', 'faux/faux-1']).trim();
+  writeFileSync(
+    path(worker, 'meta.json'),
+    JSON.stringify({ ...json(worker, 'meta'), parentId: parent }),
+  );
+  const screen = await attached(t, env, worker);
+  screen.type(`/rm ${parent}\r`);
+  const rejected = await until(
+    () => screen.text().includes('Cannot delete the attached session or its parent'),
+    1000,
+  ).then(
+    () => true,
+    () => false,
+  );
+  if (existsSync(path(worker))) screen.type('\x03');
+  await screen.done();
+  assert.ok(rejected);
+  for (const id of [parent, worker]) assert.ok(existsSync(path(id)), id);
 });
 
 test('PTY rm of an ancestor deletes the attached tree and ends attach', async (t) => {
@@ -1625,8 +1709,20 @@ test('PTY completes arguments without changing what Enter runs', async (t) => {
   attachFixture(h);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const other = ok(['new', '--model', 'faux/faux-1']).trim();
+  writeFileSync(path(id, 'meta.json'), JSON.stringify({ ...h.json(id, 'meta'), parentId: other }));
   ok(['send', other, 'other subject']);
   await idle(other);
+  const unrelated = ok(['new', '--model', 'faux/faux-1']).trim();
+  ok(['send', unrelated, 'unrelated subject']);
+  await idle(unrelated);
+  const now = Date.now() / 1000;
+  for (const [session, seconds] of [
+    [other, 100],
+    [id, 50],
+  ] as const) {
+    const time = now - seconds;
+    for (const name of ['status.json', 'events.jsonl']) utimesSync(path(session, name), time, time);
+  }
   const cleared = (session: string) =>
     events(session).filter((event) => event.type === 'clear').length;
   const screen = await attached(t, env, id);
@@ -1665,7 +1761,17 @@ test('PTY completes arguments without changing what Enter runs', async (t) => {
   await until(() => cleared(id) === 2);
   assert.equal(cleared(other), 0);
 
-  await screen.shows('/att', 'Switch to another session');
+  for (const name of ['attach', 'rm', 'last']) {
+    const before = screen.text().length;
+    screen.type(`/${name} ${unrelated.slice(0, 8)}`);
+    await sleep(150);
+    assert.ok(!screen.text().slice(before).includes('unrelated subject'), name);
+    await erase();
+  }
+  await screen.shows(`/ls --parent ${unrelated.slice(0, 8)}`, 'unrelated subject');
+  await erase();
+
+  await screen.shows('/att', 'Attach to a session');
   await screen.shows('\t', '/attach ');
   await screen.shows('\t', 'other subject');
   await erase();
@@ -1680,10 +1786,45 @@ test('PTY completes arguments without changing what Enter runs', async (t) => {
   assert.ok(!existsSync(authPath(env)));
   assert.deepEqual(messages(id), []);
 
+  // From the parent, both commands offer the parent first and then its worker.
+  for (const name of ['attach', 'rm']) {
+    await screen.shows(`/${name} `, 'other subject');
+    await screen.shows('\t', `/${name} ${other}`);
+    await erase();
+    await screen.shows(`/${name} ${id.slice(0, 8)}`, id);
+    await erase();
+  }
+  const before = screen.text().length;
+  screen.type(`/attach ${unrelated.slice(0, 8)}`);
+  await sleep(150);
+  assert.ok(!screen.text().slice(before).includes('unrelated subject'));
+  await erase();
+
   // An unreadable session must not end attach.
   writeFileSync(path(id, 'meta.json'), 'broken');
   screen.type('/attach 0');
   await sleep(100);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY does not treat an extension id argument as a session completion', async (t) => {
+  const h = home(t);
+  const { env, ok, extension } = h;
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  extension(
+    'id.mjs',
+    `export default api => api.registerCommand('ext', command => {
+       command.argument('<id>', 'session ID').action(() => {});
+     })`,
+  );
+  const screen = await attached(t, env, id);
+  await screen.shows(`/attach ${id.slice(0, 8)}`, id);
+  await erase(screen);
+  const before = screen.text().length;
+  screen.type(`/ext ${id.slice(0, 8)}`);
+  await sleep(200);
+  assert.ok(!screen.text().slice(before).includes(id));
   screen.type('\x03');
   await screen.done();
 });
@@ -1710,7 +1851,7 @@ test('PTY completes option names, option values, and positionals', async (t) => 
   await idle(other);
   const screen = await attached(t, env, id);
 
-  await screen.shows('/ls --p', 'match direct workers of a parent');
+  await screen.shows('/ls --p', 'match parent and direct workers');
   await erase(screen);
   await screen.shows('/ls --h', 'display help for command');
   await erase(screen);
@@ -1784,6 +1925,225 @@ test('PTY Enter submits a complete directory option', async (t) => {
   await screen.done();
 });
 
+test('PTY submit trims ordinary trailing whitespace', async (t) => {
+  const h = home(t);
+  const { env, fake, ok, messages, idle } = h;
+  fake();
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+  screen.type("don't \r");
+  await until(() => userTexts(messages(id)).includes("don't"));
+  await idle(id);
+  assert.deepEqual(userTexts(messages(id)), ["don't"]);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY command names are matched literally', async (t) => {
+  const h = home(t);
+  const { env, fake, ok, messages, idle } = h;
+  fake();
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+  const prompts: string[] = [];
+  for (const command of [String.raw`/r\m`, '/"rm"']) {
+    const other = ok(['new', '--model', 'faux/faux-1']).trim();
+    const prompt = `${command} ${other}`;
+    prompts.push(prompt);
+    screen.type(`${prompt}\r`);
+    await until(() => userTexts(messages(id)).includes(prompt));
+    await idle(id);
+    assert.ok(existsSync(h.path(other)), prompt);
+  }
+  assert.deepEqual(userTexts(messages(id)), prompts);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY slash commands accept quoted arguments and reject unmatched quotes', async (t) => {
+  const h = home(t);
+  const { env, fake, ok, messages, idle } = h;
+  fake();
+  const cwd = join(env.HOME, 'project');
+  const spaced = join(cwd, 'dir with space');
+  mkdirSync(spaced, { recursive: true });
+  const id = ok(['new', '--model', 'faux/faux-1', '--cwd', cwd]).trim();
+  const screen = await attached(t, env, id);
+  await screen.shows('/new --cwd "dir with space" --model faux/faux-1\r', 'Ctrl+C detach');
+  const created = listedIds(ok(['ls', '--cwd', spaced]))[0];
+  assert.ok(created);
+  assert.equal(h.json(created, 'meta').cwd, spaced);
+  assert.equal(h.json(created, 'meta').model, 'faux/faux-1');
+
+  const count = listedIds(ok(['ls'])).length;
+  await screen.shows('/new --cwd "x\r', 'Unmatched quote');
+  assert.equal(listedIds(ok(['ls'])).length, count);
+  assert.deepEqual(messages(created), []);
+
+  const prompt = "/etc/foo doesn't work";
+  screen.type(`${prompt}\r`);
+  await until(() => userTexts(messages(created)).includes(prompt));
+  await idle(created);
+  assert.deepEqual(userTexts(messages(created)), [prompt]);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY completes and runs a quoted directory containing spaces', async (t) => {
+  const h = home(t);
+  const { env, fake, ok } = h;
+  fake();
+  const cwd = join(env.HOME, 'project');
+  const spaced = join(cwd, 'dir with space');
+  mkdirSync(spaced, { recursive: true });
+  const id = ok(['new', '--model', 'faux/faux-1', '--cwd', cwd]).trim();
+  const screen = await attached(t, env, id);
+  await screen.shows('/new --cwd "dir with', 'dir with space/');
+  await screen.shows('\t', '/new --cwd "dir with space/"');
+  screen.type('\r');
+  let created = '';
+  await until(() => {
+    created = listedIds(ok(['ls', '--cwd', spaced]))[0] ?? '';
+    return created !== '';
+  });
+  assert.equal(h.json(created, 'meta').cwd, spaced);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY quoted trailing whitespace stays in the directory argument', async (t) => {
+  const h = home(t);
+  const { env, fake, ok } = h;
+  fake();
+  const cwd = join(env.HOME, 'project');
+  const spaced = join(cwd, 'foo ');
+  mkdirSync(spaced, { recursive: true });
+  const id = ok(['new', '--model', 'faux/faux-1', '--cwd', cwd]).trim();
+  const screen = await attached(t, env, id);
+  await screen.shows('/new --cwd "foo "', '/new --cwd "foo "');
+  await sleep(100);
+  screen.type('\r');
+  let created = '';
+  await until(() => {
+    created = listedIds(ok(['ls', '--cwd', spaced]))[0] ?? '';
+    return created !== '';
+  }, 2000);
+  assert.equal(h.json(created, 'meta').cwd, spaced);
+  screen.type('\x03');
+  await screen.done();
+});
+
+for (const name of ['with space', 'quote"dir', "it's", 'back\\slash'])
+  test(`PTY directory completion round-trips ${JSON.stringify(name)} and a nested child`, async (t) => {
+    const h = home(t);
+    const { env, fake, ok } = h;
+    fake();
+    const cwd = join(env.HOME, 'project');
+    const directory = join(cwd, name, 'child');
+    mkdirSync(directory, { recursive: true });
+    const id = ok(['new', '--model', 'faux/faux-1', '--cwd', cwd]).trim();
+    const screen = await attached(t, env, id);
+    await screen.shows('/new --cwd ', `${name}/`);
+    screen.type('\t');
+    const before = screen.text().length;
+    screen.type('ch');
+    await until(() => screen.text().slice(before).includes('child/'));
+    screen.type('\t');
+    screen.type('\r');
+    let created = '';
+    await until(() => {
+      created = listedIds(ok(['ls', '--cwd', directory]))[0] ?? '';
+      return created !== '';
+    }, 2000);
+    assert.equal(h.json(created, 'meta').cwd, directory);
+    screen.type('\x03');
+    await screen.done();
+  });
+
+test('PTY directory completion preserves plain listing behavior', async (t) => {
+  const h = home(t);
+  const { env, fake, ok } = h;
+  fake();
+  const cwd = join(env.HOME, 'project');
+  for (const name of ['alpha', 'Beta', '.hidden', '.git'])
+    mkdirSync(join(cwd, name), { recursive: true });
+  writeFileSync(join(cwd, 'plain-file'), '');
+  symlinkSync('alpha', join(cwd, 'link'), 'dir');
+  const id = ok(['new', '--model', 'faux/faux-1', '--cwd', cwd]).trim();
+  const screen = await attached(t, env, id);
+  const before = screen.text().length;
+  await screen.shows('/new --cwd ', 'alpha/');
+  const output = screen.text().slice(before);
+  const labels = ['.git/', '.hidden/', 'alpha/', 'Beta/', 'link/'].sort((a, b) =>
+    a.localeCompare(b),
+  );
+  let position = -1;
+  for (const label of labels) {
+    const next = output.indexOf(label);
+    assert.ok(next > position, `${label} missing or out of order in ${output}`);
+    position = next;
+  }
+  assert.ok(!output.includes('plain-file'));
+  await erase(screen);
+  await screen.shows('/new --cwd B', 'Beta/');
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY attach expands home in path options and completed paths', async (t) => {
+  const h = home(t);
+  const { env, fake, ok } = h;
+  fake();
+  const project = join(env.HOME, 'project');
+  const spaced = join(env.HOME, 'my dir');
+  const nested = join(spaced, 'child');
+  const foo = join(env.HOME, 'foo');
+  for (const directory of [project, nested, foo]) mkdirSync(directory, { recursive: true });
+  const id = ok(['new', '--model', 'faux/faux-1', '--cwd', project]).trim();
+  const screen = await attached(t, env, id);
+  await screen.shows('/ls --cwd ~/project\r', id);
+
+  await screen.shows('/new --cwd ~/project --dir ~/project\r', 'Ctrl+C detach');
+  let created = '';
+  await until(() => {
+    created = listedIds(ok(['ls', '--cwd', project])).find((value) => value !== id) ?? '';
+    return created !== '';
+  });
+  assert.equal(h.json(created, 'meta').cwd, project);
+  assert.deepEqual(h.json(created, 'meta').dirs, [project]);
+
+  await screen.shows('/new --cwd ~/my', 'my dir/');
+  await screen.shows('\t', '~/my dir/');
+  const beforeChild = screen.text().length;
+  screen.type('ch');
+  await until(() => screen.text().slice(beforeChild).includes('child/'));
+  screen.type('\t');
+  screen.type('\r');
+  let completed = '';
+  await until(() => {
+    completed = listedIds(ok(['ls', '--cwd', nested]))[0] ?? '';
+    return completed !== '';
+  });
+  assert.equal(h.json(completed, 'meta').cwd, nested);
+
+  await screen.shows('/new --cwd ~//foo\r', 'Ctrl+C detach');
+  let joined = '';
+  await until(() => {
+    joined = listedIds(ok(['ls', '--cwd', foo]))[0] ?? '';
+    return joined !== '';
+  }, 2000);
+  assert.equal(h.json(joined, 'meta').cwd, foo);
+
+  const homeIds = () => listedIds(ok(['ls', '--cwd', env.HOME]));
+  await screen.shows('/new --cwd ~\r', 'Ctrl+C detach');
+  await until(() => homeIds().length === 1);
+  await screen.shows('/new --cwd "~"\r', 'Ctrl+C detach');
+  await until(() => homeIds().length === 2);
+  for (const homeId of homeIds()) assert.equal(h.json(homeId, 'meta').cwd, env.HOME);
+  screen.type('\x03');
+  await screen.done();
+});
+
 test('PTY slash-terminated choices are not treated as directories', async (t) => {
   const h = home(t);
   const { env, fake, ok } = h;
@@ -1845,7 +2205,7 @@ test('PTY caches agent completion until submit', async (t) => {
   await screen.done();
 });
 
-test('PTY new does not suggest agents after cwd', async (t) => {
+test('PTY new completes attached project agents after cwd', async (t) => {
   const h = home(t);
   const { env, fake, ok } = h;
   fake();
@@ -1856,7 +2216,10 @@ test('PTY new does not suggest agents after cwd', async (t) => {
   writeAgent(sub, 'nested', '---\ndescription: Nested agent\n---\nNested.');
   const id = ok(['new', '--model', 'faux/faux-1', '--cwd', cwd]).trim();
   const screen = await attached(t, env, id);
-  await runs(screen, '/new --cwd sub --agent ', "option '--agent <name>' argument missing");
+  const before = screen.text().length;
+  await screen.shows('/new --cwd sub --agent ', 'Session agent');
+  const completion = screen.text().slice(before);
+  assert.ok(!completion.includes('Nested agent'));
   screen.type('\x03');
   await screen.done();
 });
@@ -1894,7 +2257,7 @@ test('PTY Enter submits input that is newer than the open menu', async (t) => {
   fake();
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const screen = await attached(t, env, id);
-  await screen.shows('/r', 'Delete sessions');
+  await screen.shows('/r', 'Delete a session');
   await screen.shows('un\r', '/run only works in the shell');
   await screen.shows('/plan ', 'List plans');
   await screen.shows('l\r', "unknown command 'l'");
@@ -1926,7 +2289,7 @@ test('PTY Enter submits while async argument completion is pending', async (t) =
     lines({ type: 'user', text: 'stale menu switched' }),
   );
   const screen = await attached(t, env, first.id);
-  await screen.shows('/attach', 'Switch to another session');
+  await screen.shows('/attach', 'Attach to a session');
   const blocked = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
   writeFileSync(path(blocked.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
   const held = holdDirectoryGate(t, path(blocked.id), env.HOME);
@@ -1989,22 +2352,20 @@ test('PTY Enter submits while async directory completion is pending', async (t) 
   const ready = join(env.HOME, 'directory-menu-ready');
   env.DIRECTORY_MENU_GATE = gate;
   env.DIRECTORY_MENU_READY = ready;
-  env.DIRECTORY_MENU_TUI = new URL(
-    '../node_modules/@earendil-works/pi-tui/dist/index.js',
-    import.meta.url,
-  ).href;
   h.preload(`import { existsSync, writeFileSync } from 'node:fs';
+    import fsp from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
     import { setTimeout as sleep } from 'node:timers/promises';
-    const { CombinedAutocompleteProvider } = await import(process.env.DIRECTORY_MENU_TUI);
-    const original = CombinedAutocompleteProvider.prototype.getSuggestions;
-    CombinedAutocompleteProvider.prototype.getSuggestions = async function (...args) {
+    const original = fsp.readdir;
+    fsp.readdir = async function (...args) {
       const gate = process.env.DIRECTORY_MENU_GATE;
-      if (gate && existsSync(gate)) {
+      if (gate && existsSync(gate) && args[0] === process.env.HOME) {
         writeFileSync(process.env.DIRECTORY_MENU_READY, '');
         while (existsSync(gate)) await sleep(10);
       }
-      return original.apply(this, args);
-    };`);
+      return original(...args);
+    };
+    syncBuiltinESMExports();`);
   mkdirSync(join(env.HOME, 'alpha'));
   const first = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
   const screen = await attached(t, env, first.id);
@@ -2173,6 +2534,10 @@ test('PTY retries a failed session listing after metadata is repaired', async (t
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const other = ok(['new', '--model', 'faux/faux-1']).trim();
   writeFileSync(
+    path(other, 'meta.json'),
+    JSON.stringify({ ...h.json(other, 'meta'), parentId: id }),
+  );
+  writeFileSync(
     path(other, 'messages.jsonl'),
     `${JSON.stringify({ role: 'user', content: [{ type: 'text', text: 'recovered subject' }] })}\n`,
   );
@@ -2270,6 +2635,96 @@ test('PTY detaches while a footer directory gate is held', async (t) => {
     await held.release();
     await done;
   }
+});
+
+test('PTY Ctrl+C detaches from a locked rm without deleting or leaking flock', async (t) => {
+  const h = home(t);
+  const { env, ok, path } = h;
+  wrapFlock(
+    h,
+    'rm-detach',
+    `if test -e "$HOME/rm-detach-trigger" && test "$1" = "-x"; then
+       echo $$ > "$HOME/rm-detach-pid"
+       : > "$HOME/rm-detach-ready"
+     fi`,
+  );
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const other = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+  const held = holdDirectoryGate(t, path(other), env.HOME);
+  const trigger = join(env.HOME, 'rm-detach-trigger');
+  const ready = join(env.HOME, 'rm-detach-ready');
+  let done: Promise<void> | undefined;
+  let detached = false;
+  try {
+    await until(() => existsSync(held.ready));
+    writeFileSync(trigger, '');
+    screen.type(`/rm ${other}\r`);
+    await until(() => existsSync(ready));
+    screen.type('\x03');
+    done = screen.done();
+    detached = await Promise.race([done.then(() => true), sleep(500).then(() => false)]);
+    if (detached) {
+      const helper = Number(readFileSync(join(env.HOME, 'rm-detach-pid'), 'utf8'));
+      assert.throws(() => process.kill(helper, 0), { code: 'ESRCH' });
+    }
+  } finally {
+    await held.release();
+    await done;
+  }
+  assert.ok(detached, 'Ctrl+C did not detach before the rm directory gate was released');
+  assert.ok(existsSync(path(other)));
+});
+
+test('PTY Ctrl+C detaches from an extension command that never settles', async (t) => {
+  const h = home(t);
+  const { env, ok } = h;
+  h.extension(
+    'stuck.mjs',
+    `import { writeFileSync } from 'node:fs';
+     export default api => api.registerCommand('stuck', command => {
+       command.action(() => {
+         writeFileSync(process.env.HOME + '/stuck-ready', '');
+         return new Promise(() => {});
+       });
+     });`,
+  );
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+  screen.type('/stuck\r');
+  await until(() => existsSync(join(env.HOME, 'stuck-ready')));
+  screen.type('\x03');
+  const done = screen.done();
+  const detached = await Promise.race([done.then(() => true), sleep(500).then(() => false)]);
+  assert.ok(detached, 'Ctrl+C waited for the extension command');
+  await done;
+});
+
+test('PTY detach cancels an abort-time extension switch', async (t) => {
+  const h = home(t);
+  const { env, ok } = h;
+  h.extension(
+    'late-switch.mjs',
+    `import { writeFileSync } from 'node:fs';
+     export default api => api.registerCommand('late-switch', (command, ctx) => {
+       command.argument('<id>').action(async id => {
+         writeFileSync(process.env.HOME + '/late-switch-ready', '');
+         await new Promise(resolve => ctx.signal.addEventListener('abort', resolve, { once: true }));
+         await ctx.attach(id);
+       });
+     });`,
+  );
+  const first = ok(['new', '--model', 'faux/faux-1']).trim();
+  const second = ok(['new', '--model', 'faux/faux-2']).trim();
+  const screen = await attached(t, env, first);
+  screen.type(`/late-switch ${second}\r`);
+  await until(() => existsSync(join(env.HOME, 'late-switch-ready')));
+  screen.type('\x03');
+  const done = screen.done();
+  const detached = await Promise.race([done.then(() => true), sleep(300).then(() => false)]);
+  if (!detached) screen.type('\x03');
+  await done;
+  assert.ok(detached, 'Ctrl+C switched sessions instead of detaching');
 });
 
 for (const input of ['/attach ', '/ls --parent '])
@@ -2375,6 +2830,35 @@ test('PTY resolves relative paths from the session directory', async (t) => {
   assert.deepEqual(json(created, 'meta').dirs, [join(cwd, 'extra'), cwd]);
 });
 
+test('PTY extension commands use attach context and shared completion kinds', async (t) => {
+  const h = home(t);
+  const { env, fake, ok, messages } = h;
+  fake();
+  h.extension(
+    'jump.mjs',
+    `import { withCompletionKind } from 'slopq';
+     export default api => api.registerCommand('jump', (command, ctx) => {
+       command.description('Jump to a session')
+         .addArgument(withCompletionKind(command.createArgument('<id>', 'session ID'), 'related-session'))
+         .action(id => ctx.attach(id));
+     });`,
+  );
+  const first = ok(['new', '--model', 'faux/faux-1']).trim();
+  const second = ok(['new', '--model', 'faux/faux-2']).trim();
+  writeFileSync(
+    h.path(second, 'meta.json'),
+    JSON.stringify({ ...h.json(second, 'meta'), parentId: first }),
+  );
+  const screen = await attached(t, env, first);
+  await screen.shows(`/jump ${second.slice(0, 8)}`, second);
+  await screen.shows('\t', `/jump ${second}`);
+  await screen.shows('\r', 'faux/faux-2');
+  assert.deepEqual(messages(first), []);
+  assert.deepEqual(messages(second), []);
+  screen.type('\x03');
+  await screen.done();
+});
+
 test('PTY help lists the attach commands', async (t) => {
   const { env, fake, ok, extension, messages } = home(t);
   fake();
@@ -2390,12 +2874,30 @@ test('PTY help lists the attach commands', async (t) => {
   const before = screen.text().length;
   await screen.shows('\r', '//text');
   const help = screen.text().slice(before);
-  assert.match(help, /\/attach <id> +Switch to another session/);
+  assert.match(help, /\/attach <id> +Attach to a session/);
   assert.match(help, /\/login \[options\] <provider> +Sign in to a provider/);
   assert.match(help, /\/greet <name> +Print a greeting/);
   assert.match(help, /\/\/text +Send \/text/);
-  assert.match(help, /\/rm <id\.\.\.> +Delete sessions and their workers/);
+  assert.match(help, /\/rm <id> +Delete a session and its workers/);
+  assert.match(help, /\/help \[command\] +List commands/);
   assert.doesNotMatch(help, /only works in the shell|\/send/);
+
+  for (const [command, usage, description] of [
+    ['new', 'Usage: slopq new [options]', 'Create a session'],
+    ['greet', 'Usage: slopq greet [options] <name>', 'Print a greeting'],
+  ]) {
+    const beforeHelp = screen.text().length;
+    await screen.shows(`/help ${command}\r`, usage);
+    const output = screen.text().slice(beforeHelp);
+    assert.ok(output.includes(description), output);
+  }
+  const beforeCompletion = screen.text().length;
+  screen.type('/help n');
+  await sleep(200);
+  assert.doesNotMatch(screen.text().slice(beforeCompletion), /Create a session|Usage:/);
+  await erase(screen);
+  await screen.shows('/help send\r', '/send only works in the shell');
+  await screen.shows('/help missing\r', "Unknown command 'missing'");
   assert.deepEqual(messages(id), []);
   screen.type('\x03');
   await screen.done();
