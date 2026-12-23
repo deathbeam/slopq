@@ -41,14 +41,7 @@
     ],
     "eqeqeq": ["error", "always", { "null": "ignore" }],
     "func-style": ["error", "declaration", { "allowTypeAnnotation": true }],
-    "no-fallthrough": "error"
-  },
-  "overrides": [
-    {
-      "files": ["src/text.ts", "test/attach.test.ts", "test/transcript.test.ts"],
-      "rules": {
-        "no-control-regex": "off"
-      }
-    }
-  ]
+    "no-fallthrough": "error",
+    "no-control-regex": "off"
+  }
 }
