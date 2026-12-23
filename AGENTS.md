@@ -12,7 +12,7 @@ node --test test/runner.test.ts    # one file
 node bin/slopq.ts --help           # run from source, no build step
 ```
 
-A change is done when `npm run check` and `npm test` both pass.
+A change is done when `npm run check` and `npm test` both pass. Do not format or order code by hand. Run `npm run fix`, then fix only what it still reports.
 
 ## Where code goes
 
@@ -25,6 +25,7 @@ A change is done when `npm run check` and `npm test` both pass.
 
 - Node runs the TypeScript directly: use erasable syntax only and `.ts` in relative imports.
 - Static imports stay acyclic, including type imports.
+- Place top-level constants by hand above types and functions, except where load-time dependencies or side-effect order require otherwise.
 - Session files are shared between processes. Change them under the existing locks in `src/lock.ts` and `src/session.ts`.
 - Core caps long tool results at about 50 KiB (`DESIGN.md` lists the exceptions). Tools that stream use `createOutputCollector` for the same limit.
 - Prefer deleting code, Node built-ins and installed dependencies over new abstractions or packages.

@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+
 import type { JsonObject } from '@earendil-works/pi-ai';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import {
@@ -20,19 +21,26 @@ import {
   type TextStyle,
   truncateToWidth,
 } from '@earendil-works/pi-tui';
+
 import { parseRecords, readBatches } from '../log.ts';
 import type { SessionEvent, SessionMessage } from '../session.ts';
 import { errorText, sanitizeText, toolName } from '../text.ts';
 
 // Display link destinations as text, never as terminal actions (even with PI_HYPERLINKS=1).
 setCapabilityOverrides({ hyperlinks: false, images: null });
-const style = (options: TextStyle) => (text: string) =>
-  styleText(text, options, getTerminalColorMode());
+
 export const dim = style({ dim: true });
 const bold = style({ bold: true });
-const rgb = ({ r, g, b }: RgbColor) => rgbColor(r, g, b);
 
 type Tone = ReturnType<typeof createTheme>['user'];
+
+function style(options: TextStyle) {
+  return (text: string) => styleText(text, options, getTerminalColorMode());
+}
+
+function rgb({ r, g, b }: RgbColor) {
+  return rgbColor(r, g, b);
+}
 
 function createTheme() {
   // Keep the callbacks held by Text, Markdown and Editor when the palette arrives.
@@ -136,11 +144,14 @@ class Detail extends Text {
   render(width: number) {
     if (!this.tone) return [];
     if (width !== this.width) {
-      const clip = (line: string) => sanitizeText(truncateToWidth(line, width - 2, '…'));
+      function clip(line: string) {
+        return sanitizeText(truncateToWidth(line, width - 2, '…'));
+      }
       let state = this.failed ? ' failed' : this.running ? ' …' : '';
       if (!state && !this.worker && !this.result) state = ' done';
-      const preview = (text: string) =>
-        sanitizeText(text.replace(/[\n-\r\x85\u2028\u2029].*/s, '…').replaceAll('\t', ' '));
+      function preview(text: string) {
+        return sanitizeText(text.replace(/[\n-\r\x85\u2028\u2029].*/s, '…').replaceAll('\t', ' '));
+      }
       const label = (this.expanded ? this.name : preview(this.name)) + state;
       let args = '';
       if (this.args && this.expanded) {
@@ -308,7 +319,7 @@ export class Transcript extends Container {
 
   async refresh(dir: string, signal?: AbortSignal) {
     const before = this.eventOffset;
-    const events = async () => {
+    const events: () => Promise<void> = async () => {
       for await (const { data, offset } of readBatches(join(dir, 'events.jsonl'), {
         offset: this.eventOffset,
         signal,

@@ -1,5 +1,6 @@
 import { constants } from 'node:fs';
 import { open, stat } from 'node:fs/promises';
+
 import type { ImageContent } from '@earendil-works/pi-ai';
 
 const maxBase64Size = 4.5 * 1024 * 1024;
@@ -7,9 +8,13 @@ const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a
 
 type MimeType = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
 
-const base64Size = (size: number) => 4 * Math.ceil(size / 3);
-const ascii = (data: Buffer, offset: number, length: number) =>
-  data.toString('ascii', offset, offset + length);
+function base64Size(size: number) {
+  return 4 * Math.ceil(size / 3);
+}
+
+function ascii(data: Buffer, offset: number, length: number) {
+  return data.toString('ascii', offset, offset + length);
+}
 
 function detectMimeType(data: Buffer): MimeType | undefined {
   if (data.length >= 8 && data.subarray(0, 8).equals(pngSignature)) return 'image/png';

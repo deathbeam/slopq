@@ -4,7 +4,9 @@ import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+
 import { slopq } from 'slopq';
+
 import { createSlopq } from '../src/api.ts';
 import { loadSession, sessionConfig } from '../src/session.ts';
 import { oneLine, sanitizeText } from '../src/text.ts';
@@ -35,7 +37,9 @@ function describedSkill(root: string, id: string, description: string) {
   );
 }
 
-const bundled = (name: string) => fileURLToPath(new URL(`../agents/${name}`, import.meta.url));
+function bundled(name: string) {
+  return fileURLToPath(new URL(`../agents/${name}`, import.meta.url));
+}
 
 test('agents() reports effective agents sorted by ID with paths and masks invalid nearer copies', (t) => {
   const { env, extension } = localHome(t);
@@ -52,7 +56,7 @@ test('agents() reports effective agents sorted by ID with paths and masks invali
   let agents = slopq.agents({ cwd: nested });
   assert.deepEqual(
     agents.map((entry) => entry.id),
-    [...agents.map((entry) => entry.id)].sort(),
+    agents.map((entry) => entry.id).sort(),
   );
   assert.ok(agents.every((entry) => isAbsolute(entry.path)));
   assert.deepEqual(
@@ -266,7 +270,9 @@ test('CLI prints headerless inventories with --cwd or process cwd and leaves ls 
   const leaf = writeAgents(nested, 'Nested rules');
   const agentPath = describedAgent(nested, 'local-agent', 'Local agent', ['bash', 'worker']);
   const skillPath = describedSkill(nested, 'skill-one', 'Skill one');
-  const row = (fields: string[]) => fields.map(oneLine).join('\t');
+  function row(fields: string[]) {
+    return fields.map(oneLine).join('\t');
+  }
   const expectedAgents = `${slopq
     .agents({ cwd: nested })
     .map(({ id, path }) => row([id, path]))
@@ -335,7 +341,7 @@ test('CLI agents and skills align IDs and shorten home paths in a terminal, whil
   describedSkill(nested, 's', 'Short skill');
   describedSkill(nested, 'long-skill', 'Long skill');
   writeAgents(nested, 'Nested rules');
-  const terminal = (command: string, cwd: string) => {
+  function terminal(command: string, cwd: string) {
     const child = scriptSync(`exec "$NODE" "$BIN" ${command} --cwd "$CWD"`, {
       ...env,
       NODE: process.execPath,
@@ -345,9 +351,10 @@ test('CLI agents and skills align IDs and shorten home paths in a terminal, whil
     if (child.error) throw child.error;
     assert.equal(child.status, 0, child.stderr);
     return child.stdout.replace(/\r\n/g, '\n').replace(/\n$/, '');
-  };
-  const short = (path: string) =>
-    path.startsWith(`${env.HOME}/`) ? `~${path.slice(env.HOME.length)}` : path;
+  }
+  function short(path: string) {
+    return path.startsWith(`${env.HOME}/`) ? `~${path.slice(env.HOME.length)}` : path;
+  }
 
   const agents = slopq.agents({ cwd: nested });
   assert.deepEqual(

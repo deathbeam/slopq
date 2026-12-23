@@ -10,10 +10,37 @@ import {
 import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+
 import type { EventInput, SessionEvent, SessionMessage } from './session.ts';
 
 export const logPollMs = 50;
 const blockSize = 64 * 1024;
+
+// Scan backward to the last two LFs. Only decode the complete record, never the torn suffix.
+function* scanTail<T>(path: string, size: number) {
+  const chunks = [];
+  let end = 0;
+  for (let offset = size; offset > 0;) {
+    const length = Math.min(blockSize, offset);
+    offset -= length;
+    let chunk = Buffer.allocUnsafe(length);
+    const bytesRead: number = yield { chunk, offset };
+    if (bytesRead !== length) throw new Error(`Short read: ${path}`);
+    if (!end) {
+      const lf = chunk.lastIndexOf(10);
+      if (lf === -1) continue;
+      end = offset + lf + 1;
+      chunk = chunk.subarray(0, lf);
+    }
+    const start = chunk.lastIndexOf(10) + 1;
+    chunks.push(chunk.subarray(start));
+    if (start) break;
+  }
+  const record: T | undefined = end
+    ? JSON.parse(Buffer.concat(chunks.reverse()).toString('utf8'))
+    : undefined;
+  return { record, end, torn: end !== size };
+}
 
 // Resume at the last committed byte, never a torn tail the owner may replace.
 export async function* readBatches(
@@ -81,32 +108,6 @@ export async function firstRecord(
   } finally {
     await file.close();
   }
-}
-
-// Scan backward to the last two LFs. Only decode the complete record, never the torn suffix.
-function* scanTail<T>(path: string, size: number) {
-  const chunks = [];
-  let end = 0;
-  for (let offset = size; offset > 0; ) {
-    const length = Math.min(blockSize, offset);
-    offset -= length;
-    let chunk = Buffer.allocUnsafe(length);
-    const bytesRead: number = yield { chunk, offset };
-    if (bytesRead !== length) throw new Error(`Short read: ${path}`);
-    if (!end) {
-      const lf = chunk.lastIndexOf(10);
-      if (lf === -1) continue;
-      end = offset + lf + 1;
-      chunk = chunk.subarray(0, lf);
-    }
-    const start = chunk.lastIndexOf(10) + 1;
-    chunks.push(chunk.subarray(start));
-    if (start) break;
-  }
-  const record: T | undefined = end
-    ? JSON.parse(Buffer.concat(chunks.reverse()).toString('utf8'))
-    : undefined;
-  return { record, end, torn: end !== size };
 }
 
 export function lastRecord<T extends SessionMessage | SessionEvent>(path: string) {

@@ -16,7 +16,9 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
+
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from '@earendil-works/pi-ai';
+
 import { createSlopq } from '../src/api.ts';
 import { clear, last, listSessions, readSessionState, rm, send, wait } from '../src/runner.ts';
 import {
@@ -40,8 +42,10 @@ function session(t: TestContext, agent = 'default') {
   const { env, ok } = h;
   const id = ok(['new', '--agent', agent, '--model', 'faux/faux-1']).trim();
   env.NODE_OPTIONS = `--import=${new URL('./runner-fixture.ts', import.meta.url)}`;
-  const file = (name: string) => join(env.HOME, name);
-  const start = async (...args: string[]) => {
+  function file(name: string) {
+    return join(env.HOME, name);
+  }
+  async function start(...args: string[]) {
     const options = ['wait', 'last'].includes(args[0]) ? { ...env, NODE_OPTIONS: gate } : env;
     const child = await promisify(execFile)(process.execPath, [bin, ...args], {
       env: options,
@@ -50,7 +54,7 @@ function session(t: TestContext, agent = 'default') {
     });
     assert.equal(child.stderr, '');
     return child.stdout.trim();
-  };
+  }
   return {
     ...h,
     id,
@@ -80,6 +84,7 @@ function firstText(message: SessionMessage | undefined) {
   assert.ok(block && typeof block !== 'string' && block.type === 'text');
   return block.text;
 }
+
 function liveText(s: ReturnType<typeof session>) {
   try {
     const value = JSON.parse(readFileSync(s.path('thinking.json'), 'utf8')) as { text?: unknown };
@@ -200,7 +205,9 @@ test('a newer incomplete, thinking-only or torn record hides a previous answer w
   const s = session(t);
   delete s.env.NODE_OPTIONS;
   const history = s.path('messages.jsonl');
-  const append = (message: unknown) => appendFileSync(history, `${JSON.stringify(message)}\n`);
+  function append(message: unknown) {
+    return appendFileSync(history, `${JSON.stringify(message)}\n`);
+  }
   append(fauxAssistantMessage('old'));
   for (const newer of [
     { role: 'user', content: 'new' },
@@ -390,19 +397,19 @@ if (process.argv[2] === 'send') {
   crypto.randomUUID = () => process.env.SEND_UUID;
   syncBuiltinESMExports();
 }`);
-    const sendAt = (text: string, now: number, uuid: string) => {
+    function sendAt(text: string, now: number, uuid: string) {
       h.env.SEND_NOW = String(now);
       h.env.SEND_UUID = uuid;
       return h.ok(['send', id, text]).trim();
-    };
+    }
     const fd = fs.openSync(h.path(id, 'lock'), 'a', 0o600);
-    const flock = (flag: '-x' | '-u') => {
+    function flock(flag: '-x' | '-u') {
       const child = cp.spawnSync('flock', [flag, '3'], {
         encoding: 'utf8',
         stdio: ['ignore', 'ignore', 'pipe', fd],
       });
       assert.equal(child.status, 0, child.stderr);
-    };
+    }
     const published: string[] = [];
     let queued: string[] = [];
     try {
@@ -839,7 +846,9 @@ test('wait and ls include a running grandchild below an idle worker', async (t) 
   await send(grandchild.id, 'assigned task', worker.id);
   await s.wait('ready');
 
-  const stateOf = async (id: string) => (await listSessions()).find((row) => row.id === id)?.state;
+  async function stateOf(id: string) {
+    return (await listSessions()).find((row) => row.id === id)?.state;
+  }
   const before = [await stateOf(grandchild.id), await stateOf(worker.id), await stateOf(parent.id)];
   let returned = false;
   let scopedReturned = false;
@@ -946,7 +955,9 @@ test('wait carries a live grandchild through an orphaned pending worker', async 
     JSON.stringify({ state: 'running', runId: 'held', pid: process.pid }),
   );
   const release = holdRunnerLock(t, join(sessionDir(grandchild.id), 'lock'));
-  const stateOf = async (id: string) => (await listSessions()).find((row) => row.id === id)?.state;
+  async function stateOf(id: string) {
+    return (await listSessions()).find((row) => row.id === id)?.state;
+  }
   const before = [await stateOf(grandchild.id), await stateOf(worker.id), await stateOf(parent.id)];
   let returned = false;
   const waiter = client.wait(parent.id).then(() => {
@@ -1341,7 +1352,9 @@ test('ls reports waiting, then pending and running after a worker report arrives
   withEnv(t, s.env);
   const parent = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
   const worker = createSession({}, loadSession(parent.id));
-  const stateOf = async (id: string) => (await listSessions()).find((row) => row.id === id)?.state;
+  async function stateOf(id: string) {
+    return (await listSessions()).find((row) => row.id === id)?.state;
+  }
   writeFileSync(join(sessionDir(worker.id), 'inbox', 'queued'), JSON.stringify({ text: 'queued' }));
   const release = holdRunnerLock(t, join(sessionDir(worker.id), 'lock'));
   assert.equal(await stateOf(worker.id), 'pending');
@@ -1404,7 +1417,7 @@ for (const [path, after] of [
     const { readdir, readFile } = fsp;
     let reads = 0;
     let gated: boolean | undefined;
-    const step = () => {
+    function step() {
       if (++reads !== after) return;
       gated = cp.spawnSync('flock', ['-n', h.path(id), 'true']).status === 1;
       // The order drain uses: status first, then consume the request.
@@ -1413,7 +1426,7 @@ for (const [path, after] of [
         JSON.stringify({ state: 'running', runId: 'live', pid: process.pid }),
       );
       rmSync(queued);
-    };
+    }
     t.mock.method(fsp, 'readdir', (async (dir: string) => {
       const names = await readdir(dir);
       if (dir === h.path(id, 'inbox')) step();
@@ -1441,7 +1454,9 @@ test('ls keeps a live runner running, shows a SIGKILLed runner as error, and sto
   withEnv(t, s.env);
   const parent = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
   const worker = createSession({}, loadSession(parent.id));
-  const stateOf = async (id: string) => (await listSessions()).find((row) => row.id === id)?.state;
+  async function stateOf(id: string) {
+    return (await listSessions()).find((row) => row.id === id)?.state;
+  }
   s.hold('tool');
   await send(worker.id, 'tool', parent.id);
   await s.wait('tool-ready');
@@ -1497,7 +1512,9 @@ test('rm refuses while any session in the tree is busy and deletes nothing', asy
 
 test('rm takes one ID and rejects several without deleting anything', (t) => {
   const s = session(t);
-  const pathOf = (id: string) => join(s.env.XDG_STATE_HOME, 'slopq', 'sessions', id);
+  function pathOf(id: string) {
+    return join(s.env.XDG_STATE_HOME, 'slopq', 'sessions', id);
+  }
   const first = s.ok(['new', '--model', 'faux/faux-1']).trim();
   const second = s.ok(['new', '--model', 'faux/faux-1']).trim();
   const several = s.cli(['rm', first, second]);
@@ -1654,14 +1671,14 @@ test('wait and rm keep flock helper errors instead of treating sessions as gone'
   withEnv(t, s.env);
   const victim = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
   s.env.PATH = '';
-  const check = (error: unknown) => {
+  function check(error: unknown) {
     assert.ok(error instanceof Error);
     assert.match(error.message, /^flock -x: spawn flock ENOENT$/);
     assert.ok(
       error.cause instanceof Error && 'code' in error.cause && error.cause.code === 'ENOENT',
     );
     return true;
-  };
+  }
   await assert.rejects(wait(victim.id), check);
   await assert.rejects(rm(victim.id), check);
   assert.ok(existsSync(sessionDir(victim.id)));

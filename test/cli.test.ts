@@ -4,8 +4,10 @@ import { once } from 'node:events';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+
 import { fauxAssistantMessage, fauxText, fauxThinking } from '@earendil-works/pi-ai';
 import { slopq } from 'slopq';
+
 import { sessionConfig } from '../src/session.ts';
 import { bin, home, localHome, scriptSync, writeAgent } from './home.ts';
 

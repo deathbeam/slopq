@@ -15,6 +15,7 @@ import type { ExtensionAPI } from 'slopq';
 
 const BASE_URL = 'https://api.inferhub.dev/v1';
 const ANTHROPIC_BASE_URL = 'https://api.inferhub.dev';
+
 const openAICompat = {
   supportsStore: false,
   supportsDeveloperRole: false,
@@ -54,8 +55,9 @@ async function fetchEntries(key: string, signal: AbortSignal): Promise<Entry[]> 
   return payload.data;
 }
 
-const normalizeModelId = (id: string) =>
-  (id.split('/').pop() ?? id).toLowerCase().replace(/[^a-z0-9]/g, '');
+function normalizeModelId(id: string) {
+  return (id.split('/').pop() ?? id).toLowerCase().replace(/[^a-z0-9]/g, '');
+}
 
 function smallest(entries: readonly Entry[], pick: (entry: Entry) => number | undefined, min = 0) {
   const numbers = entries

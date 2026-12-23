@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+
 import { slopq } from 'slopq';
+
 import { run } from '../src/agent.ts';
 import { createSlopq } from '../src/api.ts';
 import { createRuntime } from '../src/extensions.ts';

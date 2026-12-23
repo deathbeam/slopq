@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+
 import type { AuthInteraction, Models } from '@earendil-works/pi-ai';
+
 import { isMissing, stateDir } from './config.ts';
 
 export interface LoginOptions {

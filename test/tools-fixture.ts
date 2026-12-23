@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, writeFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
+
 import { Agent } from '@earendil-works/pi-agent-core';
 import {
   contentText,
@@ -10,6 +11,7 @@ import {
   fauxThinking,
   type ToolCall,
 } from '@earendil-works/pi-ai';
+
 import { faux } from './faux.ts';
 
 const { steer } = Agent.prototype;
@@ -42,4 +44,5 @@ const respond: FauxResponseFactory = async ({ messages }) => {
     return fauxAssistantMessage('partial', { stopReason: 'error', errorMessage: 'failed' });
   return fauxAssistantMessage('ack');
 };
+
 faux.setResponses([respond]);

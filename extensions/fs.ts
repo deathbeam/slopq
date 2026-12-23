@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { createReadStream } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
+
 import { createOutputCollector, type ExtensionAPI, loadImage } from 'slopq';
 
 const defaultLimit = 100;
@@ -48,9 +49,9 @@ async function ripgrep(
   const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
     child.once('close', (code, signal) => resolve({ code, signal }));
   });
-  const cancel = () => {
+  function cancel() {
     child.kill('SIGKILL');
-  };
+  }
   const output = createOutputCollector();
   const errors = createOutputCollector();
   let lines = 0;

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+
 import {
   contentText,
   fauxAssistantMessage,
@@ -11,6 +12,7 @@ import {
   type ThinkingLevel,
 } from '@earendil-works/pi-ai';
 import { parseModel, slopq } from 'slopq';
+
 import { createSession, loadSession, type SessionMeta } from '../src/session.ts';
 import { freshAgent } from './agent.ts';
 import { faux } from './faux.ts';

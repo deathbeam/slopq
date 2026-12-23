@@ -14,12 +14,14 @@ import fs, {
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+
 import {
   fauxAssistantMessage,
   fauxToolCall,
   type JsonObject,
   type TranscriptContext,
 } from '@earendil-works/pi-ai';
+
 import { createSession, sessionConfig } from '../../src/session.ts';
 import { freshAgent } from '../agent.ts';
 import { localHome, until } from '../home.ts';
@@ -28,6 +30,7 @@ import { directTools, runTool } from '../tool-helpers.ts';
 const cap = 50 * 1024;
 const marker = '[output truncated]';
 const imageLimit = 4.5 * 1024 * 1024;
+
 const images = [
   {
     file: 'png.jpg',
@@ -53,7 +56,10 @@ const images = [
       'UklGRjwAAABXRUJQVlA4IDAAAADQAQCdASoBAAEAAgA0JaACdLoB+AADsAD+8MQL/yC5YXXI1/8gP+QH/ID/+PIAAAA=',
   },
 ] as const;
-const rows = (text: string) => text.trimEnd().split('\n');
+
+function rows(text: string) {
+  return text.trimEnd().split('\n');
+}
 
 async function setup(t: TestContext) {
   const h = localHome(t);
@@ -64,14 +70,17 @@ async function setup(t: TestContext) {
   const tools = await directTools(
     sessionConfig({ model: 'faux/faux-1', agent: 'orchestrator', cwd }),
   );
-  const tool = (name: string) => (args: JsonObject, signal?: AbortSignal) =>
-    runTool(tools, name, args, signal);
-  const content = (name: string) => async (args: JsonObject, signal?: AbortSignal) => {
-    const tool = tools.get(name);
-    assert.ok(tool, name);
-    const result = await tool.execute('test', args, signal, undefined);
-    return result.content;
-  };
+  function tool(name: string) {
+    return (args: JsonObject, signal?: AbortSignal) => runTool(tools, name, args, signal);
+  }
+  function content(name: string) {
+    return async (args: JsonObject, signal?: AbortSignal) => {
+      const tool = tools.get(name);
+      assert.ok(tool, name);
+      const result = await tool.execute('test', args, signal, undefined);
+      return result.content;
+    };
+  }
   return {
     ...h,
     cwd,

@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+
 import { listAgents } from '../src/project.ts';
 import { sessionConfig } from '../src/session.ts';
 import { gitProject, home, localHome, writeAgent } from './home.ts';
@@ -145,8 +146,9 @@ test('agent lookup without Git uses only cwd and ignores parent .agents', (t) =>
 test('agent lookup precedence is nearest local, parent project, global, then bundled', (t) => {
   const { env, agentDir } = localHome(t);
   const { project, nested } = gitProject(env.HOME);
-  const prompt = (cwd: string) =>
-    sessionConfig({ model: 'faux/faux-1', agent: 'worker', cwd }).systemPrompt;
+  function prompt(cwd: string) {
+    return sessionConfig({ model: 'faux/faux-1', agent: 'worker', cwd }).systemPrompt;
+  }
   assert.match(prompt(nested), /You are a delegated coding agent/);
   writeFileSync(join(agentDir, 'worker.md'), '---\ndescription: Global worker\n---\nGlobal prompt');
   assert.equal(prompt(nested), 'Global prompt');

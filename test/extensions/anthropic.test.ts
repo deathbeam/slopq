@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test, { type TestContext } from 'node:test';
+
 import {
   type Api,
   type AssistantMessageEventStream,
@@ -11,6 +12,7 @@ import {
   type SimpleStreamOptions,
   type TranscriptContext,
 } from '@earendil-works/pi-ai';
+
 import {
   BILLING_HEADER_MARKER,
   buildBillingHeaderValue,
@@ -56,6 +58,20 @@ const MODEL = {
 
 const CONTEXT = normalizeContext({ messages: [] });
 
+type SamplePayload = {
+  model: string;
+  stream: boolean;
+  messages: Array<Record<string, unknown>>;
+  system: Array<{ type: string; text: string; cache_control?: unknown }>;
+  [key: string]: unknown;
+};
+
+type CapturingCalls = Array<{
+  model: Model<Api>;
+  context: TranscriptContext;
+  options?: SimpleStreamOptions;
+}>;
+
 /** Independent oracle for the Claude Code billing header recipe. */
 function expectedHeader(
   messageText: string,
@@ -70,14 +86,6 @@ function expectedHeader(
     .slice(0, 3);
   return `x-anthropic-billing-header: cc_version=${version}.${suffix}; cc_entrypoint=${entrypoint}; cch=${cch};`;
 }
-
-type SamplePayload = {
-  model: string;
-  stream: boolean;
-  messages: Array<Record<string, unknown>>;
-  system: Array<{ type: string; text: string; cache_control?: unknown }>;
-  [key: string]: unknown;
-};
 
 function samplePayload(overrides: Record<string, unknown> = {}): SamplePayload {
   return {
@@ -119,22 +127,12 @@ function systemTexts(payload: unknown): string[] {
     : [];
 }
 
-type CapturingCalls = Array<{
-  model: Model<Api>;
-  context: TranscriptContext;
-  options?: SimpleStreamOptions;
-}>;
-
 function capturingDelegate(stream: AssistantMessageEventStream) {
   const calls: CapturingCalls = [];
-  const delegate = (
-    model: Model<Api>,
-    context: TranscriptContext,
-    options?: SimpleStreamOptions,
-  ) => {
+  function delegate(model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) {
     calls.push({ model, context, options });
     return stream;
-  };
+  }
   return { calls, delegate };
 }
 
@@ -328,10 +326,10 @@ test('streamSimple wrapper shapes only OAuth tokens and preserves caller callbac
   assert.equal(isAnthropicOAuthToken(undefined), false);
 
   const callerFetch = (async () => okResponse()) as typeof fetch;
-  const callerOnPayload = (payload: unknown) => {
+  function callerOnPayload(payload: unknown) {
     const next = payload as ReturnType<typeof samplePayload>;
     return { ...next, system: [...next.system, { type: 'text', text: 'INJECTED_BY_CALLER' }] };
-  };
+  }
   assert.equal(
     wrapped(MODEL, CONTEXT, {
       apiKey: OAUTH_TOKEN,
@@ -367,10 +365,10 @@ test('streamSimple wrapper shapes only OAuth tokens and preserves caller callbac
   assert.equal(received?.body, body);
 
   const apiFetch = (async () => okResponse()) as typeof fetch;
-  const apiCallerOnPayload = (payload: unknown) => {
+  function apiCallerOnPayload(payload: unknown) {
     const next = payload as ReturnType<typeof samplePayload>;
     return { ...next, system: [...next.system, { type: 'text', text: 'API_CALLER_BLOCK' }] };
-  };
+  }
   wrapped(MODEL, CONTEXT, {
     apiKey: API_KEY,
     fetch: apiFetch,

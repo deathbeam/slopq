@@ -2,7 +2,14 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'n
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
 import { parse } from 'yaml';
+
+const instructionsGuidance =
+  'The agent prompt defines the task and constraints. AGENTS.md instructions supplement it without overriding it. Among AGENTS.md files, nearer project instructions take precedence over more general project files and global instructions.';
+
+const catalogGuidance =
+  "Use these only if the available tools make it possible. A skill's file at its location must be read before following it.";
 
 export interface AgentInfo {
   id: string;
@@ -16,12 +23,6 @@ export interface SkillInfo {
   description: string;
   path: string;
 }
-
-const instructionsGuidance =
-  'The agent prompt defines the task and constraints. AGENTS.md instructions supplement it without overriding it. Among AGENTS.md files, nearer project instructions take precedence over more general project files and global instructions.';
-
-const catalogGuidance =
-  "Use these only if the available tools make it possible. A skill's file at its location must be read before following it.";
 
 function agentsDir() {
   return join(process.env.HOME || homedir(), '.agents');
@@ -69,7 +70,7 @@ function parseAgent(agent: string, source: string) {
 // Git root through cwd, or just cwd outside a Git worktree.
 function projectDirs(cwd: string): string[] {
   const dirs: string[] = [];
-  for (let dir = cwd; ; ) {
+  for (let dir = cwd; ;) {
     dirs.push(dir);
     if (existsSync(join(dir, '.git'))) return dirs.reverse();
     const parent = dirname(dir);
@@ -135,6 +136,28 @@ function readAgentFile(agent: string, path: string) {
   return { ...parseAgent(agent, readFileSync(path, 'utf8')), path };
 }
 
+function instructionEntries(cwd: string) {
+  const paths = projectDirs(cwd).map((dir) => join(dir, 'AGENTS.md'));
+  const globalPath = join(agentsDir(), 'AGENTS.md');
+  if (!paths.includes(globalPath)) paths.unshift(globalPath);
+  return paths.flatMap((path) => {
+    if (!statSync(path, { throwIfNoEntry: false })?.isFile()) return [];
+    const content = readFileSync(path, 'utf8').trim();
+    return content ? [{ path, content }] : [];
+  });
+}
+
+function parseSkill(id: string, source: string) {
+  const { header } = splitFrontmatter(source);
+  if (header === undefined) return;
+  const parsed: unknown = parse(header);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+  const { name, description } = parsed as Record<string, unknown>;
+  if (name !== id) return;
+  if (typeof description !== 'string' || !description.trim()) return;
+  return { id, description: description.trim() };
+}
+
 export function readAgent(agent: string, cwd: string) {
   if (typeof agent !== 'string' || !/^[\w-]+$/.test(agent)) throw new Error('Invalid agent name');
   for (const dir of agentSourceDirs(cwd)) {
@@ -167,17 +190,6 @@ export function listAgents(cwd: string): AgentInfo[] {
     });
 }
 
-function instructionEntries(cwd: string) {
-  const paths = projectDirs(cwd).map((dir) => join(dir, 'AGENTS.md'));
-  const globalPath = join(agentsDir(), 'AGENTS.md');
-  if (!paths.includes(globalPath)) paths.unshift(globalPath);
-  return paths.flatMap((path) => {
-    if (!statSync(path, { throwIfNoEntry: false })?.isFile()) return [];
-    const content = readFileSync(path, 'utf8').trim();
-    return content ? [{ path, content }] : [];
-  });
-}
-
 export function listInstructions(cwd: string): string[] {
   return instructionEntries(cwd).map(({ path }) => path);
 }
@@ -189,17 +201,6 @@ export function addInstructions(agentPrompt: string, cwd: string) {
     ({ path, content }) => `<instructions source="${path}">\n${content}\n</instructions>`,
   );
   return `${agentPrompt ? `${agentPrompt}\n\n` : ''}${instructionsGuidance}\n\n${rendered.join('\n\n')}`;
-}
-
-function parseSkill(id: string, source: string) {
-  const { header } = splitFrontmatter(source);
-  if (header === undefined) return;
-  const parsed: unknown = parse(header);
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
-  const { name, description } = parsed as Record<string, unknown>;
-  if (name !== id) return;
-  if (typeof description !== 'string' || !description.trim()) return;
-  return { id, description: description.trim() };
 }
 
 export function listSkills(cwd: string): SkillInfo[] {

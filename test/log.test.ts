@@ -3,7 +3,9 @@ import fs, { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import fsp from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import test from 'node:test';
+
 import { slopq } from 'slopq';
+
 import { createEventWriter, lastRecord, parseRecords, readBatches } from '../src/log.ts';
 import { listSessions } from '../src/runner.ts';
 import { localHome } from './home.ts';

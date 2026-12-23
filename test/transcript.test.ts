@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import test from 'node:test';
 import { stripVTControlCharacters as plain } from 'node:util';
+
 import type { JsonObject } from '@earendil-works/pi-ai';
 import { visibleWidth } from '@earendil-works/pi-tui';
+
 import { parseRecords } from '../src/log.ts';
 import type { SessionEvent } from '../src/session.ts';
 import { Transcript } from '../src/tui/transcript.ts';
@@ -54,7 +56,9 @@ test('streamed Markdown, ANSI labels and expandable reports are safe at narrow w
 
 test('streamed paragraphs and tool output keep only the intended row gaps', () => {
   const transcript = new Transcript();
-  const rows = () => transcript.render(50).map((line) => plain(line).trim());
+  function rows() {
+    return transcript.render(50).map((line) => plain(line).trim());
+  }
   replay(transcript, { type: 'text_delta', delta: 'first\n\n' });
   assert.deepEqual(rows(), ['first', '']);
   replay(transcript, { type: 'text_delta', delta: 'second\n\n' }, end('x'));
@@ -97,11 +101,12 @@ test('collapsed tools show readable arguments and expand to the original JSON', 
     transcript.message(assistant(call(id, fields)));
     transcript.message(result(id, ''));
   }
-  const rows = () =>
-    transcript
+  function rows() {
+    return transcript
       .render(90)
       .map((line) => plain(line).slice(1).trimEnd())
       .filter(Boolean);
+  }
   assert.deepEqual(rows(), [
     `sample ${command}`,
     'sample',
@@ -136,8 +141,12 @@ test('incremental replay pairs parallel calls, late results and reused IDs acros
   const log = path(id, 'events.jsonl'),
     history = path(id, 'messages.jsonl');
   const transcript = new Transcript();
-  const refresh = () => transcript.refresh(path(id));
-  const render = () => plain(transcript.render(50).join('\n')).replace(/\s+/g, ' ');
+  function refresh() {
+    return transcript.refresh(path(id));
+  }
+  function render() {
+    return plain(transcript.render(50).join('\n')).replace(/\s+/g, ' ');
+  }
   appendFileSync(log, lines(start('a'), start('b'), end('b'), end('a')));
   const calls = lines(
     { role: 'assistant', stopReason: 'aborted', content: [call('a', { value: 'discarded' })] },

@@ -3,15 +3,18 @@
   "version": "0.1.0",
   "private": true,
   "license": "MIT",
-  "type": "module",
-  "exports": "./src/index.ts",
   "bin": {
     "slopq": "bin/slopq.ts"
   },
+  "os": [
+    "linux"
+  ],
+  "type": "module",
+  "exports": "./src/index.ts",
   "scripts": {
     "build": "node scripts/build.ts",
-    "check": "tsc --noEmit && biome check .",
-    "fix": "biome check --write .",
+    "check": "tsc --noEmit && oxlint . && oxfmt --check \"**/*.{ts,json}\"",
+    "fix": "oxlint --fix .; oxlint --fix . && oxfmt --write \"**/*.{ts,json}\"",
     "pack": "npm run build && npm pack ./dist",
     "test": "node --test test/*.test.ts test/extensions/*.test.ts"
   },
@@ -23,14 +26,14 @@
     "yaml": "^2.9.1"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.12",
+    "@stylistic/eslint-plugin": "6.1.1",
     "@types/node": "26.6.12",
+    "eslint-plugin-perfectionist": "5.14.0",
+    "oxfmt": "0.84.0",
+    "oxlint": "1.99.0",
     "typescript": "7.1.2"
   },
   "engines": {
     "node": "^22.19.0 || >=24.3.0"
-  },
-  "os": [
-    "linux"
-  ]
+  }
 }

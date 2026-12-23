@@ -13,72 +13,6 @@ import type {
 } from '@earendil-works/pi-ai';
 import type { ExtensionAPI } from 'slopq';
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-type TextBlock = {
-  type: string;
-  text: string;
-  cache_control?: unknown;
-  [key: string]: unknown;
-};
-
-// ===== anthropic-message.ts =====
-
-/**
- * Loose structural types for the Anthropic `messages[]` entries this extension
- * reads when building the billing header.
- */
-
-/** A content block inside a message's `content` array. */
-export type MessageBlock = {
-  type?: string;
-  text?: string;
-  [key: string]: unknown;
-};
-
-/** One entry of an Anthropic request's `messages` array. */
-export type MessageParam = {
-  role?: string;
-  content?: string | MessageBlock[];
-  [key: string]: unknown;
-};
-
-// ===== process-environment.ts =====
-
-/** A read-only view of environment variables, as `process.env` holds them. */
-export type Environment = Readonly<Record<string, string | undefined>>;
-
-/**
- * The host's process environment, or an empty one on a runtime without
- * `process`, such as a Cloudflare Worker without Node compat (Issue #94).
- *
- * Every `PI_ANTHROPIC_AUTH_*` read goes through here, so a runtime without
- * `process` gets the defaults instead of a `ReferenceError`.
- */
-export function processEnvironment(): Environment {
-  return typeof process === 'undefined' ? {} : process.env;
-}
-
-// ===== billing-header.ts =====
-
-// ---------------------------------------------------------------------------
-// Billing header construction
-//
-// The `x-anthropic-billing-header` system block identifies the request as
-// Claude Code usage.  Without it, Anthropic classifies an OAuth request as
-// third-party app usage and rejects it with a 400 disguised as
-// "You're out of extra usage."
-//
-// The recipe below must match what Anthropic's backend expects.  The version
-// is a parameter rather than a module constant so the transport can rebuild
-// the same header at a different version (see `src/claude-code-version.ts`).
-//
-// Hashing uses Web Crypto rather than `node:crypto`; its bytes match
-// `createHash("sha256")` over the same string.
-// ---------------------------------------------------------------------------
-
 /** Salt used in the billing header suffix hash. */
 export const BILLING_HEADER_SALT = '59cf53e54c78';
 
@@ -96,6 +30,621 @@ export const DEFAULT_CLAUDE_CODE_ENTRYPOINT = 'sdk-cli';
 
 /** Prefix every billing header carries, used to detect an already-shaped block. */
 export const BILLING_HEADER_MARKER = 'x-anthropic-billing-header:';
+
+// Anthropic gates newly released models on a minimum Claude Code version and
+// rejects OAuth requests below it with `error_code: claude_code_version_too_old`.
+// The version this extension reports in its billing header is what Anthropic
+// keys on, so this module decides whether a new model works at all.
+//
+// There is no upstream source to import the pin from -- pi-ai's own
+// `claudeCodeVersion` is module-private.  Check the current release with
+// `npm view @anthropic-ai/claude-code version`, and confirm it even when a
+// value is handed to you.  Do not read it from a local `claude --version`:
+// the `stable` dist-tag lags `latest` (2.1.267 vs 2.1.280 on 2026-09-22), so
+// a local install is frequently *below* the floor Anthropic requires for new
+// models.
+//
+// Known floors: claude-fable-5-1 requires >= 2.1.251; claude-opus-5-5
+// requires >= 2.1.280.  claude-sonnet-5-5 accepts 2.1.280 with no rejection
+// (measured live on pi 0.99.1; no floor named).
+/**
+ * Claude Code version string embedded in the billing header.
+ *
+ * **Must be kept in sync with the current Claude Code release.**
+ * Update this value when a new Claude Code version ships.  If it drifts
+ * too far from what Anthropic expects, OAuth requests may be rejected or
+ * counted incorrectly.
+ */
+export const CLAUDE_CODE_VERSION = '2.1.323';
+
+/**
+ * Environment variable that overrides {@link CLAUDE_CODE_VERSION}.
+ *
+ * Anthropic gates new models on a minimum Claude Code version (for example,
+ * `claude-opus-5-5` requires >= 2.1.280).  When Anthropic raises that floor
+ * faster than this package publishes a release, this override unblocks users
+ * without editing `claude-code-version.ts` inside `node_modules`.
+ */
+export const CLAUDE_CODE_VERSION_ENV = 'PI_ANTHROPIC_AUTH_CLAUDE_CODE_VERSION';
+
+const CLAUDE_CODE_VERSION_PATTERN = /^\d+\.\d+\.\d+$/;
+
+/**
+ * Matches the `claude-cli/X.Y.Z` token in a `user-agent` header.
+ *
+ * The leading boundary keeps `notclaude-cli/2.1.280` from matching, and the
+ * trailing boundary rejects a version with extra components.
+ */
+const CLAUDE_CLI_USER_AGENT_PATTERN = /(?:^|\s)claude-cli\/(\d+\.\d+\.\d+)(?=\s|$)/;
+
+const CLAUDE_CODE_VERSION_TOO_OLD = 'claude_code_version_too_old';
+
+/** Matches the floor Anthropic names, not the rejected version before it. */
+const REQUIRED_VERSION_PATTERN = /version (\d+\.\d+\.\d+) or newer is required/;
+
+const HINT_PREFIX = '[anthropic]';
+
+const CURRENT_RELEASE =
+  'the current Claude Code release (npm view @anthropic-ai/claude-code dist-tags)';
+
+/** The marker that shows a body may be a continuation, checked before parsing. */
+const CONTINUE_MARKER = '"continue"';
+
+/**
+ * Anthropic OAuth access tokens are issued with an `sk-ant-oat` prefix.
+ *
+ * This is the same signal Pi's built-in Anthropic provider uses internally to
+ * decide whether to emit Claude Code identity headers, so gating on it keeps
+ * our shaping aligned with Pi's own OAuth detection.
+ */
+const ANTHROPIC_OAUTH_TOKEN_MARKER = 'sk-ant-oat';
+
+/**
+ * Claude Code's account profile endpoint.  It answers an OAuth bearer token
+ * with the account and organization behind it; an API key gets a 401
+ * (measured live, Issue #80).
+ */
+const PROFILE_URL = 'https://api.anthropic.com/api/oauth/profile';
+
+const OAUTH_BETA = 'oauth-2025-04-20';
+
+const PROFILE_TIMEOUT_MS = 5000;
+
+/** Version of the upstream pi-anthropic-auth port. */
+export const EXTENSION_VERSION = '3.9.0';
+
+/** The argument that opts the report in to identifying fields. */
+const ACCOUNT_ARGUMENT = '--account';
+
+type TextBlock = {
+  type: string;
+  text: string;
+  cache_control?: unknown;
+  [key: string]: unknown;
+};
+
+/**
+ * Loose structural types for the Anthropic `messages[]` entries this extension
+ * reads when building the billing header.
+ */
+/** A content block inside a message's `content` array. */
+export type MessageBlock = {
+  type?: string;
+  text?: string;
+  [key: string]: unknown;
+};
+
+/** One entry of an Anthropic request's `messages` array. */
+export type MessageParam = {
+  role?: string;
+  content?: string | MessageBlock[];
+  [key: string]: unknown;
+};
+
+/** A read-only view of environment variables, as `process.env` holds them. */
+export type Environment = Readonly<Record<string, string | undefined>>;
+
+/**
+ * The highest Claude Code version Anthropic has demanded this process.
+ *
+ * `createBillingVersionSync` teaches it the floor named in a
+ * `claude_code_version_too_old` rejection, and applies it to every later
+ * request, so only the first request after a floor rise pays the rejected
+ * round trip.  One floor serves every model: a floor Anthropic names is a
+ * released Claude Code version, which real Claude Code sends to every model.
+ */
+export interface LearnedClaudeCodeFloor {
+  /** Raises the floor; a lower, equal, or unparseable version is ignored. */
+  learn(version: string): void;
+  /** Returns `version` raised to the learned floor, if one has been learned. */
+  applyTo(version: string): string;
+}
+
+/** A parsed `claude_code_version_too_old` rejection body. */
+export interface ClaudeCodeVersionRejection {
+  /** The floor Anthropic named, when its message carries a parseable one. */
+  readonly requiredVersion: string | undefined;
+  /**
+   * Returns the same error body with `hint` appended to `error.message`.
+   *
+   * Every other field — `type`, `error.type`, `error.details.error_code`,
+   * `request_id` — is preserved, so consumers keyed on them are unaffected.
+   */
+  withHint(hint: string): string;
+}
+
+/** Why automatic recovery could not turn a rejection into a success. */
+export type RecoveryHintReason =
+  | {
+      /** An explicit env override is absolute, so recovery never runs. */
+      kind: 'override';
+      overrideVersion: string;
+      requiredVersion: string | undefined;
+    }
+  | {
+      /** The billing header already met the floor; Pi's own version did not. */
+      kind: 'upgrade-pi';
+      sentVersion: string;
+    }
+  | {
+      /** No retry was possible, or the retry was rejected too. */
+      kind: 'set-override';
+      requiredVersion: string | undefined;
+    }
+  | {
+      /**
+       * The request carried no billing header, so Anthropic read Pi's own
+       * `claude-cli` user-agent, which neither the pin nor the override changes.
+       */
+      kind: 'no-billing-header';
+      userAgentVersion: string | undefined;
+    };
+
+/**
+ * Per-request reconciliation of our `cc_version` with Pi's reported one.
+ *
+ * Two independent Claude Code version signals reach Anthropic on an OAuth
+ * request: Pi's `user-agent: claude-cli/<version>`, and the `cc_version` in
+ * the billing header this extension injects.  Anthropic gates new models on
+ * the billing header when it is present, so a stale pin blocks a model even
+ * when the host Pi is new enough.
+ *
+ * The bundled pin is a *floor*: when Pi reports a higher version, the
+ * billing header is rebuilt at Pi's version on the way out.  When Pi is at or
+ * below the pin — pi-ai 0.86.0 and pi 0.87.0 both report 2.1.251 — the
+ * request is sent exactly as shaping produced it.
+ *
+ * When Anthropic raises a model's floor above both Pi and the pin, it rejects
+ * the request as `claude_code_version_too_old` and names the floor (Issue
+ * #75).  The sync then retries once with the billing header at that floor,
+ * and teaches it to the shared {@link LearnedClaudeCodeFloor} so later
+ * requests go out at it directly.  Only a 400 is ever read, and only through
+ * a clone, so the streaming success path is untouched.
+ *
+ * pi-ai >=1.5.0 sends later turns of a session as message-thread
+ * continuations without `system`.  The sync splices the billing block back
+ * into each one, the shape Claude Code sends, so a continuation is raised and
+ * recovered like any other request (Issue #90).
+ *
+ * A rejected request that carried no billing header is neither retried nor
+ * learned from: Anthropic gated the user-agent from pi-ai, so the hint says to
+ * upgrade slopq (Issue #86).
+ */
+export interface BillingVersionSync {
+  /**
+   * Records the payload whose billing header may need rebuilding.
+   *
+   * Called from the transport's `onPayload`, which runs before `fetch` on the
+   * same request, so the two share this object's closure.
+   */
+  recordRequest(payload: unknown): void;
+
+  /**
+   * Drop-in `fetch` that raises `cc_version` to Pi's reported version and
+   * recovers from a `claude_code_version_too_old` rejection.
+   *
+   * Pi's version is only observable here: the `user-agent` header is added by
+   * pi-ai's own `createClient`, downstream of every other seam this extension
+   * can reach.
+   */
+  fetch: FetchFunction;
+}
+
+/** What to do about a `claude_code_version_too_old` rejection. */
+type Recovery =
+  | { kind: 'retry'; body: string; requiredVersion: string }
+  | { kind: 'hint'; reason: RecoveryHintReason };
+
+type AnthropicPayload = {
+  model?: unknown;
+  messages?: unknown;
+  system?: unknown;
+  stream?: unknown;
+  [key: string]: unknown;
+};
+
+/**
+ * The `streamSimple` function shape the wrapper returns.
+ *
+ * It matches `ApiStreamSimpleFunction` from `@earendil-works/pi-ai`, the shape
+ * Pi's `ProviderConfig` accepts, and is intentionally wider than a single
+ * concrete model type because Pi registers it per `Api`, not per model.
+ *
+ * `context` is pi-ai's branded `TranscriptContext`, which only
+ * `normalizeContext()` produces.  We never read it — the wrapper forwards it
+ * to the delegate untouched — but naming the type keeps this signature in step
+ * with `provider-composer`'s own declaration, so a future upstream narrowing
+ * surfaces as a type error rather than passing silently.
+ */
+export type AnthropicStreamSimpleDelegate = (
+  model: Model<'anthropic-messages'>,
+  context: TranscriptContext,
+  options?: SimpleStreamOptions,
+) => AssistantMessageEventStream;
+
+export type AnthropicStreamSimple = (
+  model: Model<Api>,
+  context: TranscriptContext,
+  options?: SimpleStreamOptions,
+) => AssistantMessageEventStream;
+
+/** Optional collaborators for {@link createAnthropicOAuthStreamSimple}. */
+export interface AnthropicOAuthStreamOptions {
+  /** Shared owner of the learned Claude Code floor; defaults to a new floor. */
+  learnedFloor?: LearnedClaudeCodeFloor;
+}
+
+/**
+ * The fields of the profile response the status report shows.  Every field is
+ * `null` when the response omits it or gives it an unexpected type, because
+ * the endpoint is undocumented.
+ */
+export interface AccountProfile {
+  organizationType: string | null;
+  rateLimitTier: string | null;
+  seatTier: string | null;
+  subscriptionStatus: string | null;
+  hasExtraUsageEnabled: boolean | null;
+  /** Identifying: shown only on request. */
+  email: string | null;
+  /** Identifying: a personal organization is named after the account email. */
+  organizationName: string | null;
+}
+
+export type AccountLookup =
+  | { kind: 'not-oauth' }
+  | { kind: 'unavailable'; reason: string }
+  | { kind: 'profile'; profile: AccountProfile };
+
+/**
+ * The credential lookups the account report reads: slopq's `Models.getAuth()`
+ * resolves stored OAuth tokens and refreshes them when needed; Pi's
+ * `getApiKeyForProvider` is accepted too.
+ */
+export interface ProviderCredentials {
+  getApiKeyForProvider?(provider: string): Promise<string | undefined>;
+  getAuth?(provider: string): Promise<{ auth?: { apiKey?: string } } | undefined>;
+}
+
+/**
+ * Diagnostic information surfaced via the `anthropic:status` command.
+ */
+export interface ExtensionDiagnostics {
+  /** Version of the ported pi-anthropic-auth extension. */
+  version: string;
+}
+
+/** Narrow subset of slopq's command context the status handler uses. */
+export interface StatusCommandContext {
+  print(text: string): void;
+  /** Resolves each provider's stored credential for the account lookup. */
+  modelRegistry: ProviderCredentials;
+}
+
+/** One provider's account lookup, as the report lists it. */
+export interface ProviderAccount {
+  provider: string;
+  lookup: AccountLookup;
+}
+
+/** The accounts block of the report, fetched per invocation. */
+export interface AccountsReport {
+  accounts: readonly ProviderAccount[];
+  /**
+   * Whether to show the email and organization name. Off by default so a
+   * pasted report does not identify the user.
+   */
+  includeIdentity: boolean;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Lowercase hex SHA-256 of the string's UTF-8 bytes. */
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function parseJsonRecord(text: string): Record<string, unknown> | undefined {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return isRecord(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isContinuationWithoutSystem(value: unknown): boolean {
+  if (!isRecord(value) || Object.hasOwn(value, 'system')) return false;
+  return isRecord(value.thread) && value.thread.type === 'continue';
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * True when a request body provably carries no billing header.
+ *
+ * No header can be built when the conversation's first user message has no
+ * text: shaping adds none, and a message-thread continuation gets none
+ * attached.  A body that is not a string cannot be inspected, so it is not
+ * reported as header-less.
+ */
+function lacksBillingHeader(body: RequestInit['body']): boolean {
+  return typeof body === 'string' && !body.includes(BILLING_HEADER_MARKER);
+}
+
+/**
+ * Reads a response as a `claude_code_version_too_old` rejection.
+ *
+ * Only a 400 is inspected, and only through a clone, so a streaming success
+ * response and any other error reach the SDK exactly as received.
+ */
+async function readVersionRejection(
+  response: Response,
+): Promise<ClaudeCodeVersionRejection | undefined> {
+  if (response.status !== 400) return undefined;
+  return readClaudeCodeVersionRejection(await response.clone().text());
+}
+
+function hint(reason: RecoveryHintReason): Recovery {
+  return { kind: 'hint', reason };
+}
+
+/**
+ * Rebuilds a rejection with the recovery hint appended to `error.message`.
+ *
+ * Status and headers are kept, so the SDK still raises the same
+ * `BadRequestError` with the same `request-id`.  `content-length` and
+ * `content-encoding` are dropped because the new body is decoded and
+ * differently sized.
+ */
+async function hintedResponse(
+  response: Response,
+  rejection: ClaudeCodeVersionRejection,
+  reason: RecoveryHintReason,
+): Promise<Response> {
+  await response.body?.cancel();
+  const headers = new Headers(response.headers);
+  headers.delete('content-length');
+  headers.delete('content-encoding');
+  return new Response(rejection.withHint(describeRecoveryHint(reason)), {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+/** Reads the `user-agent` header off whichever argument carries it. */
+function readUserAgent(
+  input: Parameters<FetchFunction>[0],
+  init: RequestInit | undefined,
+): string | undefined {
+  const source = init?.headers ?? (input instanceof Request ? input.headers : undefined);
+  return source ? (new Headers(source).get('user-agent') ?? undefined) : undefined;
+}
+
+function isAnthropicMessagesPayload(payload: unknown): payload is AnthropicPayload {
+  return (
+    isRecord(payload) &&
+    typeof payload.model === 'string' &&
+    Array.isArray(payload.messages) &&
+    typeof payload.stream === 'boolean'
+  );
+}
+
+/**
+ * Coerce a payload's `system` field into an array of text blocks.
+ *
+ * Anthropic accepts `system` as a bare string, an array of blocks, or nothing
+ * at all; callers that need to inspect or rewrite it want one shape.
+ */
+function normalizeSystemBlocks(system: unknown): TextBlock[] {
+  if (Array.isArray(system)) {
+    return system.map(normalizeSystemBlock);
+  }
+  return system == null ? [] : [normalizeSystemBlock(system)];
+}
+
+function normalizeSystemBlock(block: unknown): TextBlock {
+  if (typeof block === 'string') {
+    return { type: 'text', text: block };
+  }
+
+  if (isRecord(block) && typeof block.text === 'string') {
+    return {
+      ...block,
+      type: 'text',
+      text: block.text,
+    };
+  }
+
+  return { type: 'text', text: '' };
+}
+
+function prependBillingBlock(system: unknown, billingHeader: string | undefined): unknown {
+  if (!billingHeader) {
+    return system;
+  }
+
+  const systemBlocks = normalizeSystemBlocks(system);
+
+  if (systemBlocks.some((block) => block.text.includes(BILLING_HEADER_MARKER))) {
+    return systemBlocks;
+  }
+
+  const billingBlock: TextBlock = { type: 'text', text: billingHeader };
+
+  return [billingBlock, ...systemBlocks];
+}
+
+/** Adds OAuth billing-header shaping and version sync to one request's options. */
+function shapeRequestOptions<TOptions extends StreamOptions>(
+  options: TOptions | undefined,
+  learnedFloor: LearnedClaudeCodeFloor,
+): TOptions {
+  const isOAuthRequest = isAnthropicOAuthToken(options?.apiKey);
+  const callerOnPayload = options?.onPayload;
+  const versionSync = isOAuthRequest
+    ? createBillingVersionSync(learnedFloor, options?.fetch)
+    : undefined;
+
+  const onPayload: SimpleStreamOptions['onPayload'] = async (payload, payloadModel) => {
+    const upstream = callerOnPayload
+      ? ((await callerOnPayload(payload, payloadModel)) ?? payload)
+      : payload;
+
+    if (!isOAuthRequest) {
+      return upstream;
+    }
+
+    versionSync?.recordRequest(upstream);
+    return shapeAnthropicOAuthPayload(upstream);
+  };
+
+  return {
+    ...options,
+    onPayload,
+    ...(versionSync ? { fetch: versionSync.fetch } : {}),
+  } as TOptions;
+}
+
+function parseProfile(body: Record<string, unknown>): AccountProfile {
+  const account = recordAt(body, 'account');
+  const organization = recordAt(body, 'organization');
+  return {
+    organizationType: stringAt(organization, 'organization_type'),
+    rateLimitTier: stringAt(organization, 'rate_limit_tier'),
+    seatTier: stringAt(organization, 'seat_tier'),
+    subscriptionStatus: stringAt(organization, 'subscription_status'),
+    hasExtraUsageEnabled: booleanAt(organization, 'has_extra_usage_enabled'),
+    email: stringAt(account, 'email'),
+    organizationName: stringAt(organization, 'name'),
+  };
+}
+
+function describeFailure(error: unknown): string {
+  if (error instanceof Error && error.name === 'TimeoutError') return 'timeout';
+  return error instanceof Error ? error.message : String(error);
+}
+
+function recordAt(source: Record<string, unknown>, key: string): Record<string, unknown> {
+  const value = source[key];
+  return isRecord(value) ? value : {};
+}
+
+function stringAt(source: Record<string, unknown>, key: string): string | null {
+  const value = source[key];
+  return typeof value === 'string' ? value : null;
+}
+
+function booleanAt(source: Record<string, unknown>, key: string): boolean | null {
+  const value = source[key];
+  return typeof value === 'boolean' ? value : null;
+}
+
+function formatAccounts(report: AccountsReport | undefined): string[] {
+  if (report === undefined) return [];
+  return [
+    '  accounts:',
+    ...report.accounts.map(
+      ({ provider, lookup }) =>
+        `    ${provider}: ${describeLookup(lookup, report.includeIdentity)}`,
+    ),
+  ];
+}
+
+function describeLookup(lookup: AccountLookup, includeIdentity: boolean): string {
+  switch (lookup.kind) {
+    case 'not-oauth':
+      return 'no OAuth login';
+    case 'unavailable':
+      return `unavailable (${lookup.reason})`;
+    case 'profile':
+      return describeProfile(lookup.profile, includeIdentity);
+  }
+}
+
+function describeProfile(profile: AccountProfile, includeIdentity: boolean): string {
+  const parts = [
+    ...(includeIdentity ? [describeIdentity(profile)] : []),
+    profile.organizationType,
+    profile.seatTier && `seat ${profile.seatTier}`,
+    profile.rateLimitTier && `rate limit ${profile.rateLimitTier}`,
+    profile.subscriptionStatus && `subscription ${profile.subscriptionStatus}`,
+    profile.hasExtraUsageEnabled === null
+      ? null
+      : `extra usage ${profile.hasExtraUsageEnabled ? 'on' : 'off'}`,
+  ].filter((part): part is string => Boolean(part));
+  return parts.length === 0 ? 'no plan details' : parts.join(', ');
+}
+
+function describeIdentity({ email, organizationName }: AccountProfile): string {
+  return [email, organizationName && `(${organizationName})`].filter(Boolean).join(' ');
+}
+
+/**
+ * Replaces both provider stream entry points while preserving every other
+ * member. Anthropic messages requests get OAuth shaping on the original
+ * method; other APIs pass through untouched.
+ */
+function wrapProvider(provider: Provider, learnedFloor: LearnedClaudeCodeFloor): Provider {
+  const originalStream = provider.stream.bind(provider);
+  const originalStreamSimple = provider.streamSimple.bind(provider);
+  return {
+    ...provider,
+    stream(model, context, options) {
+      if (model.api === 'anthropic-messages') {
+        return originalStream(model, context, shapeRequestOptions(options, learnedFloor));
+      }
+      return originalStream(model, context, options);
+    },
+    streamSimple(model, context, options) {
+      if (model.api === 'anthropic-messages') {
+        return originalStreamSimple(model, context, shapeRequestOptions(options, learnedFloor));
+      }
+      return originalStreamSimple(model, context, options);
+    },
+  };
+}
+
+/**
+ * The host's process environment, or an empty one on a runtime without
+ * `process`, such as a Cloudflare Worker without Node compat (Issue #94).
+ *
+ * Every `PI_ANTHROPIC_AUTH_*` read goes through here, so a runtime without
+ * `process` gets the defaults instead of a `ReferenceError`.
+ */
+export function processEnvironment(): Environment {
+  return typeof process === 'undefined' ? {} : process.env;
+}
 
 /**
  * Returns the text of the first user message, which seeds the billing hash.
@@ -122,6 +671,17 @@ export function getFirstUserText(messages: MessageParam[]): string {
   return typeof firstTextBlock?.text === 'string' ? firstTextBlock.text : '';
 }
 
+// The `x-anthropic-billing-header` system block identifies the request as
+// Claude Code usage.  Without it, Anthropic classifies an OAuth request as
+// third-party app usage and rejects it with a 400 disguised as
+// "You're out of extra usage."
+//
+// The recipe below must match what Anthropic's backend expects.  The version
+// is a parameter rather than a module constant so the transport can rebuild
+// the same header at a different version (see `resolveClaudeCodeVersion`).
+//
+// Hashing uses Web Crypto rather than `node:crypto`; its bytes match
+// `createHash("sha256")` over the same string.
 /**
  * Builds the `x-anthropic-billing-header` value for a request.
  *
@@ -152,57 +712,6 @@ export async function buildBillingHeaderValue(
   ].join(' ');
 }
 
-/** Lowercase hex SHA-256 of the string's UTF-8 bytes. */
-async function sha256Hex(text: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
-// ===== claude-code-version.ts =====
-
-// ---------------------------------------------------------------------------
-// Claude Code version
-//
-// Anthropic gates newly released models on a minimum Claude Code version and
-// rejects OAuth requests below it with `error_code: claude_code_version_too_old`.
-// The version this extension reports in its billing header is what Anthropic
-// keys on, so this module decides whether a new model works at all.
-//
-// There is no upstream source to import the pin from -- pi-ai's own
-// `claudeCodeVersion` is module-private.  Check the current release with
-// `npm view @anthropic-ai/claude-code version`, and confirm it even when a
-// value is handed to you.  Do not read it from a local `claude --version`:
-// the `stable` dist-tag lags `latest` (2.1.267 vs 2.1.280 on 2026-09-22), so
-// a local install is frequently *below* the floor Anthropic requires for new
-// models.
-//
-// Known floors: claude-fable-5-1 requires >= 2.1.251; claude-opus-5-5
-// requires >= 2.1.280.  claude-sonnet-5-5 accepts 2.1.280 with no rejection
-// (measured live on pi 0.99.1; no floor named).
-// ---------------------------------------------------------------------------
-
-/**
- * Claude Code version string embedded in the billing header.
- *
- * **Must be kept in sync with the current Claude Code release.**
- * Update this value when a new Claude Code version ships.  If it drifts
- * too far from what Anthropic expects, OAuth requests may be rejected or
- * counted incorrectly.
- */
-export const CLAUDE_CODE_VERSION = '2.1.323';
-
-/**
- * Environment variable that overrides {@link CLAUDE_CODE_VERSION}.
- *
- * Anthropic gates new models on a minimum Claude Code version (for example,
- * `claude-opus-5-5` requires >= 2.1.280).  When Anthropic raises that floor
- * faster than this package publishes a release, this override unblocks users
- * without editing `claude-code-version.ts` inside `node_modules`.
- */
-export const CLAUDE_CODE_VERSION_ENV = 'PI_ANTHROPIC_AUTH_CLAUDE_CODE_VERSION';
-
-const CLAUDE_CODE_VERSION_PATTERN = /^\d+\.\d+\.\d+$/;
-
 /**
  * Resolves the Claude Code version used in the billing header.
  *
@@ -229,7 +738,7 @@ export function resolveClaudeCodeVersion(environment: Environment = processEnvir
 /**
  * Reports whether an explicit {@link CLAUDE_CODE_VERSION_ENV} override is set.
  *
- * An override is absolute: `src/billing-version-sync.ts` consults this to
+ * An override is absolute: `createBillingVersionSync` consults this to
  * leave a user's pin alone rather than raising it from Pi's reported version.
  */
 export function hasClaudeCodeVersionOverride(
@@ -237,14 +746,6 @@ export function hasClaudeCodeVersionOverride(
 ): boolean {
   return Boolean(environment[CLAUDE_CODE_VERSION_ENV]?.trim());
 }
-
-/**
- * Matches the `claude-cli/X.Y.Z` token in a `user-agent` header.
- *
- * The leading boundary keeps `notclaude-cli/2.1.280` from matching, and the
- * trailing boundary rejects a version with extra components.
- */
-const CLAUDE_CLI_USER_AGENT_PATTERN = /(?:^|\s)claude-cli\/(\d+\.\d+\.\d+)(?=\s|$)/;
 
 /**
  * Reads the Claude Code version out of Pi's own `user-agent` header.
@@ -288,22 +789,6 @@ export function higherVersion(baseline: string, candidate: string | undefined): 
   return baseline;
 }
 
-/**
- * The highest Claude Code version Anthropic has demanded this process.
- *
- * `src/billing-version-sync.ts` teaches it the floor named in a
- * `claude_code_version_too_old` rejection, and applies it to every later
- * request, so only the first request after a floor rise pays the rejected
- * round trip.  One floor serves every model: a floor Anthropic names is a
- * released Claude Code version, which real Claude Code sends to every model.
- */
-export interface LearnedClaudeCodeFloor {
-  /** Raises the floor; a lower, equal, or unparseable version is ignored. */
-  learn(version: string): void;
-  /** Returns `version` raised to the learned floor, if one has been learned. */
-  applyTo(version: string): string;
-}
-
 export function createLearnedClaudeCodeFloor(): LearnedClaudeCodeFloor {
   let learned: string | undefined;
 
@@ -318,11 +803,6 @@ export function createLearnedClaudeCodeFloor(): LearnedClaudeCodeFloor {
   };
 }
 
-// ===== version-rejection.ts =====
-
-// ---------------------------------------------------------------------------
-// `claude_code_version_too_old` rejections
-//
 // Anthropic rejects an OAuth request for a gated model with a 400 whose
 // `error.details.error_code` is `claude_code_version_too_old` and whose
 // message names the required floor:
@@ -333,58 +813,6 @@ export function createLearnedClaudeCodeFloor(): LearnedClaudeCodeFloor {
 // Measured on 2026-09-23 across both gated models (n=4), the floor is always
 // named this way and is inclusive.  The wording is a convention, not a
 // contract, so an unparseable floor degrades to a hint rather than a guess.
-// ---------------------------------------------------------------------------
-
-const CLAUDE_CODE_VERSION_TOO_OLD = 'claude_code_version_too_old';
-
-/** Matches the floor Anthropic names, not the rejected version before it. */
-const REQUIRED_VERSION_PATTERN = /version (\d+\.\d+\.\d+) or newer is required/;
-
-const HINT_PREFIX = '[anthropic]';
-
-const CURRENT_RELEASE =
-  'the current Claude Code release (npm view @anthropic-ai/claude-code dist-tags)';
-
-/** A parsed `claude_code_version_too_old` rejection body. */
-export interface ClaudeCodeVersionRejection {
-  /** The floor Anthropic named, when its message carries a parseable one. */
-  readonly requiredVersion: string | undefined;
-  /**
-   * Returns the same error body with `hint` appended to `error.message`.
-   *
-   * Every other field — `type`, `error.type`, `error.details.error_code`,
-   * `request_id` — is preserved, so consumers keyed on them are unaffected.
-   */
-  withHint(hint: string): string;
-}
-
-/** Why automatic recovery could not turn a rejection into a success. */
-export type RecoveryHintReason =
-  | {
-      /** An explicit env override is absolute, so recovery never runs. */
-      kind: 'override';
-      overrideVersion: string;
-      requiredVersion: string | undefined;
-    }
-  | {
-      /** The billing header already met the floor; Pi's own version did not. */
-      kind: 'upgrade-pi';
-      sentVersion: string;
-    }
-  | {
-      /** No retry was possible, or the retry was rejected too. */
-      kind: 'set-override';
-      requiredVersion: string | undefined;
-    }
-  | {
-      /**
-       * The request carried no billing header, so Anthropic read Pi's own
-       * `claude-cli` user-agent, which neither the pin nor the override changes.
-       */
-      kind: 'no-billing-header';
-      userAgentVersion: string | undefined;
-    };
-
 /**
  * Parses a response body as a `claude_code_version_too_old` rejection.
  *
@@ -439,17 +867,6 @@ export function describeRecoveryHint(reason: RecoveryHintReason): string {
   }
 }
 
-function parseJsonRecord(text: string): Record<string, unknown> | undefined {
-  try {
-    const parsed: unknown = JSON.parse(text);
-    return isRecord(parsed) ? parsed : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-// ===== thread-continuation.ts =====
-
 /**
  * Carrying the billing header on Anthropic message-thread continuations.
  *
@@ -461,10 +878,6 @@ function parseJsonRecord(text: string): Record<string, unknown> | undefined {
  * the thread's fingerprint, and it gates the Claude Code version exactly as
  * on the request that created the thread (measured live, Issue #90).
  */
-
-/** The marker that shows a body may be a continuation, checked before parsing. */
-const CONTINUE_MARKER = '"continue"';
-
 /**
  * Returns `body` with `system: [{ type: "text", text: headerText }]` spliced
  * in, when `body` is a message-thread continuation that carries no `system`;
@@ -486,71 +899,6 @@ export function withBillingBlockOnContinuation(
 
   const block = JSON.stringify({ type: 'text', text: headerText });
   return `{"system":[${block}],${body.slice(1)}`;
-}
-
-function isContinuationWithoutSystem(value: unknown): boolean {
-  if (!isRecord(value) || Object.hasOwn(value, 'system')) return false;
-  return isRecord(value.thread) && value.thread.type === 'continue';
-}
-
-function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-}
-
-// ===== billing-version-sync.ts =====
-
-/**
- * Per-request reconciliation of our `cc_version` with Pi's reported one.
- *
- * Two independent Claude Code version signals reach Anthropic on an OAuth
- * request: Pi's `user-agent: claude-cli/<version>`, and the `cc_version` in
- * the billing header this extension injects.  Anthropic gates new models on
- * the billing header when it is present, so a stale pin blocks a model even
- * when the host Pi is new enough.
- *
- * The bundled pin is a *floor*: when Pi reports a higher version, the
- * billing header is rebuilt at Pi's version on the way out.  When Pi is at or
- * below the pin — pi-ai 0.86.0 and pi 0.87.0 both report 2.1.251 — the
- * request is sent exactly as shaping produced it.
- *
- * When Anthropic raises a model's floor above both Pi and the pin, it rejects
- * the request as `claude_code_version_too_old` and names the floor (Issue
- * #75).  The sync then retries once with the billing header at that floor,
- * and teaches it to the shared {@link LearnedClaudeCodeFloor} so later
- * requests go out at it directly.  Only a 400 is ever read, and only through
- * a clone, so the streaming success path is untouched.
- *
- * pi-ai >=1.5.0 sends later turns of a session as message-thread
- * continuations without `system`.  The sync splices the billing block back
- * into each one, the shape Claude Code sends, so a continuation is raised and
- * recovered like any other request (Issue #90).
- *
- * A rejected request that carried no billing header is neither retried nor
- * learned from: Anthropic gated the user-agent from pi-ai, so the hint says to
- * upgrade slopq (Issue #86).
- */
-export interface BillingVersionSync {
-  /**
-   * Records the payload whose billing header may need rebuilding.
-   *
-   * Called from the transport's `onPayload`, which runs before `fetch` on the
-   * same request, so the two share this object's closure.
-   */
-  recordRequest(payload: unknown): void;
-
-  /**
-   * Drop-in `fetch` that raises `cc_version` to Pi's reported version and
-   * recovers from a `claude_code_version_too_old` rejection.
-   *
-   * Pi's version is only observable here: the `user-agent` header is added by
-   * pi-ai's own `createClient`, downstream of every other seam this extension
-   * can reach.
-   */
-  fetch: FetchFunction;
 }
 
 export function createBillingVersionSync(
@@ -727,137 +1075,6 @@ export function createBillingVersionSync(
 }
 
 /**
- * True when a request body provably carries no billing header.
- *
- * No header can be built when the conversation's first user message has no
- * text: shaping adds none, and a message-thread continuation gets none
- * attached.  A body that is not a string cannot be inspected, so it is not
- * reported as header-less.
- */
-function lacksBillingHeader(body: RequestInit['body']): boolean {
-  return typeof body === 'string' && !body.includes(BILLING_HEADER_MARKER);
-}
-
-/**
- * Reads a response as a `claude_code_version_too_old` rejection.
- *
- * Only a 400 is inspected, and only through a clone, so a streaming success
- * response and any other error reach the SDK exactly as received.
- */
-async function readVersionRejection(
-  response: Response,
-): Promise<ClaudeCodeVersionRejection | undefined> {
-  if (response.status !== 400) return undefined;
-  return readClaudeCodeVersionRejection(await response.clone().text());
-}
-
-/** What to do about a `claude_code_version_too_old` rejection. */
-type Recovery =
-  | { kind: 'retry'; body: string; requiredVersion: string }
-  | { kind: 'hint'; reason: RecoveryHintReason };
-
-function hint(reason: RecoveryHintReason): Recovery {
-  return { kind: 'hint', reason };
-}
-
-/**
- * Rebuilds a rejection with the recovery hint appended to `error.message`.
- *
- * Status and headers are kept, so the SDK still raises the same
- * `BadRequestError` with the same `request-id`.  `content-length` and
- * `content-encoding` are dropped because the new body is decoded and
- * differently sized.
- */
-async function hintedResponse(
-  response: Response,
-  rejection: ClaudeCodeVersionRejection,
-  reason: RecoveryHintReason,
-): Promise<Response> {
-  await response.body?.cancel();
-  const headers = new Headers(response.headers);
-  headers.delete('content-length');
-  headers.delete('content-encoding');
-  return new Response(rejection.withHint(describeRecoveryHint(reason)), {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  });
-}
-
-/** Reads the `user-agent` header off whichever argument carries it. */
-function readUserAgent(
-  input: Parameters<FetchFunction>[0],
-  init: RequestInit | undefined,
-): string | undefined {
-  const source = init?.headers ?? (input instanceof Request ? input.headers : undefined);
-  return source ? (new Headers(source).get('user-agent') ?? undefined) : undefined;
-}
-
-// ===== request-shaping.ts =====
-
-type AnthropicPayload = {
-  model?: unknown;
-  messages?: unknown;
-  system?: unknown;
-  stream?: unknown;
-  [key: string]: unknown;
-};
-
-function isAnthropicMessagesPayload(payload: unknown): payload is AnthropicPayload {
-  return (
-    isRecord(payload) &&
-    typeof payload.model === 'string' &&
-    Array.isArray(payload.messages) &&
-    typeof payload.stream === 'boolean'
-  );
-}
-
-/**
- * Coerce a payload's `system` field into an array of text blocks.
- *
- * Anthropic accepts `system` as a bare string, an array of blocks, or nothing
- * at all; callers that need to inspect or rewrite it want one shape.
- */
-function normalizeSystemBlocks(system: unknown): TextBlock[] {
-  if (Array.isArray(system)) {
-    return system.map(normalizeSystemBlock);
-  }
-  return system == null ? [] : [normalizeSystemBlock(system)];
-}
-
-function normalizeSystemBlock(block: unknown): TextBlock {
-  if (typeof block === 'string') {
-    return { type: 'text', text: block };
-  }
-
-  if (isRecord(block) && typeof block.text === 'string') {
-    return {
-      ...block,
-      type: 'text',
-      text: block.text,
-    };
-  }
-
-  return { type: 'text', text: '' };
-}
-
-function prependBillingBlock(system: unknown, billingHeader: string | undefined): unknown {
-  if (!billingHeader) {
-    return system;
-  }
-
-  const systemBlocks = normalizeSystemBlocks(system);
-
-  if (systemBlocks.some((block) => block.text.includes(BILLING_HEADER_MARKER))) {
-    return systemBlocks;
-  }
-
-  const billingBlock: TextBlock = { type: 'text', text: billingHeader };
-
-  return [billingBlock, ...systemBlocks];
-}
-
-/**
  * Applies Anthropic Claude Code OAuth shaping to a built provider payload.
  *
  * Billing header construction happens only after the transport seam has
@@ -881,51 +1098,6 @@ export async function shapeAnthropicOAuthPayload(payload: unknown): Promise<unkn
   };
 }
 
-// ===== oauth-transport.ts =====
-
-/**
- * Anthropic Claude Pro/Max OAuth request shaping, as a `streamSimple` wrapper.
- */
-/**
- * Anthropic OAuth access tokens are issued with an `sk-ant-oat` prefix.
- *
- * This is the same signal Pi's built-in Anthropic provider uses internally to
- * decide whether to emit Claude Code identity headers, so gating on it keeps
- * our shaping aligned with Pi's own OAuth detection.
- */
-const ANTHROPIC_OAUTH_TOKEN_MARKER = 'sk-ant-oat';
-
-/**
- * The `streamSimple` function shape the wrapper returns.
- *
- * It matches `ApiStreamSimpleFunction` from `@earendil-works/pi-ai`, the shape
- * Pi's `ProviderConfig` accepts, and is intentionally wider than a single
- * concrete model type because Pi registers it per `Api`, not per model.
- *
- * `context` is pi-ai's branded `TranscriptContext`, which only
- * `normalizeContext()` produces.  We never read it — the wrapper forwards it
- * to the delegate untouched — but naming the type keeps this signature in step
- * with `provider-composer`'s own declaration, so a future upstream narrowing
- * surfaces as a type error rather than passing silently.
- */
-export type AnthropicStreamSimpleDelegate = (
-  model: Model<'anthropic-messages'>,
-  context: TranscriptContext,
-  options?: SimpleStreamOptions,
-) => AssistantMessageEventStream;
-
-export type AnthropicStreamSimple = (
-  model: Model<Api>,
-  context: TranscriptContext,
-  options?: SimpleStreamOptions,
-) => AssistantMessageEventStream;
-
-/** Optional collaborators for {@link createAnthropicOAuthStreamSimple}. */
-export interface AnthropicOAuthStreamOptions {
-  /** Shared owner of the learned Claude Code floor; defaults to a new floor. */
-  learnedFloor?: LearnedClaudeCodeFloor;
-}
-
 /**
  * Returns true when the resolved API key is an Anthropic OAuth access token.
  *
@@ -936,37 +1108,9 @@ export function isAnthropicOAuthToken(apiKey: string | undefined): apiKey is str
   return typeof apiKey === 'string' && apiKey.includes(ANTHROPIC_OAUTH_TOKEN_MARKER);
 }
 
-/** Adds OAuth billing-header shaping and version sync to one request's options. */
-function shapeRequestOptions<TOptions extends StreamOptions>(
-  options: TOptions | undefined,
-  learnedFloor: LearnedClaudeCodeFloor,
-): TOptions {
-  const isOAuthRequest = isAnthropicOAuthToken(options?.apiKey);
-  const callerOnPayload = options?.onPayload;
-  const versionSync = isOAuthRequest
-    ? createBillingVersionSync(learnedFloor, options?.fetch)
-    : undefined;
-
-  const onPayload: SimpleStreamOptions['onPayload'] = async (payload, payloadModel) => {
-    const upstream = callerOnPayload
-      ? ((await callerOnPayload(payload, payloadModel)) ?? payload)
-      : payload;
-
-    if (!isOAuthRequest) {
-      return upstream;
-    }
-
-    versionSync?.recordRequest(upstream);
-    return shapeAnthropicOAuthPayload(upstream);
-  };
-
-  return {
-    ...options,
-    onPayload,
-    ...(versionSync ? { fetch: versionSync.fetch } : {}),
-  } as TOptions;
-}
-
+/**
+ * Anthropic Claude Pro/Max OAuth request shaping, as a `streamSimple` wrapper.
+ */
 /**
  * Wraps a pi-ai Anthropic transport with Claude Pro/Max OAuth shaping.
  *
@@ -984,49 +1128,6 @@ export function createAnthropicOAuthStreamSimple(
       context,
       shapeRequestOptions(options, learnedFloor),
     );
-}
-
-// ===== account-profile.ts =====
-
-/**
- * Claude Code's account profile endpoint.  It answers an OAuth bearer token
- * with the account and organization behind it; an API key gets a 401
- * (measured live, Issue #80).
- */
-const PROFILE_URL = 'https://api.anthropic.com/api/oauth/profile';
-const OAUTH_BETA = 'oauth-2025-04-20';
-const PROFILE_TIMEOUT_MS = 5000;
-
-/**
- * The fields of the profile response the status report shows.  Every field is
- * `null` when the response omits it or gives it an unexpected type, because
- * the endpoint is undocumented.
- */
-export interface AccountProfile {
-  organizationType: string | null;
-  rateLimitTier: string | null;
-  seatTier: string | null;
-  subscriptionStatus: string | null;
-  hasExtraUsageEnabled: boolean | null;
-  /** Identifying: shown only on request. */
-  email: string | null;
-  /** Identifying: a personal organization is named after the account email. */
-  organizationName: string | null;
-}
-
-export type AccountLookup =
-  | { kind: 'not-oauth' }
-  | { kind: 'unavailable'; reason: string }
-  | { kind: 'profile'; profile: AccountProfile };
-
-/**
- * The credential lookups the account report reads: slopq's `Models.getAuth()`
- * resolves stored OAuth tokens and refreshes them when needed; Pi's
- * `getApiKeyForProvider` is accepted too.
- */
-export interface ProviderCredentials {
-  getApiKeyForProvider?(provider: string): Promise<string | undefined>;
-  getAuth?(provider: string): Promise<{ auth?: { apiKey?: string } } | undefined>;
 }
 
 /**
@@ -1070,79 +1171,6 @@ export async function lookupProviderAccount(
   }
 }
 
-function parseProfile(body: Record<string, unknown>): AccountProfile {
-  const account = recordAt(body, 'account');
-  const organization = recordAt(body, 'organization');
-  return {
-    organizationType: stringAt(organization, 'organization_type'),
-    rateLimitTier: stringAt(organization, 'rate_limit_tier'),
-    seatTier: stringAt(organization, 'seat_tier'),
-    subscriptionStatus: stringAt(organization, 'subscription_status'),
-    hasExtraUsageEnabled: booleanAt(organization, 'has_extra_usage_enabled'),
-    email: stringAt(account, 'email'),
-    organizationName: stringAt(organization, 'name'),
-  };
-}
-
-function describeFailure(error: unknown): string {
-  if (error instanceof Error && error.name === 'TimeoutError') return 'timeout';
-  return error instanceof Error ? error.message : String(error);
-}
-
-function recordAt(source: Record<string, unknown>, key: string): Record<string, unknown> {
-  const value = source[key];
-  return isRecord(value) ? value : {};
-}
-
-function stringAt(source: Record<string, unknown>, key: string): string | null {
-  const value = source[key];
-  return typeof value === 'string' ? value : null;
-}
-
-function booleanAt(source: Record<string, unknown>, key: string): boolean | null {
-  const value = source[key];
-  return typeof value === 'boolean' ? value : null;
-}
-
-// ===== diagnostics.ts =====
-
-/** Version of the upstream pi-anthropic-auth port. */
-export const EXTENSION_VERSION = '3.9.0';
-
-/**
- * Diagnostic information surfaced via the `anthropic:status` command.
- */
-export interface ExtensionDiagnostics {
-  /** Version of the ported pi-anthropic-auth extension. */
-  version: string;
-}
-
-/** Narrow subset of slopq's command context the status handler uses. */
-export interface StatusCommandContext {
-  print(text: string): void;
-  /** Resolves each provider's stored credential for the account lookup. */
-  modelRegistry: ProviderCredentials;
-}
-
-/** One provider's account lookup, as the report lists it. */
-export interface ProviderAccount {
-  provider: string;
-  lookup: AccountLookup;
-}
-
-/** The accounts block of the report, fetched per invocation. */
-export interface AccountsReport {
-  accounts: readonly ProviderAccount[];
-  /**
-   * Whether to show the email and organization name. Off by default so a
-   * pasted report does not identify the user.
-   */
-  includeIdentity: boolean;
-}
-
-/** The argument that opts the report in to identifying fields. */
-const ACCOUNT_ARGUMENT = '--account';
-
 /**
  * Returns a compact multi-line diagnostics report.
  */
@@ -1153,46 +1181,6 @@ export function formatDiagnosticsReport(
   return ['anthropic diagnostics', `  version: ${d.version}`, ...formatAccounts(accounts)].join(
     '\n',
   );
-}
-
-function formatAccounts(report: AccountsReport | undefined): string[] {
-  if (report === undefined) return [];
-  return [
-    '  accounts:',
-    ...report.accounts.map(
-      ({ provider, lookup }) =>
-        `    ${provider}: ${describeLookup(lookup, report.includeIdentity)}`,
-    ),
-  ];
-}
-
-function describeLookup(lookup: AccountLookup, includeIdentity: boolean): string {
-  switch (lookup.kind) {
-    case 'not-oauth':
-      return 'no OAuth login';
-    case 'unavailable':
-      return `unavailable (${lookup.reason})`;
-    case 'profile':
-      return describeProfile(lookup.profile, includeIdentity);
-  }
-}
-
-function describeProfile(profile: AccountProfile, includeIdentity: boolean): string {
-  const parts = [
-    ...(includeIdentity ? [describeIdentity(profile)] : []),
-    profile.organizationType,
-    profile.seatTier && `seat ${profile.seatTier}`,
-    profile.rateLimitTier && `rate limit ${profile.rateLimitTier}`,
-    profile.subscriptionStatus && `subscription ${profile.subscriptionStatus}`,
-    profile.hasExtraUsageEnabled === null
-      ? null
-      : `extra usage ${profile.hasExtraUsageEnabled ? 'on' : 'off'}`,
-  ].filter((part): part is string => Boolean(part));
-  return parts.length === 0 ? 'no plan details' : parts.join(', ');
-}
-
-function describeIdentity({ email, organizationName }: AccountProfile): string {
-  return [email, organizationName && `(${organizationName})`].filter(Boolean).join(' ');
 }
 
 /**
@@ -1218,42 +1206,17 @@ export function createStatusCommandHandler(
   };
 }
 
-// ===== extension entry =====
-
-/**
- * Replaces both provider stream entry points while preserving every other
- * member. Anthropic messages requests get OAuth shaping on the original
- * method; other APIs pass through untouched.
- */
-function wrapProvider(provider: Provider, learnedFloor: LearnedClaudeCodeFloor): Provider {
-  const originalStream = provider.stream.bind(provider);
-  const originalStreamSimple = provider.streamSimple.bind(provider);
-  return {
-    ...provider,
-    stream(model, context, options) {
-      if (model.api === 'anthropic-messages') {
-        return originalStream(model, context, shapeRequestOptions(options, learnedFloor));
-      }
-      return originalStream(model, context, options);
-    },
-    streamSimple(model, context, options) {
-      if (model.api === 'anthropic-messages') {
-        return originalStreamSimple(model, context, shapeRequestOptions(options, learnedFloor));
-      }
-      return originalStreamSimple(model, context, options);
-    },
-  };
-}
-
 export default function register(api: ExtensionAPI) {
   const learnedFloor = createLearnedClaudeCodeFloor();
 
   const builtin = api.registry.getProvider('anthropic');
   if (builtin) api.registerProvider(wrapProvider(builtin, learnedFloor));
 
-  const readDiagnostics = (): ExtensionDiagnostics => ({
-    version: EXTENSION_VERSION,
-  });
+  function readDiagnostics(): ExtensionDiagnostics {
+    return {
+      version: EXTENSION_VERSION,
+    };
+  }
   const status = createStatusCommandHandler(readDiagnostics);
 
   api.registerCommand('anthropic:status', (command, ctx) => {

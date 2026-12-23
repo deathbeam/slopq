@@ -16,8 +16,10 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { stripVTControlCharacters as plain } from 'node:util';
+
 import { Command } from 'commander';
 import { slopq } from 'slopq';
+
 import { createSlopq } from '../src/api.ts';
 import { builtinCommands, installCommand } from '../src/commands.ts';
 import {
@@ -42,6 +44,15 @@ import { emptyPlan, writePlan } from './plan-fixture.ts';
 import { assistant, call, end, lines, result, start } from './transcript-fixture.ts';
 
 const fullRedraw = '\x1b[2J\x1b[H\x1b[3J';
+
+type EditorInputEvent = {
+  key: string;
+  text: string;
+  line: number;
+  col: number;
+  token: number;
+  menu: boolean;
+};
 
 function firstUserText(messages: SessionMessage[]) {
   const block = messages.find((m) => m.role === 'user')?.content[0];
@@ -157,25 +168,17 @@ function wrapFlock(h: ReturnType<typeof home>, name: string, probe: string) {
   h.env.PATH = `${dir}:${h.env.PATH}`;
 }
 
-type EditorInputEvent = {
-  key: string;
-  text: string;
-  line: number;
-  col: number;
-  token: number;
-  menu: boolean;
-};
-
 function recordEditorInput(h: ReturnType<typeof home>) {
   const path = join(h.env.HOME, 'editor-input.jsonl');
   h.env.EDITOR_INPUT_LOG = path;
-  const events = (): EditorInputEvent[] =>
-    existsSync(path)
+  function events(): EditorInputEvent[] {
+    return existsSync(path)
       ? readFileSync(path, 'utf8')
           .split('\n')
           .filter((line) => line.endsWith('}'))
           .map((line) => JSON.parse(line) as EditorInputEvent)
       : [];
+  }
   return {
     source: `const originalHandleInput = Editor.prototype.handleInput;
     Editor.prototype.handleInput = function (data) {
@@ -291,12 +294,14 @@ function holdRefreshOutcome(h: ReturnType<typeof home>, outcome: 'fail' | 'abort
 
 async function attached(t: TestContext, env: ReturnType<typeof home>['env'], id: string) {
   const screen = tty(t, env, id);
-  const text = () => plain(screen.text());
-  const shows = async (input: string, output: string) => {
+  function text() {
+    return plain(screen.text());
+  }
+  async function shows(input: string, output: string) {
     const before = text().length;
     screen.type(input);
     await until(() => text().slice(before).includes(output), 5000);
-  };
+  }
   await shows('', 'Ctrl+C detach');
   return { ...screen, text, shows };
 }
@@ -906,7 +911,9 @@ for (const [scheme, background, foreground, high, low] of [
     );
     await until(() => screen.text().slice(before).includes('inline'));
     const redraw = screen.text().slice(before);
-    const tint = (r: number, g: number, b: number) => `\x1b[48;2;${r};${g};${b}m`;
+    function tint(r: number, g: number, b: number) {
+      return `\x1b[48;2;${r};${g};${b}m`;
+    }
     assert.ok(redraw.includes(`${tint(low, low, high)} question`));
     for (const [text, color] of [
       ['question', tint(low, low, high)],
@@ -982,7 +989,9 @@ test('PTY shows all live thinking above the editor until the answer starts', asy
   const { env, ok, path, idle } = h;
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   env.NODE_OPTIONS = `--import=${new URL('./runner-fixture.ts', import.meta.url).href}`;
-  const gate = (name: string) => join(env.HOME, name);
+  function gate(name: string) {
+    return join(env.HOME, name);
+  }
   writeFileSync(gate('hold-thinking_end-0'), '');
   writeFileSync(gate('hold-text_start-1'), '');
   ok(['send', id, 'live-lines']);
@@ -990,7 +999,9 @@ test('PTY shows all live thinking above the editor until the answer starts', asy
   await until(() => existsSync(path(id, 'thinking.json')));
 
   const screen = tty(t, env, id);
-  const text = () => plain(screen.text());
+  function text() {
+    return plain(screen.text());
+  }
   await until(() => text().includes('THOUGHT-12.') && text().includes('running'));
   const raw = screen.text();
   const frame = plain(raw.slice(Math.max(0, raw.lastIndexOf(fullRedraw))));
@@ -1023,7 +1034,9 @@ test('PTY shows all live thinking above the editor until the answer starts', asy
   );
   holdRunnerLock(t, path(id, 'lock'));
   const reattached = tty(t, env, id);
-  const replay = () => plain(reattached.text());
+  function replay() {
+    return plain(reattached.text());
+  }
   await until(() => replay().includes('running'));
   assert.ok(!replay().includes('THOUGHT-'), replay());
   reattached.type('\x03');
@@ -1087,7 +1100,9 @@ test('PTY commands reuse CLI operations and preserve literal slash prompts', asy
   const fetchLog = join(env.HOME, 'fetch-log');
   writeFileSync(fetchMode, 'fail');
   const screen = tty(t, env, id);
-  const text = () => plain(screen.text());
+  function text() {
+    return plain(screen.text());
+  }
   await until(() => text().includes('Ctrl+C detach'));
   let before = text().length;
   screen.type('/models mistral --refresh\r');
@@ -1165,7 +1180,9 @@ test('PTY plan commands survive a broken extension', async (t) => {
   writePlan(env.HOME, emptyPlan);
   h.extension('pty-broken.mjs', `export default () => { throw new Error('pty broken'); };`);
   const screen = tty(t, env, id);
-  const text = () => plain(screen.text());
+  function text() {
+    return plain(screen.text());
+  }
   await until(
     () =>
       text().includes('Ctrl+C detach') &&
@@ -1186,7 +1203,9 @@ test('PTY attach survives subcommand help and argument errors', async (t) => {
   h.fake();
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const screen = tty(t, env, id);
-  const text = () => plain(screen.text());
+  function text() {
+    return plain(screen.text());
+  }
   await until(() => text().includes('Ctrl+C detach'));
   for (const [input, output] of [
     ['/plan get', "missing required argument 'id'"],
@@ -1216,13 +1235,15 @@ test('PTY lists project files, completes commands and keeps // literal', async (
   );
   const id = ok(['new', '--model', 'faux/faux-1', '--cwd', cwd]).trim();
   const screen = tty(t, env, id);
-  const text = () => plain(screen.text());
+  function text() {
+    return plain(screen.text());
+  }
   await until(() => text().includes('Ctrl+C detach'));
-  const shows = async (input: string, output: string) => {
+  async function shows(input: string, output: string) {
     const before = text().length;
     screen.type(input);
     await until(() => text().slice(before).includes(output), 3000);
-  };
+  }
   await shows('/agents\r', 'orchestrator');
   await shows('/skills\r', 'tidy/SKILL.md');
   await shows('/instructions\r', 'project/AGENTS.md');
@@ -1267,7 +1288,9 @@ test('PTY rebuilds extension commands and contains callback failures', async (t)
      }`,
   );
   const screen = tty(t, env, id);
-  const text = () => plain(screen.text());
+  function text() {
+    return plain(screen.text());
+  }
   await until(() => text().includes('Ctrl+C detach'));
   let before = text().length;
   screen.type('/state --value first\r');
@@ -1314,7 +1337,9 @@ test('PTY isolates extension callback failures to the requested command', async 
      });`,
   );
   const screen = tty(t, env, id);
-  const text = () => plain(screen.text());
+  function text() {
+    return plain(screen.text());
+  }
   await until(() => text().includes('Ctrl+C detach'));
   let before = text().length;
   screen.type('/bad\r');
@@ -1362,7 +1387,9 @@ test('PTY login failures and cancellation are ephemeral and restore the editor',
   attachFixture(h);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const screen = tty(t, env, id);
-  const text = () => plain(screen.text());
+  function text() {
+    return plain(screen.text());
+  }
   await until(() => text().includes('Ctrl+C detach'));
   screen.type('before\r');
   await idle(id);
@@ -1425,7 +1452,9 @@ test('PTY login discards command typeahead without leaking it into the editor', 
   attachFixture(h);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const screen = tty(t, env, id);
-  const text = () => plain(screen.text());
+  function text() {
+    return plain(screen.text());
+  }
   await until(() => text().includes('Ctrl+C detach'));
 
   const typeahead = 'PTY-FAKE-SECRET';
@@ -1474,7 +1503,9 @@ test('PTY interrupt and clear use the attached session without entering chat', a
   const gate = join(env.HOME, 'tool');
   writeFileSync(gate, '');
   const screen = tty(t, env, id);
-  const text = () => plain(screen.text());
+  function text() {
+    return plain(screen.text());
+  }
   await until(() => text().includes('Ctrl+C detach'));
   screen.type('tool\r');
   await until(() => existsSync(join(env.HOME, 'tool-ready')));
@@ -1545,14 +1576,14 @@ test('PTY new inherits the session settings and lets options win', async (t) => 
   const parentId = ok(['new', ...options]).trim();
   writeFileSync(path(id, 'meta.json'), JSON.stringify({ ...original, parentId }));
   const known = new Set([id, parentId]);
-  const created = () => {
+  function created() {
     const [created] = ok(['ls'])
       .split('\n')
       .map((row) => row.split('\t')[0])
       .filter((id) => id && !known.has(id));
     known.add(created);
     return created;
-  };
+  }
   const screen = await attached(t, env, id);
   await until(() => screen.text().includes('faux/faux-2:high'));
 
@@ -1723,16 +1754,17 @@ test('PTY completes arguments without changing what Enter runs', async (t) => {
     const time = now - seconds;
     for (const name of ['status.json', 'events.jsonl']) utimesSync(path(session, name), time, time);
   }
-  const cleared = (session: string) =>
-    events(session).filter((event) => event.type === 'clear').length;
+  function cleared(session: string) {
+    return events(session).filter((event) => event.type === 'clear').length;
+  }
   const screen = await attached(t, env, id);
-  const erase = async () => {
+  async function erase() {
     // Escape closes the menu, Ctrl+U clears the line.
     for (const key of ['\x1b', '\x15']) {
       screen.type(key);
       await sleep(50);
     }
-  };
+  }
 
   for (const name of ['login', 'logout', 'models']) {
     await screen.shows(`/${name} fak`, 'Fake');
@@ -2134,7 +2166,9 @@ test('PTY attach expands home in path options and completed paths', async (t) =>
   }, 2000);
   assert.equal(h.json(joined, 'meta').cwd, foo);
 
-  const homeIds = () => listedIds(ok(['ls', '--cwd', env.HOME]));
+  function homeIds() {
+    return listedIds(ok(['ls', '--cwd', env.HOME]));
+  }
   await screen.shows('/new --cwd ~\r', 'Ctrl+C detach');
   await until(() => homeIds().length === 1);
   await screen.shows('/new --cwd "~"\r', 'Ctrl+C detach');
@@ -2188,8 +2222,9 @@ test('PTY caches agent completion until submit', async (t) => {
   const h = home(t);
   const { env, fake, ok } = h;
   fake();
-  const agent = (description: string) =>
-    writeAgent(env.HOME, 'custom', `---\ndescription: ${description}\n---\nCustom.`);
+  function agent(description: string) {
+    return writeAgent(env.HOME, 'custom', `---\ndescription: ${description}\n---\nCustom.`);
+  }
   agent('First agent description');
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const screen = await attached(t, env, id);

@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { arch, platform, release } from 'node:os';
+
 import { type Api, createProvider, type Model, type StreamOptions } from '@earendil-works/pi-ai';
 import { mistralConversationsApi } from '@earendil-works/pi-ai/compat';
 import { type ExtensionAPI, providerData } from 'slopq';

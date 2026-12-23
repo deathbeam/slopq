@@ -16,7 +16,9 @@ import type { TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+
 import type { AssistantMessage } from '@earendil-works/pi-ai';
+
 import type { SessionEvent, SessionMessage, SessionMeta, SessionStatus } from '../src/session.ts';
 
 interface SessionFiles {
@@ -46,16 +48,16 @@ export async function runChild(env: NodeJS.ProcessEnv, script: string, cwd = env
 
 export function holdRunnerLock(t: TestContext, path: string) {
   const fd = openSync(path, 'a', 0o600);
-  const flock = (flag: '-x' | '-u') => {
+  function flock(flag: '-x' | '-u') {
     const child = spawnSync('flock', [flag, '3'], {
       encoding: 'utf8',
       stdio: ['ignore', 'ignore', 'pipe', fd],
     });
     assert.equal(child.status, 0, child.stderr);
-  };
+  }
   flock('-x');
   let held = true;
-  const release = () => {
+  function release() {
     if (!held) return;
     held = false;
     try {
@@ -63,7 +65,7 @@ export function holdRunnerLock(t: TestContext, path: string) {
     } finally {
       closeSync(fd);
     }
-  };
+  }
   t.after(release);
   return release;
 }
@@ -193,21 +195,31 @@ export function home(t: TestContext) {
     else delete env.FAUX_RESPONSES;
   }
 
-  const path = (id: string, name = '') => join(env.XDG_STATE_HOME, 'slopq/sessions', id, name);
-  const json = <K extends keyof SessionFiles>(id: string, name: K): SessionFiles[K] =>
-    JSON.parse(readFileSync(path(id, `${name}.json`), 'utf8'));
-  const log = <K extends keyof Logs>(id: string, name: K): Logs[K][] =>
-    readFileSync(path(id, `${name}.jsonl`), 'utf8')
+  function path(id: string, name = '') {
+    return join(env.XDG_STATE_HOME, 'slopq/sessions', id, name);
+  }
+  function json<K extends keyof SessionFiles>(id: string, name: K): SessionFiles[K] {
+    return JSON.parse(readFileSync(path(id, `${name}.json`), 'utf8'));
+  }
+  function log<K extends keyof Logs>(id: string, name: K): Logs[K][] {
+    return readFileSync(path(id, `${name}.jsonl`), 'utf8')
       .split('\n')
       .slice(0, -1)
       .map((line) => JSON.parse(line));
-  const pending = (id: string) => readdirSync(path(id, 'inbox')).sort();
-  const unlocked = (id: string) =>
-    spawnSync('flock', ['-n', path(id), 'flock', '-n', path(id, 'lock'), 'true'], {
-      timeout: 2000,
-    }).status === 0;
-  const idle = (id: string) =>
-    until(() => !pending(id).length && json(id, 'status').state === 'idle' && unlocked(id));
+  }
+  function pending(id: string) {
+    return readdirSync(path(id, 'inbox')).sort();
+  }
+  function unlocked(id: string) {
+    return (
+      spawnSync('flock', ['-n', path(id), 'flock', '-n', path(id, 'lock'), 'true'], {
+        timeout: 2000,
+      }).status === 0
+    );
+  }
+  function idle(id: string) {
+    return until(() => !pending(id).length && json(id, 'status').state === 'idle' && unlocked(id));
+  }
 
   return {
     env,

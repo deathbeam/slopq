@@ -1,4 +1,5 @@
 import { stripVTControlCharacters } from 'node:util';
+
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 
 // Even an escape sequence split across deltas must not reach the terminal.
@@ -9,8 +10,13 @@ export function sanitizeText(text: string) {
   );
 }
 
-export const toolName = (event: { toolName?: string }) => sanitizeText(event.toolName ?? 'tool');
-export const errorText = (message?: string) => sanitizeText(message ?? 'unknown error');
+export function toolName(event: { toolName?: string }) {
+  return sanitizeText(event.toolName ?? 'tool');
+}
+
+export function errorText(message?: string) {
+  return sanitizeText(message ?? 'unknown error');
+}
 
 export function hasContent(block: AssistantMessage['content'][number]): boolean {
   if (block.type === 'toolCall') return true;

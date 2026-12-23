@@ -2,14 +2,20 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+
 import type { ToolCall } from '@earendil-works/pi-ai';
+
 import type { SessionMessage } from '../../src/session.ts';
 import { gitProject, until, writeAgent } from '../home.ts';
 import { call, toolHome as setup, workerById } from '../tool-helpers.ts';
 
-const bash = (command: string) => call('bash', { command });
-const worker = (task: string, agent?: string) =>
-  call('worker', agent === undefined ? { task } : { task, agent });
+function bash(command: string) {
+  return call('bash', { command });
+}
+
+function worker(task: string, agent?: string) {
+  return call('worker', agent === undefined ? { task } : { task, agent });
+}
 
 function text(message: SessionMessage | undefined) {
   assert.ok(message && typeof message.content !== 'string');
@@ -211,8 +217,12 @@ test('worker returns before completion; only the short worker result wakes the i
 
 test('the final worker result steers a busy parent once without cancelling bash', async (t) => {
   const { env, agentDir, ok, idle, messages, events, json, pending } = setup(t);
-  const file = (name: string) => join(env.HOME, name);
-  const wait = (name: string) => until(() => existsSync(file(name)));
+  function file(name: string) {
+    return join(env.HOME, name);
+  }
+  function wait(name: string) {
+    return until(() => existsSync(file(name)));
+  }
   writeFileSync(join(agentDir, 'tester.md'), '---\ntools: [worker, bash]\n---\nTest.');
   writeFileSync(
     join(agentDir, 'worker.md'),
@@ -374,11 +384,12 @@ test('worker with id continues an idle or running worker and reports once per ru
       .map(text),
     ['assigned task', 'steered task'],
   );
-  const reports = () =>
-    messages(parent)
+  function reports() {
+    return messages(parent)
       .filter((message) => message.role === 'user')
       .map(text)
       .filter((value) => value.startsWith(`[worker ${worker}`));
+  }
   assert.deepEqual(reports(), [`[worker ${worker} stop] ack`]);
 
   ok(['send', parent, workerById(worker, 'idle follow up')]);
@@ -454,16 +465,17 @@ test('worker with id rejects creation options, unknown ids and another parent', 
   const worker = text(messages(parent).find((message) => message.role === 'toolResult'));
   await idle(worker);
   await idle(parent);
-  const sessions = () =>
-    ok(['ls'])
+  function sessions() {
+    return ok(['ls'])
       .trim()
       .split('\n')
       .filter(Boolean)
       .map((row) => row.split('\t')[0])
       .sort();
+  }
   const before = [parent, other, worker].sort();
   assert.deepEqual(sessions(), before);
-  const attempt = async (args: ToolCall['arguments']) => {
+  async function attempt(args: ToolCall['arguments']) {
     const count = events(other).filter((event) => event.type === 'tool_execution_end').length;
     ok(['send', other, call('worker', args)]);
     await idle(other);
@@ -474,7 +486,7 @@ test('worker with id rejects creation options, unknown ids and another parent', 
     assert.equal(end.isError, true);
     assert.deepEqual(sessions(), before);
     return end.error ?? '';
-  };
+  }
   for (const options of [
     { agent: 'worker' },
     { model: 'faux/faux-2' },
@@ -538,11 +550,12 @@ test('worker saves long reports and the parent can read them after worker remova
   ok(['send', parent, call('worker', { task: 'long task', model: 'faux/faux-1' })]);
   await until(() => messages(parent).some((message) => message.role === 'toolResult'));
   const worker = text(messages(parent).find((message) => message.role === 'toolResult'));
-  const reports = () =>
-    messages(parent)
+  function reports() {
+    return messages(parent)
       .filter((message) => message.role === 'user')
       .map(text)
       .filter((value) => value.startsWith(`[worker ${worker}`));
+  }
   await until(() => reports().length === 1);
   await idle(worker);
   await idle(parent);
@@ -579,11 +592,12 @@ test('worker startup errors use the same saved cap', async (t) => {
   ok(['send', parent, call('worker', { task: 'first', model: 'noauth/long' })]);
   await until(() => messages(parent).some((entry) => entry.role === 'toolResult'));
   const worker = text(messages(parent).find((entry) => entry.role === 'toolResult'));
-  const reports = () =>
-    messages(parent)
+  function reports() {
+    return messages(parent)
       .filter((entry) => entry.role === 'user')
       .map(text)
       .filter((value) => value.startsWith(`[worker ${worker}`));
+  }
   await until(() => reports().length === 1 && unlocked(worker));
   await idle(parent);
 

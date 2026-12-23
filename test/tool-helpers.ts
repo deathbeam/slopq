@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
+
 import {
   contentText,
   fauxToolCall,
   type JsonObject,
   validateToolArguments,
 } from '@earendil-works/pi-ai';
+
 import { createSlopq } from '../src/api.ts';
 import { bindTools, createRuntime, type ExtensionContext } from '../src/extensions.ts';
 import { home } from './home.ts';
@@ -16,8 +18,13 @@ export function toolHome(t: TestContext) {
   return h;
 }
 
-export const call = (name: string, args: JsonObject) => JSON.stringify(fauxToolCall(name, args));
-export const workerById = (id: string, task: string) => call('worker', { task, id });
+export function call(name: string, args: JsonObject) {
+  return JSON.stringify(fauxToolCall(name, args));
+}
+
+export function workerById(id: string, task: string) {
+  return call('worker', { task, id });
+}
 
 export async function directTools(
   session: ExtensionContext['session'],

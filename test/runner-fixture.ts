@@ -6,6 +6,7 @@ import fsp from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { basename, dirname } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+
 import { Agent, type AgentTool } from '@earendil-works/pi-agent-core';
 import {
   contentText,
@@ -15,6 +16,7 @@ import {
   fauxThinking,
   fauxToolCall,
 } from '@earendil-works/pi-ai';
+
 import { readStatus } from '../src/session.ts';
 import { faux } from './faux.ts';
 import { file, mark, pause, waiting } from './gate-fixture.ts';
@@ -44,6 +46,7 @@ fs.renameSync = (from, to) => {
     pause('settled');
   }
 };
+
 if (process.argv[2] === 'send' && process.argv[4] === 'held') {
   const { closeSync } = fs;
   fs.closeSync = (fd) => {
@@ -51,6 +54,7 @@ if (process.argv[2] === 'send' && process.argv[4] === 'held') {
     closeSync(fd);
   };
 }
+
 syncBuiltinESMExports();
 
 const tool: AgentTool<object, undefined> = {
@@ -141,4 +145,5 @@ const respond: FauxResponseFactory = ({ messages }) => {
     );
   return fauxAssistantMessage(text);
 };
+
 faux.setResponses([respond]);

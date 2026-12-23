@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
+
 import {
   contentText,
   fauxAssistantMessage,
@@ -10,6 +11,7 @@ import {
   type JsonObject,
   type TranscriptContext,
 } from '@earendil-works/pi-ai';
+
 import { createSlopq } from '../../src/api.ts';
 import { send } from '../../src/runner.ts';
 import {
@@ -99,8 +101,13 @@ test('worker uses a static description and accepts described or worker targets u
   assert.equal(parameters.properties.id.type, 'string');
   assert.equal(parameters.properties.thinking, undefined);
   assert.match(toolDescription, /provider\/model\[:thinking\]/);
-  const run = (agent?: string) =>
-    runTool(tools, 'worker', agent === undefined ? { task: 'work' } : { task: 'work', agent });
+  function run(agent?: string) {
+    return runTool(
+      tools,
+      'worker',
+      agent === undefined ? { task: 'work' } : { task: 'work', agent },
+    );
+  }
   for (const agent of ['orchestrator', 'plain', 'broken', 'missing']) {
     await assert.rejects(run(agent), /Agent not available for delegation/);
   }
@@ -156,12 +163,12 @@ test('only child sessions get the worker instructions, once per request', async 
     [createSession(options, parent), 1],
   ] as const) {
     const prompts: string[] = [];
-    const record =
-      (reply: Parameters<typeof fauxAssistantMessage>[0]) =>
-      ({ messages }: TranscriptContext) => {
+    function record(reply: Parameters<typeof fauxAssistantMessage>[0]) {
+      return ({ messages }: TranscriptContext) => {
         prompts.push(JSON.stringify(messages));
         return fauxAssistantMessage(reply);
       };
+    }
     faux.setResponses([record(fauxToolCall('ls', {})), record('done')]);
     await (await freshAgent(session)).prompt('look');
     assert.equal(prompts.length, 2);
@@ -251,16 +258,17 @@ test('worker resolves model suffixes over agent and parent defaults', async (t) 
   const h = await workerTools(t, {
     combos: { cheap: ['faux/faux-2'] },
   });
-  const worker = (model?: string) =>
-    writeFileSync(
+  function worker(model?: string) {
+    return writeFileSync(
       join(h.agentDir, 'worker.md'),
       `---${model ? `\nmodel: ${model}` : ''}\n---\nWork.`,
     );
-  const check = async (args: JsonObject, model: string, thinking: string) => {
+  }
+  async function check(args: JsonObject, model: string, thinking: string) {
     const child = loadSession(await runTool(h.tools, 'worker', { task: 'work', ...args }));
     assert.equal(child.model, model);
     assert.equal(child.thinking, thinking);
-  };
+  }
 
   worker('faux/faux-1:high');
   await check({ model: 'combo/cheap' }, 'combo/cheap', 'off');
@@ -418,8 +426,12 @@ for (const [model, error] of [
     ok(['send', parent, call('worker', { task: 'first task', model })]);
     await idle(parent);
     const worker = toolText(messages(parent), 'worker');
-    const errors = () => events(worker).filter((event) => event.type === 'error');
-    const parentReports = () => reports(messages(parent), worker);
+    function errors() {
+      return events(worker).filter((event) => event.type === 'error');
+    }
+    function parentReports() {
+      return reports(messages(parent), worker);
+    }
     await until(() => errors().length === 1 && parentReports().length === 1 && unlocked(worker));
     await idle(parent);
 
@@ -497,7 +509,9 @@ test('startup failure ignores direct sends and reports a delegated retry once wi
     { agent: 'worker', model: 'faux/missing', cwd: h.env.HOME },
     loadSession(parent.id),
   );
-  const errors = () => h.events(worker.id).filter((event) => event.type === 'error');
+  function errors() {
+    return h.events(worker.id).filter((event) => event.type === 'error');
+  }
 
   await send(worker.id, 'direct task');
   await until(() => errors().length === 1 && h.unlocked(worker.id));

@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { resolve } from 'node:path';
+
 import type { ImageContent, TextContent } from '@earendil-works/pi-ai';
 import { createOutputCollector, type ExtensionAPI, loadImage } from 'slopq';
 

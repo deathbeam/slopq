@@ -1,5 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+
 import type { OAuthAuth, Provider } from '@earendil-works/pi-ai';
+
 import { builtins } from '../src/models.ts';
 import { fakeKey as apiKey, fakeProvider, oauthAuth, token } from './auth-fixture.ts';
 
@@ -41,6 +43,7 @@ const oauth: OAuthAuth = {
     return token(`access-${label}-${code}`, `refresh-${code}`);
   },
 };
+
 const callback: OAuthAuth = {
   ...oauthAuth(),
   name: 'Callback OAuth',
@@ -69,17 +72,21 @@ const callback: OAuthAuth = {
     return token(`callback-${note}`, 'callback-refresh');
   },
 };
-const deviceOAuth = (id: string): OAuthAuth => ({
-  ...oauthAuth(),
-  name: `${id} OAuth`,
-  async login(interaction, options) {
-    const idValue = options?.getDeviceId?.();
-    if (!idValue) throw new Error('Missing device ID');
-    console.log(idValue);
-    await interaction.prompt({ type: 'manual_code', message: 'Paste device code' });
-    return token(`device-${idValue}`, 'device-refresh');
-  },
-});
+
+function deviceOAuth(id: string): OAuthAuth {
+  return {
+    ...oauthAuth(),
+    name: `${id} OAuth`,
+    async login(interaction, options) {
+      const idValue = options?.getDeviceId?.();
+      if (!idValue) throw new Error('Missing device ID');
+      console.log(idValue);
+      await interaction.prompt({ type: 'manual_code', message: 'Paste device code' });
+      return token(`device-${idValue}`, 'device-refresh');
+    },
+  };
+}
+
 const delayed: OAuthAuth = {
   ...oauthAuth(),
   name: 'Delayed OAuth',
@@ -91,6 +98,7 @@ const delayed: OAuthAuth = {
     return token(`first-${first}-second-${second}`);
   },
 };
+
 const waiting: OAuthAuth = {
   ...oauthAuth(),
   name: 'Waiting OAuth',
@@ -109,6 +117,7 @@ const waiting: OAuthAuth = {
     throw new Error('Waiting login was not cancelled');
   },
 };
+
 const markers: OAuthAuth = {
   ...oauthAuth(),
   name: 'Marker OAuth',
@@ -118,6 +127,7 @@ const markers: OAuthAuth = {
     return token(`${visible}:${hidden}`);
   },
 };
+
 const carry: OAuthAuth = {
   ...oauthAuth(),
   name: 'Carry OAuth',
@@ -127,6 +137,7 @@ const carry: OAuthAuth = {
     return token(`${hidden}:${visible}`);
   },
 };
+
 const undo: OAuthAuth = {
   ...oauthAuth(),
   name: 'Undo OAuth',
@@ -151,6 +162,7 @@ const undo: OAuthAuth = {
     return token(note);
   },
 };
+
 const entries: Provider[] = [
   { ...fakeProvider('both', { apiKey, oauth }), name: 'Both' },
   { ...fakeProvider('carry', { oauth: carry }), name: 'Carry' },
@@ -168,5 +180,6 @@ const entries: Provider[] = [
   },
   { ...fakeProvider('callback', { oauth: callback }), name: 'Callback' },
 ];
+
 const previous = builtins.providers;
 builtins.providers = () => [...previous(), ...entries];

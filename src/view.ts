@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pipeline } from 'node:stream/promises';
+
 import type { CommandRouter } from './commands.ts';
 import { parseRecords, readBatches } from './log.ts';
 import { send } from './runner.ts';
@@ -65,7 +66,9 @@ export async function view(
   }
   try {
     await pipeline(async function* ({ signal }: { signal?: AbortSignal } = {}) {
-      const more = () => follow || reading;
+      function more() {
+        return follow || reading;
+      }
       for await (const { data } of readBatches(path, { follow: more, signal })) {
         yield render ? parseRecords<SessionEvent>(data).map(render).join('') : data;
       }

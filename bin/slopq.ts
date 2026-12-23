@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 import { constants } from 'node:os';
 import { text as readText } from 'node:stream/consumers';
+
 import { Command, CommanderError } from 'commander';
 import { slopq } from 'slopq';
+
 import {
   addSessionOptions,
   builtinCommands,
@@ -90,8 +92,9 @@ async function main() {
     const prompt =
       text?.trim() && piped.trim() ? `${text}\n\n${piped}` : text?.trim() ? text : piped;
     const controller = new AbortController();
-    const cancel = (signal: NodeJS.Signals) =>
-      controller.abort(new Error(`Interrupted by ${signal}`));
+    function cancel(signal: NodeJS.Signals) {
+      return controller.abort(new Error(`Interrupted by ${signal}`));
+    }
     process.on('SIGINT', cancel);
     process.on('SIGTERM', cancel);
     try {

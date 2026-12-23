@@ -6,9 +6,19 @@ import { join } from 'node:path';
 
 const home = process.env.HOME;
 if (!home) throw new Error('Fixture needs HOME');
-export const file = (name: string) => join(home, name);
-export const mark = (name: string) => fs.writeFileSync(file(name), '');
-export const waiting = (name: string) => fs.existsSync(file(name));
+const fixtureHome = home;
+
+export function file(name: string) {
+  return join(fixtureHome, name);
+}
+
+export function mark(name: string) {
+  return fs.writeFileSync(file(name), '');
+}
+
+export function waiting(name: string) {
+  return fs.existsSync(file(name));
+}
 
 export function pause(name: string) {
   mark(`${name}-ready`);
@@ -19,6 +29,7 @@ export function pause(name: string) {
 
 const command = process.argv[2];
 const observer = command === 'wait' || command === 'last';
+
 if (observer) {
   registerHooks({
     resolve(specifier, context, next) {

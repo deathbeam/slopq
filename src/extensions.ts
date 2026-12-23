@@ -3,6 +3,7 @@ import { readdirSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { extname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+
 import type {
   AfterToolCallContext,
   AfterToolCallResult,
@@ -18,11 +19,15 @@ import type {
 } from '@earendil-works/pi-agent-core';
 import type { Models, Provider } from '@earendil-works/pi-ai';
 import type { Command } from 'commander';
+
 import type { SlopqContext } from './api.ts';
 import type { LoginOptions } from './auth.ts';
 import { configDir, isMissing } from './config.ts';
 import { createRegistry } from './models.ts';
 import type { Session, SessionMeta } from './session.ts';
+
+const registration = new AsyncLocalStorage<{ active: boolean }>();
+let cached: Promise<Runtime> | undefined;
 
 export interface CommandContext extends SlopqContext {
   readonly session?: Session;
@@ -45,8 +50,10 @@ export interface ExtensionContext extends SlopqContext {
   readonly messages: readonly AgentMessage[];
 }
 
-export interface ExtensionTool<Args extends object = Record<string, unknown>, Details = unknown>
-  extends Omit<AgentTool<object, Details>, 'execute' | 'label'> {
+export interface ExtensionTool<
+  Args extends object = Record<string, unknown>,
+  Details = unknown,
+> extends Omit<AgentTool<object, Details>, 'execute' | 'label'> {
   label?: string;
   execute(
     toolCallId: string,
@@ -84,9 +91,6 @@ type RegisteredTool = ExtensionTool<object, unknown>;
 type HookBoard = { [K in keyof ExtensionHooks]: ExtensionHooks[K][] };
 
 export type Runtime = Awaited<ReturnType<typeof createRuntime>>;
-
-const registration = new AsyncLocalStorage<{ active: boolean }>();
-let cached: Promise<Runtime> | undefined;
 
 export function bindTools(tools: ReadonlyMap<string, RegisteredTool>, ctx: ExtensionContext) {
   const bound = new Map<string, AgentTool<object, unknown>>();

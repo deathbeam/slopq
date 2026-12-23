@@ -10,12 +10,14 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+
 import {
   contentText,
   fauxAssistantMessage,
   fauxToolCall,
   type JsonObject,
 } from '@earendil-works/pi-ai';
+
 import { listAgents } from '../../src/project.ts';
 import { sessionConfig } from '../../src/session.ts';
 import { home, localHome, runChild } from '../home.ts';
@@ -325,7 +327,9 @@ test('reads leave no state and unreadable plans are reported without overwriting
   assert.equal(await runTool(tools, 'plan_list', {}), `No plans in ${plansDir}.`);
   assert.ok(!existsSync(join(project, '.pi')));
   const missing = `No plan missing in ${plansDir}.`;
-  const rejectsMissing = (error: unknown) => error instanceof Error && error.message === missing;
+  function rejectsMissing(error: unknown) {
+    return error instanceof Error && error.message === missing;
+  }
   await assert.rejects(runTool(tools, 'plan_get', { plan: 'missing' }), rejectsMissing);
   assert.ok(!existsSync(join(project, '.pi')));
 
@@ -444,12 +448,14 @@ test('mutations validate ids, text, statuses, dependencies and cycles and preser
     detail: 'D2',
     dependsOn: ['t1'],
   });
-  const snapshot = () => readFileSync(file, 'utf8');
-  const unchanged = async (name: string, args: JsonObject, pattern: RegExp) => {
+  function snapshot() {
+    return readFileSync(file, 'utf8');
+  }
+  async function unchanged(name: string, args: JsonObject, pattern: RegExp) {
     const before = snapshot();
     await assert.rejects(runTool(tools, name, args), pattern);
     assert.equal(snapshot(), before, `${name} changed the plan`);
-  };
+  }
 
   for (const [name, args, pattern] of [
     ['plan', { plan: 'Bad Plan', title: 'T', goal: 'G', detail: 'D' }, /kebab-case/],

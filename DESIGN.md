@@ -90,8 +90,7 @@ unverified.
 
 ## Module order
 
-Keep static imports acyclic, including type imports. Within a module, start with imports, types
-and constants. Put private helpers before their callers and keep mutually recursive helpers together.
+See `AGENTS.md` for manual constant placement and load-time exceptions.
 
 `src/config.ts` reads settings and resolves paths. `src/extensions.ts` owns registration and the
 command types that extensions use. The CLI loads it at startup. The JavaScript client and detached

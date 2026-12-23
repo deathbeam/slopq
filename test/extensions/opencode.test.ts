@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+
 import {
   type Api,
   type AssistantMessageEvent,
@@ -11,6 +12,7 @@ import {
   type Provider,
   type TranscriptContext,
 } from '@earendil-works/pi-ai';
+
 import { run } from '../../src/agent.ts';
 import { createRuntime } from '../../src/extensions.ts';
 import { builtins, FileModelsStore, listModels, loadCachedModels } from '../../src/models.ts';
@@ -24,8 +26,10 @@ const REQUEST_ID = /^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$/;
 const GATE_NAMES = ['bash', 'edit', 'glob', 'grep', 'read'];
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
-const chunk = (delta: Record<string, unknown>): string =>
-  `data: ${JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', created: 1, model: 'm', choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`;
+function chunk(delta: Record<string, unknown>): string {
+  return `data: ${JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', created: 1, model: 'm', choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`;
+}
+
 const finish = `data: ${JSON.stringify({
   id: 'c1',
   object: 'chat.completion.chunk',
@@ -34,6 +38,7 @@ const finish = `data: ${JSON.stringify({
   choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
   usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
 })}\n\n`;
+
 const plainSse =
   chunk({ role: 'assistant', content: '' }) +
   chunk({ content: 'Hel' }) +
@@ -42,6 +47,13 @@ const plainSse =
   'data: [DONE]\n\n';
 
 type Request = { url: string; headers: Record<string, string>; body: Record<string, unknown> };
+
+type FreeOptions = {
+  tools?: string[];
+  sessionId?: string;
+  headers?: Record<string, string | null>;
+  onPayload?: (payload: unknown, model: Model<Api>) => unknown | Promise<unknown>;
+};
 
 function makeModel(
   id: string,
@@ -80,13 +92,6 @@ function builtinStream(model: Model<Api>, options?: { signal?: AbortSignal }) {
     },
   );
 }
-
-type FreeOptions = {
-  tools?: string[];
-  sessionId?: string;
-  headers?: Record<string, string | null>;
-  onPayload?: (payload: unknown, model: Model<Api>) => unknown | Promise<unknown>;
-};
 
 async function runFree(
   provider: Provider,
@@ -140,10 +145,11 @@ async function runFree(
   return { requests, request };
 }
 
-const toolNames = (request: Request): string[] =>
-  ((request.body.tools ?? []) as Array<{ function: { name: string } }>).map(
+function toolNames(request: Request): string[] {
+  return ((request.body.tools ?? []) as Array<{ function: { name: string } }>).map(
     (tool) => tool.function.name,
   );
+}
 
 function header(request: Request, name: string): string {
   const value = request.headers[name];
@@ -151,12 +157,14 @@ function header(request: Request, name: string): string {
   return value;
 }
 
-const price = (input: number, output: number, cacheWrite = 0) => ({
-  text: {
-    input: { price: input, cache: { read: input / 10, write: cacheWrite } },
-    output: { price: output },
-  },
-});
+function price(input: number, output: number, cacheWrite = 0) {
+  return {
+    text: {
+      input: { price: input, cache: { read: input / 10, write: cacheWrite } },
+      output: { price: output },
+    },
+  };
+}
 
 const catalog = {
   object: 'list',
@@ -232,7 +240,9 @@ test('OpenCode Go sends a fresh x-opencode-session per run and reuses persistent
     return new Response(null, { status: 400 });
   });
 
-  const config = () => sessionConfig({ model: 'opencode-go/deepseek-v4.1-flash:high' });
+  function config() {
+    return sessionConfig({ model: 'opencode-go/deepseek-v4.1-flash:high' });
+  }
   await (await freshAgent(config())).prompt('hello');
   await (await freshAgent(config())).prompt('hello');
   assert.ok(ids[0] && ids[1], 'expected a session header on both runs');
@@ -260,10 +270,12 @@ test('preserves builtin OpenCode fields and delegates non-free models untouched'
     context: TranscriptContext;
     options: unknown;
   }> = [];
-  const filterModels = (models: readonly Model<Api>[]) =>
-    models.filter((model) => model.id !== 'half-paid');
-  const filterAllModels = (models: readonly Model<Api>[]) =>
-    models.filter((model) => model.id !== 'responses-free');
+  function filterModels(models: readonly Model<Api>[]) {
+    return models.filter((model) => model.id !== 'half-paid');
+  }
+  function filterAllModels(models: readonly Model<Api>[]) {
+    return models.filter((model) => model.id !== 'responses-free');
+  }
   const auth = {
     apiKey: { name: 'Custom key', resolve: async () => ({ auth: { apiKey: 'custom-key' } }) },
   };
@@ -494,12 +506,14 @@ test('OpenCode catalog maps unknown chat models and persists only the dynamic ov
 
   const provider = registry.getProvider('opencode');
   assert.ok(provider);
-  const sibling = (api: Api) =>
-    provider
+  const opencodeProvider = provider;
+  function sibling(api: Api) {
+    return opencodeProvider
       .getModels()
       .find(
         (model) => model.api === api && !['claude-opus-6', 'kimi-k4', 'gpt-zen'].includes(model.id),
       )?.baseUrl;
+  }
   const claude = registry.getModel('opencode', 'claude-opus-6');
   assert.deepEqual(claude, {
     id: 'claude-opus-6',

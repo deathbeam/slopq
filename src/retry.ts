@@ -10,17 +10,13 @@ import {
 } from '@earendil-works/pi-ai';
 import { isRecord } from '@earendil-works/pi-ai/api/json-request';
 import { isRetryableAssistantError } from '@earendil-works/pi-ai/utils/retry';
+
 import { readSettings } from './config.ts';
 import { hasContent, oneLine, sanitizeText } from './text.ts';
 
-export type RetrySettings = {
-  maxRetries: number;
-  baseDelayMs: number;
-  maxDelayMs: number;
-};
-
 const DEFAULTS: RetrySettings = { maxRetries: 3, baseDelayMs: 2000, maxDelayMs: 60000 };
 const ABORTED = /\bThis operation was aborted\b/i;
+
 const PERMANENT = [
   /(?:invalid|incorrect)[\s_-]*api[\s_-]*key/i,
   /invalid[\s_-]*authentication/i,
@@ -42,7 +38,32 @@ const PERMANENT = [
   /cannot continue from message role/i,
   /claude_code_version_too_old/i,
 ];
+
 const comboRetries = new WeakSet<AssistantMessage>();
+
+export type RetrySettings = {
+  maxRetries: number;
+  baseDelayMs: number;
+  maxDelayMs: number;
+};
+
+function wait(ms: number, signal: AbortSignal | undefined) {
+  return new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new Error('Aborted'));
+      return;
+    }
+    function abort() {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new Error('Aborted'));
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', abort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', abort, { once: true });
+  });
+}
 
 export function readRetrySettings(
   settings: Record<string, unknown> = readSettings(),
@@ -112,24 +133,6 @@ export function emptyEvent(event: AssistantMessageEvent) {
     !('delta' in event && event.delta) &&
     !('content' in event && event.content)
   );
-}
-
-function wait(ms: number, signal: AbortSignal | undefined) {
-  return new Promise<void>((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(signal.reason ?? new Error('Aborted'));
-      return;
-    }
-    const abort = () => {
-      clearTimeout(timer);
-      reject(signal?.reason ?? new Error('Aborted'));
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', abort);
-      resolve();
-    }, ms);
-    signal?.addEventListener('abort', abort, { once: true });
-  });
 }
 
 export function streamWithRetry(

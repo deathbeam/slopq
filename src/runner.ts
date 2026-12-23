@@ -14,8 +14,10 @@ import {
 import { open, readdir, readFile, rm as remove, rename, stat } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+
 import type { AgentEvent, AgentMessage, AgentToolResult } from '@earendil-works/pi-agent-core';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
+
 import { isMissing } from './config.ts';
 import { type DirLockOptions, type Lock, withDirLock } from './lock.ts';
 import { createEventWriter, firstRecord, lastMessage } from './log.ts';
@@ -40,6 +42,10 @@ import { capText } from './truncate.ts';
 
 const thinkingFile = 'thinking.json';
 const ownerGates = new Map<string, Promise<void>>();
+
+type StateReading = { state: SessionState; pending: boolean; owned: boolean };
+
+type StateRow = { session: Session; state: SessionState; pending: boolean };
 
 function removeThinking(dir: string) {
   try {
@@ -114,8 +120,6 @@ function deriveWaiting(state: SessionState, workersActive: boolean): SessionStat
   return state === 'idle' && workersActive ? 'waiting' : state;
 }
 
-type StateReading = { state: SessionState; pending: boolean; owned: boolean };
-
 // Probe running sessions and non-empty inboxes, and close the probe before releasing the gate.
 async function readState(dir: string, options: DirLockOptions): Promise<StateReading | undefined> {
   // Inbox before status, here and below: a run marks itself running before it consumes a request.
@@ -175,15 +179,13 @@ async function loadSessions(root?: Session, signal?: AbortSignal): Promise<Sessi
 
   // Read workers before parents so a report cannot arrive after a parent looks idle.
   const ordered: Session[] = [];
-  const visit = (session: Session) => {
+  function visit(session: Session) {
     for (const child of children.get(session.id) ?? []) visit(child);
     ordered.push(session);
-  };
+  }
   for (const session of root ? [root] : (children.get(undefined) ?? [])) visit(session);
   return ordered;
 }
-
-type StateRow = { session: Session; state: SessionState; pending: boolean };
 
 function readSessionStates(
   root?: Session,
@@ -210,20 +212,6 @@ async function readSessionStates(
     }
   }
   return rows;
-}
-
-export async function readSessionState(
-  session: Session,
-  options: DirLockOptions = {},
-): Promise<SessionState | undefined> {
-  const dir = sessionDir(session.id);
-  const reading = await readState(dir, options);
-  if (!reading) return undefined;
-  const { state } = reading;
-  if (state !== 'idle') return state;
-  const rows = await readSessionStates(session, options);
-  if (!rows) return undefined;
-  return rows.find((row) => row.session.id === session.id)?.state ?? state;
 }
 
 async function snapshot(root: Session) {
@@ -315,7 +303,7 @@ async function drain(session: Session, dir: string) {
   let activeRunId: string | undefined;
   let currentThinking = '';
   let writtenThinking = '';
-  const flushThinking = () => {
+  function flushThinking() {
     if (activeRunId === undefined || currentThinking === writtenThinking) return;
     const text = currentThinking;
     writtenThinking = text;
@@ -325,10 +313,12 @@ async function drain(session: Session, dir: string) {
     } catch {
       // Display failures must not fail the run.
     }
-  };
+  }
   let reportTo: string | undefined;
   const agent = await createAgent(session, runtime, onEvent);
-  const path = (id: string) => join(dir, 'inbox', id);
+  function path(id: string) {
+    return join(dir, 'inbox', id);
+  }
   const committed = new Set(agent.state.messages.map(requestIdOf));
   for (const id of inbox(dir)) {
     if (committed.has(id)) unlinkSync(path(id));
@@ -583,6 +573,20 @@ export async function send(id: string, text: string, parentId?: string) {
   if (!text.trim()) return;
   if (!session.model) throw new Error('Select a model when creating the session');
   return runAsOwner(session, 'wake', { data: { text, parentId } });
+}
+
+export async function readSessionState(
+  session: Session,
+  options: DirLockOptions = {},
+): Promise<SessionState | undefined> {
+  const dir = sessionDir(session.id);
+  const reading = await readState(dir, options);
+  if (!reading) return undefined;
+  const { state } = reading;
+  if (state !== 'idle') return state;
+  const rows = await readSessionStates(session, options);
+  if (!rows) return undefined;
+  return rows.find((row) => row.session.id === session.id)?.state ?? state;
 }
 
 export function interrupt(id: string, parentId?: string) {

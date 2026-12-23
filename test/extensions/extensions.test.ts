@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+
 import {
   contentText,
   fauxAssistantMessage,
   fauxProvider,
   fauxToolCall,
 } from '@earendil-works/pi-ai';
+
 import { run } from '../../src/agent.ts';
 import { createRuntime, type Runtime } from '../../src/extensions.ts';
 import { builtins } from '../../src/models.ts';
@@ -17,8 +19,9 @@ import { toolHome } from '../tool-helpers.ts';
 
 const pi = import.meta.resolve('@earendil-works/pi-ai');
 
-const execute = (runtime: Runtime, text: string, options: SessionOptions) =>
-  run(sessionConfig(options), text, runtime);
+function execute(runtime: Runtime, text: string, options: SessionOptions) {
+  return run(sessionConfig(options), text, runtime);
+}
 
 test('async global providers and hook-only files compose in filename order for each agent', async (t) => {
   const { extension, ok, idle, messages } = home(t);
@@ -169,7 +172,9 @@ test('multi-tool registration enforces the saved selection and composes native c
     });
   }`,
   );
-  const call = (name: string, text: string) => JSON.stringify(fauxToolCall(name, { text }));
+  function call(name: string, text: string) {
+    return JSON.stringify(fauxToolCall(name, { text }));
+  }
   assert.equal(
     ok(['run', call('echo', 'stop'), '--agent', 'tester', '--model', 'faux/faux-1']),
     'blocked\n',
@@ -336,9 +341,10 @@ test('a typed user extension shadows bundled tools by basename', (t) => {
 test('extensions load in basename order and override bundled files', (t) => {
   const { extension, fake, ok } = home(t);
   fake();
-  const append = (name: string) =>
-    `export default api => api.on('transformContext', messages => messages.map(m =>
+  function append(name: string) {
+    return `export default api => api.on('transformContext', messages => messages.map(m =>
       m.role === 'user' ? { ...m, content: [{ type: 'text', text: m.content[0].text + '-${name}' }] } : m));`;
+  }
   extension('mock-override.mjs', append('override'));
   extension('mock.a.mjs', append('mock.a'));
   extension('mock.mjs', append('mock'));
@@ -364,12 +370,12 @@ test('XDG filenames shadow bundled tools and management warns while agents fail'
   );
   assert.match(cli(['run', 'x', '--model', 'faux/faux-1']).stderr, /bad context/);
   extension('bad.mjs', `export default api => api.on('typo', () => {})`);
-  const managed = (args: readonly string[]) => {
+  function managed(args: readonly string[]) {
     const result = cli(args);
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stderr, /bad.mjs.*typo/);
     return result.stdout;
-  };
+  }
   const id = managed(['new', '--model', 'faux/faux-1']).trim();
   assert.match(managed(['ls']), new RegExp(id));
   assert.equal(managed(['events', id]), '');

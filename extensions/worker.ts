@@ -1,14 +1,14 @@
 import { type ExtensionAPI, sessionSubject } from 'slopq';
 
+const workerPrompt =
+  "The orchestrator wrote your task. You cannot see its conversation or ask it questions, so treat the task as the user's whole request. Stay within its scope and fill its gaps with your tools; if you are still blocked, stop and report what you tried and the exact blocker. The orchestrator sees only your final message, none of your tool calls, so make your report self-contained. List every file you changed, including through shell commands, formatters or generators; list each verification command with its result; and name what remains unverified.";
+
 interface WorkerArgs {
   task: string;
   agent?: string;
   id?: string;
   model?: string;
 }
-
-const workerPrompt =
-  "The orchestrator wrote your task. You cannot see its conversation or ask it questions, so treat the task as the user's whole request. Stay within its scope and fill its gaps with your tools; if you are still blocked, stop and report what you tried and the exact blocker. The orchestrator sees only your final message, none of your tool calls, so make your report self-contained. List every file you changed, including through shell commands, formatters or generators; list each verification command with its result; and name what remains unverified.";
 
 export default function register(api: ExtensionAPI) {
   api.on('transformContext', (messages, ctx) => {

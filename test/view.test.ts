@@ -11,6 +11,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+
 import type { SessionEvent } from '../src/session.ts';
 import { bin, home, until } from './home.ts';
 
@@ -41,8 +42,9 @@ test('events and attach replay once and follow split UTF-8 without repairing the
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const log = path(id, 'events.jsonl');
   let seq = 0;
-  const line = (event: Partial<SessionEvent> & { text?: string }) =>
-    `${JSON.stringify({ seq: ++seq, ...event })}\n`;
+  function line(event: Partial<SessionEvent> & { text?: string }) {
+    return `${JSON.stringify({ seq: ++seq, ...event })}\n`;
+  }
   const replay =
     line({ type: 'user', text: '\x1b[31mhello\x1b[0m' }) +
     line({ type: 'text_delta', delta: 'one ' });

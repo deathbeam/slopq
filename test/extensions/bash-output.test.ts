@@ -15,6 +15,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+
 import { sessionConfig } from '../../src/session.ts';
 import { capToolResult } from '../../src/truncate.ts';
 import { localHome, until } from '../home.ts';
@@ -22,8 +23,10 @@ import { directTools, runTool, runToolResult } from '../tool-helpers.ts';
 
 const cap = 50 * 1024;
 const imageLimit = 4.5 * 1024 * 1024;
+
 const png =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEX/AAAZ4gk3AAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==';
+
 const gif = 'R0lGODlhAQABAPAAAP8AAAAAACH5BAAAAAAALAAAAAABAAEAAAICRAEAOw==';
 
 async function setup(t: TestContext) {
@@ -40,10 +43,12 @@ async function setup(t: TestContext) {
   const tools = await directTools(
     sessionConfig({ model: 'faux/faux-1', agent: 'worker', cwd: h.env.HOME }),
   );
-  const args = (command: string, images?: string[]) => ({
-    command,
-    ...(images === undefined ? {} : { images }),
-  });
+  function args(command: string, images?: string[]) {
+    return {
+      command,
+      ...(images === undefined ? {} : { images }),
+    };
+  }
   return {
     ...h,
     spill,
@@ -190,8 +195,9 @@ test('bash reports each image failure beside a good image and continues in order
   execFileSync('mkfifo', [join(env.HOME, 'fifo')]);
   writeFileSync(join(env.HOME, 'large.png'), Buffer.from(png, 'base64'));
   truncateSync(join(env.HOME, 'large.png'), (imageLimit / 4) * 3);
-  const unavailable = (path: string) =>
-    `Image ${path} could not be opened or is not a PNG, JPEG, GIF or WebP file.`;
+  function unavailable(path: string) {
+    return `Image ${path} could not be opened or is not a PNG, JPEG, GIF or WebP file.`;
+  }
   const failures = [
     ['missing.png', unavailable('missing.png')],
     ['unsupported.txt', unavailable('unsupported.txt')],

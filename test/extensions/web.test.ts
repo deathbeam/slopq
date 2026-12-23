@@ -4,7 +4,9 @@ import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+
 import { fauxToolCall, type JsonObject, validateToolArguments } from '@earendil-works/pi-ai';
+
 import { sessionConfig } from '../../src/session.ts';
 import { capToolResult } from '../../src/truncate.ts';
 import { localHome } from '../home.ts';
@@ -57,29 +59,32 @@ async function setup(
   const search = tools.get('web_search');
   const fetch = tools.get('web_fetch');
   assert.ok(search && fetch);
-  const run = (tool: typeof search, args: JsonObject, signal?: AbortSignal) => {
+  const searchTool = search;
+  const fetchTool = fetch;
+  function run(tool: typeof searchTool, args: JsonObject, signal?: AbortSignal) {
     const prepared = (tool.prepareArguments?.(args) ?? args) as JsonObject;
     const call = fauxToolCall(tool.name, prepared);
     return tool.execute('id', validateToolArguments(tool, call), signal, undefined);
-  };
+  }
   return {
     dir,
     env,
     calls,
-    search,
-    fetch,
-    searchWeb: (args: JsonObject, signal?: AbortSignal) => run(search, args, signal),
-    fetchPage: (args: JsonObject, signal?: AbortSignal) => run(fetch, args, signal),
+    search: searchTool,
+    fetch: fetchTool,
+    searchWeb: (args: JsonObject, signal?: AbortSignal) => run(searchTool, args, signal),
+    fetchPage: (args: JsonObject, signal?: AbortSignal) => run(fetchTool, args, signal),
   };
 }
 
 test('Keenable registers plain schemas with required strings and bounded options', async (t) => {
   const { search, fetch } = await setup(t, () => assert.fail('unexpected fetch'));
-  const validate = (tool: typeof search, args: JsonObject) =>
-    validateToolArguments(
+  function validate(tool: typeof search, args: JsonObject) {
+    return validateToolArguments(
       tool,
       fauxToolCall(tool.name, (tool.prepareArguments?.(args) ?? args) as JsonObject),
     );
+  }
   for (const tool of [search, fetch]) {
     assert.deepEqual(tool.parameters, JSON.parse(JSON.stringify(tool.parameters)));
     assert.throws(() => validate(tool, {}), /Validation failed/);

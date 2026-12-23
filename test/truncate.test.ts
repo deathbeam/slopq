@@ -4,8 +4,10 @@ import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import test, { type TestContext } from 'node:test';
+
 import type { AgentEvent, AgentToolResult } from '@earendil-works/pi-agent-core';
 import { fauxAssistantMessage, fauxToolCall, type JsonObject } from '@earendil-works/pi-ai';
+
 import { sessionConfig } from '../src/session.ts';
 import { capText, capToolResult, createOutputCollector } from '../src/truncate.ts';
 import { freshAgent } from './agent.ts';
@@ -60,12 +62,12 @@ function mockTemp(t: TestContext, path: string) {
   const mocked = t.mock.method(os, 'tmpdir', () => path);
   syncBuiltinESMExports();
   let restored = false;
-  const restore = () => {
+  function restore() {
     if (restored) return;
     restored = true;
     mocked.mock.restore();
     syncBuiltinESMExports();
-  };
+  }
   t.after(restore);
   return restore;
 }

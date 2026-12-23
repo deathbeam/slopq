@@ -2,16 +2,27 @@ import { randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, openSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
+
 import type { AgentToolResult } from '@earendil-works/pi-agent-core';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 
 const limit = 50 * 1024;
-const finish = (h: string, n: string) => `${h}${h && !h.endsWith('\n') ? '\n' : ''}${n}`;
-const errorNote = (error: unknown) =>
-  `[output truncated; could not save full output: ${error instanceof Error ? error.message : String(error)}]`;
-const savedNote = (path: string, limited = false) =>
-  `[output truncated; full output: ${path}${limited ? '; only the first 10 MiB were saved' : ''}]`;
-const outputPath = () => resolve(tmpdir(), `slopq-output-${randomUUID()}.txt`);
+
+function finish(h: string, n: string) {
+  return `${h}${h && !h.endsWith('\n') ? '\n' : ''}${n}`;
+}
+
+function errorNote(error: unknown) {
+  return `[output truncated; could not save full output: ${error instanceof Error ? error.message : String(error)}]`;
+}
+
+function savedNote(path: string, limited = false) {
+  return `[output truncated; full output: ${path}${limited ? '; only the first 10 MiB were saved' : ''}]`;
+}
+
+function outputPath() {
+  return resolve(tmpdir(), `slopq-output-${randomUUID()}.txt`);
+}
 
 function cut(text: string, budget: number) {
   const data = Buffer.from(text);

@@ -23,13 +23,16 @@ import {
   readSettings,
 } from 'slopq';
 
+const COOLDOWN_MS = 60_000;
+const cooldowns = new Map<string, number>();
+
 // Keeps the members a run started with when settings change.
 type ComboModel = Model<Api> & { refs: string[] };
 type ComboMember = { model: Model<Api>; thinking: ModelThinkingLevel | undefined };
 
-const COOLDOWN_MS = 60_000;
-const cooldowns = new Map<string, number>();
-const memberKey = (model: Model<Api>) => `${model.provider}/${model.id}`;
+function memberKey(model: Model<Api>) {
+  return `${model.provider}/${model.id}`;
+}
 
 function readCombos() {
   const configured = readSettings().combos;
@@ -38,14 +41,14 @@ function readCombos() {
   const combos = new Map<string, string[]>();
   for (const [name, refs] of Object.entries(configured ?? {})) {
     if (!name) throw new Error('Invalid settings.json combos: combo name must not be empty');
-    const valid = (ref: unknown) => {
+    function valid(ref: unknown) {
       if (typeof ref !== 'string') return false;
       try {
         return !parseModel(ref).model.startsWith('combo/');
       } catch {
         return false;
       }
-    };
+    }
     if (!Array.isArray(refs) || !refs.length || !refs.every(valid))
       throw new Error(`Combo ${name} must be a list of provider/model IDs, without other combos`);
     combos.set(name, [...new Set<string>(refs)]);

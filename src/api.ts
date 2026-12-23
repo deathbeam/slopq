@@ -1,6 +1,8 @@
 import { type SpawnSyncOptions, type SpawnSyncReturns, spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
+
 import type { AuthInteraction } from '@earendil-works/pi-ai';
+
 import { type LoginOptions, login, logout } from './auth.ts';
 import { requireDirectory } from './config.ts';
 import { parseRecords, readBatches } from './log.ts';

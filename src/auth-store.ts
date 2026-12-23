@@ -1,16 +1,20 @@
 import { randomUUID } from 'node:crypto';
 import { chmod, lstat, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+
 import type {
   AuthOperationOptions,
   Credential,
   CredentialInfo,
   CredentialStore,
 } from '@earendil-works/pi-ai';
+
 import { isMissing, stateDir } from './config.ts';
 import { withFileLock } from './lock.ts';
 
-const authPath = () => join(stateDir(), 'auth.json');
+function authPath() {
+  return join(stateDir(), 'auth.json');
+}
 
 async function readStore(options?: AuthOperationOptions) {
   const path = authPath();

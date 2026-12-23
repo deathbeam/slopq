@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
+
 import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai';
+
 import { run } from '../src/agent.ts';
 import { createRuntime } from '../src/extensions.ts';
 import { builtins } from '../src/models.ts';

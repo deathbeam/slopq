@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
+
 import type {
   ApiKeyAuth,
   AuthEvent,
@@ -13,6 +14,7 @@ import type {
   Provider,
 } from '@earendil-works/pi-ai';
 import { slopq } from 'slopq';
+
 import { login as authLogin, type LoginOptions } from '../src/auth.ts';
 import { createRuntime } from '../src/extensions.ts';
 import { builtins } from '../src/models.ts';
@@ -39,8 +41,9 @@ async function freshLogin(
   return authLogin(registry, provider, interaction, options);
 }
 
-const deviceIdPath = (env: NodeJS.ProcessEnv) =>
-  join(env.XDG_STATE_HOME as string, 'slopq', 'device-id');
+function deviceIdPath(env: NodeJS.ProcessEnv) {
+  return join(env.XDG_STATE_HOME as string, 'slopq', 'device-id');
+}
 
 function setup(t: TestContext, providers: Provider[]) {
   const h = localHome(t);
@@ -823,23 +826,26 @@ test('an unrelated broken extension does not block built-in login', async (t) =>
 });
 
 test('providers API and CLI list configured auth without refreshing tokens or leaking secrets', async (t) => {
-  const refresh = () => {
+  function refresh(): never {
     throw new Error('OAuth refresh must not run for provider status');
-  };
+  }
   const oauth: OAuthAuth = {
     ...oauthAuth(),
     name: 'Failing refresh OAuth',
     refresh,
   };
-  const envKeyAuth = (envVar: string): ApiKeyAuth => ({
-    ...apiKeyAuth(),
-    resolve: async ({ ctx, credential, signal }) => {
-      signal?.throwIfAborted();
-      if (credential?.key) return { auth: { apiKey: credential.key }, source: 'stored credential' };
-      const value = await ctx.env(envVar);
-      return value ? { auth: { apiKey: value }, source: envVar } : undefined;
-    },
-  });
+  function envKeyAuth(envVar: string): ApiKeyAuth {
+    return {
+      ...apiKeyAuth(),
+      resolve: async ({ ctx, credential, signal }) => {
+        signal?.throwIfAborted();
+        if (credential?.key)
+          return { auth: { apiKey: credential.key }, source: 'stored credential' };
+        const value = await ctx.env(envVar);
+        return value ? { auth: { apiKey: value }, source: envVar } : undefined;
+      },
+    };
+  }
   const providers = [
     fakeProvider('plain', { apiKey: envKeyAuth('UNSET_TEST_KEY') }),
     fakeProvider('oauth-stored', { oauth }),

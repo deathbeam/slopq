@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
+
 import {
   type AssistantMessageEvent,
   contentText,
@@ -19,6 +20,7 @@ import {
   type SimpleStreamOptions,
   type StreamOptions,
 } from '@earendil-works/pi-ai';
+
 import { run } from '../../src/agent.ts';
 import { createRuntime } from '../../src/extensions.ts';
 import { type createRegistry, FileModelsStore, loadCachedModels } from '../../src/models.ts';
@@ -27,7 +29,9 @@ import { freshAgent } from '../agent.ts';
 import { home, until } from '../home.ts';
 import { earlyError, generatedStream, script, streamHome } from '../stream-fixture.ts';
 
-const settings = (...members: string[]) => ({ combos: { cheap: members } });
+function settings(...members: string[]) {
+  return { combos: { cheap: members } };
+}
 
 function emptyBlockEvents(type: 'text' | 'thinking'): AssistantMessageEvent[] {
   const partial = fauxAssistantMessage(type === 'text' ? [fauxText('')] : [fauxThinking('')]);
@@ -180,8 +184,9 @@ test('1. edited and added combos apply without a restart', async (t) => {
   b.setResponses([fauxAssistantMessage('from b')]);
   const h = streamHome(t, [a.provider, b.provider], settings('a/one'));
   const runtime = await createRuntime();
-  const ask = (model: string) =>
-    run(sessionConfig({ model, cwd: h.env.HOME }), 'question', runtime);
+  function ask(model: string) {
+    return run(sessionConfig({ model, cwd: h.env.HOME }), 'question', runtime);
+  }
   assert.equal(await ask('combo/cheap'), 'from a');
   h.settings({ combos: { cheap: ['b/two'], added: ['a/one'] } });
   assert.equal(await ask('combo/cheap'), 'from b');
@@ -518,7 +523,9 @@ for (const partialOutput of [false, true]) {
             yield terminal;
             await new Promise<void>((resolve) => {
               const signal = options?.signal;
-              const cleanedUp = () => setTimeout(resolve, 10);
+              function cleanedUp() {
+                return setTimeout(resolve, 10);
+              }
               if (!signal) resolve();
               else if (signal.aborted) cleanedUp();
               else signal.addEventListener('abort', cleanedUp, { once: true });
@@ -595,6 +602,7 @@ const partialCases: [string, FauxContentBlock[]][] = [
   ['signed thinking', [{ ...fauxThinking(''), thinkingSignature: 'thinking-signature' }]],
   ['redacted thinking', [{ ...fauxThinking(''), redacted: true }]],
 ];
+
 for (const [index, [name, content]] of partialCases.entries()) {
   test(`4. ${name} makes a later error final`, async (t) => {
     const first = fauxProvider({ provider: `partial-${index}-a`, models: [{ id: 'one' }] });

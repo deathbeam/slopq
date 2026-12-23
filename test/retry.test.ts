@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+
 import type { AgentEvent } from '@earendil-works/pi-agent-core';
 import {
   type Api,
@@ -16,6 +17,7 @@ import {
   type Model,
   type SimpleStreamOptions,
 } from '@earendil-works/pi-ai';
+
 import { builtins } from '../src/models.ts';
 import { type RetrySettings, streamWithRetry } from '../src/retry.ts';
 import { createSession } from '../src/session.ts';

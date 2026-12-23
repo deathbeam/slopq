@@ -1,7 +1,9 @@
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
+
 import type { AuthEvent, AuthInteraction, AuthPrompt } from '@earendil-works/pi-ai';
+
 import { sanitizeText } from '../text.ts';
 
 export function createTerminalInteraction(
@@ -9,8 +11,12 @@ export function createTerminalInteraction(
 ): AuthInteraction & { cancel(): void; close(): void } {
   const controller = new AbortController();
   const signal = parent ? AbortSignal.any([parent, controller.signal]) : controller.signal;
-  const cancel = () => controller.abort(new Error('Login cancelled'));
-  const write = (text: string) => process.stdout.write(sanitizeText(text));
+  function cancel() {
+    return controller.abort(new Error('Login cancelled'));
+  }
+  function write(text: string) {
+    return process.stdout.write(sanitizeText(text));
+  }
   let active: PassThrough | undefined;
 
   // Own stdin between prompts too, so typeahead is discarded without echo.

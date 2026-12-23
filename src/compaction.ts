@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+
 import {
   type Api,
   type AssistantMessage,
@@ -21,6 +22,7 @@ import {
   estimateMessageTokens,
   estimateTextTokens,
 } from '@earendil-works/pi-ai/utils/estimate';
+
 import { isMissing, readSettings } from './config.ts';
 import { type RetrySettings, streamWithRetry } from './retry.ts';
 import { parseModel, writeJsonAtomic } from './session.ts';
@@ -38,14 +40,21 @@ type Cache = {
   // When the summary was written. Older files lack it.
   time?: number;
 };
+
 type Prepared = { context: TranscriptContext; key: string };
 
-const modelKey = (model: Model<Api>) => `${model.provider}/${model.id}`;
-const tokens = (messages: readonly Message[]) =>
-  messages.reduce((total, message) => total + estimateMessageTokens(message), 0);
+function modelKey(model: Model<Api>) {
+  return `${model.provider}/${model.id}`;
+}
+
+function tokens(messages: readonly Message[]) {
+  return messages.reduce((total, message) => total + estimateMessageTokens(message), 0);
+}
+
 // Usage saved after a compaction describes the shorter request, so the raw text must fit too.
-const requestTokens = (context: TranscriptContext) =>
-  Math.max(tokens(context.messages), estimateContextTokens(context).tokens);
+function requestTokens(context: TranscriptContext) {
+  return Math.max(tokens(context.messages), estimateContextTokens(context).tokens);
+}
 
 function coveredHash(messages: readonly Message[], indices: number[]) {
   return createHash('sha256')

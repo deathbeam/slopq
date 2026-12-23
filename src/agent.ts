@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
+
 import { Agent } from '@earendil-works/pi-agent-core';
 import { contentText } from '@earendil-works/pi-ai';
+
 import { createSlopq } from './api.ts';
 import { createCompaction } from './compaction.ts';
 import { readSettings } from './config.ts';
@@ -147,7 +149,9 @@ export async function run(
   signal?.throwIfAborted();
   const agent = await createAgent(config, runtime);
   signal?.throwIfAborted();
-  const cancel = () => agent.abort();
+  function cancel() {
+    return agent.abort();
+  }
   signal?.addEventListener('abort', cancel, { once: true });
   try {
     await agent.prompt(text);

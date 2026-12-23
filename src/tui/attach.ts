@@ -2,6 +2,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+
 import {
   type AutocompleteItem,
   type AutocompleteProvider,
@@ -18,6 +19,7 @@ import {
   wrapTextWithAnsi,
 } from '@earendil-works/pi-tui';
 import { type Argument, Command, CommanderError, type Option } from 'commander';
+
 import { createSlopq } from '../api.ts';
 import {
   builtinCommands,
@@ -42,38 +44,35 @@ import { sanitizeText, sessionSubject } from '../text.ts';
 import { createTerminalInteraction } from './auth-prompt.ts';
 import { dim, Transcript } from './transcript.ts';
 
-const commandItem = (command: Command): AutocompleteItem => ({
-  value: command.name(),
-  label: command.name(),
-  description: command.description(),
-});
-
-// Includes Commander's implicit help command and omits hidden ones.
-const visibleCommands = (command: Command) => command.createHelp().visibleCommands(command);
-const hasOptionName = (option: Option, name: string) =>
-  option.short === name || option.long === name;
-
-export function tokenize(text: string) {
-  const open = !/^(?:\s|[^\s"']|"[^"]*"|'[^']*')*$/.test(text);
-  const words = [...text.matchAll(/(?:[^\s"']|"[^"]*"?|'[^']*'?)+/g)].map((match) => {
-    const raw = match[0];
-    return { raw, value: raw.replace(/"([^"]*)"?|'([^']*)'?/g, (_, a, b) => a ?? b) };
-  });
-  const inWord = open || (text.length > 0 && !/\s$/.test(text));
-  return { words, open, inWord };
+function commandItem(command: Command): AutocompleteItem {
+  return {
+    value: command.name(),
+    label: command.name(),
+    description: command.description(),
+  };
 }
 
-const completionValue = (value: string) =>
-  tokenize(value)
+// Includes Commander's implicit help command and omits hidden ones.
+function visibleCommands(command: Command) {
+  return command.createHelp().visibleCommands(command);
+}
+
+function hasOptionName(option: Option, name: string) {
+  return option.short === name || option.long === name;
+}
+
+function completionValue(value: string) {
+  return tokenize(value)
     .words.map((w) => w.value)
     .join(' ');
+}
 
-const quoteWord = (value: string) => {
+function quoteWord(value: string) {
   if (value.includes('"') && value.includes("'")) return undefined;
   if (value.includes('"')) return `'${value}'`;
   if (value.includes("'") || /\s/.test(value)) return `"${value}"`;
   return value;
-};
+}
 
 function readLiveThinking(dir: string, { runId, pid }: { runId: string; pid: number }) {
   try {
@@ -84,34 +83,6 @@ function readLiveThinking(dir: string, { runId, pid }: { runId: string; pid: num
     return savedRunId === runId && typeof text === 'string' ? text : '';
   } catch {
     return '';
-  }
-}
-
-class ThinkingIndicator {
-  private text = '';
-  private width?: number;
-  private lines: readonly string[] = [];
-
-  update(text: string) {
-    const next = sanitizeText(text);
-    if (next === this.text) return false;
-    this.text = next;
-    this.invalidate();
-    return true;
-  }
-
-  invalidate() {
-    this.width = undefined;
-  }
-
-  render(width: number) {
-    if (this.width === width) return this.lines;
-    this.width = width;
-    this.lines =
-      width > 2 && this.text.trim()
-        ? wrapTextWithAnsi(this.text.trimEnd(), width - 2).map((line) => dim(` ${line}`))
-        : [];
-    return this.lines;
   }
 }
 
@@ -150,13 +121,31 @@ function parseWords(command: Command, words: string[]) {
   return { command: current, given, valueOption, hasValue, optionsEnded };
 }
 
-class CompletionEditor extends Editor {
-  completionApplied = false;
+class ThinkingIndicator {
+  private text = '';
+  private width?: number;
+  private lines: readonly string[] = [];
 
-  protected confirmAutocomplete() {
-    this.completionApplied = false;
-    const result = super.confirmAutocomplete();
-    return this.completionApplied ? result : 'none';
+  update(text: string) {
+    const next = sanitizeText(text);
+    if (next === this.text) return false;
+    this.text = next;
+    this.invalidate();
+    return true;
+  }
+
+  invalidate() {
+    this.width = undefined;
+  }
+
+  render(width: number) {
+    if (this.width === width) return this.lines;
+    this.width = width;
+    this.lines =
+      width > 2 && this.text.trim()
+        ? wrapTextWithAnsi(this.text.trimEnd(), width - 2).map((line) => dim(` ${line}`))
+        : [];
+    return this.lines;
   }
 }
 
@@ -266,6 +255,26 @@ function completion(
   };
 }
 
+class CompletionEditor extends Editor {
+  completionApplied = false;
+
+  protected confirmAutocomplete() {
+    this.completionApplied = false;
+    const result = super.confirmAutocomplete();
+    return this.completionApplied ? result : 'none';
+  }
+}
+
+export function tokenize(text: string) {
+  const open = !/^(?:\s|[^\s"']|"[^"]*"|'[^']*')*$/.test(text);
+  const words = [...text.matchAll(/(?:[^\s"']|"[^"]*"?|'[^']*'?)+/g)].map((match) => {
+    const raw = match[0];
+    return { raw, value: raw.replace(/"([^"]*)"?|'([^']*)'?/g, (_, a, b) => a ?? b) };
+  });
+  const inWord = open || (text.length > 0 && !/\s$/.test(text));
+  return { words, open, inWord };
+}
+
 /** Runs until the user detaches or the session is deleted. Returns the session to attach next, if any. */
 export async function attach(
   session: Session,
@@ -279,17 +288,19 @@ export async function attach(
   const { signal } = controller;
   let next: Session | undefined;
   let deleted = false;
-  const switchTo = async (target: string) => {
+  async function switchTo(target: string) {
     signal.throwIfAborted();
     next = loadSession(target);
     controller.abort();
-  };
-  const detach = () => {
+  }
+  function detach() {
     // A signal or a closed terminal also cancels a pending switch.
     next = undefined;
     controller.abort();
-  };
-  const fail = (error: unknown) => controller.abort(error);
+  }
+  function fail(error: unknown) {
+    return controller.abort(error);
+  }
   class Screen extends TuiMainScreen {
     doRender() {
       // Pi's editor recurses on a wide character in a single content column.
@@ -344,12 +355,12 @@ export async function attach(
   });
   tui.setFocus(editor);
 
-  const clearOutput = () => {
+  function clearOutput() {
     if (!commandOutput.children.length) return;
     commandOutput.clear();
     tui.requestRender();
-  };
-  const showOutput = (output: string, error?: string) => {
+  }
+  function showOutput(output: string, error?: string) {
     if (signal.aborted) return;
     const text = sanitizeText(output).trimEnd();
     const blocks = [
@@ -363,8 +374,8 @@ export async function attach(
       for (const block of blocks) transcript.add(block);
     }
     tui.requestRender();
-  };
-  const login = async (provider: string, options: { apiKey?: boolean }) => {
+  }
+  async function login(provider: string, options: { apiKey?: boolean }) {
     signal.throwIfAborted();
     try {
       // The auth prompt owns stdin and stdout until the editor resumes.
@@ -383,7 +394,7 @@ export async function attach(
         tui.renderNow();
       }
     }
-  };
+  }
 
   const context: CommandContext = {
     slopq,
@@ -413,12 +424,13 @@ export async function attach(
     }
   }
   menu.push(new Command('help').description('List commands').argument('[command]'));
-  const isCommand = (name: string) =>
-    visibleCommands(router.program).some((command) => command.name() === name);
+  function isCommand(name: string) {
+    return visibleCommands(router.program).some((command) => command.name() === name);
+  }
   const pi = new CombinedAutocompleteProvider(menu.map(commandItem), cwd);
   let sessionItems: Promise<SessionSummary[]> | undefined;
   let agentItems: AutocompleteItem[] | undefined;
-  const sessionCompletionItems = async (related = true): Promise<AutocompleteItem[]> => {
+  async function sessionCompletionItems(related = true): Promise<AutocompleteItem[]> {
     if (signal.aborted) return [];
     sessionItems ??= slopq.ls({ signal }).catch(() => {
       sessionItems = undefined;
@@ -441,16 +453,16 @@ export async function attach(
       label: item.id,
       description: sessionSubject(item.prompt),
     }));
-  };
-  const agentCompletionItems = () => {
+  }
+  function agentCompletionItems() {
     agentItems ??= slopq.agents({ cwd }).map((agent) => ({
       value: agent.id,
       label: agent.id,
       description: agent.description,
     }));
     return agentItems;
-  };
-  const completionItems = async (value: Argument | Option, prefix: string) => {
+  }
+  async function completionItems(value: Argument | Option, prefix: string) {
     switch (getCompletionKind(value)) {
       case 'related-session':
         return sessionCompletionItems();
@@ -490,14 +502,14 @@ export async function attach(
       }
     }
     // Model catalogs need an async cache refresh, so completing them could delay every key.
-  };
+  }
 
   const autocomplete = completion(editor, menu, isCommand, completionItems, pi);
   editor.setAutocompleteProvider(autocomplete);
 
   for (const error of router.runtime.errors) transcript.error(error.message);
 
-  const runCommand = (text: string) => {
+  function runCommand(text: string) {
     const parsed = tokenize(text.slice(1));
     const args = parsed.words.map((word, index) => (index === 0 ? word.raw : word.value));
     const name = args[0];
@@ -523,9 +535,9 @@ export async function attach(
       return Promise.resolve();
     }
     let output = '';
-    const print = (value: string) => {
+    function print(value: string) {
       output += `${value}\n`;
-    };
+    }
     const parser = new Command();
     parser
       .name('slopq')
@@ -552,16 +564,16 @@ export async function attach(
       })
       .finally(() => showOutput(output, failure));
     return task;
-  };
+  }
 
-  const send = (text: string) => {
+  function send(text: string) {
     clearOutput();
     slopq.send(id, text).catch((error: unknown) => {
       if (signal.aborted) return;
       transcript.error(error instanceof Error ? error.message : undefined);
       tui.requestRender();
     });
-  };
+  }
   let activeTask: ReturnType<typeof runCommand>;
   editor.onSubmit = (text) => {
     sessionItems = undefined;
@@ -598,7 +610,7 @@ export async function attach(
   for (const name of signals) process.on(name, detach);
   process.stdin.on('end', detach).on('close', detach).on('error', fail);
   process.stdout.on('error', fail);
-  const pollState = async () => {
+  async function pollState() {
     while (!signal.aborted) {
       try {
         const next = await readSessionState(session, { nonblocking: true, signal });
@@ -609,17 +621,17 @@ export async function attach(
       } catch {}
       await sleep(500, undefined, { signal }).catch(() => {});
     }
-  };
+  }
   try {
     running = true;
     tui.start();
     stateLoop = pollState();
-    const apply = (colors: TerminalColors) => {
+    function apply(colors: TerminalColors) {
       if (signal.aborted || !transcript.theme.apply(colors)) return;
       transcript.invalidate();
       commandOutput.invalidate();
       tui.requestRender();
-    };
+    }
     tui.queryTerminalColors({ timeoutMs: 0, onLateReply: apply }).then(apply, () => {});
     while (!signal.aborted) {
       const changed = await transcript.refresh(dir, signal);

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+
 import type {
   AssistantMessage,
   ModelThinkingLevel,
@@ -11,10 +12,13 @@ import type {
   UserMessage,
 } from '@earendil-works/pi-ai';
 import { MODEL_THINKING_LEVELS } from '@earendil-works/pi-ai/providers/model-schema';
+
 import { isMissing, requireDirectory, stateDir } from './config.ts';
 import { addInstructions, describeAgentsAndSkills, readAgent } from './project.ts';
 
 const local = new Map<string, unknown>();
+
+export const idPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 export interface SessionOptions {
   agent?: string;
@@ -71,7 +75,9 @@ export interface RequestMessage extends UserMessage {
 }
 
 export type SessionMessage =
-  (UserMessage & { requestId?: string; parentId?: string }) | AssistantMessage | ToolResultMessage;
+  | (UserMessage & { requestId?: string; parentId?: string })
+  | AssistantMessage
+  | ToolResultMessage;
 
 export type EventInput =
   | { type: 'user'; requestId: string; text: string }
@@ -93,7 +99,31 @@ export type EventInput =
 
 export type SessionEvent = { seq: number } & EventInput;
 
-export const idPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+function parseSession(data: string, id: string, parentId?: string): Session {
+  const meta: SessionMeta = JSON.parse(data);
+  if (parentId && meta.parentId !== parentId) throw new Error(`Not a child session: ${id}`);
+  return { ...meta, id };
+}
+
+function sessionError(error: unknown, id: string): never {
+  if (isMissing(error)) throw new Error(`Unknown session: ${id}`);
+  throw error;
+}
+
+function providerDataKey(provider: string, sessionId?: string) {
+  return sessionId === undefined ? provider : `${sessionId}:${provider}`;
+}
+
+function readMeta(path: string) {
+  try {
+    const value: unknown = JSON.parse(readFileSync(path, 'utf8'));
+    if (value && typeof value === 'object' && !Array.isArray(value))
+      return value as Record<string, unknown>;
+  } catch (error) {
+    if (!isMissing(error) && !(error instanceof SyntaxError)) throw error;
+  }
+  return undefined;
+}
 
 export function parseModel(value: unknown) {
   if (typeof value !== 'string') throw new Error('Expected model as provider/model');
@@ -165,17 +195,6 @@ export function createSession(options?: SessionOptions, parent?: Session): Sessi
   return { ...config, id };
 }
 
-function parseSession(data: string, id: string, parentId?: string): Session {
-  const meta: SessionMeta = JSON.parse(data);
-  if (parentId && meta.parentId !== parentId) throw new Error(`Not a child session: ${id}`);
-  return { ...meta, id };
-}
-
-function sessionError(error: unknown, id: string): never {
-  if (isMissing(error)) throw new Error(`Unknown session: ${id}`);
-  throw error;
-}
-
 export function loadSession(id: string, parentId?: string): Session {
   try {
     return parseSession(readFileSync(join(sessionDir(id), 'meta.json'), 'utf8'), id, parentId);
@@ -199,21 +218,6 @@ export async function readSession(
 
 export function readStatus(dir: string): SessionStatus {
   return JSON.parse(readFileSync(join(dir, 'status.json'), 'utf8'));
-}
-
-function providerDataKey(provider: string, sessionId?: string) {
-  return sessionId === undefined ? provider : `${sessionId}:${provider}`;
-}
-
-function readMeta(path: string) {
-  try {
-    const value: unknown = JSON.parse(readFileSync(path, 'utf8'));
-    if (value && typeof value === 'object' && !Array.isArray(value))
-      return value as Record<string, unknown>;
-  } catch (error) {
-    if (!isMissing(error) && !(error instanceof SyntaxError)) throw error;
-  }
-  return undefined;
 }
 
 export function providerData<T = string>(

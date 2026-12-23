@@ -20,24 +20,6 @@ async function acquire(fd: number, signal?: AbortSignal) {
   if (code !== 0) throw new Error(`flock failed: ${name ?? code}`);
 }
 
-export async function withFileLock<T>(
-  path: string,
-  fn: () => T | Promise<T>,
-  options: FileLockOptions = {},
-): Promise<T> {
-  const { signal } = options;
-  signal?.throwIfAborted();
-  const file = await open(path, 'a', 0o600);
-  try {
-    signal?.throwIfAborted();
-    await acquire(file.fd, signal);
-    signal?.throwIfAborted();
-    return await fn();
-  } finally {
-    await file.close();
-  }
-}
-
 async function flock(flag: '-x' | '-n' | '-u', signal: AbortSignal | undefined, ...fds: number[]) {
   signal?.throwIfAborted();
   const child = spawn('flock', [flag, '3'], {
@@ -61,6 +43,24 @@ async function flock(flag: '-x' | '-n' | '-u', signal: AbortSignal | undefined, 
   if (child.exitCode !== 0)
     throw new Error(`flock: ${stderr.trim() || child.signalCode || child.exitCode}`);
   return true;
+}
+
+export async function withFileLock<T>(
+  path: string,
+  fn: () => T | Promise<T>,
+  options: FileLockOptions = {},
+): Promise<T> {
+  const { signal } = options;
+  signal?.throwIfAborted();
+  const file = await open(path, 'a', 0o600);
+  try {
+    signal?.throwIfAborted();
+    await acquire(file.fd, signal);
+    signal?.throwIfAborted();
+    return await fn();
+  } finally {
+    await file.close();
+  }
 }
 
 export function withDirLock<T>(

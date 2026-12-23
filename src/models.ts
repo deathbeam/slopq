@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+
 import {
   type AnyModel,
   createModels,
@@ -9,8 +10,11 @@ import {
   type ModelsStoreEntry,
 } from '@earendil-works/pi-ai';
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all';
+
 import { FileCredentialStore } from './auth-store.ts';
 import { cacheDir } from './config.ts';
+
+export const builtins = { providers: builtinProviders };
 
 export type ListModelsOptions = { refresh?: boolean; signal?: AbortSignal };
 
@@ -20,11 +24,13 @@ export interface ProviderStatus {
   source?: string;
 }
 
-const modelsDir = () => join(cacheDir(), 'models');
-const cachePath = (providerId: string) =>
-  join(modelsDir(), `${encodeURIComponent(providerId)}.json`);
+function modelsDir() {
+  return join(cacheDir(), 'models');
+}
 
-export const builtins = { providers: builtinProviders };
+function cachePath(providerId: string) {
+  return join(modelsDir(), `${encodeURIComponent(providerId)}.json`);
+}
 
 export class FileModelsStore implements ModelsStore {
   async read(providerId: string): Promise<ModelsStoreEntry | undefined> {

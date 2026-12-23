@@ -14,7 +14,9 @@ import fsp from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
+
 import { type ListSessionsOptions, slopq } from 'slopq';
+
 import { createSlopq } from '../src/api.ts';
 import { lastRecord } from '../src/log.ts';
 import { listSessions } from '../src/runner.ts';
@@ -29,8 +31,9 @@ test('ls orders status and event activity, shows one line of the first committed
   const second = ok(['new', '--model', 'faux/faux-1']).trim();
   const history = path(first, 'messages.jsonl');
   assert.deepEqual(lastRecord(history), { record: undefined, end: 0, torn: false });
-  const user = (text: string) =>
-    JSON.stringify({ role: 'user', content: [{ type: 'text', text }] });
+  function user(text: string) {
+    return JSON.stringify({ role: 'user', content: [{ type: 'text', text }] });
+  }
   const torn = Buffer.from(`${user('not yet committed')}😀`).subarray(0, -1);
   writeFileSync(history, torn);
   assert.deepEqual(lastRecord(history), { record: undefined, end: 0, torn: true });
@@ -107,9 +110,9 @@ test('ls leaves session files unchanged and probes only running or pending sessi
     JSON.stringify({ state: 'error', message: 'failed' }),
   );
   const root = join(env.XDG_STATE_HOME, 'slopq', 'sessions');
-  const snapshot = () => {
+  function snapshot() {
     const result: Record<string, string> = {};
-    const walk = (dir: string, rel: string) => {
+    function walk(dir: string, rel: string) {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         const file = join(dir, entry.name);
         const key = rel ? `${rel}/${entry.name}` : entry.name;
@@ -119,10 +122,10 @@ test('ls leaves session files unchanged and probes only running or pending sessi
           : `file:${info.mode}:${info.mtimeMs}:${readFileSync(file).toString('base64')}`;
         if (entry.isDirectory()) walk(file, key);
       }
-    };
+    }
     walk(root, '');
     return result;
-  };
+  }
   let before = snapshot();
   const listing = ok(['ls']);
   assert.match(listing, /\tidle\t/);
@@ -191,16 +194,21 @@ test('ls filters by cwd and state for API and CLI and validates before listing',
   const nestedPending = createSession({ cwd: nested }, loadSession(dirWaiting)).id;
   writeFileSync(path(nestedPending, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
   holdRunnerLock(t, path(nestedPending, 'lock'));
-  const sorted = (...values: string[]) => [...values].sort();
-  const ids = (rows: readonly { id: string }[]) => rows.map(({ id }) => id).sort();
-  const cliIds = (text: string) =>
-    text
+  function sorted(...values: string[]) {
+    return [...values].sort();
+  }
+  function ids(rows: readonly { id: string }[]) {
+    return rows.map(({ id }) => id).sort();
+  }
+  function cliIds(text: string) {
+    return text
       ? text
           .trimEnd()
           .split('\n')
           .map((line) => line.split('\t')[0])
           .sort()
       : [];
+  }
   const all = sorted(rootIdle, dirIdle, dirPending, dirWaiting, nestedPending);
   const inDir = sorted(dirIdle, dirPending, dirWaiting);
 
@@ -263,13 +271,16 @@ test('ls filters a parent and its direct workers and intersects with the bound s
   const grandA = createSession({ cwd: other }, loadSession(childA)).id;
   writeFileSync(path(grandA, 'status.json'), JSON.stringify({ state: 'error' }));
   const rootB = createSession({ cwd: dir, model: 'faux/faux-1' }).id;
-  const ids = (rows: readonly { id: string }[]) => rows.map(({ id }) => id);
-  const cliIds = (text: string) =>
-    text
+  function ids(rows: readonly { id: string }[]) {
+    return rows.map(({ id }) => id);
+  }
+  function cliIds(text: string) {
+    return text
       .trimEnd()
       .split('\n')
       .filter(Boolean)
       .map((line) => line.split('\t')[0]);
+  }
   assert.deepEqual(ids(await slopq.ls({ parent: rootA })), [rootA, childA]);
   assert.deepEqual(ids(await slopq.ls({ parent: rootA, cwd: dir })), [rootA, childA]);
   assert.deepEqual(ids(await slopq.ls({ parent: rootA, cwd: other })), []);
@@ -315,10 +326,10 @@ test('ls renders a terminal tree ordered by newest subtree activity and keeps pi
   const M = createSession({ cwd: dir }, loadSession(D)).id;
   rmSync(path(D), { recursive: true });
   const now = Date.now() / 1000;
-  const at = (id: string, seconds: number) => {
+  function at(id: string, seconds: number) {
     const time = now - seconds;
     for (const name of ['status.json', 'events.jsonl']) utimesSync(path(id, name), time, time);
-  };
+  }
   at(P, 90);
   at(C1, 50);
   at(G1, 10);
@@ -337,15 +348,16 @@ test('ls renders a terminal tree ordered by newest subtree activity and keeps pi
     [V, 'V'],
     [M, 'M'],
   ]);
-  const shape = (text: string) =>
-    text.split('\n').map((line) => {
+  function shape(text: string) {
+    return text.split('\n').map((line) => {
       const match = /^([│├└─ ]*)([0-9a-f-]{36})\s/.exec(line);
       assert.ok(match, line);
       const label = labels.get(match[2]);
       assert.ok(label, line);
       return `${match[1]}${label}`;
     });
-  const tty = (command: string, extra: NodeJS.ProcessEnv = {}) => {
+  }
+  function tty(command: string, extra: NodeJS.ProcessEnv = {}) {
     const child = scriptSync(
       `exec "$NODE" "$BIN" ${command}`,
       { ...env, ...extra, NODE: process.execPath, BIN: bin },
@@ -354,7 +366,7 @@ test('ls renders a terminal tree ordered by newest subtree activity and keeps pi
     if (child.error) throw child.error;
     assert.equal(child.status, 0, child.stderr || child.stdout);
     return child.stdout.replace(/\r\n/g, '\n').replace(/\n$/, '');
-  };
+  }
   const flat = ok(['ls']).split('\n').slice(0, -1);
   assert.deepEqual(
     flat.map((line) => line.split('\t')[0]),

@@ -1,5 +1,7 @@
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all';
+
 import { builtins } from '../src/models.ts';
 import { fakeKey, fakeProvider } from './auth-fixture.ts';
 

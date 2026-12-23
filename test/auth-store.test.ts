@@ -18,12 +18,14 @@ import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
+
 import {
   type ApiKeyAuth,
   type Credential,
   createModels,
   type OAuthAuth,
 } from '@earendil-works/pi-ai';
+
 import { FileCredentialStore } from '../src/auth-store.ts';
 import { stateDir } from '../src/config.ts';
 import { withFileLock } from '../src/lock.ts';
@@ -34,7 +36,9 @@ import { home, localHome, runChild, withEnv } from './home.ts';
 const pi = import.meta.resolve('@earendil-works/pi-ai');
 const authUrl = new URL('../src/auth-store.ts', import.meta.url).href;
 
-const lockPath = (env: NodeJS.ProcessEnv) => `${authPath(env)}.lock`;
+function lockPath(env: NodeJS.ProcessEnv) {
+  return `${authPath(env)}.lock`;
+}
 
 function openFds(path: string) {
   const target = realpathSync(path);
@@ -126,7 +130,8 @@ test('concurrent processes refresh one fake expiring credential exactly once', a
   }));
   const counter = join(env.HOME, 'refresh-count');
   const ready = join(env.HOME, 'refresh-ready');
-  const script = (index: number) => `
+  function script(index: number) {
+    return `
     import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
     import { setTimeout as sleep } from 'node:timers/promises';
     import { createModels, createProvider } from ${JSON.stringify(pi)};
@@ -163,6 +168,7 @@ ${barrierScript(index, 4, ready)}
     const result = await models.getAuth('fake');
     process.stdout.write(result?.auth.headers?.Authorization ?? '');
   `;
+  }
   const results = await Promise.all(
     Array.from({ length: 4 }, (_, index) => runChild(env, script(index))),
   );
@@ -180,7 +186,8 @@ test('parallel different-provider writes preserve every entry', async (t) => {
   const { env } = h;
   const ids = ['alpha', 'beta', 'gamma', 'delta', 'epsilon'];
   const ready = join(env.HOME, 'write-ready');
-  const script = (id: string, index: number) => `
+  function script(id: string, index: number) {
+    return `
     import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
     import { setTimeout as sleep } from 'node:timers/promises';
     import { FileCredentialStore } from ${JSON.stringify(authUrl)};
@@ -194,6 +201,7 @@ ${barrierScript(index, ids.length, ready)}
       });
     }
   `;
+  }
   await Promise.all(ids.map((id, index) => runChild(env, script(id, index))));
   const parsed = JSON.parse(readFileSync(authPath(env), 'utf8')) as Record<string, unknown>;
   assert.deepEqual(Object.keys(parsed).sort(), [...ids].sort());

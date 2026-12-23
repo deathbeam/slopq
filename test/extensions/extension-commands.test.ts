@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+
 import { slopq } from 'slopq';
+
 import { login as authLogin } from '../../src/auth.ts';
 import { createRuntime } from '../../src/extensions.ts';
 import { readAuth, scriptedInteraction, writeAuth } from '../auth-fixture.ts';
@@ -123,7 +125,7 @@ test('eager CLI warns once per broken file and keeps built-ins and other command
   );
   h.extension('c-clash.mjs', `export default api => api.registerCommand('ls', () => {});`);
   h.extension('d-duplicate.mjs', `export default api => api.registerCommand('hello', () => {});`);
-  const warnings = (result: ReturnType<typeof h.cli>) => {
+  function warnings(result: ReturnType<typeof h.cli>) {
     const lines = result.stderr.trim().split('\n');
     assert.equal(lines.length, 3, result.stderr);
     for (const file of ['a-broken.mjs', 'c-clash.mjs', 'd-duplicate.mjs'])
@@ -133,7 +135,7 @@ test('eager CLI warns once per broken file and keeps built-ins and other command
       result.stderr,
     );
     assert.doesNotMatch(result.stdout, /slopq: warning/);
-  };
+  }
   const created = h.cli(['new', '--model', 'faux/faux-1']);
   assert.equal(created.status, 0, created.stderr);
   assert.match(created.stdout, /^[0-9a-f-]{36}\n$/);
@@ -184,11 +186,11 @@ test('eager registration reads no settings, credentials or model catalogs and us
   assert.equal(existsSync(log), false);
 
   h.extension('zz-boom.mjs', `throw new Error('extension loaded')`);
-  const warning = (result: ReturnType<typeof h.cli>) => {
+  function warning(result: ReturnType<typeof h.cli>) {
     assert.equal(result.stderr.match(/slopq: warning:/g)?.length, 1, result.stderr);
     assert.match(result.stderr, /zz-boom\.mjs: extension loaded/);
     assert.doesNotMatch(result.stdout, /slopq: warning/);
-  };
+  }
   const created = h.cli(['new', '--model', 'faux/faux-1']);
   assert.equal(created.status, 0, created.stderr);
   warning(created);

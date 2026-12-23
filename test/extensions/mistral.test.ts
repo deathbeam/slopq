@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { arch, platform, release } from 'node:os';
 import test, { type TestContext } from 'node:test';
+
 import {
   type Api,
   type Model,
@@ -9,18 +10,21 @@ import {
   type Provider,
   type StreamOptions,
 } from '@earendil-works/pi-ai';
+
 import { createRuntime } from '../../src/extensions.ts';
 import { createSession } from '../../src/session.ts';
 import { localHome, runChild } from '../home.ts';
 
-const chunk = (delta: Record<string, unknown>, finishReason: string | null = null) =>
-  `data: ${JSON.stringify({
+function chunk(delta: Record<string, unknown>, finishReason: string | null = null) {
+  return `data: ${JSON.stringify({
     id: 'c1',
     object: 'chat.completion.chunk',
     created: 1,
     model: 'm',
     choices: [{ index: 0, delta, finish_reason: finishReason }],
   })}\n\n`;
+}
+
 const finish = `data: ${JSON.stringify({
   id: 'c1',
   object: 'chat.completion.chunk',
@@ -29,6 +33,7 @@ const finish = `data: ${JSON.stringify({
   choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
   usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
 })}\n\n`;
+
 const SSE = `${chunk({ role: 'assistant', content: '' })}${chunk({ content: 'ok' })}${finish}data: [DONE]\n\n`;
 
 type Captured = {

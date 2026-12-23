@@ -1,18 +1,24 @@
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+
 import { visibleWidth } from '@earendil-works/pi-tui';
 import { Argument, Command, Option } from 'commander';
+
 import type { LoginOptions } from './auth.ts';
 import type { CommandContext, CommandRegistrar, RegisteredCommand, Runtime } from './extensions.ts';
 import type { ProviderStatus } from './models.ts';
 import type { SessionOptions, SessionSummary } from './session.ts';
 import { oneLine, sanitizeText, sessionSubject } from './text.ts';
 
+const completionKinds = new WeakMap<Argument | Option, CompletionKind>();
+
 export interface CommandRouter {
   program: Command;
   runtime: Runtime;
   commands: ReadonlyMap<string, RegisteredCommand>;
 }
+
+export type CompletionKind = 'related-session' | 'any-session' | 'agent' | 'provider' | 'directory';
 
 function age(activity: number) {
   const seconds = Math.max(0, Math.floor((Date.now() - activity) / 1000));
@@ -33,18 +39,19 @@ function sessionRows(sessions: readonly SessionSummary[]) {
     parentId && ids.has(parentId) ? parentId : undefined,
   );
   const newest = new Map<string, number>();
-  const subtreeActivity = ({ id, activity }: SessionSummary): number => {
+  function subtreeActivity({ id, activity }: SessionSummary): number {
     const cached = newest.get(id);
     if (cached !== undefined) return cached;
     for (const child of children.get(id) ?? [])
       activity = Math.max(activity, subtreeActivity(child));
     newest.set(id, activity);
     return activity;
-  };
-  const sort = (rows: SessionSummary[]) =>
-    rows.sort((a, b) => subtreeActivity(b) - subtreeActivity(a) || a.id.localeCompare(b.id));
+  }
+  function sort(rows: SessionSummary[]) {
+    return rows.sort((a, b) => subtreeActivity(b) - subtreeActivity(a) || a.id.localeCompare(b.id));
+  }
   const cells: string[][] = [];
-  const walk = (session: SessionSummary, lead: string, connector: string) => {
+  function walk(session: SessionSummary, lead: string, connector: string) {
     const fields = sessionFields(session).map(sanitizeText);
     fields[0] = `${lead}${connector}${fields[0]}`;
     cells.push(fields);
@@ -52,7 +59,7 @@ function sessionRows(sessions: readonly SessionSummary[]) {
     const kids = sort(children.get(session.id) ?? []);
     for (const [index, child] of kids.entries())
       walk(child, nextLead, index === kids.length - 1 ? '└─ ' : '├─ ');
-  };
+  }
   for (const root of sort(children.get(undefined) ?? [])) walk(root, '', '');
   const last = (cells[0]?.length ?? 0) - 1;
   const widths = cells[0]?.map((_, column) =>
@@ -115,62 +122,8 @@ function fileRows(files: readonly { id: string; path: string }[]) {
   );
 }
 
-export type CompletionKind = 'related-session' | 'any-session' | 'agent' | 'provider' | 'directory';
-
-const completionKinds = new WeakMap<Argument | Option, CompletionKind>();
-
-export function withCompletionKind<T extends Argument | Option>(value: T, kind: CompletionKind): T {
-  completionKinds.set(value, kind);
-  return value;
-}
-
-export function getCompletionKind(value: Argument | Option) {
-  return completionKinds.get(value);
-}
-
-export function installCommand(
-  parser: Command,
-  name: string,
-  registrar: CommandRegistrar,
-  context: CommandContext,
-) {
-  const command = new Command(name).copyInheritedSettings(parser);
-  registrar(command, context);
-  parser.addCommand(command);
-  return command;
-}
-
 function collect(value: string, previous: string[] = []) {
   return [...previous, value];
-}
-
-/** Resolves paths from the attached session. The shell expands paths itself. */
-export function pathFrom({ session, cwd }: CommandContext) {
-  const home = process.env.HOME || homedir();
-  return (path: string) => {
-    if (!session || !path) return path;
-    if (path === '~') return home;
-    if (path.startsWith('~/')) return join(home, path.slice(2));
-    return resolve(cwd, path);
-  };
-}
-
-export function addSessionOptions(command: Command, agent = 'default') {
-  return command
-    .addOption(
-      withCompletionKind(new Option('--agent <name>', 'agent to use').default(agent), 'agent'),
-    )
-    .option(
-      '--model <provider/model[:thinking]>',
-      'override agent model and thinking (default: off)',
-    )
-    .addOption(withCompletionKind(new Option('--cwd <path>', 'working directory'), 'directory'))
-    .addOption(
-      withCompletionKind(
-        new Option('--dir <path>', 'additional directory (repeatable)').argParser(collect),
-        'directory',
-      ),
-    );
 }
 
 function sessionCommand(
@@ -369,6 +322,56 @@ const rmCommand: CommandRegistrar = (command, context) => {
       await context.slopq.rm(id, { signal: context.signal });
     });
 };
+
+export function withCompletionKind<T extends Argument | Option>(value: T, kind: CompletionKind): T {
+  completionKinds.set(value, kind);
+  return value;
+}
+
+export function getCompletionKind(value: Argument | Option) {
+  return completionKinds.get(value);
+}
+
+export function installCommand(
+  parser: Command,
+  name: string,
+  registrar: CommandRegistrar,
+  context: CommandContext,
+) {
+  const command = new Command(name).copyInheritedSettings(parser);
+  registrar(command, context);
+  parser.addCommand(command);
+  return command;
+}
+
+/** Resolves paths from the attached session. The shell expands paths itself. */
+export function pathFrom({ session, cwd }: CommandContext) {
+  const home = process.env.HOME || homedir();
+  return (path: string) => {
+    if (!session || !path) return path;
+    if (path === '~') return home;
+    if (path.startsWith('~/')) return join(home, path.slice(2));
+    return resolve(cwd, path);
+  };
+}
+
+export function addSessionOptions(command: Command, agent = 'default') {
+  return command
+    .addOption(
+      withCompletionKind(new Option('--agent <name>', 'agent to use').default(agent), 'agent'),
+    )
+    .option(
+      '--model <provider/model[:thinking]>',
+      'override agent model and thinking (default: off)',
+    )
+    .addOption(withCompletionKind(new Option('--cwd <path>', 'working directory'), 'directory'))
+    .addOption(
+      withCompletionKind(
+        new Option('--dir <path>', 'additional directory (repeatable)').argParser(collect),
+        'directory',
+      ),
+    );
+}
 
 export const builtinCommands: Readonly<Record<string, CommandRegistrar>> = {
   ls: lsCommand,

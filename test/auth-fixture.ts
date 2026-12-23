@@ -1,5 +1,6 @@
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+
 import {
   type ApiKeyAuth,
   type AuthEvent,
@@ -11,10 +12,12 @@ import {
   type Provider,
   type ProviderAuth,
 } from '@earendil-works/pi-ai';
+
 import { runChild } from './home.ts';
 
-export const authPath = (env: NodeJS.ProcessEnv) =>
-  join(env.XDG_STATE_HOME as string, 'slopq', 'auth.json');
+export function authPath(env: NodeJS.ProcessEnv) {
+  return join(env.XDG_STATE_HOME as string, 'slopq', 'auth.json');
+}
 
 export function writeAuth(env: NodeJS.ProcessEnv, content: string, mode = 0o600) {
   const dir = join(env.XDG_STATE_HOME as string, 'slopq');

@@ -3,8 +3,10 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+
 import { contentText } from '@earendil-works/pi-ai';
 import { slopq } from 'slopq';
+
 import { bin, until, withEnv } from './home.ts';
 import { call, toolHome } from './tool-helpers.ts';
 
@@ -73,10 +75,11 @@ test('shell and JS clients steer a worker and collect its report without attach'
   assert.match(task, /Check tags/);
   assert.equal(ok(['last', worker]), task);
   const report = `[worker ${worker} stop] ${task.trimEnd()}`;
-  const inputs = (id: string) =>
-    messages(id)
+  function inputs(id: string) {
+    return messages(id)
       .filter((message) => message.role === 'user')
       .map((message) => contentText(message.content));
+  }
   await until(() => inputs(parent).includes(report));
   await idle(parent);
 

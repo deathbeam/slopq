@@ -11,6 +11,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+
 import {
   type Api,
   createProvider,
@@ -18,6 +19,7 @@ import {
   type Model,
 } from '@earendil-works/pi-ai';
 import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai/providers/faux';
+
 import { run } from '../../src/agent.ts';
 import { FileCredentialStore } from '../../src/auth-store.ts';
 import { cacheDir, stateDir } from '../../src/config.ts';
@@ -34,14 +36,14 @@ import { sessionConfig } from '../../src/session.ts';
 import { freshAgent } from '../agent.ts';
 import { home, localHome, noFetch, runChild, until } from '../home.ts';
 
-async function listFreshModels(provider?: string, options: ListModelsOptions = {}) {
-  return listModels((await createRuntime()).registry, provider, options);
-}
-
 type FetchHandler = (
   url: string,
   init: { headers: Record<string, string>; signal?: AbortSignal },
 ) => Response | Promise<Response>;
+
+async function listFreshModels(provider?: string, options: ListModelsOptions = {}) {
+  return listModels((await createRuntime()).registry, provider, options);
+}
 
 function mockFetch(t: TestContext, handler: FetchHandler) {
   let calls = 0;
@@ -66,10 +68,18 @@ function json(value: unknown, status = 200) {
   });
 }
 
-const cacheFile = (env: NodeJS.ProcessEnv, provider: string) =>
-  join(env.XDG_CACHE_HOME as string, 'slopq', 'models', `${encodeURIComponent(provider)}.json`);
-const cacheDirectory = (env: NodeJS.ProcessEnv) =>
-  join(env.XDG_CACHE_HOME as string, 'slopq', 'models');
+function cacheFile(env: NodeJS.ProcessEnv, provider: string) {
+  return join(
+    env.XDG_CACHE_HOME as string,
+    'slopq',
+    'models',
+    `${encodeURIComponent(provider)}.json`,
+  );
+}
+
+function cacheDirectory(env: NodeJS.ProcessEnv) {
+  return join(env.XDG_CACHE_HOME as string, 'slopq', 'models');
+}
 
 function cachedModel(
   provider: 'mistral' | 'inferhub',
@@ -91,22 +101,26 @@ function cachedModel(
   };
 }
 
-const mistralCard = (id: string, extra: Record<string, unknown> = {}) => ({
-  id,
-  name: id,
-  max_context_length: 128000,
-  capabilities: { completion_chat: true },
-  ...extra,
-});
+function mistralCard(id: string, extra: Record<string, unknown> = {}) {
+  return {
+    id,
+    name: id,
+    max_context_length: 128000,
+    capabilities: { completion_chat: true },
+    ...extra,
+  };
+}
 
-const inferCard = (id: string, extra: Record<string, unknown> = {}) => ({
-  id,
-  owned_by: 'vendor',
-  modality: 'text',
-  output_modality: 'text',
-  input_token_limit: 128000,
-  ...extra,
-});
+function inferCard(id: string, extra: Record<string, unknown> = {}) {
+  return {
+    id,
+    owned_by: 'vendor',
+    modality: 'text',
+    output_modality: 'text',
+    input_token_limit: 128000,
+    ...extra,
+  };
+}
 
 test('offline JS and CLI listing needs no credentials, network or cache writes', async (t) => {
   const h = localHome(t);
@@ -564,7 +578,8 @@ test('concurrent explicit refreshes leave one complete cache file', async (t) =>
   const ready = join(h.env.HOME, 'ready');
   const counter = join(h.env.HOME, 'fetch-count');
   const url = import.meta.resolve('../../src/index.ts');
-  const script = (index: number) => `
+  function script(index: number) {
+    return `
     import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
     import { setTimeout as sleep } from 'node:timers/promises';
     const barrier = ${JSON.stringify(ready)};
@@ -586,6 +601,7 @@ test('concurrent explicit refreshes leave one complete cache file', async (t) =>
     const ids = await slopq.models('mistral', { refresh: true });
     process.stdout.write(ids.join('\\n'));
   `;
+  }
   const env = { ...h.env, MISTRAL_API_KEY: 'fake-mistral-secret' };
   const outputs = await Promise.all([0, 1].map((index) => runChild(env, script(index))));
   for (const output of outputs) assert.match(output, /^mistral\/mistral-concurrent$/m);
@@ -619,7 +635,9 @@ test('agent startup ignores bad caches and credentials per provider', async (t) 
   );
   mkdirSync(stateDir(), { recursive: true });
   writeFileSync(join(stateDir(), 'auth.json'), '{bad auth', { mode: 0o600 });
-  const config = () => sessionConfig({ model: 'mistral/mistral-large-latest' });
+  function config() {
+    return sessionConfig({ model: 'mistral/mistral-large-latest' });
+  }
   assert.equal((await freshAgent(config())).state.model?.id, 'mistral-large-latest');
 
   const { registry } = await createRuntime();
@@ -798,7 +816,7 @@ async function savedCatalog(t: TestContext) {
   const [old] = faux.models;
   await new FileModelsStore().write('saved', { models: [old], checkedAt: 1 });
   let started = false;
-  let release = () => {};
+  let release: () => void = () => {};
   const released = new Promise<void>((resolve) => {
     release = resolve;
   });

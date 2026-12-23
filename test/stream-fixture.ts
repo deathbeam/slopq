@@ -1,4 +1,5 @@
 import type { TestContext } from 'node:test';
+
 import {
   type Api,
   type AssistantMessage,
@@ -12,6 +13,7 @@ import {
   type TranscriptContext,
 } from '@earendil-works/pi-ai';
 import { clampMaxTokensToContext } from '@earendil-works/pi-ai/api/simple-options';
+
 import { builtins } from '../src/models.ts';
 import { localHome } from './home.ts';
 
@@ -28,8 +30,9 @@ export type Call = {
   maxRetries: number | undefined;
 };
 
-export const earlyError = (message: string) =>
-  fauxAssistantMessage([], { stopReason: 'error', errorMessage: message });
+export function earlyError(message: string) {
+  return fauxAssistantMessage([], { stopReason: 'error', errorMessage: message });
+}
 
 export function streamHome(t: TestContext, providers: Provider[], settings?: unknown) {
   const h = localHome(t);
@@ -54,12 +57,12 @@ export function script(
   handler: (call: Call) => AssistantMessage | Promise<AssistantMessage>,
 ) {
   const calls: Call[] = [];
-  const response = (
+  function response(
     context: TranscriptContext,
     options: SimpleStreamOptions | undefined,
     _state: unknown,
     model: Model<Api>,
-  ) => {
+  ) {
     const maxTokens =
       options?.maxTokens === undefined
         ? undefined
@@ -79,7 +82,7 @@ export function script(
     calls.push(current);
     faux.appendResponses([response]);
     return handler(current);
-  };
+  }
   faux.setResponses([response]);
   return calls;
 }

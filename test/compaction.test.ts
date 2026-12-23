@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+
 import type { AgentEvent } from '@earendil-works/pi-agent-core';
 import {
   type Api,
@@ -22,6 +23,7 @@ import {
 } from '@earendil-works/pi-ai';
 import { isRecord } from '@earendil-works/pi-ai/api/json-request';
 import { estimateContextTokens } from '@earendil-works/pi-ai/utils/estimate';
+
 import { run } from '../src/agent.ts';
 import { createRuntime } from '../src/extensions.ts';
 import { clear } from '../src/runner.ts';
@@ -36,40 +38,60 @@ import { freshAgent } from './agent.ts';
 import { until } from './home.ts';
 import { type Call, earlyError, generatedStream, script, streamHome } from './stream-fixture.ts';
 
-const user = (text: string, timestamp = 1): SessionMessage => ({
-  role: 'user',
-  content: [{ type: 'text', text }],
-  timestamp,
-});
+function user(text: string, timestamp = 1): SessionMessage {
+  return {
+    role: 'user',
+    content: [{ type: 'text', text }],
+    timestamp,
+  };
+}
 
-const result = (id: string, text: string, timestamp: number): SessionMessage => ({
-  role: 'toolResult',
-  toolCallId: id,
-  toolName: 'echo',
-  content: [{ type: 'text', text }],
-  details: {},
-  isError: false,
-  timestamp,
-});
+function result(id: string, text: string, timestamp: number): SessionMessage {
+  return {
+    role: 'toolResult',
+    toolCallId: id,
+    toolName: 'echo',
+    content: [{ type: 'text', text }],
+    details: {},
+    isError: false,
+    timestamp,
+  };
+}
 
-const toolExchange = (id: string, timestamp: number) =>
-  fauxAssistantMessage([fauxToolCall('echo', {}, { id })], {
+function toolExchange(id: string, timestamp: number) {
+  return fauxAssistantMessage([fauxToolCall('echo', {}, { id })], {
     stopReason: 'toolUse',
     timestamp,
   });
+}
 
-const overflow = () => earlyError('prompt is too long: 999 tokens > 100 maximum');
+function overflow() {
+  return earlyError('prompt is too long: 999 tokens > 100 maximum');
+}
 
-const isSummaryContext = (context: TranscriptContext) =>
-  context.messages.length === 1 &&
-  context.messages[0].role === 'user' &&
-  /^(Summarize these|Update the existing)/.test(contentText(context.messages[0].content));
+function isSummaryContext(context: TranscriptContext) {
+  return (
+    context.messages.length === 1 &&
+    context.messages[0].role === 'user' &&
+    /^(Summarize these|Update the existing)/.test(contentText(context.messages[0].content))
+  );
+}
 
-const isSummary = (call: Call) => isSummaryContext(call.context);
-const mainCalls = (calls: Call[]) => calls.filter((call) => !isSummary(call));
-const summaryCalls = (calls: Call[]) => calls.filter(isSummary);
-const requestText = (call: Call) =>
-  call.context.messages.map((message) => contentText(message.content)).join('\n');
+function isSummary(call: Call) {
+  return isSummaryContext(call.context);
+}
+
+function mainCalls(calls: Call[]) {
+  return calls.filter((call) => !isSummary(call));
+}
+
+function summaryCalls(calls: Call[]) {
+  return calls.filter(isSummary);
+}
+
+function requestText(call: Call) {
+  return call.context.messages.map((message) => contentText(message.content)).join('\n');
+}
 
 function environment(
   t: TestContext,
@@ -137,10 +159,12 @@ function mapEvents(
   });
 }
 
-const largeHistory = (): SessionMessage[] => [
-  user(`old goal ${'u'.repeat(400)}`),
-  fauxAssistantMessage(`old answer ${'a'.repeat(400)}`, { timestamp: 2 }),
-];
+function largeHistory(): SessionMessage[] {
+  return [
+    user(`old goal ${'u'.repeat(400)}`),
+    fauxAssistantMessage(`old answer ${'a'.repeat(400)}`, { timestamp: 2 }),
+  ];
+}
 
 function captureWarnings(t: TestContext) {
   const lines: string[] = [];
@@ -305,11 +329,11 @@ for (const [window, thresholdPercent, budget] of [
     const calls = script(faux, (call) =>
       fauxAssistantMessage(isSummary(call) ? 'summary' : 'answer'),
     );
-    const send = async (size: number) => {
+    async function send(size: number) {
       calls.length = 0;
       await (await freshAgent(save(config, [user('x'.repeat(size * 3.5))]))).prompt('goal');
       return estimateContextTokens(mainCalls(calls)[0].context).tokens;
-    };
+    }
     const overhead = (await send(1)) - 1;
     assert.equal(await send(budget - overhead), budget);
     assert.equal(summaryCalls(calls).length, 0);
@@ -1387,17 +1411,19 @@ test('a combo with no members and an infinite window keeps its own error', async
   assert.equal(existsSync(join(sessionDir(session.id), 'compaction.json')), false);
 });
 
-const imageHistory = (text = 'old goal'): SessionMessage[] => [
-  {
-    role: 'user',
-    content: [
-      { type: 'text', text },
-      { type: 'image', mimeType: 'image/png', data: 'a'.repeat(2000) },
-    ],
-    timestamp: 1,
-  },
-  fauxAssistantMessage('old answer', { timestamp: 2 }),
-];
+function imageHistory(text = 'old goal'): SessionMessage[] {
+  return [
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text },
+        { type: 'image', mimeType: 'image/png', data: 'a'.repeat(2000) },
+      ],
+      timestamp: 1,
+    },
+    fauxAssistantMessage('old answer', { timestamp: 2 }),
+  ];
+}
 
 test('summary input omits bulky metadata and output fits the selected model', async (t) => {
   const { faux, config } = environment(t, 1000, {

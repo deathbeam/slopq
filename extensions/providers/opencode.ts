@@ -1,36 +1,22 @@
 import { randomBytes } from 'node:crypto';
+
 import { type Api, createProvider, type Model, type StreamOptions } from '@earendil-works/pi-ai';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/compat';
 import { type ExtensionAPI, providerData } from 'slopq';
 
-type FreeModel = {
-  provider: string;
-  id: string;
-  api: string;
-  cost: { input: number; output: number };
-};
-type Price = { price?: number; cache?: { read?: number; write?: number } };
-type ModelEntry = {
-  id: string;
-  name?: string;
-  type?: string;
-  recommended_api?: string;
-  modalities?: { input?: string[] };
-  capabilities?: { reasoning?: { supported?: boolean } };
-  limit?: { context?: number; output?: number };
-  cost?: { text?: { input?: Price; output?: Price } };
-};
-
 const API = 'openai-completions';
 const MODELS_URL = 'https://opencode.ai/inference/v1/models';
+
 // shortcut: Gemini's protocol key is unknown, so new Gemini models are skipped; add it once Zen lists one.
 const PROTOCOL_APIS: Record<string, Api> = {
   'chat-completions': 'openai-completions',
   messages: 'anthropic-messages',
   responses: 'openai-responses',
 };
+
 const CLI_VERSION = '1.19.0';
 const ID_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+
 const GATE_TOOLS = ['bash', 'edit', 'glob', 'grep', 'read'].map((name) => ({
   type: 'function',
   function: {
@@ -42,6 +28,26 @@ const GATE_TOOLS = ['bash', 'edit', 'glob', 'grep', 'read'].map((name) => ({
 
 let lastMs = 0;
 let counter = 0;
+
+type FreeModel = {
+  provider: string;
+  id: string;
+  api: string;
+  cost: { input: number; output: number };
+};
+
+type Price = { price?: number; cache?: { read?: number; write?: number } };
+
+type ModelEntry = {
+  id: string;
+  name?: string;
+  type?: string;
+  recommended_api?: string;
+  modalities?: { input?: string[] };
+  capabilities?: { reasoning?: { supported?: boolean } };
+  limit?: { context?: number; output?: number };
+  cost?: { text?: { input?: Price; output?: Price } };
+};
 
 function generatedId(descending: boolean): string {
   const now = Date.now();
@@ -190,8 +196,9 @@ export default function register(api: ExtensionAPI) {
   const builtinChats = builtin.getModels();
   const models = builtin.getAllModels?.() ?? builtinChats;
   const known = new Set(models.map((model) => model.id));
-  const sessionId = (options: StreamOptions | undefined) =>
-    providerData('opencode', options?.sessionId, () => `ses_${generatedId(true)}`);
+  function sessionId(options: StreamOptions | undefined) {
+    return providerData('opencode', options?.sessionId, () => `ses_${generatedId(true)}`);
+  }
   const provider = createProvider({
     id: builtin.id,
     name: builtin.name,

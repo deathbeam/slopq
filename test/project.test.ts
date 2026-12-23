@@ -4,7 +4,9 @@ import fs, { chmodSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+
 import { fauxAssistantMessage, fauxToolCall, getCurrentSystemPrompt } from '@earendil-works/pi-ai';
+
 import { createSlopq } from '../src/api.ts';
 import { readAgent } from '../src/project.ts';
 import { loadSession, sessionConfig } from '../src/session.ts';
@@ -40,7 +42,9 @@ function agentAt(root: string, folder: string, id: string, description = id) {
 
 function reverseReadDir(t: TestContext, onRead?: (dir: unknown) => void) {
   const readDir = fs.readdirSync;
-  const name = (entry: unknown) => (typeof entry === 'string' ? entry : (entry as fs.Dirent).name);
+  function name(entry: unknown) {
+    return typeof entry === 'string' ? entry : (entry as fs.Dirent).name;
+  }
   t.mock.method(fs, 'readdirSync', ((...args: unknown[]) => {
     onRead?.(args[0]);
     const entries = Reflect.apply(readDir, fs, args) as unknown[];
@@ -449,12 +453,13 @@ test('skills prefer the nearest valid copy and follow symlinks', (t) => {
   const nested = join(project, 'nested');
   mkdirSync(join(project, '.git'), { recursive: true });
   mkdirSync(nested, { recursive: true });
-  const skill = (root: string, id: string, description: string) =>
-    writeSkill(
+  function skill(root: string, id: string, description: string) {
+    return writeSkill(
       root,
       id,
       `---\nname: '${id}'\ndescription: '${description}'\n---\nSECRET ${id} BODY`,
     );
+  }
   skill(env.HOME, 'shared', 'Global shared');
   skill(env.HOME, 'global-only', 'Global only');
   skill(env.HOME, 'masked', 'Global masked');
@@ -489,7 +494,9 @@ test('skills prefer the nearest valid copy and follow symlinks', (t) => {
     prompt.indexOf('<available_skills>'),
     prompt.indexOf('</available_skills>'),
   );
-  const location = (root: string, id: string) => join(root, '.agents', 'skills', id, 'SKILL.md');
+  function location(root: string, id: string) {
+    return join(root, '.agents', 'skills', id, 'SKILL.md');
+  }
   assert.ok(
     section.includes(
       `<name>shared</name>\n<description>Nested shared</description>\n<location>${location(nested, 'shared')}</location>`,
