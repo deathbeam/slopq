@@ -4,13 +4,6 @@
     "correctness": "error"
   },
   "jsPlugins": ["@stylistic/eslint-plugin", "eslint-plugin-perfectionist"],
-  "ignorePatterns": [
-    "/.pi/**",
-    "/node_modules/**",
-    "/dist/**",
-    "/coverage/**",
-    "/package-lock.json"
-  ],
   "rules": {
     "@stylistic/padding-line-between-statements": [
       "error",
@@ -33,7 +26,7 @@
       {
         "blankLine": "any",
         "prev": {
-          "selector": "Program > TSDeclareFunction, Program > ExportNamedDeclaration[declaration.type='TSDeclareFunction']"
+          "selector": "Program > :matches(TSDeclareFunction, [declaration.type='TSDeclareFunction'])"
         },
         "next": "*"
       }
@@ -47,22 +40,8 @@
       }
     ],
     "eqeqeq": ["error", "always", { "null": "ignore" }],
-    "func-style": [
-      "error",
-      "declaration",
-      { "allowTypeAnnotation": true, "overrides": { "namedExports": "declaration" } }
-    ],
-    "no-fallthrough": "error",
-    "no-use-before-define": [
-      "error",
-      {
-        "functions": false,
-        "classes": false,
-        "variables": false,
-        "typedefs": false,
-        "ignoreTypeReferences": true
-      }
-    ]
+    "func-style": ["error", "declaration", { "allowTypeAnnotation": true }],
+    "no-fallthrough": "error"
   },
   "overrides": [
     {

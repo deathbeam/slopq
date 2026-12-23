@@ -14,7 +14,7 @@
   "scripts": {
     "build": "node scripts/build.ts",
     "check": "tsc --noEmit && oxlint . && oxfmt --check \"**/*.{ts,json}\"",
-    "fix": "oxlint --fix .; oxlint --fix . && oxfmt --write \"**/*.{ts,json}\"",
+    "fix": "oxlint --fix .; oxfmt --write \"**/*.{ts,json}\" && oxlint --fix .",
     "pack": "npm run build && npm pack ./dist",
     "test": "node --test test/*.test.ts test/extensions/*.test.ts"
   },
