@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs, { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import fsp from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import test from 'node:test';
 import { slopq } from 'slopq';
@@ -7,7 +8,7 @@ import { createEventWriter, lastRecord, parseRecords, readBatches } from '../src
 import { listSessions } from '../src/runner.ts';
 import { localHome } from './home.ts';
 
-test('listing, tail lookup and event recovery read only edge blocks, including oversized and torn records', (t) => {
+test('listing, tail lookup and event recovery read only edge blocks, including oversized and torn records', async (t) => {
   const { ok, path } = localHome(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const history = path(id, 'messages.jsonl');
@@ -24,9 +25,13 @@ test('listing, tail lookup and event recovery read only edge blocks, including o
 
   const reads = t.mock.method(fs, 'readSync');
   const files = t.mock.method(fs, 'readFileSync');
+  const asyncFiles = t.mock.method(fsp, 'readFile');
+  const handle = await fsp.open(history);
+  const asyncReads = t.mock.method(Object.getPrototypeOf(handle) as typeof handle, 'read');
+  await handle.close();
   syncBuiltinESMExports();
   try {
-    assert.equal(listSessions()[0].prompt, text);
+    assert.equal((await listSessions())[0].prompt, text);
     assert.deepEqual(lastRecord(history), { record: last, end: committed.length, torn: true });
     createEventWriter(path(id))({ type: 'clear' });
     let bytes = 0;
@@ -34,6 +39,10 @@ test('listing, tail lookup and event recovery read only edge blocks, including o
       assert.ok(result !== undefined);
       bytes += typeof result === 'number' ? result : Buffer.byteLength(result);
     }
+    for (const { result } of asyncFiles.mock.calls)
+      bytes += Buffer.byteLength((await result) ?? '');
+    assert.ok(asyncReads.mock.callCount());
+    for (const { result } of asyncReads.mock.calls) bytes += (await result)?.bytesRead ?? 0;
     assert.ok(bytes >= 3 * Buffer.byteLength(text) && bytes < 1024 * 1024, `read ${bytes} bytes`);
   } finally {
     t.mock.restoreAll();

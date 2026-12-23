@@ -175,8 +175,12 @@ const lsCommand: CommandRegistrar = (command, context) => {
       ]),
     )
     .option('--parent <id>', 'match direct workers of a parent')
-    .action((options) => {
-      const sessions = context.slopq.ls({ parent: context.session?.id, ...options });
+    .action(async (options) => {
+      const sessions = await context.slopq.ls({
+        parent: context.session?.id,
+        ...options,
+        signal: context.signal,
+      });
       for (const row of sessionRows(sessions)) context.print(row);
     });
 };
@@ -230,8 +234,8 @@ const providersCommand: CommandRegistrar = (command, context) => {
 };
 
 const lastCommand: CommandRegistrar = (command, context) => {
-  sessionCommand(command, 'Print the latest final answer without waiting', context, (id) =>
-    context.print(context.slopq.last(id)),
+  sessionCommand(command, 'Print the latest final answer without waiting', context, async (id) =>
+    context.print(await context.slopq.last(id, { signal: context.signal })),
   );
 };
 
@@ -268,8 +272,10 @@ const rmCommand: CommandRegistrar = (command, context) => {
   command
     .description('Delete sessions and their workers')
     .argument('<id...>', 'session IDs')
-    .action((ids: string[]) => {
-      for (const id of ids) context.slopq.rm(id);
+    .action(async (ids: string[]) => {
+      const attached = context.session?.id;
+      if (attached && ids.includes(attached)) throw new Error('Cannot delete the attached session');
+      for (const id of ids) await context.slopq.rm(id);
     });
 };
 

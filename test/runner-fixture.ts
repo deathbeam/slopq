@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { basename, dirname } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -18,8 +19,8 @@ import { readStatus } from '../src/session.ts';
 import { faux } from './faux.ts';
 import { file, mark, pause, waiting } from './gate-fixture.ts';
 
-const { renameSync } = fs;
-fs.renameSync = (from, to) => {
+const { rename } = fsp;
+fsp.rename = (from, to) => {
   if (
     waiting('rm-rename') &&
     typeof from === 'string' &&
@@ -28,6 +29,10 @@ fs.renameSync = (from, to) => {
     basename(to) === `.${basename(from)}`
   )
     pause('rm-rename');
+  return rename(from, to);
+};
+const { renameSync } = fs;
+fs.renameSync = (from, to) => {
   renameSync(from, to);
   if (typeof to !== 'string') return;
   if (dirname(to).endsWith('/inbox') && waiting('publish')) pause('publish');

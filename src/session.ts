@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type {
   AssistantMessage,
@@ -164,14 +165,35 @@ export function createSession(options?: SessionOptions, parent?: Session): Sessi
   return { ...config, id };
 }
 
+function parseSession(data: string, id: string, parentId?: string): Session {
+  const meta: SessionMeta = JSON.parse(data);
+  if (parentId && meta.parentId !== parentId) throw new Error(`Not a child session: ${id}`);
+  return { ...meta, id };
+}
+
+function sessionError(error: unknown, id: string): never {
+  if (isMissing(error)) throw new Error(`Unknown session: ${id}`);
+  throw error;
+}
+
 export function loadSession(id: string, parentId?: string): Session {
   try {
-    const meta: SessionMeta = JSON.parse(readFileSync(join(sessionDir(id), 'meta.json'), 'utf8'));
-    if (parentId && meta.parentId !== parentId) throw new Error(`Not a child session: ${id}`);
-    return { ...meta, id };
+    return parseSession(readFileSync(join(sessionDir(id), 'meta.json'), 'utf8'), id, parentId);
   } catch (error) {
-    if (isMissing(error)) throw new Error(`Unknown session: ${id}`);
-    throw error;
+    sessionError(error, id);
+  }
+}
+
+export async function readSession(
+  id: string,
+  parentId?: string,
+  signal?: AbortSignal,
+): Promise<Session> {
+  try {
+    const data = await readFile(join(sessionDir(id), 'meta.json'), { encoding: 'utf8', signal });
+    return parseSession(data, id, parentId);
+  } catch (error) {
+    sessionError(error, id);
   }
 }
 
@@ -237,10 +259,14 @@ export function providerData<T = string>(
   return value;
 }
 
-export function clearProviderData(sessionId: string) {
+export function forgetProviderData(sessionId: string) {
   for (const cacheKey of local.keys()) {
     if (cacheKey.startsWith(`${sessionId}:`)) local.delete(cacheKey);
   }
+}
+
+export function clearProviderData(sessionId: string) {
+  forgetProviderData(sessionId);
   const dir = sessionDir(sessionId);
   const meta = readMeta(join(dir, 'meta.json'));
   if (!meta || !('providerData' in meta)) return;

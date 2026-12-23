@@ -5,6 +5,7 @@ import {
   appendFileSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -141,6 +142,148 @@ function holdDirectoryGate(t: TestContext, dir: string, cwd: string) {
       await closed;
     },
   };
+}
+
+function wrapFlock(h: ReturnType<typeof home>, name: string, probe: string) {
+  const dir = join(h.env.HOME, `${name}-bin`);
+  mkdirSync(dir);
+  const real = execFileSync('sh', ['-c', 'command -v flock'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(dir, 'flock'), `#!/bin/sh\n${probe}\nexec ${JSON.stringify(real)} "$@"\n`, {
+    mode: 0o755,
+  });
+  h.env.PATH = `${dir}:${h.env.PATH}`;
+}
+
+type EditorInputEvent = {
+  key: string;
+  text: string;
+  line: number;
+  col: number;
+  token: number;
+  menu: boolean;
+};
+
+function recordEditorInput(h: ReturnType<typeof home>) {
+  const path = join(h.env.HOME, 'editor-input.jsonl');
+  h.env.EDITOR_INPUT_LOG = path;
+  const events = (): EditorInputEvent[] =>
+    existsSync(path)
+      ? readFileSync(path, 'utf8')
+          .split('\n')
+          .filter((line) => line.endsWith('}'))
+          .map((line) => JSON.parse(line) as EditorInputEvent)
+      : [];
+  return {
+    source: `const originalHandleInput = Editor.prototype.handleInput;
+    Editor.prototype.handleInput = function (data) {
+      const result = originalHandleInput.call(this, data);
+      appendFileSync(process.env.EDITOR_INPUT_LOG, JSON.stringify({
+        key: data,
+        text: this.getText(),
+        line: this.state.cursorLine,
+        col: this.state.cursorCol,
+        token: this.autocompleteStartToken,
+        menu: this.isShowingAutocomplete(),
+      }) + '\\n');
+      return result;
+    };`,
+    async waitFor(predicate: (event: EditorInputEvent) => boolean) {
+      let match: EditorInputEvent | undefined;
+      await until(() => {
+        match = events().find(predicate);
+        return match !== undefined;
+      }, 5000);
+      if (!match) throw new Error('Missing editor input event');
+      return match;
+    },
+  };
+}
+
+function holdEditorRefresh(h: ReturnType<typeof home>, match: { text?: string; line?: number }) {
+  const input = recordEditorInput(h);
+  const gate = join(h.env.HOME, 'editor-refresh-gate');
+  const ready = join(h.env.HOME, 'editor-refresh-ready');
+  const arm = join(h.env.HOME, 'editor-refresh-arm');
+  h.env.EDITOR_REFRESH_GATE = gate;
+  h.env.EDITOR_REFRESH_READY = ready;
+  h.env.EDITOR_REFRESH_ARM = arm;
+  h.env.EDITOR_REFRESH_TEXT = match.text ?? '';
+  h.env.EDITOR_REFRESH_LINE = String(match.line ?? -1);
+  h.env.EDITOR_REFRESH_TUI = new URL(
+    '../node_modules/@earendil-works/pi-tui/dist/index.js',
+    import.meta.url,
+  ).href;
+  writeFileSync(gate, '');
+  h.preload(`import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+    import { setTimeout as sleep } from 'node:timers/promises';
+    const { Editor } = await import(process.env.EDITOR_REFRESH_TUI);
+    ${input.source}
+    const original = Editor.prototype.runAutocompleteRequest;
+    Editor.prototype.runAutocompleteRequest = async function (
+      requestId, controller, snapshotText, snapshotLine, snapshotCol, options
+    ) {
+      const matches = process.env.EDITOR_REFRESH_TEXT
+        ? snapshotText === process.env.EDITOR_REFRESH_TEXT
+        : snapshotLine === Number(process.env.EDITOR_REFRESH_LINE) && snapshotCol === 0;
+      if (matches && existsSync(process.env.EDITOR_REFRESH_ARM)) {
+        writeFileSync(process.env.EDITOR_REFRESH_READY, '');
+        while (existsSync(process.env.EDITOR_REFRESH_GATE)) await sleep(10);
+      }
+      return original.call(this, requestId, controller, snapshotText, snapshotLine, snapshotCol, options);
+    };`);
+  return { gate, ready, arm, input };
+}
+
+function holdRefreshOutcome(h: ReturnType<typeof home>, outcome: 'fail' | 'abort' | 'null') {
+  const input = recordEditorInput(h);
+  const outcomeGate = join(h.env.HOME, 'outcome-gate');
+  const refreshGate = join(h.env.HOME, 'outcome-refresh-gate');
+  const outcomeArm = join(h.env.HOME, 'outcome-arm');
+  const refreshArm = join(h.env.HOME, 'outcome-refresh-arm');
+  const outcomeReady = join(h.env.HOME, 'outcome-ready');
+  const refreshReady = join(h.env.HOME, 'outcome-refresh-ready');
+  Object.assign(h.env, {
+    OUTCOME: outcome,
+    OUTCOME_GATE: outcomeGate,
+    OUTCOME_REFRESH_GATE: refreshGate,
+    OUTCOME_ARM: outcomeArm,
+    OUTCOME_REFRESH_ARM: refreshArm,
+    OUTCOME_READY: outcomeReady,
+    OUTCOME_REFRESH_READY: refreshReady,
+    OUTCOME_TUI: new URL('../node_modules/@earendil-works/pi-tui/dist/index.js', import.meta.url)
+      .href,
+  });
+  writeFileSync(outcomeGate, '');
+  writeFileSync(refreshGate, '');
+  h.preload(`import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+    import { setTimeout as sleep } from 'node:timers/promises';
+    const { Editor, CombinedAutocompleteProvider } = await import(process.env.OUTCOME_TUI);
+    ${input.source}
+    const originalRequest = Editor.prototype.runAutocompleteRequest;
+    Editor.prototype.runAutocompleteRequest = async function (
+      requestId, controller, snapshotText, snapshotLine, snapshotCol, options
+    ) {
+      if (snapshotText === '/ab' && existsSync(process.env.OUTCOME_REFRESH_ARM)) {
+        writeFileSync(process.env.OUTCOME_REFRESH_READY, '');
+        while (existsSync(process.env.OUTCOME_REFRESH_GATE)) await sleep(10);
+      }
+      return originalRequest.call(this, requestId, controller, snapshotText, snapshotLine, snapshotCol, options);
+    };
+    const originalSuggestions = CombinedAutocompleteProvider.prototype.getSuggestions;
+    CombinedAutocompleteProvider.prototype.getSuggestions = async function (lines, row, column, options) {
+      if (lines[row].slice(0, column) === '/ab' && existsSync(process.env.OUTCOME_ARM)) {
+        writeFileSync(process.env.OUTCOME_READY, '');
+        if (process.env.OUTCOME === 'abort') {
+          while (!options.signal.aborted) await sleep(10);
+          return null;
+        }
+        while (existsSync(process.env.OUTCOME_GATE)) await sleep(10);
+        if (process.env.OUTCOME === 'fail') throw new Error('refresh failed');
+        return null;
+      }
+      return originalSuggestions.call(this, lines, row, column, options);
+    };`);
+  return { outcomeGate, refreshGate, outcomeArm, refreshArm, outcomeReady, refreshReady, input };
 }
 
 async function attached(t: TestContext, env: ReturnType<typeof home>['env'], id: string) {
@@ -1379,30 +1522,86 @@ test('PTY new inherits the session settings and lets options win', async (t) => 
   await screen.done();
 });
 
-test('PTY rm deletes other sessions and exits when the attached one is gone', async (t) => {
-  const { env, fake, ok, path, json } = home(t);
-  fake();
-  const [other, parent, worker, last] = Array.from({ length: 4 }, () =>
-    ok(['new', '--model', 'faux/faux-1']).trim(),
-  );
-  const meta = { ...json(worker, 'meta'), parentId: parent };
-  writeFileSync(path(worker, 'meta.json'), JSON.stringify(meta));
-  let screen = await attached(t, env, worker);
-  await screen.shows('/rm\r', "missing required argument 'id'");
+test('PTY rm deletes other sessions but rejects the attached ID', async (t) => {
+  const h = home(t);
+  const { env, ok, path } = h;
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const other = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
   screen.type(`/rm ${other}\r`);
   await until(() => !existsSync(path(other)));
-  await screen.shows(`/ls --parent ${parent}\r`, worker);
+  await sleep(100);
+  screen.type(`/rm ${id}\r`);
+  const rejected = await until(
+    () => screen.text().includes('Cannot delete the attached session'),
+    1000,
+  ).then(
+    () => true,
+    () => false,
+  );
+  if (rejected) {
+    await sleep(100);
+    await screen.shows('/help\r', '//text');
+  }
+  if (existsSync(path(id))) screen.type('\x03');
+  await screen.done();
+  assert.ok(rejected);
+  assert.ok(!existsSync(path(other)) && existsSync(path(id)));
+});
+
+test('PTY rm checks every ID before deleting anything', async (t) => {
+  const h = home(t);
+  const { env, ok, path } = h;
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const other = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+  screen.type(`/rm ${other} ${id}\r`);
+  const rejected = await until(
+    () => screen.text().includes('Cannot delete the attached session'),
+    1000,
+  ).then(
+    () => true,
+    () => false,
+  );
+  if (rejected) {
+    await sleep(100);
+    await screen.shows('/help\r', '//text');
+  }
+  if (existsSync(path(id))) screen.type('\x03');
+  await screen.done();
+  assert.ok(rejected);
+  assert.ok(existsSync(path(id)) && existsSync(path(other)));
+});
+
+test('PTY rm of an ancestor deletes the attached tree and ends attach', async (t) => {
+  const h = home(t);
+  const { env, ok, path, json } = h;
+  const parent = ok(['new', '--model', 'faux/faux-1']).trim();
+  const worker = ok(['new', '--model', 'faux/faux-1']).trim();
+  const grandchild = ok(['new', '--model', 'faux/faux-1']).trim();
+  writeFileSync(
+    path(worker, 'meta.json'),
+    JSON.stringify({ ...json(worker, 'meta'), parentId: parent }),
+  );
+  writeFileSync(
+    path(grandchild, 'meta.json'),
+    JSON.stringify({ ...json(grandchild, 'meta'), parentId: worker }),
+  );
+  const screen = await attached(t, env, grandchild);
   screen.type(`/rm ${parent}\r`);
   await screen.done();
-  assert.ok(screen.text().includes(`Session deleted: ${worker}`));
-  assert.doesNotMatch(screen.text(), /ENOENT/);
-  assert.ok(!existsSync(path(parent)) && !existsSync(path(worker)));
+  assert.ok(screen.text().includes(`Session deleted: ${grandchild}`));
+  for (const id of [parent, worker, grandchild]) assert.ok(!existsSync(path(id)), id);
+});
 
-  screen = await attached(t, env, last);
-  screen.type(`/rm ${last} ${other}\r`);
+test('PTY attach exits when a shell rm deletes the attached session', async (t) => {
+  const { env, ok, path } = home(t);
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+  ok(['rm', id]);
   await screen.done();
-  assert.ok(screen.text().includes(`Unknown session: ${other}`));
-  assert.ok(screen.text().includes(`Session deleted: ${last}`));
+  assert.ok(screen.text().includes(`Session deleted: ${id}`));
+  assert.ok(!existsSync(path(id)));
 });
 
 test('PTY shell-only commands show an error instead of reaching the model', async (t) => {
@@ -1690,7 +1889,7 @@ test('PTY Enter prefers the fully typed name', async (t) => {
   await screen.done();
 });
 
-test('PTY Enter keeps input that is newer than the open menu', async (t) => {
+test('PTY Enter submits input that is newer than the open menu', async (t) => {
   const { env, fake, ok, messages, events } = home(t);
   fake();
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
@@ -1698,9 +1897,8 @@ test('PTY Enter keeps input that is newer than the open menu', async (t) => {
   await screen.shows('/r', 'Delete sessions');
   await screen.shows('un\r', '/run only works in the shell');
   await screen.shows('/plan ', 'List plans');
-  screen.type('l\r');
+  await screen.shows('l\r', "unknown command 'l'");
   await sleep(100);
-  await screen.shows('s\r', 'No plans in');
   await screen.shows('/i', 'Interrupt the active run');
   screen.type('nterrupt\r');
   await sleep(100);
@@ -1711,6 +1909,320 @@ test('PTY Enter keeps input that is newer than the open menu', async (t) => {
   assert.ok(!events(id).some((event) => event.type === 'clear'));
   screen.type('\x03');
   await screen.done();
+});
+
+test('PTY Enter submits while async argument completion is pending', async (t) => {
+  const h = localHome(t);
+  const { env, path } = h;
+  wrapFlock(
+    h,
+    'stale-menu',
+    'if test -e "$HOME/stale-menu-trigger" && test "$1" = "-x"; then : > "$HOME/stale-menu-ready"; fi',
+  );
+  const first = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const target = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  appendFileSync(
+    path(target.id, 'events.jsonl'),
+    lines({ type: 'user', text: 'stale menu switched' }),
+  );
+  const screen = await attached(t, env, first.id);
+  await screen.shows('/attach', 'Switch to another session');
+  const blocked = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  writeFileSync(path(blocked.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
+  const held = holdDirectoryGate(t, path(blocked.id), env.HOME);
+  await until(() => existsSync(held.ready));
+  writeFileSync(join(env.HOME, 'stale-menu-trigger'), '');
+  screen.type(' ');
+  await until(() => existsSync(join(env.HOME, 'stale-menu-ready')));
+  screen.type(`${target.id}\r`);
+  const switched = await until(() => screen.text().includes('stale menu switched'), 1000).then(
+    () => true,
+    () => false,
+  );
+  await held.release();
+  screen.type('\x03');
+  await screen.done();
+  assert.ok(switched, 'Enter confirmed the stale command menu instead of submitting');
+});
+
+test('PTY Enter submits while async option completion is pending', async (t) => {
+  const h = localHome(t);
+  const { env, path } = h;
+  const calls = join(env.HOME, 'option-calls');
+  wrapFlock(
+    h,
+    'option-menu',
+    `if test -e "$HOME/option-trigger" && test "$1" = "-x"; then
+       echo $$ >> "$HOME/option-calls"
+       : > "$HOME/option-ready"
+     fi`,
+  );
+  const first = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const parent = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const screen = await attached(t, env, first.id);
+  await screen.shows('/ls', 'List sessions');
+  const blocked = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  writeFileSync(path(blocked.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
+  const held = holdDirectoryGate(t, path(blocked.id), env.HOME);
+  await until(() => existsSync(held.ready));
+  writeFileSync(join(env.HOME, 'option-trigger'), '');
+  screen.type(' --parent ');
+  await until(() => existsSync(join(env.HOME, 'option-ready')));
+  screen.type(`${parent.id}\r`);
+  const submitted = await until(
+    () => readFileSync(calls, 'utf8').trim().split('\n').length >= 2,
+    1500,
+  ).then(
+    () => true,
+    () => false,
+  );
+  await held.release();
+  screen.type('\x03');
+  await screen.done();
+  assert.ok(submitted, 'Enter confirmed the stale option menu instead of running /ls');
+});
+
+test('PTY Enter submits while async directory completion is pending', async (t) => {
+  const h = localHome(t);
+  const { env } = h;
+  const gate = join(env.HOME, 'directory-menu-gate');
+  const ready = join(env.HOME, 'directory-menu-ready');
+  env.DIRECTORY_MENU_GATE = gate;
+  env.DIRECTORY_MENU_READY = ready;
+  env.DIRECTORY_MENU_TUI = new URL(
+    '../node_modules/@earendil-works/pi-tui/dist/index.js',
+    import.meta.url,
+  ).href;
+  h.preload(`import { existsSync, writeFileSync } from 'node:fs';
+    import { setTimeout as sleep } from 'node:timers/promises';
+    const { CombinedAutocompleteProvider } = await import(process.env.DIRECTORY_MENU_TUI);
+    const original = CombinedAutocompleteProvider.prototype.getSuggestions;
+    CombinedAutocompleteProvider.prototype.getSuggestions = async function (...args) {
+      const gate = process.env.DIRECTORY_MENU_GATE;
+      if (gate && existsSync(gate)) {
+        writeFileSync(process.env.DIRECTORY_MENU_READY, '');
+        while (existsSync(gate)) await sleep(10);
+      }
+      return original.apply(this, args);
+    };`);
+  mkdirSync(join(env.HOME, 'alpha'));
+  const first = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const screen = await attached(t, env, first.id);
+  await screen.shows('/new --cwd a', 'alpha/');
+  writeFileSync(gate, '');
+  screen.type('l');
+  await until(() => existsSync(ready));
+  screen.type('pha\r');
+  let created = '';
+  const submitted = await until(() => {
+    created = readdirSync(h.path('')).find((id) => id !== first.id && !id.startsWith('.')) ?? '';
+    return created !== '';
+  }, 3000).then(
+    () => true,
+    () => false,
+  );
+  rmSync(gate, { force: true });
+  screen.type('\x03');
+  await screen.done();
+  assert.ok(submitted, 'Enter confirmed the stale directory menu instead of running /new');
+  assert.equal(h.json(created, 'meta').cwd, join(env.HOME, 'alpha'));
+});
+
+for (const key of ['\r', '\t'])
+  test(`PTY stale menu preserves newer input for ${key === '\r' ? 'Enter' : 'Tab'}`, async (t) => {
+    const h = localHome(t);
+    const { env, path } = h;
+    const first = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+    const target = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+    appendFileSync(
+      path(target.id, 'events.jsonl'),
+      lines({ type: 'user', text: 'stale menu switched' }),
+    );
+    const refresh = holdEditorRefresh(h, { text: `/attach ${target.id}` });
+    wrapFlock(
+      h,
+      'stale-refresh',
+      'if test -e "$HOME/stale-refresh-trigger" && test "$1" = "-x"; then : > "$HOME/stale-refresh-ready"; fi',
+    );
+    const screen = await attached(t, env, first.id);
+    await screen.shows('/a', 'List effective agents');
+    await screen.shows('\x1b[B', '→ attach');
+    const blocked = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+    writeFileSync(path(blocked.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
+    const held = holdDirectoryGate(t, path(blocked.id), env.HOME);
+    await until(() => existsSync(held.ready));
+    writeFileSync(join(env.HOME, 'stale-refresh-trigger'), '');
+    screen.type(`ttach ${target.id}`);
+    await until(() => existsSync(join(env.HOME, 'stale-refresh-ready')));
+    const typed = await refresh.input.waitFor((event) => event.text === `/attach ${target.id}`);
+    const width = `/attach ${target.id}`.length;
+    writeFileSync(refresh.arm, '');
+    screen.type('\x02');
+    const left = await refresh.input.waitFor(
+      (event) => event.key === '\x02' && event.token > typed.token && event.col === width - 1,
+    );
+    screen.type('\x06');
+    await refresh.input.waitFor(
+      (event) => event.key === '\x06' && event.token > left.token && event.col === width,
+    );
+    await held.release();
+    await until(() => existsSync(refresh.ready));
+    if (key === '\t') {
+      screen.type('\t');
+      await refresh.input.waitFor((event) => event.key === '\t');
+      screen.type('\r');
+    } else screen.type('\r');
+    const switched = await until(() => screen.text().includes('stale menu switched'), 5000).then(
+      () => true,
+      () => false,
+    );
+    rmSync(refresh.gate, { force: true });
+    screen.type('\x03');
+    await screen.done();
+    assert.ok(switched, 'the old menu replaced the newer input');
+  });
+
+for (const outcome of ['fail', 'abort', 'null'] as const)
+  test(`PTY Enter submits after a refresh that returns ${outcome}`, async (t) => {
+    const h = home(t);
+    const { env, fake, ok, messages, idle } = h;
+    fake();
+    const id = ok(['new', '--model', 'faux/faux-1']).trim();
+    const refresh = holdRefreshOutcome(h, outcome);
+    const screen = await attached(t, env, id);
+    await screen.shows('/a', 'List effective agents');
+    writeFileSync(refresh.outcomeArm, '');
+    screen.type('b');
+    await until(() => existsSync(refresh.outcomeReady));
+    const typed = await refresh.input.waitFor((event) => event.text === '/ab');
+    writeFileSync(refresh.refreshArm, '');
+    screen.type('\x02');
+    const left = await refresh.input.waitFor(
+      (event) => event.key === '\x02' && event.token > typed.token && event.col === 2,
+    );
+    screen.type('\x06');
+    await refresh.input.waitFor(
+      (event) => event.key === '\x06' && event.token > left.token && event.col === 3,
+    );
+    if (outcome !== 'abort') rmSync(refresh.outcomeGate, { force: true });
+    await until(() => existsSync(refresh.refreshReady));
+    screen.type('\r');
+    const sent = await until(() => userTexts(messages(id)).length === 1, 5000).then(
+      () => true,
+      () => false,
+    );
+    rmSync(refresh.outcomeGate, { force: true });
+    rmSync(refresh.refreshGate, { force: true });
+    screen.type('\x03');
+    await screen.done();
+    await idle(id);
+    assert.ok(sent, `the old menu consumed Enter after a ${outcome} refresh`);
+    assert.deepEqual(userTexts(messages(id)), ['/ab']);
+  });
+
+test('PTY Enter submits identical text on a newer line', async (t) => {
+  const h = home(t);
+  const { env, fake, ok, messages, idle } = h;
+  fake();
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const refresh = holdEditorRefresh(h, { line: 1 });
+  const screen = await attached(t, env, id);
+  await screen.shows('/a', 'List effective agents');
+  screen.type('\x1b');
+  await refresh.input.waitFor(
+    (event) => event.key === '\x1b' && event.line === 0 && event.col === 2 && !event.menu,
+  );
+  screen.type('\n');
+  await refresh.input.waitFor(
+    (event) => event.key === '\n' && event.text === '/a\n' && event.line === 1 && event.col === 0,
+  );
+  screen.type('/a');
+  await refresh.input.waitFor(
+    (event) => event.text === '/a\n/a' && event.line === 1 && event.col === 2 && !event.menu,
+  );
+  screen.type('\x1b');
+  await refresh.input.waitFor((event) => event.key === '\x1b' && event.line === 1);
+  screen.type('\x01');
+  await refresh.input.waitFor((event) => event.key === '\x01' && event.col === 0);
+  screen.type('\x02');
+  await refresh.input.waitFor((event) => event.key === '\x02' && event.line === 0);
+  await screen.shows('\t', 'List effective agents');
+  writeFileSync(refresh.arm, '');
+  screen.type('\x06');
+  await until(() => existsSync(refresh.ready));
+  screen.type('\x05');
+  await refresh.input.waitFor(
+    (event) => event.key === '\x05' && event.line === 1 && event.col === 2,
+  );
+  screen.type('\r');
+  const sent = await until(() => userTexts(messages(id)).length === 1, 5000).then(
+    () => true,
+    () => false,
+  );
+  rmSync(refresh.gate, { force: true });
+  screen.type('\x03');
+  await screen.done();
+  await idle(id);
+  assert.ok(sent, 'Enter was consumed by the menu from the other line');
+  assert.deepEqual(userTexts(messages(id)), ['/a\n/a']);
+});
+
+test('PTY retries a failed session listing after metadata is repaired', async (t) => {
+  const h = home(t);
+  const { env, ok, path } = h;
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const other = ok(['new', '--model', 'faux/faux-1']).trim();
+  writeFileSync(
+    path(other, 'messages.jsonl'),
+    `${JSON.stringify({ role: 'user', content: [{ type: 'text', text: 'recovered subject' }] })}\n`,
+  );
+  const meta = readFileSync(path(other, 'meta.json'), 'utf8');
+  const input = recordEditorInput(h);
+  const arm = join(env.HOME, 'retry-arm');
+  const ready = join(env.HOME, 'retry-ready');
+  const requests = join(env.HOME, 'retry-requests');
+  env.RETRY_ARM = arm;
+  env.RETRY_REQUESTS = requests;
+  env.RETRY_READY = ready;
+  env.RETRY_TUI = new URL(
+    '../node_modules/@earendil-works/pi-tui/dist/index.js',
+    import.meta.url,
+  ).href;
+  h.preload(`import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+    const { Editor } = await import(process.env.RETRY_TUI);
+    ${input.source}
+    const original = Editor.prototype.runAutocompleteRequest;
+    Editor.prototype.runAutocompleteRequest = async function (
+      requestId, controller, snapshotText, snapshotLine, snapshotCol, options
+    ) {
+      const result = await original.call(this, requestId, controller, snapshotText, snapshotLine, snapshotCol, options);
+      if (snapshotText.startsWith('/attach ') && existsSync(process.env.RETRY_ARM)) {
+        appendFileSync(process.env.RETRY_REQUESTS, snapshotText + '\\n');
+        if (snapshotText === '/attach ') writeFileSync(process.env.RETRY_READY, '');
+      }
+      return result;
+    };`);
+  const screen = await attached(t, env, id);
+  writeFileSync(path(other, 'meta.json'), 'broken');
+  writeFileSync(arm, '');
+  screen.type('/attach ');
+  await until(() => existsSync(ready));
+  writeFileSync(path(other, 'meta.json'), meta);
+  screen.type(other[0]);
+  await input.waitFor((event) => event.key === other[0] && event.text === `/attach ${other[0]}`);
+  await until(
+    () =>
+      existsSync(requests) &&
+      readFileSync(requests, 'utf8').split('\n').includes(`/attach ${other[0]}`),
+    5000,
+  );
+  const recovered = await until(() => screen.text().includes('recovered subject'), 5000).then(
+    () => true,
+    () => false,
+  );
+  screen.type('\x03');
+  await screen.done();
+  assert.ok(recovered, 'the failed lookup remained cached until submit');
 });
 
 test('PTY switches and detaches without waiting for the next log poll', async (t) => {
@@ -1760,6 +2272,84 @@ test('PTY detaches while a footer directory gate is held', async (t) => {
   }
 });
 
+for (const input of ['/attach ', '/ls --parent '])
+  test(`PTY detaches during contended completion for ${input.trim()}`, async (t) => {
+    const h = localHome(t);
+    const { env, path } = h;
+    wrapFlock(
+      h,
+      'completion',
+      `if test -e "$HOME/completion-trigger" && test "$1" = "-x"; then
+         echo $$ > "$HOME/completion-pid"
+         : > "$HOME/completion-ready"
+       fi`,
+    );
+    const parent = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+    const screen = await attached(t, env, parent.id);
+    const worker = createSession({ cwd: env.HOME }, parent);
+    writeFileSync(path(worker.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
+    const held = holdDirectoryGate(t, path(worker.id), env.HOME);
+    const trigger = join(env.HOME, 'completion-trigger');
+    const ready = join(env.HOME, 'completion-ready');
+    let done: Promise<void> | undefined;
+    let detached = false;
+    try {
+      await until(() => existsSync(held.ready));
+      writeFileSync(trigger, '');
+      screen.type(input);
+      await until(() => existsSync(ready));
+      screen.type('\x03');
+      done = screen.done();
+      detached = await Promise.race([done.then(() => true), sleep(500).then(() => false)]);
+      if (detached) {
+        const lookup = Number(readFileSync(join(env.HOME, 'completion-pid'), 'utf8'));
+        assert.throws(() => process.kill(lookup, 0), { code: 'ESRCH' });
+      }
+    } finally {
+      await held.release();
+      await done;
+    }
+    assert.ok(detached, 'Ctrl+C did not detach before the directory gate was released');
+  });
+
+test('PTY footer finishes a slow check during continuous transcript appends', async (t) => {
+  const h = localHome(t);
+  const { env, path } = h;
+  wrapFlock(
+    h,
+    'slow-footer',
+    'if test -e "$HOME/slow-footer" && test "$1" = "-n"; then sleep 0.02; fi',
+  );
+  const parent = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const screen = await attached(t, env, parent.id);
+  const releases = Array.from({ length: 25 }, () => {
+    const worker = createSession({ cwd: env.HOME }, parent);
+    writeFileSync(
+      path(worker.id, 'status.json'),
+      JSON.stringify({ state: 'running', runId: 'held', pid: process.pid }),
+    );
+    return holdRunnerLock(t, path(worker.id, 'lock'));
+  });
+  const before = screen.text().length;
+  writeFileSync(join(env.HOME, 'slow-footer'), '');
+  let appending = true;
+  const appender = (async () => {
+    while (appending) {
+      appendFileSync(path(parent.id, 'events.jsonl'), lines({ type: 'text_delta', delta: 'x' }));
+      await sleep(10);
+    }
+  })();
+  try {
+    await waitFooter(screen, 'waiting', before);
+  } finally {
+    appending = false;
+    await appender;
+    for (const release of releases) release();
+  }
+  screen.type('\x03');
+  await screen.done();
+});
+
 test('PTY resolves relative paths from the session directory', async (t) => {
   const h = home(t);
   const { env, fake, ok, json } = h;
@@ -1804,6 +2394,7 @@ test('PTY help lists the attach commands', async (t) => {
   assert.match(help, /\/login \[options\] <provider> +Sign in to a provider/);
   assert.match(help, /\/greet <name> +Print a greeting/);
   assert.match(help, /\/\/text +Send \/text/);
+  assert.match(help, /\/rm <id\.\.\.> +Delete sessions and their workers/);
   assert.doesNotMatch(help, /only works in the shell|\/send/);
   assert.deepEqual(messages(id), []);
   screen.type('\x03');

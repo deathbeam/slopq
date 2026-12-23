@@ -50,6 +50,17 @@ billing-header system block, and leaves prompts, messages, and API-key requests 
 `combos` registers the `combo` provider from settings, dispatching to ordered member models
 through their own providers. A member suffix pins its thinking; an unpinned member uses the combo
 request's level. `compaction.model` accepts the same suffix for summary requests.
+`compaction.thresholdPercent` controls when automatic compaction starts (default `90`; values must
+be greater than 0 and at most 100). At any percentage, compaction reserves at least 16,384 tokens or a
+quarter of the model's window for the answer, whichever is smaller. Requests reuse the saved summary
+until they exceed this budget for the current model. The size check counts the usage that providers
+report for answers given after the summary was written, and ignores older usage. High usage alone does
+not repeat a summary that would cover nothing new. When single turns nearly fill the window, every
+request can need a new summary. Temporary summary errors are retried three times. If the summary still
+fails, slopq sends the request without a new one when that leaves at least half of the reserve free.
+Otherwise the turn ends with the summary error. A retry after a context overflow does not reuse the
+saved summary as is and has no such fallback. If it can cover nothing new and the text already fits,
+slopq makes no summary and the provider's error stands. Cancelling ends the turn without a fallback.
 
 `src/session.ts` owns generic provider data within session metadata. Named sessions persist it in
 `meta.json` under `providerData`, keyed by provider, instead of adding another state file. One-off

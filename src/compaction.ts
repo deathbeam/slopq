@@ -22,19 +22,33 @@ import {
   estimateMessageTokens,
   estimateTextTokens,
 } from '@earendil-works/pi-ai/utils/estimate';
+import { retryAssistantCall } from '@earendil-works/pi-ai/utils/retry';
 import { isMissing, readSettings } from './config.ts';
 import { parseModel, writeJsonAtomic } from './session.ts';
-import { hasContent } from './text.ts';
+import { hasContent, oneLine, sanitizeText } from './text.ts';
 
 const VERSION = 1;
 const SUMMARY_PREFIX = 'Summary of earlier conversation messages:\n';
+const DEFAULT_THRESHOLD_PERCENT = 90;
+// Pi's own defaults for agent retries.
+const SUMMARY_RETRY = { enabled: true, maxRetries: 3, baseDelayMs: 2000 };
 
-type Cache = { version: number; indices: number[]; hash: string; summary: string };
+type Cache = {
+  version: number;
+  indices: number[];
+  hash: string;
+  summary: string;
+  // When the summary was written. Older files lack it.
+  time?: number;
+};
 type Prepared = { context: TranscriptContext; key: string };
 
 const modelKey = (model: Model<Api>) => `${model.provider}/${model.id}`;
 const tokens = (messages: readonly Message[]) =>
   messages.reduce((total, message) => total + estimateMessageTokens(message), 0);
+// Usage saved after a compaction describes the shorter request, so the raw text must fit too.
+const requestTokens = (context: TranscriptContext) =>
+  Math.max(tokens(context.messages), estimateContextTokens(context).tokens);
 
 function coveredHash(messages: readonly Message[], indices: number[]) {
   return createHash('sha256')
@@ -45,7 +59,16 @@ function coveredHash(messages: readonly Message[], indices: number[]) {
 function readCache(dir: string) {
   try {
     const cache: Cache = JSON.parse(readFileSync(join(dir, 'compaction.json'), 'utf8'));
-    if (cache?.version === VERSION) return cache;
+    if (
+      cache?.version === VERSION &&
+      Array.isArray(cache.indices) &&
+      cache.indices.length &&
+      cache.indices.every(Number.isInteger) &&
+      typeof cache.hash === 'string' &&
+      typeof cache.summary === 'string' &&
+      ['undefined', 'number'].includes(typeof cache.time)
+    )
+      return cache;
   } catch (error) {
     if (!isMissing(error) && !(error instanceof SyntaxError)) throw error;
   }
@@ -85,7 +108,6 @@ function chooseCovered(
 ) {
   const fixed = tokens([...mandatory].map((index) => messages[index]));
   if (fixed > budget) {
-    if (force) return [];
     throw new Error(
       `Latest input cannot fit the ${modelKey(model)} context budget with the system prompt and active input (${fixed} > ${budget} tokens)`,
     );
@@ -100,6 +122,48 @@ function chooseCovered(
     }
   }
   return [...covered].sort((a, b) => a - b);
+}
+
+function compactedRequest(
+  messages: readonly Message[],
+  indices: number[],
+  summary: string,
+  goal: number,
+  model: Model<Api>,
+  time = Infinity,
+): Prepared {
+  const covered = new Set(indices);
+  // Answers from before this summary report the usage of a different request.
+  const retained = messages
+    .filter((_, index) => !covered.has(index))
+    .map((message) => {
+      if (message.role !== 'assistant' || message.timestamp >= time) return message;
+      return {
+        ...message,
+        usage: {
+          ...message.usage,
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+        },
+      };
+    });
+  const firstAfterGoal = indices.find((index) => index > goal);
+  const insertion = firstAfterGoal ?? indices[0];
+  const at = messages.slice(0, insertion).filter((_, index) => !covered.has(index)).length;
+  const summaryMessage: Message = {
+    role: 'user',
+    content: [{ type: 'text', text: `${SUMMARY_PREFIX}${summary}` }],
+    timestamp: messages[indices[0]]?.timestamp ?? 0,
+  };
+  return {
+    context: normalizeContext({
+      messages: [...retained.slice(0, at), summaryMessage, ...retained.slice(at)],
+    }),
+    key: JSON.stringify([modelKey(model), indices, summary]),
+  };
 }
 
 function hasOutput(message: AssistantMessage) {
@@ -146,19 +210,37 @@ function summaryMessages(messages: readonly Message[], indices: number[]) {
     .join('\n\n');
 }
 
-function summaryModel(models: Models, fallback: Model<Api>) {
+function compactionSettings(models: Models, fallback: Model<Api>) {
   const { compaction } = readSettings();
-  if (compaction === undefined) return { model: fallback, thinking: undefined };
+  if (compaction === undefined)
+    return {
+      model: fallback,
+      thinking: undefined,
+      thresholdPercent: DEFAULT_THRESHOLD_PERCENT,
+    };
   if (!isRecord(compaction)) throw new Error('Invalid settings: compaction must be an object');
+  const thresholdPercent =
+    compaction.thresholdPercent === undefined
+      ? DEFAULT_THRESHOLD_PERCENT
+      : compaction.thresholdPercent;
+  if (
+    typeof thresholdPercent !== 'number' ||
+    !Number.isFinite(thresholdPercent) ||
+    thresholdPercent <= 0 ||
+    thresholdPercent > 100
+  )
+    throw new Error(
+      'Invalid settings: compaction.thresholdPercent must be a number greater than 0 and at most 100',
+    );
   const reference = compaction.model;
-  if (reference === undefined) return { model: fallback, thinking: undefined };
+  if (reference === undefined) return { model: fallback, thinking: undefined, thresholdPercent };
   if (typeof reference !== 'string')
     throw new Error('Invalid settings: compaction.model must be a string');
   const { model, thinking } = parseModel(reference);
   const slash = model.indexOf('/');
   const selected = models.getModel(model.slice(0, slash), model.slice(slash + 1));
   if (!selected) throw new Error(`Unknown compaction model: ${reference}`);
-  return { model: selected, thinking };
+  return { model: selected, thinking, thresholdPercent };
 }
 
 export function createCompaction(models: Models, sessionId: string, dir?: string) {
@@ -201,16 +283,21 @@ export function createCompaction(models: Models, sessionId: string, dir?: string
     signal?.throwIfAborted();
     let message: AssistantMessage;
     try {
-      message = await models.completeSimple(selected, summaryContext, {
-        reasoning: thinking === 'off' ? undefined : thinking,
+      message = await retryAssistantCall(
+        () =>
+          models.completeSimple(selected, summaryContext, {
+            reasoning: thinking === 'off' ? undefined : thinking,
+            signal,
+            toolChoice: 'none',
+            maxRetries: 0,
+            maxTokens: output,
+            sessionId,
+            disableContinuation: true,
+            cacheRetention: 'none',
+          }),
+        SUMMARY_RETRY,
         signal,
-        toolChoice: 'none',
-        maxRetries: 0,
-        maxTokens: output,
-        sessionId,
-        disableContinuation: true,
-        cacheRetention: 'none',
-      });
+      );
     } catch (error) {
       throw new Error(
         `Compaction summary failed: ${error instanceof Error ? error.message : error}`,
@@ -234,16 +321,17 @@ export function createCompaction(models: Models, sessionId: string, dir?: string
     model: Model<Api>,
     selected: Model<Api>,
     thinking: ModelThinkingLevel | undefined,
+    thresholdPercent: number,
     signal: AbortSignal | undefined,
     force: boolean,
   ): Promise<Prepared> {
     const { messages } = context;
     const window = model.contextWindow;
-    const budget = window - Math.min(16384, Math.floor(window / 4));
+    const reserve = Math.min(16384, Math.floor(window / 4));
+    const budget = Math.min(Math.floor(window * (thresholdPercent / 100)), window - reserve);
     const lastUser = messages.findLastIndex((message) => message.role === 'user');
     const goal =
       lastUser >= 0 ? lastUser : messages.findLastIndex((message) => message.role !== 'system');
-    if (!force && tokens(messages) <= budget) return { context, key: 'raw' };
     const { groups, mandatory } = makeGroups(messages, goal);
     const previous =
       cache &&
@@ -251,69 +339,62 @@ export function createCompaction(models: Models, sessionId: string, dir?: string
       !cache.indices.some((index) => mandatory.has(index))
         ? cache
         : undefined;
+    const current = previous
+      ? compactedRequest(messages, previous.indices, previous.summary, goal, model, previous.time)
+      : { context, key: 'raw' };
+    const currentTokens = requestTokens(current.context);
+    if (!force && currentTokens <= budget) return current;
     const indices = chooseCovered(messages, groups, mandatory, previous, budget, force, model);
-    if (!indices.length) {
-      if (!force) {
-        throw new Error(`Cannot compact ${modelKey(model)}: no safe messages can be summarized`);
-      }
-      return { context, key: 'raw' };
-    }
-    const covered = new Set(indices);
-    // Request-only usage must not describe a different, compacted prefix.
-    const retained = messages
-      .filter((_, index) => !covered.has(index))
-      .map((message) => {
-        if (message.role !== 'assistant') return message;
-        return {
-          ...message,
-          usage: {
-            ...message.usage,
-            input: 0,
-            output: 0,
-            cacheRead: 0,
-            cacheWrite: 0,
-            totalTokens: 0,
-          },
-        };
-      });
-    const summaryAllowance = budget - tokens(retained) - estimateTextTokens(SUMMARY_PREFIX);
+    // Summarizing the same messages again would not lower the usage, so only text that does not fit needs it.
+    if (
+      indices.length === (previous?.indices.length ?? 0) &&
+      tokens(current.context.messages) <= budget
+    )
+      return current;
+    const summaryAllowance =
+      budget - requestTokens(compactedRequest(messages, indices, '', goal, model).context);
     if (summaryAllowance <= 0) {
       throw new Error(
         `Latest input cannot fit the ${modelKey(model)} context budget with a summary`,
       );
     }
 
-    const reuse =
-      previous &&
-      previous.indices.length === indices.length &&
-      estimateTextTokens(previous.summary) <= summaryAllowance;
-    const summary = reuse
-      ? previous.summary
-      : await summarize(messages, indices, previous, signal, selected, thinking, summaryAllowance);
-
-    const firstAfterGoal = indices.find((index) => index > goal);
-    const insertion = firstAfterGoal ?? indices[0];
-    const at = messages.slice(0, insertion).filter((_, index) => !covered.has(index)).length;
-    const summaryMessage: Message = {
-      role: 'user',
-      content: [{ type: 'text', text: `${SUMMARY_PREFIX}${summary}` }],
-      timestamp: messages[indices[0]]?.timestamp ?? 0,
-    };
-    const compacted = [...retained.slice(0, at), summaryMessage, ...retained.slice(at)];
-    const compactedContext = normalizeContext({ messages: compacted });
-    if (estimateContextTokens(compactedContext).tokens > budget) {
-      throw new Error(
-        `Compacted request for ${modelKey(model)} still exceeds its ${budget}-token budget; the summary or latest input is too large`,
+    let summary: string;
+    let compacted: Prepared;
+    try {
+      summary = await summarize(
+        messages,
+        indices,
+        previous,
+        signal,
+        selected,
+        thinking,
+        summaryAllowance,
       );
+      compacted = compactedRequest(messages, indices, summary, goal, model);
+      if (requestTokens(compacted.context) > budget) {
+        throw new Error(
+          `Compacted request for ${modelKey(model)} still exceeds its ${budget}-token budget; the summary or latest input is too large`,
+        );
+      }
+    } catch (error) {
+      if (force || signal?.aborted || currentTokens > window - reserve / 2) throw error;
+      const message = oneLine(error instanceof Error ? error.message : String(error));
+      console.error(
+        'slopq: compaction: sending the request without a new summary:',
+        process.stderr.isTTY ? sanitizeText(message) : message,
+      );
+      return current;
     }
-    if (!reuse) {
-      cache = { version: VERSION, indices, hash: coveredHash(messages, indices), summary };
-      if (dir) writeJsonAtomic(dir, 'compaction.json', cache);
-    }
-    return {
-      context: compactedContext,
-      key: JSON.stringify([modelKey(model), indices, summary]),
+    cache = {
+      version: VERSION,
+      indices,
+      hash: coveredHash(messages, indices),
+      summary,
+      time: Date.now(),
     };
+    if (dir) writeJsonAtomic(dir, 'compaction.json', cache);
+    return compacted;
   }
 
   async function* generate(
@@ -322,8 +403,16 @@ export function createCompaction(models: Models, sessionId: string, dir?: string
     options: SimpleStreamOptions | undefined,
   ): AsyncGenerator<AssistantMessageEvent> {
     const signal = options?.signal;
-    const { model: selected, thinking } = summaryModel(models, model);
-    let prepared = await prepare(context, model, selected, thinking, signal, false);
+    const { model: selected, thinking, thresholdPercent } = compactionSettings(models, model);
+    let prepared = await prepare(
+      context,
+      model,
+      selected,
+      thinking,
+      thresholdPercent,
+      signal,
+      false,
+    );
     for (;;) {
       const pending: AssistantMessageEvent[] = [];
       let output = false;
@@ -344,7 +433,15 @@ export function createCompaction(models: Models, sessionId: string, dir?: string
           !signal?.aborted &&
           isContextOverflow(message, model.contextWindow)
         ) {
-          const forced = await prepare(context, model, selected, thinking, signal, true);
+          const forced = await prepare(
+            context,
+            model,
+            selected,
+            thinking,
+            thresholdPercent,
+            signal,
+            true,
+          );
           if (forced.context !== context && forced.key !== prepared.key) {
             retryUsed = true;
             prepared = forced;

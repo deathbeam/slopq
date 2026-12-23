@@ -39,6 +39,7 @@ export interface ListSessionsOptions {
   cwd?: string;
   state?: readonly SessionState[];
   parent?: string;
+  signal?: AbortSignal;
 }
 
 export interface EventsOptions {
@@ -114,12 +115,14 @@ export function createSlopq(session?: SessionConfig | Session) {
     new(options: SessionOptions = {}): string {
       return createSession(options, persistentParent()).id;
     },
-    ls: ({ cwd, state, parent }: ListSessionsOptions = {}): SessionSummary[] =>
-      listSessions(persistentParent()?.id, {
+    async ls({ cwd, state, parent, signal }: ListSessionsOptions = {}): Promise<SessionSummary[]> {
+      return listSessions(persistentParent()?.id, {
         cwd: cwd === undefined ? undefined : resolveDirectory(cwd),
         state,
         parent,
-      }),
+        signal,
+      });
+    },
     agents: (options: InventoryOptions = {}): AgentInfo[] => listAgents(resolveCwd(options)),
     skills: (options: InventoryOptions = {}): SkillInfo[] => listSkills(resolveCwd(options)),
     instructions: (options: InventoryOptions = {}): string[] =>
@@ -130,12 +133,16 @@ export function createSlopq(session?: SessionConfig | Session) {
     async wait(id: string): Promise<void> {
       return wait(id, persistentParent()?.id);
     },
-    last: (id: string): string => last(id, persistentParent()?.id),
+    async last(id: string, { signal }: { signal?: AbortSignal } = {}): Promise<string> {
+      return last(id, persistentParent()?.id, signal);
+    },
     interrupt: (id: string): void => interrupt(id, persistentParent()?.id),
     async clear(id: string): Promise<void> {
       return clear(id, persistentParent()?.id);
     },
-    rm: (id: string): void => rm(id, persistentParent()?.id),
+    async rm(id: string): Promise<void> {
+      return rm(id, persistentParent()?.id);
+    },
     async *events(
       id: string,
       options: EventsOptions = {},

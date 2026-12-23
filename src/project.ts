@@ -1,6 +1,6 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 
@@ -91,41 +91,80 @@ function agentSourceDirs(cwd: string): string[] {
   return [...agentDirs(cwd, 'agents'), fileURLToPath(new URL('../agents/', import.meta.url))];
 }
 
+function statEntry(path: string) {
+  try {
+    return statSync(path, { throwIfNoEntry: false });
+  } catch {
+    return undefined;
+  }
+}
+
+function walk(root: string, kind: 'agents' | 'skills') {
+  const queue: [string, number, Set<string>][] = [[root, 0, new Set()]];
+  const found: [number, string][] = [];
+  for (let i = 0; i < queue.length; i++) {
+    const [dir, depth, ancestors] = queue[i];
+    try {
+      const real = realpathSync(dir);
+      if (ancestors.has(real)) continue;
+      const entries = readdirSync(dir, { withFileTypes: true });
+      const childAncestors = new Set(ancestors).add(real);
+      const children: typeof queue = [];
+      let skillRoot = false;
+      for (const entry of entries) {
+        const path = join(dir, entry.name);
+        const matches = kind === 'skills' ? entry.name === 'SKILL.md' : entry.name.endsWith('.md');
+        if (matches && (kind === 'agents' || depth > 0)) found.push([depth, path]);
+        const stat = statEntry(path);
+        if (matches && kind === 'skills' && depth > 0 && stat?.isFile()) skillRoot = true;
+        if (!stat) continue;
+        const traversable =
+          stat.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'node_modules';
+        if (traversable) children.push([path, depth + 1, childAncestors]);
+      }
+      if (!skillRoot) queue.push(...children);
+    } catch {}
+  }
+  found.sort((a, b) => a[0] - b[0] || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+  return found.map(([, path]) => path);
+}
+
+function readAgentFile(agent: string, path: string) {
+  const stat = statSync(path);
+  if (!stat.isFile()) throw new Error(`Agent is not a file: ${agent}`);
+  return { ...parseAgent(agent, readFileSync(path, 'utf8')), path };
+}
+
 export function readAgent(agent: string, cwd: string) {
   if (typeof agent !== 'string' || !/^[\w-]+$/.test(agent)) throw new Error('Invalid agent name');
   for (const dir of agentSourceDirs(cwd)) {
-    const path = join(dir, `${agent}.md`);
-    const stat = statSync(path, { throwIfNoEntry: false });
-    if (!stat) continue;
-    if (!stat.isFile()) throw new Error(`Agent is not a file: ${agent}`);
-    return { ...parseAgent(agent, readFileSync(path, 'utf8')), path };
+    const direct = join(dir, `${agent}.md`);
+    if (statSync(direct, { throwIfNoEntry: false })) return readAgentFile(agent, direct);
+    for (const path of walk(dir, 'agents')) {
+      if (basename(path) === `${agent}.md`) return readAgentFile(agent, path);
+    }
   }
   throw new Error(`Unknown agent: ${agent}`);
 }
 
 export function listAgents(cwd: string): AgentInfo[] {
-  const ids = new Set<string>();
+  const agents = new Map<string, string>();
   for (const dir of agentSourceDirs(cwd)) {
-    let names: string[];
-    try {
-      names = readdirSync(dir);
-    } catch {
-      continue;
-    }
-    for (const name of names) {
-      if (!name.endsWith('.md')) continue;
-      const id = name.slice(0, -3);
-      if (/^[\w-]+$/.test(id)) ids.add(id);
+    for (const path of walk(dir, 'agents')) {
+      const id = basename(path).slice(0, -3);
+      if (/^[\w-]+$/.test(id) && !agents.has(id)) agents.set(id, path);
     }
   }
-  return [...ids].sort().flatMap((id) => {
-    try {
-      const { description, tools, path } = readAgent(id, cwd);
-      return [{ id, description, tools, path }];
-    } catch {
-      return [];
-    }
-  });
+  return [...agents]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .flatMap(([id, candidate]) => {
+      try {
+        const { description, tools, path } = readAgentFile(id, candidate);
+        return [{ id, description, tools, path }];
+      } catch {
+        return [];
+      }
+    });
 }
 
 function instructionEntries(cwd: string) {
@@ -166,15 +205,9 @@ function parseSkill(id: string, source: string) {
 export function listSkills(cwd: string): SkillInfo[] {
   const skills = new Map<string, SkillInfo>();
   for (const dir of agentDirs(cwd, 'skills')) {
-    let ids: string[];
-    try {
-      ids = readdirSync(dir);
-    } catch {
-      continue;
-    }
-    for (const id of ids) {
+    for (const path of walk(dir, 'skills')) {
+      const id = basename(dirname(path));
       if (skills.has(id)) continue;
-      const path = join(dir, id, 'SKILL.md');
       try {
         if (!statSync(path).isFile()) continue;
         const skill = parseSkill(id, readFileSync(path, 'utf8'));

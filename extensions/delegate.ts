@@ -63,9 +63,8 @@ export default function register(api: ExtensionAPI) {
     label: 'List delegates',
     description: "List this session's direct workers as compact id, agent, state and prompt rows.",
     parameters: { type: 'object', properties: {}, additionalProperties: false },
-    async execute(_toolCallId, _args, _signal, _onUpdate, ctx) {
-      const text = ctx.slopq
-        .ls()
+    async execute(_toolCallId, _args, signal, _onUpdate, ctx) {
+      const text = (await ctx.slopq.ls({ signal }))
         .map(
           ({ id, agent, state, prompt }) =>
             `${id}\t${agent}\t${state}\t${JSON.stringify(sessionSubject(prompt))}`,

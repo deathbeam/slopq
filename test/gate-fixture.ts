@@ -19,16 +19,7 @@ export function pause(name: string) {
 
 const command = process.argv[2];
 const observer = command === 'wait' || command === 'last';
-cp.spawn = new Proxy(cp.spawn, {
-  apply(spawn, _, args: Parameters<typeof cp.spawn>) {
-    if (waiting('launch') && args[0] === process.execPath) pause('launch');
-    return spawn(...args);
-  },
-});
 if (observer) {
-  cp.spawn = () => {
-    throw new Error('Observer started a runner');
-  };
   registerHooks({
     resolve(specifier, context, next) {
       if (/\/(agent|registry)\.ts$|pi-agent-core/.test(specifier)) {
@@ -40,20 +31,24 @@ if (observer) {
 }
 
 let busyPolls = 0;
-cp.spawnSync = new Proxy(cp.spawnSync, {
-  apply(spawnSync, _, params: Parameters<typeof cp.spawnSync>) {
+cp.spawn = new Proxy(cp.spawn, {
+  apply(spawn, _, params: Parameters<typeof cp.spawn>) {
     const [cmd, args, options] = params;
-    if (cmd !== 'flock' || !Array.isArray(args)) return spawnSync(...params);
+    if (cmd !== 'flock' || !Array.isArray(args)) {
+      if (observer) throw new Error('Observer started a runner');
+      if (waiting('launch') && cmd === process.execPath) pause('launch');
+      return spawn(...params);
+    }
     // Prove actual directory contention before blocking, not just that a CLI was started.
     if (
       args[0] === '-x' &&
       waiting('contend') &&
-      spawnSync(cmd, ['-n', '3'], options).status === 1
+      cp.spawnSync(cmd, ['-n', '3'], { stdio: options.stdio }).status === 1
     ) {
       mark(`${command}-blocked`);
     }
     if (observer && args[0] === '-n' && waiting('probe')) {
-      return spawnSync(
+      return spawn(
         'sh',
         [
           '-c',
@@ -67,12 +62,14 @@ cp.spawnSync = new Proxy(cp.spawnSync, {
         options,
       );
     }
-    const result = spawnSync(cmd, args, options);
-    if (args[0] === '-u' && waiting('unlock')) pause('unlock');
-    if (observer && args[0] === '-n') {
-      if (result.status === 1 && ++busyPolls === 2) mark(`${command}-busy`);
-      if (result.status === 0 && waiting('observe')) pause('observe');
-    }
+    const result = spawn(cmd, args, options);
+    result.once('close', (code) => {
+      if (args[0] === '-u' && waiting('unlock')) pause('unlock');
+      if (observer && args[0] === '-n') {
+        if (code === 1 && ++busyPolls === 2) mark(`${command}-busy`);
+        if (code === 0 && waiting('observe')) pause('observe');
+      }
+    });
     return result;
   },
 });

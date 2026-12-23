@@ -1,7 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { extname, join } from 'node:path';
+import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { Worker } from 'node:worker_threads';
 import {
   type AutocompleteItem,
   type AutocompleteProvider,
@@ -29,6 +28,7 @@ import {
 import { isMissing } from '../config.ts';
 import type { CommandContext, CommandRegistrar } from '../extensions.ts';
 import { logPollMs } from '../log.ts';
+import { readSessionState } from '../runner.ts';
 import {
   loadSession,
   readStatus,
@@ -40,8 +40,6 @@ import {
 import { sanitizeText, sessionSubject } from '../text.ts';
 import { createTerminalInteraction } from './auth-prompt.ts';
 import { dim, Transcript } from './transcript.ts';
-
-type StateReply = { id: number; state: SessionState | undefined } | { id: number; error: string };
 
 const commandItem = (command: Command): AutocompleteItem => ({
   value: command.name(),
@@ -131,10 +129,23 @@ function parseWords(command: Command, words: string[]) {
   return { command: current, given, valueOption, hasValue, optionsEnded, cwdGiven };
 }
 
+class CompletionEditor extends Editor {
+  completionApplied = false;
+
+  protected confirmAutocomplete() {
+    this.completionApplied = false;
+    const result = super.confirmAutocomplete();
+    return this.completionApplied ? result : 'none';
+  }
+}
+
 function completion(
+  editor: CompletionEditor,
   menu: readonly Command[],
   isCommand: (name: string) => boolean,
-  argumentItems: (command: Command) => AutocompleteItem[] | undefined,
+  argumentItems: (
+    command: Command,
+  ) => AutocompleteItem[] | undefined | Promise<AutocompleteItem[] | undefined>,
   optionItems: (
     command: Command,
     option: Option,
@@ -144,72 +155,89 @@ function completion(
   ) => AutocompleteItem[] | undefined | Promise<AutocompleteItem[] | undefined>,
   pi: CombinedAutocompleteProvider,
 ): AutocompleteProvider {
-  let completed = '';
-  return {
-    async getSuggestions(lines, row, column, options) {
-      try {
-        completed = lines[row].slice(0, column);
-        const [first, ...rest] = completed.trimStart().split(/\s+/);
-        if (row || !first.startsWith('/'))
-          return await pi.getSuggestions(lines, row, column, options);
-        const command = menu.find((item) => item.name() === first.slice(1));
-        // Pi would match //ls as /ls and /run as /instructions, and Enter would run the match.
-        if (first.startsWith('//') || (!command && isCommand(first.slice(1)))) return null;
-        const typed = rest.pop();
-        if (!command || typed === undefined)
-          return await pi.getSuggestions(lines, row, column, options);
-        const state = parseWords(command, rest.filter(Boolean));
-        const selected = state.command;
-        const optionWord = typed.length > 1 && typed.startsWith('-');
-        const valueOption = state.valueOption;
-        const takingValue =
-          valueOption && (!optionWord || (valueOption.required && !state.hasValue));
-        if (typed.startsWith('-') && !state.optionsEnded && !takingValue) {
-          const visible = selected.createHelp().visibleOptions(selected);
-          const items = visible.flatMap((option) =>
-            [...new Set([option.short, option.long])].flatMap((value) =>
-              value ? [{ value, label: value, description: option.description }] : [],
-            ),
-          );
-          const matches = items.filter((item) => item.value.startsWith(typed));
-          const option = visible.find((item) => hasOptionName(item, typed));
-          // Enter applies an open menu instead of submitting, so open none once the input can run as is.
-          if (!matches.length || (option && !option.required)) return null;
-          return { items: matches, prefix: typed };
-        }
-        if (takingValue && valueOption) {
-          const items = await optionItems(
-            selected,
-            valueOption,
-            typed,
-            state.cwdGiven,
-            options.signal,
-          );
-          if (!items) return null;
-          const complete = typed
-            ? items.some((item) => item.value === typed)
-            : !valueOption.required || state.hasValue;
-          if (complete) return null;
-          return { items: items.filter((item) => item.value.startsWith(typed)), prefix: typed };
-        }
-        const argument = selected.registeredArguments[0];
-        const items = !state.given || argument?.variadic ? argumentItems(selected) : undefined;
-        if (!items) return await pi.getSuggestions(lines, row, column, options);
+  const suggest: AutocompleteProvider['getSuggestions'] = async (lines, row, column, options) => {
+    const current = lines[row].slice(0, column);
+    try {
+      const [first, ...rest] = current.trimStart().split(/\s+/);
+      if (row || !first.startsWith('/'))
+        return await pi.getSuggestions(lines, row, column, options);
+      const command = menu.find((item) => item.name() === first.slice(1));
+      // Pi would match //ls as /ls and /run as /instructions, and Enter would run the match.
+      if (first.startsWith('//') || (!command && isCommand(first.slice(1)))) return null;
+      const typed = rest.pop();
+      if (!command || typed === undefined)
+        return await pi.getSuggestions(lines, row, column, options);
+      const state = parseWords(command, rest.filter(Boolean));
+      const selected = state.command;
+      const optionWord = typed.length > 1 && typed.startsWith('-');
+      const valueOption = state.valueOption;
+      const takingValue = valueOption && (!optionWord || (valueOption.required && !state.hasValue));
+      if (typed.startsWith('-') && !state.optionsEnded && !takingValue) {
+        const visible = selected.createHelp().visibleOptions(selected);
+        const items = visible.flatMap((option) =>
+          [...new Set([option.short, option.long])].flatMap((value) =>
+            value ? [{ value, label: value, description: option.description }] : [],
+          ),
+        );
+        const matches = items.filter((item) => item.value.startsWith(typed));
+        const option = visible.find((item) => hasOptionName(item, typed));
+        // Enter applies an open menu instead of submitting, so open none once the input can run as is.
+        if (!matches.length || (option && !option.required)) return null;
+        return { items: matches, prefix: typed };
+      }
+      if (takingValue && valueOption) {
+        const items = await optionItems(
+          selected,
+          valueOption,
+          typed,
+          state.cwdGiven,
+          options.signal,
+        );
+        if (!items) return null;
         const complete = typed
           ? items.some((item) => item.value === typed)
-          : state.given || argument?.required === false;
+          : !valueOption.required || state.hasValue;
         if (complete) return null;
-        return { items: items.filter((item) => item.value.startsWith(typed)), prefix: typed };
-      } catch {
-        return null; // Pi does not catch completion errors, so a bad read would end attach.
+        return {
+          items: items.filter((item) => item.value.startsWith(typed)),
+          prefix: typed,
+        };
       }
+      const argument = selected.registeredArguments[0];
+      const items = !state.given || argument?.variadic ? await argumentItems(selected) : undefined;
+      if (!items) return await pi.getSuggestions(lines, row, column, options);
+      const complete = typed
+        ? items.some((item) => item.value === typed)
+        : state.given || argument?.required === false;
+      if (complete) return null;
+      return {
+        items: items.filter((item) => item.value.startsWith(typed)),
+        prefix: typed,
+      };
+    } catch {
+      return null; // Pi does not catch completion errors, so a bad read would end attach.
+    }
+  };
+  return {
+    async getSuggestions(lines, row, column, options) {
+      const textBeforeCursor = lines[row].slice(0, column);
+      const suggestions = await suggest(lines, row, column, options);
+      if (!suggestions) return suggestions;
+      return {
+        ...suggestions,
+        items: suggestions.items.map((item) => ({ ...item, textBeforeCursor })),
+      };
     },
     applyCompletion(lines, cursorLine, cursorCol, item, prefix) {
       try {
-        // Keys that arrive together reach the editor before the menu updates.
-        if (lines[cursorLine].slice(0, cursorCol) !== completed)
+        if (
+          !('textBeforeCursor' in item) ||
+          item.textBeforeCursor !== lines[cursorLine].slice(0, cursorCol)
+        )
           return { lines, cursorLine, cursorCol };
-        return pi.applyCompletion(lines, cursorLine, cursorCol, item, prefix);
+        const result = pi.applyCompletion(lines, cursorLine, cursorCol, item, prefix);
+        editor.completionApplied = true;
+        return result;
       } catch {
         return { lines, cursorLine, cursorCol };
       }
@@ -257,13 +285,9 @@ export async function attach(
   const transcript = new Transcript();
   const liveThinking = new ThinkingIndicator();
   const commandOutput = new Container();
-  const editor = new Editor(tui, transcript.theme.editor, { paddingX: 1 });
+  const editor = new CompletionEditor(tui, transcript.theme.editor, { paddingX: 1 });
   let state: SessionState | undefined;
-  let previous: string | undefined;
-  let lastCheck = 0;
-  let revision = 0;
-  let requestId = 0;
-  let inFlight: { id: number; revision: number } | undefined;
+  let stateLoop: Promise<void> | undefined;
   let running = false;
   tui.addChild(transcript);
   tui.addChild(liveThinking);
@@ -376,20 +400,24 @@ export async function attach(
   const isCommand = (name: string) =>
     visibleCommands(router.program).some((command) => command.name() === name);
   const pi = new CombinedAutocompleteProvider(menu.map(commandItem), cwd);
-  let sessionItems: AutocompleteItem[] | undefined;
+  let sessionItems: Promise<AutocompleteItem[]> | undefined;
   let agentItems: AutocompleteItem[] | undefined;
-  const sessionCompletionItems = () => {
-    try {
-      // Listing probes the locks of every running session, too slow for each key.
-      sessionItems ??= slopq.ls().map((item) => ({
-        value: item.id,
-        label: item.id,
-        description: sessionSubject(item.prompt),
-      }));
-      return sessionItems;
-    } catch {
-      return []; // An unreadable session must not end attach.
-    }
+  const sessionCompletionItems = (): AutocompleteItem[] | Promise<AutocompleteItem[]> => {
+    if (signal.aborted) return [];
+    sessionItems ??= slopq
+      .ls({ signal })
+      .then((items) =>
+        items.map((item) => ({
+          value: item.id,
+          label: item.id,
+          description: sessionSubject(item.prompt),
+        })),
+      )
+      .catch(() => {
+        sessionItems = undefined;
+        return []; // An unreadable session must not end attach.
+      });
+    return sessionItems;
   };
   const agentCompletionItems = () => {
     agentItems ??= slopq.agents({ cwd }).map((agent) => ({
@@ -399,7 +427,9 @@ export async function attach(
     }));
     return agentItems;
   };
-  const argumentItems = (command: Command): AutocompleteItem[] | undefined => {
+  const argumentItems = (
+    command: Command,
+  ): AutocompleteItem[] | undefined | Promise<AutocompleteItem[] | undefined> => {
     if (command.commands.length) return visibleCommands(command).map(commandItem);
     if (!Object.hasOwn(commands, command.name())) return;
     switch (command.registeredArguments[0]?.name()) {
@@ -437,7 +467,8 @@ export async function attach(
     }
     // Model catalogs need an async cache refresh, so completing them could delay every key.
   };
-  editor.setAutocompleteProvider(completion(menu, isCommand, argumentItems, optionItems, pi));
+  const autocomplete = completion(editor, menu, isCommand, argumentItems, optionItems, pi);
+  editor.setAutocompleteProvider(autocomplete);
 
   for (const error of router.runtime.errors) transcript.error(error.message);
 
@@ -536,43 +567,22 @@ export async function attach(
   for (const name of signals) process.on(name, detach);
   process.stdin.on('end', detach).on('close', detach).on('error', fail);
   process.stdout.on('error', fail);
-  const stateWorker = new Worker(
-    new URL(`./state-worker${extname(import.meta.filename)}`, import.meta.url),
-    { workerData: session },
-  );
-  stateWorker.on('message', (reply: StateReply) => {
-    const request = inFlight;
-    if (!request || request.id !== reply.id) return;
-    inFlight = undefined;
-    if (signal.aborted || request.revision !== revision) return;
-    if ('error' in reply) {
+  const pollState = async () => {
+    while (!signal.aborted) {
       try {
-        readStatus(dir); // Worker check failures are transient; attached session errors escape.
-      } catch (error) {
-        fail(error);
-      }
-      return;
+        const next = await readSessionState(session, { nonblocking: true, signal });
+        if (!signal.aborted && next !== undefined && next !== state) {
+          state = next;
+          tui.requestRender();
+        }
+      } catch {}
+      await sleep(500, undefined, { signal }).catch(() => {});
     }
-    if (reply.state !== undefined && state !== reply.state) {
-      state = reply.state;
-      tui.requestRender();
-    }
-  });
-  stateWorker.on('error', fail);
-  stateWorker.on('exit', (code) => {
-    inFlight = undefined;
-    if (!signal.aborted) fail(new Error(`State worker exited with code ${code}`));
-  });
-  const requestState = () => {
-    if (inFlight || signal.aborted) return false;
-    const id = ++requestId;
-    inFlight = { id, revision };
-    stateWorker.postMessage(id);
-    return true;
   };
   try {
     running = true;
     tui.start();
+    stateLoop = pollState();
     const apply = (colors: TerminalColors) => {
       if (signal.aborted || !transcript.theme.apply(colors)) return;
       transcript.invalidate();
@@ -583,26 +593,10 @@ export async function attach(
     while (!signal.aborted) {
       const changed = await transcript.refresh(dir, signal);
       const status = readStatus(dir);
-      const current = status.state;
-      const raw = JSON.stringify(status);
-      const rawChanged = raw !== previous;
-      if (rawChanged || changed) revision++;
-      const now = Date.now();
-      let next = state;
-      if (rawChanged && current !== 'idle') {
-        next = current;
-        lastCheck = now;
-      } else if (rawChanged || now - lastCheck >= 1000) {
-        if (requestState()) lastCheck = now;
-      }
-      previous = raw;
       const thinkingChanged = liveThinking.update(
         status.state === 'running' ? readLiveThinking(dir, status) : '',
       );
-      if (changed || state !== next || thinkingChanged) {
-        state = next;
-        tui.requestRender();
-      }
+      if (changed || thinkingChanged) tui.requestRender();
       await sleep(logPollMs, undefined, { signal }).catch(() => {});
     }
     const reason: unknown = signal.reason;
@@ -610,11 +604,11 @@ export async function attach(
   } catch (error) {
     if (!isMissing(error) || existsSync(dir)) throw error;
     deleted = true;
-    if (running) tui.renderNow(); // Show an error from the /rm that deleted this session.
   } finally {
+    editor.setAutocompleteProvider(autocomplete);
     controller.abort();
-    stateWorker.terminate().catch(fail);
     await activeTask?.task;
+    await stateLoop;
     if (running) tui.stop();
     running = false;
     for (const name of signals) process.off(name, detach);

@@ -1,13 +1,14 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { closeSync, openSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 
 export interface FileLockOptions {
   signal?: AbortSignal;
 }
 
-export type Lock = (fd: number, flag: '-n' | '-u') => boolean;
+export type DirLockOptions = { nonblocking?: boolean; signal?: AbortSignal };
+
+export type Lock = (fd: number, flag: '-n' | '-u') => Promise<boolean>;
 
 async function acquire(fd: number, signal?: AbortSignal) {
   const child = spawn('flock', ['-x', '3'], {
@@ -17,15 +18,6 @@ async function acquire(fd: number, signal?: AbortSignal) {
   });
   const [code, name] = await once(child, 'close');
   if (code !== 0) throw new Error(`flock failed: ${name ?? code}`);
-}
-
-function flock(flag: '-x' | '-n' | '-u', ...fds: number[]) {
-  const child = spawnSync('flock', [flag, '3'], { stdio: ['ignore', 'ignore', 'pipe', ...fds] });
-  if (child.error) throw new Error(`flock ${flag}: ${child.error.message}`, { cause: child.error });
-  if (child.status === 1 && flag === '-n') return false;
-  if (child.status !== 0)
-    throw new Error(`flock: ${child.stderr.toString().trim() || child.signal || child.status}`);
-  return true;
 }
 
 export async function withFileLock<T>(
@@ -46,26 +38,52 @@ export async function withFileLock<T>(
   }
 }
 
-type DirLockOptions = { nonblocking?: boolean };
+async function flock(flag: '-x' | '-n' | '-u', signal: AbortSignal | undefined, ...fds: number[]) {
+  signal?.throwIfAborted();
+  const child = spawn('flock', [flag, '3'], {
+    stdio: ['ignore', 'ignore', 'pipe', ...fds],
+    signal,
+    killSignal: 'SIGKILL',
+  });
+  let stderr = '';
+  child.stderr?.on('data', (chunk) => {
+    stderr += chunk;
+  });
+  let cause: Error | undefined;
+  child.on('error', (error) => {
+    cause = error;
+  });
+  // Abort emits error before the helper has dropped its inherited descriptors.
+  await new Promise<void>((resolve) => child.once('close', () => resolve()));
+  signal?.throwIfAborted();
+  if (cause) throw new Error(`flock ${flag}: ${cause.message}`, { cause });
+  if (child.exitCode === 1 && flag === '-n') return false;
+  if (child.exitCode !== 0)
+    throw new Error(`flock: ${stderr.trim() || child.signalCode || child.exitCode}`);
+  return true;
+}
 
-// Keep this synchronous: a probe must never look like a runner to a sender.
-export function withDirLock<T>(dir: string, check: (lock: Lock) => T): T;
 export function withDirLock<T>(
   dir: string,
-  check: (lock: Lock) => T,
+  check: (lock: Lock) => Promise<T>,
+  options?: { nonblocking?: false; signal?: AbortSignal },
+): Promise<T>;
+export function withDirLock<T>(
+  dir: string,
+  check: (lock: Lock) => Promise<T>,
   options: DirLockOptions,
-): T | undefined;
-export function withDirLock<T>(
+): Promise<T | undefined>;
+export async function withDirLock<T>(
   dir: string,
-  check: (lock: Lock) => T,
-  options: DirLockOptions = {},
-): T | undefined {
-  const gate = openSync(dir, 'r');
+  check: (lock: Lock) => Promise<T>,
+  { nonblocking, signal }: DirLockOptions = {},
+): Promise<T | undefined> {
+  const gate = await open(dir, 'r');
   try {
-    if (!flock(options.nonblocking ? '-n' : '-x', gate)) return undefined;
+    if (!(await flock(nonblocking ? '-n' : '-x', signal, gate.fd))) return undefined;
     // A helper surviving its parent must keep the gate for as long as it holds the probe.
-    return check((fd, flag) => flock(flag, fd, gate));
+    return await check((fd, flag) => flock(flag, signal, fd, gate.fd));
   } finally {
-    closeSync(gate);
+    await gate.close();
   }
 }

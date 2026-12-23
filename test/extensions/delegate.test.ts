@@ -144,7 +144,7 @@ test('the orchestrator delegates to bundled agents, but not to an override witho
     runTool(h.tools, 'delegate', { task: 'research', agent: 'researcher' }),
     /Agent not available for delegation: researcher/,
   );
-  assert.equal(h.slopq.ls().length, 3);
+  assert.equal((await h.slopq.ls()).length, 3);
 });
 
 test('only child sessions get the delegate instructions, once per request', async (t) => {
@@ -293,7 +293,7 @@ test('bare model names fail and id rejects every creation option without changin
     runTool(h.tools, 'delegate', { task: 'work', model: 'cheap' }),
     /Expected model as provider\/model/,
   );
-  assert.equal(h.slopq.ls().length, 0);
+  assert.equal((await h.slopq.ls()).length, 0);
 
   const id = await runTool(h.tools, 'delegate', { task: 'work', model: 'faux/faux-2' });
   const before = loadSession(id);
@@ -304,7 +304,7 @@ test('bare model names fail and id rejects every creation option without changin
     );
   }
   assert.deepEqual(loadSession(id), before);
-  assert.equal(h.slopq.ls().length, 1);
+  assert.equal((await h.slopq.ls()).length, 1);
 });
 
 test('pi-ai rejects removed delegate thinking input before execution', async (t) => {
@@ -445,7 +445,7 @@ test('a broken extension fails each detached attempt before committing input', a
 test('delegate_list caps long multiline subjects at 80 code points in one JSON row', async (t) => {
   const h = await delegateTools(t, {});
   const prompt = `first line\n${'😀'.repeat(100)}\tsecond`;
-  h.slopq.ls = () => [
+  h.slopq.ls = async () => [
     { id: 'worker', agent: 'worker', cwd: h.env.HOME, activity: 0, state: 'idle', prompt },
   ];
 
@@ -455,6 +455,13 @@ test('delegate_list caps long multiline subjects at 80 code points in one JSON r
   const fields = rows[0].split('\t');
   assert.equal(fields.length, 4);
   assert.equal(JSON.parse(fields[3]), `first line ${'😀'.repeat(69)}`);
+});
+
+test('delegate_list passes its abort signal to the listing', async (t) => {
+  const h = await delegateTools(t, {});
+  await assert.rejects(runTool(h.tools, 'delegate_list', {}, AbortSignal.abort()), {
+    name: 'AbortError',
+  });
 });
 
 test('startup failure ignores direct sends and reports a delegated retry once with mixed retained input', async (t) => {

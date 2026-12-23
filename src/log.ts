@@ -59,13 +59,18 @@ export function parseRecords<T extends SessionEvent | SessionMessage>(data: Buff
     .map((line) => JSON.parse(line));
 }
 
-export function firstRecord(path: string): SessionMessage | undefined {
-  const fd = openSync(path, 'r');
+export async function firstRecord(
+  path: string,
+  signal?: AbortSignal,
+): Promise<SessionMessage | undefined> {
+  const file = await open(path, 'r');
   try {
     const chunks = [];
     for (;;) {
+      signal?.throwIfAborted();
       const buffer = Buffer.allocUnsafe(blockSize);
-      const chunk = buffer.subarray(0, readSync(fd, buffer));
+      const { bytesRead } = await file.read(buffer);
+      const chunk = buffer.subarray(0, bytesRead);
       if (!chunk.length) return;
       const lf = chunk.indexOf(10);
       if (lf !== -1)
@@ -73,38 +78,65 @@ export function firstRecord(path: string): SessionMessage | undefined {
       chunks.push(chunk);
     }
   } finally {
-    closeSync(fd);
+    await file.close();
   }
 }
 
 // Scan backward to the last two LFs. Only decode the complete record, never the torn suffix.
+function* scanTail<T>(path: string, size: number) {
+  const chunks = [];
+  let end = 0;
+  for (let offset = size; offset > 0; ) {
+    const length = Math.min(blockSize, offset);
+    offset -= length;
+    let chunk = Buffer.allocUnsafe(length);
+    const bytesRead: number = yield { chunk, offset };
+    if (bytesRead !== length) throw new Error(`Short read: ${path}`);
+    if (!end) {
+      const lf = chunk.lastIndexOf(10);
+      if (lf === -1) continue;
+      end = offset + lf + 1;
+      chunk = chunk.subarray(0, lf);
+    }
+    const start = chunk.lastIndexOf(10) + 1;
+    chunks.push(chunk.subarray(start));
+    if (start) break;
+  }
+  const record: T | undefined = end
+    ? JSON.parse(Buffer.concat(chunks.reverse()).toString('utf8'))
+    : undefined;
+  return { record, end, torn: end !== size };
+}
+
 export function lastRecord<T extends SessionMessage | SessionEvent>(path: string) {
   const fd = openSync(path, 'r');
   try {
-    const size = fstatSync(fd).size;
-    const chunks = [];
-    let end = 0;
-    for (let offset = size; offset > 0; ) {
-      const length = Math.min(blockSize, offset);
-      offset -= length;
-      let chunk = Buffer.allocUnsafe(length);
-      if (readSync(fd, chunk, 0, length, offset) !== length) throw new Error(`Short read: ${path}`);
-      if (!end) {
-        const lf = chunk.lastIndexOf(10);
-        if (lf === -1) continue;
-        end = offset + lf + 1;
-        chunk = chunk.subarray(0, lf);
-      }
-      const start = chunk.lastIndexOf(10) + 1;
-      chunks.push(chunk.subarray(start));
-      if (start) break;
+    const scan = scanTail<T>(path, fstatSync(fd).size);
+    let step = scan.next();
+    while (!step.done) {
+      const { chunk, offset } = step.value;
+      step = scan.next(readSync(fd, chunk, 0, chunk.length, offset));
     }
-    const record: T | undefined = end
-      ? JSON.parse(Buffer.concat(chunks.reverse()).toString('utf8'))
-      : undefined;
-    return { record, end, torn: end !== size };
+    return step.value;
   } finally {
     closeSync(fd);
+  }
+}
+
+export async function lastMessage(path: string, signal?: AbortSignal) {
+  const file = await open(path, 'r');
+  try {
+    const scan = scanTail<SessionMessage>(path, (await file.stat()).size);
+    let step = scan.next();
+    while (!step.done) {
+      signal?.throwIfAborted();
+      const { chunk, offset } = step.value;
+      const { bytesRead } = await file.read(chunk, 0, chunk.length, offset);
+      step = scan.next(bytesRead);
+    }
+    return step.value;
+  } finally {
+    await file.close();
   }
 }
 

@@ -40,10 +40,10 @@ test('package and CLI share sessions, but only a scoped send requests a worker r
   assert.equal(message.role, 'user');
   assert.equal(message.requestId, request);
   assert.equal(message.parentId, id);
-  assert.equal(children.last(child), 'task');
+  assert.equal(await children.last(child), 'task');
   assert.equal(ok(['last', id]), `[worker ${child} stop] task\n`);
   assert.deepEqual(await Array.fromAsync(children.events(child)), events(child));
-  assert.equal(children.ls()[0].prompt, 'task');
+  assert.equal((await children.ls())[0].prompt, 'task');
   assert.equal(await slopq.send(child, '   '), undefined);
   // @ts-expect-error Extra JS arguments cannot request an unscoped report.
   await slopq.send(child, 'ordinary', { parentId: id });
@@ -52,7 +52,7 @@ test('package and CLI share sessions, but only a scoped send requests a worker r
   assert.equal(messages(id).length, 2);
   children.interrupt(child);
   await children.clear(child);
-  assert.throws(() => slopq.last(child), /No final answer/);
+  await assert.rejects(slopq.last(child), /No final answer/);
 });
 
 test('child scope checks every target before reading, executing or writing; run has no persistent scope', async (t) => {
@@ -70,24 +70,24 @@ test('child scope checks every target before reading, executing or writing; run 
   assert.equal(loadSession(child).model, 'faux/faux-2');
   assert.equal(loadSession(child).cwd, env.HOME);
   assert.deepEqual(
-    children.ls().map((row) => row.id),
+    (await children.ls()).map((row) => row.id),
     [child],
   );
   const stateless = createSlopq(sessionConfig({ model: 'faux/faux-1' }));
   const missing = /requires a persistent session/;
   assert.throws(() => stateless.new(), missing);
-  assert.throws(() => stateless.ls(), missing);
+  await assert.rejects(stateless.ls(), missing);
   for (const [scope, error] of [
     [children, /Not a child/],
     [stateless, missing],
   ] as const) {
     assert.throws(() => scope.exec(foreign, ['true']), error);
-    assert.throws(() => scope.last(foreign), error);
+    await assert.rejects(scope.last(foreign), error);
     assert.throws(() => scope.interrupt(foreign), error);
     await assert.rejects(scope.wait(foreign), error);
     await assert.rejects(scope.send(foreign, ' '), error);
     await assert.rejects(scope.clear(foreign), error);
-    assert.throws(() => scope.rm(foreign), error);
+    await assert.rejects(scope.rm(foreign), error);
     await assert.rejects(scope.events(foreign).next(), error);
   }
   assert.ok(existsSync(path(foreign)));
@@ -95,7 +95,7 @@ test('child scope checks every target before reading, executing or writing; run 
   assert.ok(!existsSync(path(foreign, 'lock')));
 });
 
-test('rm deletes fresh, crashed and idle sessions with their descendants', (t) => {
+test('rm deletes fresh, crashed and idle sessions with their descendants', async (t) => {
   const { env, path } = localHome(t);
   const root = slopq.new({ cwd: env.HOME, model: 'faux/faux-1' });
   const child = createSession({}, loadSession(root)).id;
@@ -108,22 +108,22 @@ test('rm deletes fresh, crashed and idle sessions with their descendants', (t) =
   writeFileSync(path(crashed.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
   assert.ok(!existsSync(path(root, 'lock')));
   assert.ok(!existsSync(path(crashed.id, 'lock')));
-  slopq.rm(root);
-  slopq.rm(crashed.id);
+  await slopq.rm(root);
+  await slopq.rm(crashed.id);
   for (const id of [root, child, grandchild, crashed.id]) assert.ok(!existsSync(path(id)), id);
-  assert.throws(() => slopq.rm(root), new RegExp(`Unknown session: ${root}`));
+  await assert.rejects(slopq.rm(root), new RegExp(`Unknown session: ${root}`));
 });
 
-test('a bound session deletes only its own workers and their descendants', (t) => {
+test('a bound session deletes only its own workers and their descendants', async (t) => {
   const { env, path } = localHome(t);
   const parent = slopq.new({ cwd: env.HOME, model: 'faux/faux-1' });
   const worker = createSession({}, loadSession(parent)).id;
   const grandchild = createSession({}, loadSession(worker)).id;
   const other = slopq.new({ cwd: env.HOME, model: 'faux/faux-1' });
   const bound = createSlopq(loadSession(parent));
-  assert.throws(() => bound.rm(other), /Not a child/);
-  assert.throws(() => bound.rm(parent), /Not a child/);
-  bound.rm(worker);
+  await assert.rejects(bound.rm(other), /Not a child/);
+  await assert.rejects(bound.rm(parent), /Not a child/);
+  await bound.rm(worker);
   assert.ok(!existsSync(path(worker)));
   assert.ok(!existsSync(path(grandchild)));
   assert.ok(existsSync(path(parent)));
@@ -142,7 +142,7 @@ test('invalid models, prompts, IDs and empty commands fail', async (t) => {
   assert.ok(!existsSync(env.XDG_STATE_HOME));
   const id = slopq.new({ model: 'faux/faux-1' });
   // @ts-expect-error Session IDs must not be coerced from arrays.
-  assert.throws(() => slopq.last([id]), /Invalid session ID/);
+  await assert.rejects(slopq.last([id]), /Invalid session ID/);
   assert.throws(() => slopq.exec(id, []), TypeError);
   assert.throws(() => slopq.exec(id, ['']), TypeError);
   // @ts-expect-error A trim method is not sufficient to make a message text.
@@ -187,7 +187,7 @@ test('exec exposes ignored and failed output, and persisted errors allow no mess
 
   writeFileSync(path(id, 'status.json'), JSON.stringify({ state: 'error' }));
   appendFileSync(path(id, 'events.jsonl'), `${JSON.stringify({ seq: 1, type: 'error' })}\n`);
-  assert.equal(slopq.ls()[0].state, 'error');
+  assert.equal((await slopq.ls())[0].state, 'error');
   assert.deepEqual(await Array.fromAsync(slopq.events(id)), [{ seq: 1, type: 'error' }]);
 });
 

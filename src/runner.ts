@@ -7,28 +7,28 @@ import {
   openSync,
   readdirSync,
   readFileSync,
-  renameSync,
   rmSync,
-  statSync,
   truncateSync,
   unlinkSync,
 } from 'node:fs';
+import { open, readdir, readFile, rm as remove, rename, stat } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { AgentEvent, AgentMessage, AgentToolResult } from '@earendil-works/pi-agent-core';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { isMissing } from './config.ts';
-import { type Lock, withDirLock } from './lock.ts';
-import { createEventWriter, firstRecord, lastRecord } from './log.ts';
+import { type DirLockOptions, type Lock, withDirLock } from './lock.ts';
+import { createEventWriter, firstRecord, lastMessage } from './log.ts';
 import {
   clearProviderData,
+  forgetProviderData,
   type InboxRequest,
   idPattern,
   loadSession,
   type RequestMessage,
+  readSession,
   readStatus,
   type Session,
-  type SessionMessage,
   type SessionState,
   type SessionStatus,
   type SessionSummary,
@@ -39,6 +39,7 @@ import {
 import { capText } from './truncate.ts';
 
 const thinkingFile = 'thinking.json';
+const ownerGates = new Map<string, Promise<void>>();
 
 function removeThinking(dir: string) {
   try {
@@ -52,9 +53,17 @@ function inbox(dir: string) {
   return readdirSync(join(dir, 'inbox')).sort();
 }
 
-function openLock(dir: string) {
+async function readInbox(dir: string) {
+  return (await readdir(join(dir, 'inbox'))).sort();
+}
+
+async function status(dir: string, signal?: AbortSignal): Promise<SessionStatus> {
+  return JSON.parse(await readFile(join(dir, 'status.json'), { encoding: 'utf8', signal }));
+}
+
+async function openLock(dir: string) {
   try {
-    return openSync(join(dir, 'lock'), 'r');
+    return await open(join(dir, 'lock'), 'r');
   } catch (error) {
     // Fresh sessions have no lock.
     if (isMissing(error)) return undefined;
@@ -62,28 +71,39 @@ function openLock(dir: string) {
   }
 }
 
-function observe(dir: string) {
-  return withDirLock(dir, (lock) => {
-    const fd = openLock(dir);
-    try {
-      if (fd !== undefined && !lock(fd, '-n')) return false;
-      const current = readStatus(dir);
-      if (current.state === 'error') throw new Error(current.message || 'Runner failed');
-      if (current.state === 'running') throw new Error('Runner stopped unexpectedly');
-      if (inbox(dir).length) throw new Error('Pending requests without a runner');
-      const { record, torn } = lastRecord<SessionMessage>(join(dir, 'messages.jsonl'));
-      if (torn || (record && record.role !== 'assistant'))
-        throw new Error('Incomplete conversation');
-      if (!record) return;
-      if (record.stopReason === 'error') throw new Error(record.errorMessage || 'Model failed');
-      if (record.stopReason === 'aborted') throw new Error('Run interrupted');
-      if (record.stopReason !== 'stop' && record.stopReason !== 'length')
-        throw new Error('Incomplete answer');
-      return record;
-    } finally {
-      if (fd !== undefined) closeSync(fd);
-    }
-  });
+async function marker(dir: string, state: SessionState, pending: string[]) {
+  const events = await stat(join(dir, 'events.jsonl'));
+  // Runs and clear append events; inbox IDs mark queued requests; state marks crashes.
+  return JSON.stringify([state, events.size, events.mtimeMs, pending]);
+}
+
+function observe(dir: string, signal?: AbortSignal, expected?: string) {
+  return withDirLock(
+    dir,
+    async (lock) => {
+      const probe = await openLock(dir);
+      try {
+        if (probe && !(await lock(probe.fd, '-n'))) return false;
+        const current = await status(dir, signal);
+        if (current.state === 'error') throw new Error(current.message || 'Runner failed');
+        if (current.state === 'running') throw new Error('Runner stopped unexpectedly');
+        if ((await readInbox(dir)).length) throw new Error('Pending requests without a runner');
+        if (expected && (await marker(dir, current.state, [])) !== expected) return false;
+        const { record, torn } = await lastMessage(join(dir, 'messages.jsonl'), signal);
+        if (torn || (record && record.role !== 'assistant'))
+          throw new Error('Incomplete conversation');
+        if (!record) return;
+        if (record.stopReason === 'error') throw new Error(record.errorMessage || 'Model failed');
+        if (record.stopReason === 'aborted') throw new Error('Run interrupted');
+        if (record.stopReason !== 'stop' && record.stopReason !== 'length')
+          throw new Error('Incomplete answer');
+        return record;
+      } finally {
+        await probe?.close();
+      }
+    },
+    { signal },
+  );
 }
 
 function deriveState(current: SessionStatus, pending: boolean): SessionState {
@@ -95,30 +115,30 @@ function deriveWaiting(state: SessionState, workersActive: boolean): SessionStat
 }
 
 type StateReading = { state: SessionState; pending: boolean; owned: boolean };
-type StateOptions = { nonblocking?: boolean };
 
 // Probe running sessions and non-empty inboxes, and close the probe before releasing the gate.
-function readState(dir: string, options?: StateOptions): StateReading | undefined {
-  const initial = readStatus(dir);
-  const pending = initial.state !== 'running' && inbox(dir).length > 0;
+async function readState(dir: string, options: DirLockOptions): Promise<StateReading | undefined> {
+  // Inbox before status, here and below: a run marks itself running before it consumes a request.
+  const pending = (await readInbox(dir)).length > 0;
+  const initial = await status(dir, options.signal);
   if (initial.state !== 'running' && (!pending || initial.state === 'error'))
     return { state: deriveState(initial, pending), pending, owned: false };
   return withDirLock(
     dir,
-    (lock): StateReading => {
-      const current = readStatus(dir);
-      const pending = inbox(dir).length > 0;
+    async (lock): Promise<StateReading> => {
+      const pending = (await readInbox(dir)).length > 0;
+      const current = await status(dir, options.signal);
       const state = deriveState(current, pending);
       if (state === 'idle' || state === 'error') return { state, pending, owned: false };
-      const fd = openLock(dir);
+      const probe = await openLock(dir);
       try {
-        const owned = fd !== undefined && !lock(fd, '-n');
+        const owned = probe !== undefined && !(await lock(probe.fd, '-n'));
         return { state: current.state === 'running' && !owned ? 'error' : state, pending, owned };
       } finally {
-        if (fd !== undefined) closeSync(fd);
+        await probe?.close();
       }
     },
-    options ?? {},
+    options,
   );
 }
 
@@ -126,36 +146,24 @@ function disappeared(error: unknown, id: string) {
   return isMissing(error) || (error instanceof Error && error.message === `Unknown session: ${id}`);
 }
 
-function withSessionLock<T>(session: Session, action: (dir: string, fd: number, lock: Lock) => T) {
-  const dir = sessionDir(session.id);
-  return withDirLock(dir, (lock) => {
-    const fd = openSync(join(dir, 'lock'), 'a', 0o600);
-    try {
-      return action(dir, fd, lock);
-    } finally {
-      closeSync(fd);
-    }
-  });
-}
-
-function loadSessions(root?: Session): Session[] {
+async function loadSessions(root?: Session, signal?: AbortSignal): Promise<Session[]> {
+  signal?.throwIfAborted();
   let names: string[];
   try {
-    names = readdirSync(sessionsDir());
+    names = await readdir(sessionsDir());
   } catch (error) {
     if (isMissing(error)) return [];
     throw error;
   }
-  const sessions = names
-    .filter((name) => idPattern.test(name))
-    .flatMap((id) => {
-      try {
-        return [loadSession(id)];
-      } catch (error) {
-        if (disappeared(error, id)) return [];
-        throw error;
-      }
-    });
+  const sessions: Session[] = [];
+  for (const id of names) {
+    if (!idPattern.test(id)) continue;
+    try {
+      sessions.push(await readSession(id, undefined, signal));
+    } catch (error) {
+      if (!disappeared(error, id)) throw error;
+    }
+  }
   const ids = new Set(sessions.map((session) => session.id));
   const children = new Map<string | undefined, Session[]>();
   for (const session of sessions) {
@@ -176,19 +184,21 @@ function loadSessions(root?: Session): Session[] {
 }
 
 type StateRow = { session: Session; state: SessionState; pending: boolean };
-type StateSnapshot = { rows: StateRow[]; activeWorkers: Set<string> };
 
-function readSessionStates(root?: Session): StateSnapshot;
 function readSessionStates(
-  root: Session | undefined,
-  options: StateOptions | undefined,
-): StateSnapshot | undefined;
-function readSessionStates(root?: Session, options?: StateOptions): StateSnapshot | undefined {
+  root?: Session,
+  options?: { signal?: AbortSignal; nonblocking?: false },
+): Promise<StateRow[]>;
+function readSessionStates(root: Session, options: DirLockOptions): Promise<StateRow[] | undefined>;
+async function readSessionStates(
+  root?: Session,
+  options: DirLockOptions = {},
+): Promise<StateRow[] | undefined> {
   const rows: StateRow[] = [];
   const activeWorkers = new Set<string>();
-  for (const session of loadSessions(root)) {
+  for (const session of await loadSessions(root, options.signal)) {
     try {
-      const reading = readState(sessionDir(session.id), options);
+      const reading = await readState(sessionDir(session.id), options);
       if (!reading) return undefined;
       const { state: current, pending, owned } = reading;
       const active = current !== 'error' && (owned || activeWorkers.has(session.id));
@@ -199,56 +209,61 @@ function readSessionStates(root?: Session, options?: StateOptions): StateSnapsho
       if (!disappeared(error, session.id)) throw error;
     }
   }
-  return { rows, activeWorkers };
+  return rows;
 }
 
-export function readSessionState(session: Session): SessionState;
-export function readSessionState(
+export async function readSessionState(
   session: Session,
-  options: StateOptions | undefined,
-): SessionState | undefined;
-export function readSessionState(
-  session: Session,
-  options?: StateOptions,
-): SessionState | undefined {
+  options: DirLockOptions = {},
+): Promise<SessionState | undefined> {
   const dir = sessionDir(session.id);
-  const reading = readState(dir, options);
+  const reading = await readState(dir, options);
   if (!reading) return undefined;
   const { state } = reading;
   if (state !== 'idle') return state;
-  const snapshot = readSessionStates(session, options);
-  if (!snapshot) return undefined;
-  return snapshot.rows.find((row) => row.session.id === session.id)?.state ?? state;
+  const rows = await readSessionStates(session, options);
+  if (!rows) return undefined;
+  return rows.find((row) => row.session.id === session.id)?.state ?? state;
 }
 
-function snapshot(root: Session) {
+async function snapshot(root: Session) {
   try {
-    const { rows } = readSessionStates(root);
+    const rows = await readSessionStates(root);
     const byId = new Map(rows.map((row) => [row.session.id, row]));
-    const markers = rows
-      .flatMap((row) => {
-        let current = row;
-        while (current.session.id !== root.id) {
-          const parent = current.session.parentId ? byId.get(current.session.parentId) : undefined;
-          if (!parent || parent.state === 'error') return [];
-          current = parent;
-        }
-        const dir = sessionDir(row.session.id);
-        const events = statSync(join(dir, 'events.jsonl'));
-        return [
-          {
-            id: row.session.id,
-            // Runs and clear append events; inbox IDs mark queued requests; state marks crashes.
-            marker: JSON.stringify([row.state, events.size, events.mtimeMs, inbox(dir)]),
-          },
-        ];
-      })
-      .sort((a, b) => a.id.localeCompare(b.id));
+    const markers = [];
+    workers: for (const row of rows) {
+      let current = row;
+      while (current.session.id !== root.id) {
+        const parent = current.session.parentId ? byId.get(current.session.parentId) : undefined;
+        if (!parent || parent.state === 'error') continue workers;
+        current = parent;
+      }
+      const dir = sessionDir(row.session.id);
+      markers.push({
+        id: row.session.id,
+        marker: await marker(dir, row.state, await readInbox(dir)),
+      });
+    }
+    markers.sort((a, b) => a.id.localeCompare(b.id));
     return { state: byId.get(root.id)?.state, markers };
   } catch (error) {
     // A disappeared worker invalidates this snapshot; the root is checked by observe on retry.
     if (isMissing(error)) return { state: undefined, markers: [] };
     throw error;
+  }
+}
+
+// Concurrent helpers can acquire out of order; queue only local publication and handoff, not runs.
+async function ownerGate(dir: string, check: (lock: Lock) => Promise<boolean>) {
+  const previous = ownerGates.get(dir);
+  const { promise, resolve } = Promise.withResolvers<void>();
+  ownerGates.set(dir, promise);
+  try {
+    await previous;
+    return await withDirLock(dir, check);
+  } finally {
+    resolve();
+    if (ownerGates.get(dir) === promise) ownerGates.delete(dir);
   }
 }
 
@@ -470,7 +485,7 @@ export async function runAsOwner(
   let failure: unknown;
   let published: string | undefined;
   try {
-    const acquired = withDirLock(dir, (lock) => {
+    const acquired = await ownerGate(dir, (lock) => {
       if (request) {
         const now = inbox(dir).reduce((latest, id) => {
           const prefix = /^(\d+)-/.exec(id)?.[1];
@@ -510,6 +525,8 @@ export async function runAsOwner(
       } catch (error) {
         removeThinking(dir);
         failure = error;
+        // Include local publications already queued behind this wake in the same failure.
+        if (operation === 'wake') await ownerGates.get(dir);
         blocked = new Set(inbox(dir)); // Don't spin on a startup failure. A new send can retry.
         const message = error instanceof Error ? error.message : String(error);
         writeJsonAtomic(dir, 'status.json', { state: 'error', message });
@@ -537,8 +554,8 @@ export async function runAsOwner(
       } finally {
         // A sender may still hold a copy of this open description. Close alone isn't release.
         if (!transferred)
-          retry = withDirLock(dir, (lock) => {
-            lock(fd, '-u');
+          retry = await ownerGate(dir, async (lock) => {
+            await lock(fd, '-u');
             return inbox(dir).some((id) => !blocked?.has(id)) && lock(fd, '-n');
           });
       }
@@ -569,85 +586,91 @@ export async function clear(id: string, parentId?: string): Promise<void> {
   await runAsOwner(loadSession(id, parentId), 'clear');
 }
 
-export function listSessions(
+export async function listSessions(
   parentId?: string,
   {
     cwd: cwdFilter,
     state: stateFilter,
     parent: parentFilter,
-  }: { cwd?: string; state?: readonly SessionState[]; parent?: string } = {},
-): SessionSummary[] {
-  return readSessionStates()
-    .rows.flatMap(({ session, state, pending }): SessionSummary[] => {
-      const { id, agent, cwd } = session;
-      const dir = sessionDir(id);
-      try {
-        if (
-          (parentId && session.parentId !== parentId) ||
-          (parentFilter !== undefined && session.parentId !== parentFilter) ||
-          (cwdFilter !== undefined && cwd !== cwdFilter) ||
-          (stateFilter !== undefined && !stateFilter.includes(state))
-        )
-          return [];
-
-        const mtime = (name: string) => statSync(join(dir, name)).mtimeMs;
-        const activity = Math.max(
-          mtime('status.json'),
-          mtime('events.jsonl'),
-          pending ? mtime('inbox') : 0,
-        );
-        // The agent omits system messages, so each conversation starts with the user.
-        const first = firstRecord(join(dir, 'messages.jsonl'));
-        const prompt = first?.role === 'user' ? contentText(first.content) : '';
-        return [
-          {
-            id,
-            ...(session.parentId === undefined ? {} : { parentId: session.parentId }),
-            agent,
-            cwd,
-            activity,
-            state,
-            prompt,
-          },
-        ];
-      } catch (error) {
-        if (disappeared(error, session.id)) return [];
-        throw error;
-      }
-    })
-    .sort((a, b) => b.activity - a.activity || a.id.localeCompare(b.id));
+    signal,
+  }: { cwd?: string; state?: readonly SessionState[]; parent?: string; signal?: AbortSignal } = {},
+): Promise<SessionSummary[]> {
+  const summaries: SessionSummary[] = [];
+  for (const { session, state, pending } of await readSessionStates(undefined, { signal })) {
+    const { id, agent, cwd } = session;
+    if (
+      (parentId && session.parentId !== parentId) ||
+      (parentFilter !== undefined && session.parentId !== parentFilter) ||
+      (cwdFilter !== undefined && cwd !== cwdFilter) ||
+      (stateFilter !== undefined && !stateFilter.includes(state))
+    )
+      continue;
+    const dir = sessionDir(id);
+    try {
+      signal?.throwIfAborted();
+      const activity = Math.max(
+        (await stat(join(dir, 'status.json'))).mtimeMs,
+        (await stat(join(dir, 'events.jsonl'))).mtimeMs,
+        pending ? (await stat(join(dir, 'inbox'))).mtimeMs : 0,
+      );
+      // The agent omits system messages, so each conversation starts with the user.
+      const first = await firstRecord(join(dir, 'messages.jsonl'), signal);
+      const prompt = first?.role === 'user' ? contentText(first.content) : '';
+      summaries.push({
+        id,
+        ...(session.parentId === undefined ? {} : { parentId: session.parentId }),
+        agent,
+        cwd,
+        activity,
+        state,
+        prompt,
+      });
+    } catch (error) {
+      if (!disappeared(error, id)) throw error;
+    }
+  }
+  return summaries.sort((a, b) => b.activity - a.activity || a.id.localeCompare(b.id));
 }
 
-export function rm(id: string, parentId?: string): void {
-  const ordered = loadSessions(loadSession(id, parentId));
-  for (const session of ordered) {
-    const busy = withSessionLock(session, (_dir, fd, lock) => !lock(fd, '-n'));
-    if (busy) throw new Error(`Session is busy: ${session.id}`);
-  }
+export async function rm(id: string, parentId?: string): Promise<void> {
+  const ordered = await loadSessions(await readSession(id, parentId));
   // Workers already deleted stay deleted if a later session turns out to be busy.
-  for (const session of ordered) {
-    const hidden = join(sessionsDir(), `.${session.id}`);
-    withSessionLock(session, (dir, fd, lock) => {
-      if (!lock(fd, '-n')) throw new Error(`Session is busy: ${session.id}`);
-      renameSync(dir, hidden);
-    });
-    rmSync(hidden, { recursive: true, force: true });
-    clearProviderData(session.id);
+  for (const deleting of [false, true]) {
+    for (const session of ordered) {
+      const dir = sessionDir(session.id);
+      const hidden = join(sessionsDir(), `.${session.id}`);
+      await withDirLock(dir, async (lock) => {
+        const file = await open(join(dir, 'lock'), 'a', 0o600);
+        try {
+          if (!(await lock(file.fd, '-n'))) throw new Error(`Session is busy: ${session.id}`);
+          if (deleting) await rename(dir, hidden);
+        } finally {
+          await file.close();
+        }
+      });
+      if (deleting) {
+        await remove(hidden, { recursive: true, force: true });
+        forgetProviderData(session.id);
+      }
+    }
   }
 }
 
 export async function wait(id: string, parentId?: string) {
-  const session = loadSession(id, parentId);
+  const session = await readSession(id, parentId);
   const dir = sessionDir(session.id);
   try {
     for (;;) {
-      while (observe(dir) === false) await sleep(50);
-      const first = snapshot(session);
-      const second = first.state === 'idle' ? snapshot(session) : undefined;
+      while ((await observe(dir)) === false) await sleep(50);
+      const first = await snapshot(session);
+      const second = first.state === 'idle' ? await snapshot(session) : undefined;
       const quiet =
         second?.state === 'idle' &&
         JSON.stringify(first.markers) === JSON.stringify(second.markers);
-      if (quiet && observe(dir) !== false) return;
+      if (quiet) {
+        const expected = second.markers.find((entry) => entry.id === id)?.marker;
+        if ((await observe(dir, undefined, expected)) !== false) return;
+      }
       await sleep(quiet ? 50 : 500);
     }
   } catch (error) {
@@ -656,8 +679,9 @@ export async function wait(id: string, parentId?: string) {
   }
 }
 
-export function last(id: string, parentId?: string) {
-  const record = observe(sessionDir(loadSession(id, parentId).id));
+export async function last(id: string, parentId?: string, signal?: AbortSignal) {
+  const session = await readSession(id, parentId, signal);
+  const record = await observe(sessionDir(session.id), signal);
   if (record === false) throw new Error('Session is busy');
   const text = contentText(record?.content ?? []);
   if (!text.trim()) throw new Error('No final answer');

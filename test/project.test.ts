@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { fauxAssistantMessage, fauxToolCall, getCurrentSystemPrompt } from '@earendil-works/pi-ai';
 import { createSlopq } from '../src/api.ts';
+import { readAgent } from '../src/project.ts';
 import { loadSession, sessionConfig } from '../src/session.ts';
 import { freshAgent } from './agent.ts';
 import { faux } from './faux.ts';
@@ -16,6 +18,40 @@ const guidance =
 
 const catalogGuidance =
   "Use these only if the available tools make it possible. A skill's file at its location must be read before following it.";
+
+function skillAt(root: string, folder: string, id: string, description = id) {
+  const dir = join(root, '.agents', 'skills', folder);
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, 'SKILL.md');
+  writeFileSync(path, `---\nname: ${id}\ndescription: ${description}\n---\nSECRET`);
+  return path;
+}
+
+function agentAt(root: string, folder: string, id: string, description = id) {
+  const dir = join(root, '.agents', 'agents', folder);
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, `${id}.md`);
+  writeFileSync(
+    path,
+    `---\nname: ${id}\ndescription: ${description}\ntools: []\n---\n${description} prompt`,
+  );
+  return path;
+}
+
+function reverseReadDir(t: TestContext, onRead?: (dir: unknown) => void) {
+  const readDir = fs.readdirSync;
+  const name = (entry: unknown) => (typeof entry === 'string' ? entry : (entry as fs.Dirent).name);
+  t.mock.method(fs, 'readdirSync', ((...args: unknown[]) => {
+    onRead?.(args[0]);
+    const entries = Reflect.apply(readDir, fs, args) as unknown[];
+    return entries.sort((a, b) => (name(a) < name(b) ? 1 : name(a) > name(b) ? -1 : 0));
+  }) as typeof fs.readdirSync);
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+}
 
 test('composes global then Git root through nested AGENTS.md blocks after the agent prompt', (t) => {
   const { env } = localHome(t);
@@ -610,4 +646,328 @@ test('keeps a project AGENTS.md symlink after the global AGENTS.md block', (t) =
   assert.ok(config.systemPrompt.includes('Global rules\n</instructions>'));
   assert.ok(config.systemPrompt.includes('Root rules\n</instructions>'));
   assert.deepEqual(createSlopq().instructions({ cwd: nested }), expected);
+});
+
+test('nested skills and agents are listed, cataloged and usable for new sessions', (t) => {
+  const { env, agentDir, ok, json } = localHome(t);
+  const project = join(env.HOME, 'project');
+  mkdirSync(project);
+  writeFileSync(
+    join(agentDir, 'caller.md'),
+    '---\nname: caller\ndescription: Caller\ntools: [bash]\n---\nCaller',
+  );
+  const skillPath = skillAt(project, 'writing/unslop', 'unslop', 'Nested skill');
+  const agentPath = agentAt(project, 'team/reviewer', 'nested-reviewer', 'Nested reviewer');
+  const scope = createSlopq();
+  assert.deepEqual(scope.skills({ cwd: project }), [
+    { id: 'unslop', description: 'Nested skill', path: skillPath },
+  ]);
+  assert.deepEqual(
+    scope.agents({ cwd: project }).find((agent) => agent.id === 'nested-reviewer'),
+    {
+      id: 'nested-reviewer',
+      description: 'Nested reviewer',
+      tools: [],
+      path: agentPath,
+    },
+  );
+  const prompt = sessionConfig({
+    model: 'faux/faux-1',
+    agent: 'caller',
+    cwd: project,
+  }).systemPrompt;
+  assert.ok(
+    prompt.includes(
+      `<name>unslop</name>\n<description>Nested skill</description>\n<location>${skillPath}</location>`,
+    ),
+  );
+  assert.ok(
+    prompt.includes('<name>nested-reviewer</name>\n<description>Nested reviewer</description>'),
+  );
+  const id = ok([
+    'new',
+    '--agent',
+    'nested-reviewer',
+    '--cwd',
+    project,
+    '--model',
+    'faux/faux-1',
+  ]).trim();
+  assert.equal(json(id, 'meta').systemPrompt, 'Nested reviewer prompt');
+});
+
+test('a skill folder is a leaf and a root SKILL.md is not a skill', (t) => {
+  const { env } = localHome(t);
+  const project = join(env.HOME, 'project');
+  const path = skillAt(project, 'group/container', 'container', 'Container');
+  skillAt(project, 'group/container/nested', 'nested', 'Must not load');
+  writeFileSync(
+    join(project, '.agents', 'skills', 'SKILL.md'),
+    '---\nname: skills\ndescription: Root\n---\nSECRET',
+  );
+  assert.deepEqual(createSlopq().skills({ cwd: project }), [
+    { id: 'container', description: 'Container', path },
+  ]);
+});
+
+test('recursive loading skips dot-folders and node_modules', (t) => {
+  const { env } = localHome(t);
+  const project = join(env.HOME, 'project');
+  skillAt(project, '.hidden', '.hidden');
+  skillAt(project, 'node_modules', 'node_modules');
+  skillAt(project, 'visible/.hidden/nested-hidden-skill', 'nested-hidden-skill');
+  skillAt(project, 'visible/node_modules/nested-module-skill', 'nested-module-skill');
+  agentAt(project, '.hidden', 'hidden-agent');
+  agentAt(project, 'node_modules', 'module-agent');
+  agentAt(project, 'visible/.hidden', 'nested-hidden-agent');
+  agentAt(project, 'visible/node_modules', 'nested-module-agent');
+  const skillPath = skillAt(project, 'visible/visible-skill', 'visible-skill');
+  const agentPath = agentAt(project, 'visible', 'visible-agent');
+  const scope = createSlopq();
+  assert.deepEqual(scope.skills({ cwd: project }), [
+    { id: 'visible-skill', description: 'visible-skill', path: skillPath },
+  ]);
+  const agents = scope.agents({ cwd: project });
+  assert.equal(agents.find((agent) => agent.id === 'visible-agent')?.path, agentPath);
+  for (const id of ['hidden-agent', 'module-agent', 'nested-hidden-agent', 'nested-module-agent'])
+    assert.ok(!agents.some((agent) => agent.id === id), id);
+});
+
+test('recursive duplicates prefer nearer sources, then shallowest and alphabetical paths', (t) => {
+  const { env } = localHome(t);
+  const { project, nested } = gitProject(env.HOME);
+  const nearSkill = skillAt(nested, 'deep/source', 'source', 'Near skill');
+  skillAt(project, 'source', 'source', 'Far skill');
+  const shallowSkill = skillAt(project, 'shallow', 'shallow', 'Shallow skill');
+  skillAt(project, 'deep/shallow', 'shallow', 'Deep skill');
+  const firstSkill = skillAt(project, 'a/tie', 'tie', 'First skill');
+  skillAt(project, 'b/tie', 'tie', 'Second skill');
+  const nearAgent = agentAt(nested, 'deep/team', 'source', 'Near agent');
+  agentAt(project, '', 'source', 'Far agent');
+  const shallowAgent = agentAt(project, '', 'shallow', 'Shallow agent');
+  agentAt(project, 'deep', 'shallow', 'Deep agent');
+  const firstAgent = agentAt(project, 'a', 'tie', 'First agent');
+  agentAt(project, 'b', 'tie', 'Second agent');
+  reverseReadDir(t);
+  const scope = createSlopq();
+  const skills = scope.skills({ cwd: nested });
+  assert.equal(skills.find((skill) => skill.id === 'source')?.path, nearSkill);
+  assert.equal(skills.find((skill) => skill.id === 'shallow')?.path, shallowSkill);
+  assert.equal(skills.find((skill) => skill.id === 'tie')?.path, firstSkill);
+  const agents = scope.agents({ cwd: nested });
+  assert.equal(agents.find((agent) => agent.id === 'source')?.path, nearAgent);
+  assert.equal(agents.find((agent) => agent.id === 'shallow')?.path, shallowAgent);
+  assert.equal(agents.find((agent) => agent.id === 'tie')?.path, firstAgent);
+  assert.equal(
+    sessionConfig({ model: 'faux/faux-1', agent: 'source', cwd: nested }).systemPrompt,
+    'Near agent prompt',
+  );
+});
+
+test('a malformed shallow skill falls back to a deeper copy', (t) => {
+  const { env } = localHome(t);
+  const project = join(env.HOME, 'project');
+  const malformed = skillAt(project, 'fallback', 'fallback', 'Malformed');
+  writeFileSync(malformed, '---\nname: wrong\ndescription: Malformed\n---\nSECRET');
+  const valid = skillAt(project, 'deep/fallback', 'fallback', 'Valid deeper');
+  assert.deepEqual(createSlopq().skills({ cwd: project }), [
+    { id: 'fallback', description: 'Valid deeper', path: valid },
+  ]);
+});
+
+test('recursive loading follows directory symlinks and ends cycles', (t) => {
+  const { env } = localHome(t);
+  const project = join(env.HOME, 'project');
+  const target = join(env.HOME, 'target');
+  mkdirSync(join(target, 'linked'), { recursive: true });
+  writeFileSync(
+    join(target, 'linked', 'SKILL.md'),
+    '---\nname: linked\ndescription: Linked\n---\nSECRET',
+  );
+  const group = join(project, '.agents', 'skills', 'group');
+  mkdirSync(group, { recursive: true });
+  symlinkSync(target, join(group, 'linked'), 'dir');
+  symlinkSync(group, join(target, 'cycle'), 'dir');
+  assert.deepEqual(createSlopq().skills({ cwd: project }), [
+    {
+      id: 'linked',
+      description: 'Linked',
+      path: join(group, 'linked', 'linked', 'SKILL.md'),
+    },
+  ]);
+});
+
+test('aliased directories are revisited for skills and agents', (t) => {
+  const { env } = localHome(t);
+  const project = join(env.HOME, 'project');
+  const skillPath = skillAt(project, 'unslop', 'unslop', 'Aliased skill');
+  const skills = join(project, '.agents', 'skills');
+  symlinkSync(join(skills, 'unslop'), join(skills, 'aaa'), 'dir');
+  agentAt(project, 'zteam', 'reviewer', 'Aliased agent');
+  const agents = join(project, '.agents', 'agents');
+  symlinkSync(join(agents, 'zteam'), join(agents, 'ateam'), 'dir');
+  const scope = createSlopq();
+  assert.deepEqual(scope.skills({ cwd: project }), [
+    { id: 'unslop', description: 'Aliased skill', path: skillPath },
+  ]);
+  const aliasedAgent = join(agents, 'ateam', 'reviewer.md');
+  assert.equal(
+    scope.agents({ cwd: project }).find((agent) => agent.id === 'reviewer')?.path,
+    aliasedAgent,
+  );
+  assert.equal(
+    sessionConfig({ model: 'faux/faux-1', agent: 'reviewer', cwd: project }).systemPrompt,
+    'Aliased agent prompt',
+  );
+});
+
+test('a nested agent overrides a bundled agent with the same name', (t) => {
+  const { env, ok, json } = localHome(t);
+  const project = join(env.HOME, 'project');
+  const path = agentAt(project, 'team', 'worker', 'Nested worker');
+  assert.equal(
+    createSlopq()
+      .agents({ cwd: project })
+      .find((agent) => agent.id === 'worker')?.path,
+    path,
+  );
+  const id = ok(['new', '--agent', 'worker', '--cwd', project, '--model', 'faux/faux-1']).trim();
+  assert.equal(json(id, 'meta').systemPrompt, 'Nested worker prompt');
+});
+
+test('unreadable nested folders do not break other recursive loading', (t) => {
+  const { env } = localHome(t);
+  if (process.getuid?.() === 0) return;
+  const project = join(env.HOME, 'project');
+  const skillPath = skillAt(project, 'visible/visible-skill', 'visible-skill');
+  const agentPath = agentAt(project, 'visible', 'visible-agent');
+  const blockedSkill = join(project, '.agents', 'skills', 'blocked');
+  const blockedAgent = join(project, '.agents', 'agents', 'blocked');
+  mkdirSync(blockedSkill, { recursive: true });
+  mkdirSync(blockedAgent, { recursive: true });
+  chmodSync(blockedSkill, 0o000);
+  chmodSync(blockedAgent, 0o000);
+  try {
+    const scope = createSlopq();
+    assert.equal(scope.skills({ cwd: project })[0]?.path, skillPath);
+    assert.equal(
+      scope.agents({ cwd: project }).find((agent) => agent.id === 'visible-agent')?.path,
+      agentPath,
+    );
+  } finally {
+    chmodSync(blockedSkill, 0o755);
+    chmodSync(blockedAgent, 0o755);
+  }
+});
+
+test('bad entries are contained per entry for skills, including SKILL.md probes', (t) => {
+  const { env } = localHome(t);
+  if (process.getuid?.() === 0) return;
+  const project = join(env.HOME, 'project');
+  const valid = skillAt(project, 'a-valid', 'a-valid', 'Valid');
+  const childB = skillAt(project, 'b-probe/0-child', '0-child', 'Child B');
+  const childC = skillAt(project, 'c-probe/0-child-c', '0-child-c', 'Child C');
+  const skills = join(project, '.agents', 'skills');
+  symlinkSync('z-loop', join(skills, 'z-loop'));
+  symlinkSync('SKILL.md', join(skills, 'b-probe', 'SKILL.md'));
+  const denied = join(env.HOME, 'denied');
+  const target = join(denied, 'target');
+  mkdirSync(target, { recursive: true });
+  writeFileSync(join(target, 'file'), 'secret');
+  symlinkSync(target, join(skills, 'y-denied'), 'dir');
+  symlinkSync(join(target, 'file'), join(skills, 'c-probe', 'SKILL.md'));
+  reverseReadDir(t);
+  chmodSync(denied, 0o000);
+  try {
+    const found = createSlopq().skills({ cwd: project });
+    assert.deepEqual(
+      found.map(({ id }) => id),
+      ['0-child', '0-child-c', 'a-valid'],
+    );
+    assert.equal(found.find(({ id }) => id === '0-child')?.path, childB);
+    assert.equal(found.find(({ id }) => id === '0-child-c')?.path, childC);
+    assert.equal(found.find(({ id }) => id === 'a-valid')?.path, valid);
+  } finally {
+    chmodSync(denied, 0o755);
+  }
+});
+
+test('bad entries are contained per entry for agents and matching errors still mask', (t) => {
+  const { env } = localHome(t);
+  if (process.getuid?.() === 0) return;
+  const project = join(env.HOME, 'project');
+  const valid = agentAt(project, 'visible', 'a-valid', 'Valid agent');
+  const agents = join(project, '.agents', 'agents');
+  symlinkSync('z-loop.md', join(agents, 'z-loop.md'));
+  agentAt(env.HOME, '', 'z-loop', 'Far loop');
+  const denied = join(env.HOME, 'denied');
+  const target = join(denied, 'target');
+  mkdirSync(target, { recursive: true });
+  writeFileSync(join(target, 'file'), 'secret');
+  symlinkSync(join(target, 'file'), join(agents, 'y-denied.md'));
+  agentAt(env.HOME, '', 'y-denied', 'Far denied');
+  reverseReadDir(t);
+  chmodSync(denied, 0o000);
+  try {
+    const found = createSlopq().agents({ cwd: project });
+    assert.equal(found.find(({ id }) => id === 'a-valid')?.path, valid);
+    assert.ok(!found.some(({ id }) => id === 'z-loop'));
+    assert.ok(!found.some(({ id }) => id === 'y-denied'));
+    assert.throws(() => readAgent('z-loop', project), /ELOOP/);
+    assert.throws(() => readAgent('y-denied', project), /EACCES/);
+    assert.equal(
+      sessionConfig({ model: 'faux/faux-1', agent: 'a-valid', cwd: project }).systemPrompt,
+      'Valid agent prompt',
+    );
+  } finally {
+    chmodSync(denied, 0o755);
+  }
+});
+
+test('nested agent errors mask farther copies and listAgents walks each source once', (t) => {
+  const { env } = localHome(t);
+  if (process.getuid?.() === 0) return;
+  const { project, nested } = gitProject(env.HOME);
+  const malformed = agentAt(nested, 'team', 'broken', 'Near broken');
+  writeFileSync(malformed, '---\nname: wrong\n---\nBroken');
+  agentAt(project, '', 'broken', 'Far broken');
+  const unreadable = agentAt(nested, 'team', 'unreadable', 'Near unreadable');
+  agentAt(project, '', 'unreadable', 'Far unreadable');
+  const direct = agentAt(nested, '', 'direct', 'Direct');
+  const nestedAgents = join(nested, '.agents', 'agents');
+  let rootReads = 0;
+  reverseReadDir(t, (dir) => {
+    if (dir === nestedAgents) rootReads++;
+  });
+  chmodSync(unreadable, 0o000);
+  try {
+    assert.throws(() => readAgent('broken', nested), /name must match/);
+    assert.throws(() => readAgent('unreadable', nested), /EACCES/);
+    rootReads = 0;
+    assert.equal(readAgent('direct', nested).path, direct);
+    assert.equal(rootReads, 0);
+    rootReads = 0;
+    const found = createSlopq().agents({ cwd: nested });
+    assert.ok(!found.some(({ id }) => id === 'broken'));
+    assert.ok(!found.some(({ id }) => id === 'unreadable'));
+    assert.equal(found.find(({ id }) => id === 'direct')?.path, direct);
+    assert.equal(rootReads, 1);
+  } finally {
+    chmodSync(unreadable, 0o600);
+  }
+});
+
+test('a dangling direct agent masks farther copies consistently', (t) => {
+  const { env } = localHome(t);
+  const { project, nested } = gitProject(env.HOME);
+  agentAt(project, '', 'dangling', 'Far dangling');
+  const agents = join(nested, '.agents', 'agents');
+  mkdirSync(agents, { recursive: true });
+  symlinkSync(join(env.HOME, 'missing'), join(agents, 'dangling.md'));
+  assert.throws(() => readAgent('dangling', nested), /ENOENT/);
+  assert.ok(
+    !createSlopq()
+      .agents({ cwd: nested })
+      .some(({ id }) => id === 'dangling'),
+  );
 });

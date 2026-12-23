@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import cp, { execFile } from 'node:child_process';
+import { once } from 'node:events';
 import fs, {
   appendFileSync,
   existsSync,
@@ -9,6 +10,7 @@ import fs, {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
+import fsp from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -16,7 +18,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from '@earendil-works/pi-ai';
 import { createSlopq } from '../src/api.ts';
-import { clear, listSessions, rm, send, wait } from '../src/runner.ts';
+import { clear, last, listSessions, readSessionState, rm, send, wait } from '../src/runner.ts';
 import {
   clearProviderData,
   createSession,
@@ -29,7 +31,7 @@ import {
   sessionsDir,
 } from '../src/session.ts';
 import { freshAgent } from './agent.ts';
-import { bin, holdRunnerLock, home, runChild, until, withEnv } from './home.ts';
+import { bin, holdRunnerLock, home, localHome, runChild, until, withEnv } from './home.ts';
 
 const gate = `--import=${new URL('./gate-fixture.ts', import.meta.url)}`;
 
@@ -100,6 +102,41 @@ function rejects(
     assert.match(child.stderr, pattern);
   }
 }
+
+test('a held gate lets timers run and cancellation reaps each blocked flock', async (t) => {
+  const h = localHome(t);
+  const session = createSession({ model: 'faux/faux-1' });
+  const { id } = session;
+  writeFileSync(h.path(id, 'inbox/queued'), '{}');
+  const holder = cp.spawn('flock', ['-F', h.path(id), 'bash', '-c', 'echo ready; read -t 3']);
+  await once(holder.stdout, 'data');
+  const helpers = t.mock.method(cp, 'spawn');
+  syncBuiltinESMExports();
+  try {
+    assert.equal(await readSessionState(session, { nonblocking: true }), undefined);
+    helpers.mock.resetCalls();
+    const controller = new AbortController();
+    const { signal } = controller;
+    const pending = [last(id, undefined, signal), listSessions(undefined, { signal })];
+    await until(() => helpers.mock.callCount() === pending.length);
+    assert.equal(holder.exitCode, null);
+    controller.abort();
+    await Promise.all(
+      pending.map((operation) => assert.rejects(operation, { name: 'AbortError' })),
+    );
+    for (const { result } of helpers.mock.calls) assert.equal(result?.signalCode, 'SIGKILL');
+    for (const fd of fs.readdirSync('/proc/self/fd')) {
+      const file = `/proc/self/fd/${fd}`;
+      if (existsSync(file)) assert.notEqual(fs.readlinkSync(file), h.path(id));
+    }
+    assert.deepEqual(h.pending(id), ['queued']);
+  } finally {
+    holder.stdin.end();
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+  await until(() => h.unlocked(id));
+});
 
 test('send rejects --follow-up before enqueue but accepts literal text after --', async (t) => {
   const s = session(t);
@@ -650,7 +687,7 @@ test('clear removes provider affinity from meta before truncating history and pr
   assert.deepEqual(affinity, { mistral: 'new-affinity' });
 });
 
-test('rm removes provider affinity and clears its process-local cache without recreating meta', (t) => {
+test('rm removes provider affinity and clears its process-local cache without recreating meta', async (t) => {
   const h = home(t);
   withEnv(t, h.env);
   const created = createSession({ model: 'faux/faux-1', cwd: h.env.HOME });
@@ -659,7 +696,7 @@ test('rm removes provider affinity and clears its process-local cache without re
     providerData('opencode', created.id, () => 'old-affinity'),
     'old-affinity',
   );
-  rm(created.id);
+  await rm(created.id);
   assert.equal(existsSync(dir), false);
   clearProviderData(created.id);
   assert.equal(existsSync(dir), false);
@@ -797,8 +834,8 @@ test('wait and ls include a running grandchild below an idle worker', async (t) 
   await send(grandchild.id, 'assigned task', worker.id);
   await s.wait('ready');
 
-  const stateOf = (id: string) => listSessions().find((row) => row.id === id)?.state;
-  const before = [stateOf(grandchild.id), stateOf(worker.id), stateOf(parent.id)];
+  const stateOf = async (id: string) => (await listSessions()).find((row) => row.id === id)?.state;
+  const before = [await stateOf(grandchild.id), await stateOf(worker.id), await stateOf(parent.id)];
   let returned = false;
   let scopedReturned = false;
   const waiter = s.start('wait', parent.id).then((value) => {
@@ -849,7 +886,7 @@ test('wait ignores worker failures and crashes but preserves the parent error', 
     JSON.stringify({ text: 'work' }),
   );
   holdRunnerLock(t, join(sessionDir(grandchild.id), 'lock'));
-  const states = new Map(listSessions().map(({ id, state }) => [id, state]));
+  const states = new Map((await listSessions()).map(({ id, state }) => [id, state]));
   assert.equal(states.get(worker.id), 'error');
   assert.equal(states.get(parent.id), 'idle');
   await client.wait(parent.id);
@@ -880,7 +917,7 @@ test('wait ignores an orphaned worker inbox but the worker itself still fails', 
     `${JSON.stringify(fauxAssistantMessage('answer'))}\n`,
   );
   writeFileSync(join(sessionDir(worker.id), 'inbox', 'queued'), JSON.stringify({ text: 'work' }));
-  const states = new Map(listSessions().map(({ id, state }) => [id, state]));
+  const states = new Map((await listSessions()).map(({ id, state }) => [id, state]));
   assert.equal(states.get(worker.id), 'pending');
   assert.equal(states.get(parent.id), 'idle');
   await client.wait(parent.id);
@@ -904,8 +941,8 @@ test('wait carries a live grandchild through an orphaned pending worker', async 
     JSON.stringify({ state: 'running', runId: 'held', pid: process.pid }),
   );
   const release = holdRunnerLock(t, join(sessionDir(grandchild.id), 'lock'));
-  const stateOf = (id: string) => listSessions().find((row) => row.id === id)?.state;
-  const before = [stateOf(grandchild.id), stateOf(worker.id), stateOf(parent.id)];
+  const stateOf = async (id: string) => (await listSessions()).find((row) => row.id === id)?.state;
+  const before = [await stateOf(grandchild.id), await stateOf(worker.id), await stateOf(parent.id)];
   let returned = false;
   const waiter = client.wait(parent.id).then(() => {
     returned = true;
@@ -921,7 +958,7 @@ test('wait carries a live grandchild through an orphaned pending worker', async 
     { before: ['running', 'pending', 'waiting'], returnedWhileGrandchildRan: false },
   );
   assert.deepEqual(
-    [stateOf(grandchild.id), stateOf(worker.id), stateOf(parent.id)],
+    [await stateOf(grandchild.id), await stateOf(worker.id), await stateOf(parent.id)],
     ['idle', 'pending', 'idle'],
   );
 });
@@ -942,12 +979,12 @@ test('wait rechecks a new grandchild before returning', async (t) => {
   );
   holdRunnerLock(t, join(sessionDir(grandchild.id), 'lock'));
 
-  const readDir = fs.readdirSync;
+  const readDir = fsp.readdir;
   let sessionReads = 0;
-  t.mock.method(fs, 'readdirSync', ((dir: string) => {
+  t.mock.method(fsp, 'readdir', (async (dir: string) => {
     if (dir === sessionsDir() && ++sessionReads === 1) return [parent.id, worker.id];
     return readDir(dir);
-  }) as typeof fs.readdirSync);
+  }) as typeof fsp.readdir);
   syncBuiltinESMExports();
   let returned = false;
   const waiter = createSlopq()
@@ -978,12 +1015,12 @@ test('wait compares session IDs for a new worker before its first message', asyn
     join(sessionDir(parent.id), 'messages.jsonl'),
     `${JSON.stringify(fauxAssistantMessage('answer'))}\n`,
   );
-  const readDir = fs.readdirSync;
+  const readDir = fsp.readdir;
   let sessionReads = 0;
-  t.mock.method(fs, 'readdirSync', ((dir: string) => {
+  t.mock.method(fsp, 'readdir', (async (dir: string) => {
     if (dir === sessionsDir() && ++sessionReads === 1) return [parent.id];
     return readDir(dir);
-  }) as typeof fs.readdirSync);
+  }) as typeof fsp.readdir);
   syncBuiltinESMExports();
   try {
     await createSlopq().wait(parent.id);
@@ -1003,20 +1040,38 @@ test('wait does not reuse a snapshot across clear', async (t) => {
     join(sessionDir(parent.id), 'messages.jsonl'),
     `${JSON.stringify(fauxAssistantMessage('old'))}\n`,
   );
-  const readDir = fs.readdirSync;
+  const readDir = fsp.readdir;
   let sessionReads = 0;
-  let clearing: Promise<void> | undefined;
-  t.mock.method(fs, 'readdirSync', ((dir: string) => {
-    if (dir === sessionsDir() && ++sessionReads === 2) clearing = clear(parent.id);
+  t.mock.method(fsp, 'readdir', (async (dir: string) => {
+    if (dir === sessionsDir() && ++sessionReads === 2) await clear(parent.id);
     return readDir(dir);
-  }) as typeof fs.readdirSync);
+  }) as typeof fsp.readdir);
   syncBuiltinESMExports();
   try {
     await createSlopq().wait(parent.id);
-    await clearing;
     assert.equal(sessionReads, 4);
     assert.equal(readFileSync(join(sessionDir(parent.id), 'messages.jsonl'), 'utf8'), '');
     assert.equal(s.events(parent.id).at(-1)?.type, 'clear');
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});
+
+test('wait rechecks the tree if the root changed after both snapshots', async (t) => {
+  const h = localHome(t);
+  const { id } = createSession({ model: 'faux/faux-1' });
+  const { stat } = fsp;
+  let markers = 0;
+  t.mock.method(fsp, 'stat', (async (path: string) => {
+    const result = await stat(path);
+    if (path === h.path(id, 'events.jsonl') && ++markers === 2) await clear(id);
+    return result;
+  }) as typeof fsp.stat);
+  syncBuiltinESMExports();
+  try {
+    await wait(id);
+    assert.equal(markers, 6); // Two snapshots and a gated root check, twice.
   } finally {
     t.mock.restoreAll();
     syncBuiltinESMExports();
@@ -1258,20 +1313,20 @@ test('ls reports waiting, then pending and running after a worker report arrives
   withEnv(t, s.env);
   const parent = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
   const worker = createSession({}, loadSession(parent.id));
-  const stateOf = (id: string) => listSessions().find((row) => row.id === id)?.state;
+  const stateOf = async (id: string) => (await listSessions()).find((row) => row.id === id)?.state;
   writeFileSync(join(sessionDir(worker.id), 'inbox', 'queued'), JSON.stringify({ text: 'queued' }));
   const release = holdRunnerLock(t, join(sessionDir(worker.id), 'lock'));
-  assert.equal(stateOf(worker.id), 'pending');
-  assert.equal(stateOf(parent.id), 'waiting');
+  assert.equal(await stateOf(worker.id), 'pending');
+  assert.equal(await stateOf(parent.id), 'waiting');
   rmSync(join(sessionDir(worker.id), 'inbox', 'queued'));
-  assert.equal(stateOf(parent.id), 'idle');
+  assert.equal(await stateOf(parent.id), 'idle');
   release();
 
   s.hold('tool');
   await send(worker.id, 'tool', parent.id);
   await s.wait('tool-ready');
-  assert.equal(stateOf(worker.id), 'running');
-  assert.equal(stateOf(parent.id), 'waiting');
+  assert.equal(await stateOf(worker.id), 'running');
+  assert.equal(await stateOf(parent.id), 'waiting');
   const workerPid = running(s.json(worker.id, 'status')).pid;
 
   s.hold('publish');
@@ -1280,13 +1335,13 @@ test('ls reports waiting, then pending and running after a worker report arrives
   await s.wait('publish-ready');
   s.release('publish');
   await s.wait('launch-ready');
-  assert.equal(stateOf(worker.id), 'running');
-  assert.equal(stateOf(parent.id), 'pending');
+  assert.equal(await stateOf(worker.id), 'running');
+  assert.equal(await stateOf(parent.id), 'pending');
 
   s.hold('final');
   s.release('launch');
   await s.wait('final-ready');
-  assert.equal(stateOf(parent.id), 'running');
+  assert.equal(await stateOf(parent.id), 'running');
   const parentPid = running(s.json(parent.id, 'status')).pid;
 
   s.release('final');
@@ -1297,7 +1352,7 @@ test('ls reports waiting, then pending and running after a worker report arrives
       s.unlocked(parent.id),
   );
   await until(() => !existsSync(`/proc/${parentPid}`));
-  assert.equal(stateOf(parent.id), 'idle');
+  assert.equal(await stateOf(parent.id), 'idle');
   await until(
     () =>
       s.json(worker.id, 'status').state === 'idle' &&
@@ -1305,33 +1360,78 @@ test('ls reports waiting, then pending and running after a worker report arrives
       s.unlocked(worker.id),
   );
   await until(() => !existsSync(`/proc/${workerPid}`));
-  assert.equal(stateOf(worker.id), 'idle');
+  assert.equal(await stateOf(worker.id), 'idle');
 });
+
+for (const [path, after] of [
+  ['the lock-free path', 1],
+  ['the directory gate', 3],
+] as const) {
+  test(`ls never shows idle when the owner starts a run between two reads on ${path}`, async (t) => {
+    const h = localHome(t);
+    const { id } = createSession({ model: 'faux/faux-1' });
+    const queued = h.path(id, 'inbox/queued');
+    writeFileSync(queued, JSON.stringify({ text: 'queued' }));
+    holdRunnerLock(t, h.path(id, 'lock'));
+    const { readdir, readFile } = fsp;
+    let reads = 0;
+    let gated: boolean | undefined;
+    const step = () => {
+      if (++reads !== after) return;
+      gated = cp.spawnSync('flock', ['-n', h.path(id), 'true']).status === 1;
+      // The order drain uses: status first, then consume the request.
+      writeFileSync(
+        h.path(id, 'status.json'),
+        JSON.stringify({ state: 'running', runId: 'live', pid: process.pid }),
+      );
+      rmSync(queued);
+    };
+    t.mock.method(fsp, 'readdir', (async (dir: string) => {
+      const names = await readdir(dir);
+      if (dir === h.path(id, 'inbox')) step();
+      return names;
+    }) as typeof fsp.readdir);
+    t.mock.method(fsp, 'readFile', (async (file: string, options: 'utf8') => {
+      const data = await readFile(file, options);
+      if (file === h.path(id, 'status.json')) step();
+      return data;
+    }) as typeof fsp.readFile);
+    syncBuiltinESMExports();
+    try {
+      const [row] = await listSessions();
+      assert.equal(gated, after === 3);
+      assert.equal(row.state, 'running');
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+  });
+}
 
 test('ls keeps a live runner running, shows a SIGKILLed runner as error, and stops waiting', async (t) => {
   const s = session(t);
   withEnv(t, s.env);
   const parent = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
   const worker = createSession({}, loadSession(parent.id));
-  const stateOf = (id: string) => listSessions().find((row) => row.id === id)?.state;
+  const stateOf = async (id: string) => (await listSessions()).find((row) => row.id === id)?.state;
   s.hold('tool');
   await send(worker.id, 'tool', parent.id);
   await s.wait('tool-ready');
-  assert.equal(stateOf(worker.id), 'running');
-  assert.equal(stateOf(parent.id), 'waiting');
+  assert.equal(await stateOf(worker.id), 'running');
+  assert.equal(await stateOf(parent.id), 'waiting');
   const pid = running(s.json(worker.id, 'status')).pid;
   process.kill(pid, 'SIGKILL');
   await until(() => !existsSync(`/proc/${pid}`) && s.unlocked(worker.id));
   assert.equal(s.json(worker.id, 'status').state, 'running');
-  assert.equal(stateOf(worker.id), 'error');
-  assert.equal(stateOf(parent.id), 'idle');
+  assert.equal(await stateOf(worker.id), 'error');
+  assert.equal(await stateOf(parent.id), 'idle');
 
   const missing = createSession({ model: 'faux/faux-1' });
   writeFileSync(
     join(sessionDir(missing.id), 'status.json'),
     JSON.stringify({ state: 'running', runId: 'stale', pid: 999999 }),
   );
-  assert.equal(stateOf(missing.id), 'error');
+  assert.equal(await stateOf(missing.id), 'error');
   assert.ok(!existsSync(join(sessionDir(missing.id), 'lock')));
 });
 
@@ -1421,28 +1521,23 @@ test('a send racing with rm fails without restoring the deleted session', async 
   );
 });
 
-test('ls skips a session that disappears while it is being read', (t) => {
+test('ls skips a session that disappears while it is being read', async (t) => {
   const s = session(t);
   withEnv(t, s.env);
   const alive = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
   const victim = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
   const victimStatus = join(sessionDir(victim.id), 'status.json');
-  const readFile = fs.readFileSync;
-  t.mock.method(fs, 'readFileSync', ((file: unknown, options?: unknown) => {
+  const readFile = fsp.readFile;
+  t.mock.method(fsp, 'readFile', ((file: unknown, options?: unknown) => {
     if (file === victimStatus) {
       rmSync(sessionDir(victim.id), { recursive: true, force: true });
       throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
     }
     return (readFile as (...args: unknown[]) => unknown)(file, options);
-  }) as typeof fs.readFileSync);
+  }) as typeof fsp.readFile);
   syncBuiltinESMExports();
   try {
-    assert.deepEqual(
-      listSessions()
-        .map((row) => row.id)
-        .sort(),
-      [alive.id, s.id].sort(),
-    );
+    assert.deepEqual((await listSessions()).map((row) => row.id).sort(), [alive.id, s.id].sort());
   } finally {
     t.mock.restoreAll();
     syncBuiltinESMExports();
@@ -1465,39 +1560,34 @@ test('wait reports Unknown session when its session disappears', async (t) => {
   });
 });
 
-test('rm closes the lock before the gate when rename fails', (t) => {
+test('rm closes the lock before the gate when rename fails', async (t) => {
   const s = session(t);
   withEnv(t, s.env);
   const victim = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
   const dir = sessionDir(victim.id);
   const lockPath = join(dir, 'lock');
-  const openPaths = new Map<number, unknown>();
   const order: string[] = [];
   let failing = false;
-  const open = fs.openSync;
-  t.mock.method(fs, 'openSync', ((...args: unknown[]) => {
-    const fd = (open as (...value: unknown[]) => number)(...args);
-    openPaths.set(fd, args[0]);
-    return fd;
-  }) as typeof fs.openSync);
-  const close = fs.closeSync;
-  t.mock.method(fs, 'closeSync', ((fd: number) => {
-    const path = openPaths.get(fd);
-    openPaths.delete(fd);
-    if (failing) order.push(path === lockPath ? 'lock' : path === dir ? 'gate' : 'other');
-    close(fd);
-  }) as typeof fs.closeSync);
-  const rename = fs.renameSync;
-  t.mock.method(fs, 'renameSync', ((from: unknown, to: unknown) => {
+  const { open, rename } = fsp;
+  t.mock.method(fsp, 'open', async (...args: Parameters<typeof open>) => {
+    const file = await open(...args);
+    const close = file.close.bind(file);
+    file.close = async () => {
+      await close();
+      if (failing) order.push(args[0] === lockPath ? 'lock' : args[0] === dir ? 'gate' : 'other');
+    };
+    return file;
+  });
+  t.mock.method(fsp, 'rename', async (from: fs.PathLike, to: fs.PathLike) => {
     if (from === dir) {
       failing = true;
       throw Object.assign(new Error('rename failed'), { code: 'EACCES' });
     }
-    return (rename as (...args: unknown[]) => void)(from, to);
-  }) as typeof fs.renameSync);
+    return rename(from, to);
+  });
   syncBuiltinESMExports();
   try {
-    assert.throws(() => rm(victim.id), /rename failed/);
+    await assert.rejects(rm(victim.id), /rename failed/);
   } finally {
     t.mock.restoreAll();
     syncBuiltinESMExports();
@@ -1510,22 +1600,17 @@ test('wait and rm keep flock helper errors instead of treating sessions as gone'
   const s = session(t);
   withEnv(t, s.env);
   const victim = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
-  const cause = Object.assign(new Error('spawn flock ENOENT'), { code: 'ENOENT' });
-  t.mock.method(cp, 'spawnSync', (() => ({ error: cause })) as unknown as typeof cp.spawnSync);
-  syncBuiltinESMExports();
+  s.env.PATH = '';
   const check = (error: unknown) => {
     assert.ok(error instanceof Error);
     assert.match(error.message, /^flock -x: spawn flock ENOENT$/);
-    assert.equal(error.cause, cause);
+    assert.ok(
+      error.cause instanceof Error && 'code' in error.cause && error.cause.code === 'ENOENT',
+    );
     return true;
   };
-  try {
-    await assert.rejects(wait(victim.id), check);
-    assert.throws(() => rm(victim.id), check);
-  } finally {
-    t.mock.restoreAll();
-    syncBuiltinESMExports();
-  }
+  await assert.rejects(wait(victim.id), check);
+  await assert.rejects(rm(victim.id), check);
   assert.ok(existsSync(sessionDir(victim.id)));
 });
 
@@ -1554,13 +1639,30 @@ test('a failed direct wake reports a concurrent delegated request once', async (
   const worker = createSession({ cwd }, parent);
   rmSync(cwd, { recursive: true });
 
-  // Both sends publish before the first spawn emits its asynchronous error.
-  const [, delegated] = await Promise.all([
-    assert.rejects(send(worker.id, 'direct'), /spawn.*ENOENT/),
-    send(worker.id, 'delegated', parent.id),
-  ]);
+  // Make the first open slower so a racing helper could otherwise take the delegated wake.
+  const { open } = fsp;
+  let first = true;
+  t.mock.method(fsp, 'open', async (...args: Parameters<typeof open>) => {
+    if (first && args[0] === h.path(worker.id)) {
+      first = false;
+      await sleep(50);
+    }
+    return open(...args);
+  });
+  syncBuiltinESMExports();
+  let delegated: string | undefined;
+  try {
+    [, delegated] = await Promise.all([
+      assert.rejects(send(worker.id, 'direct'), /spawn.*ENOENT/),
+      send(worker.id, 'delegated', parent.id),
+    ]);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
   assert.ok(delegated && h.pending(worker.id).includes(delegated));
   assert.equal(h.pending(worker.id).length, 2);
+  assert.equal(h.events(worker.id).filter((event) => event.type === 'error').length, 1);
   await h.idle(parent.id);
   const reports = h.messages(parent.id).filter((message) => message.role === 'user');
   assert.equal(reports.length, 1);

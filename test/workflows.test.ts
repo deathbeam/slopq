@@ -18,10 +18,7 @@ test('shell and JS clients steer a worker and collect its report without attach'
   const parent = ok(['new', '--agent', 'orchestrator', ...options]).trim();
   const other = ok(['new', ...options]).trim();
   assert.deepEqual(
-    slopq
-      .ls({ cwd })
-      .map((session) => session.id)
-      .sort(),
+    (await slopq.ls({ cwd })).map((session) => session.id).sort(),
     [parent, other].sort(),
   );
   ok(['send', other, 'Separate conversation']);
@@ -40,7 +37,7 @@ test('shell and JS clients steer a worker and collect its report without attach'
     if (index === prompts.length - 1) await idle(parent);
     else await slopq.wait(parent);
   }
-  const worker = slopq.last(parent);
+  const worker = await slopq.last(parent);
   const jsCorrection = 'Read task t1 before reporting.';
   const cliCorrection = `${call('plan_get', { plan, task: 't1' })}\n`;
   let pid: number;
@@ -50,7 +47,7 @@ test('shell and JS clients steer a worker and collect its report without attach'
     assert.equal(status.state, 'running');
     pid = status.pid;
     assert.ok(existsSync(`/proc/${pid}`));
-    const [running] = slopq.ls({ parent, cwd, state: ['running'] });
+    const [running] = await slopq.ls({ parent, cwd, state: ['running'] });
     assert.equal(running?.id, worker);
     assert.match(ok(['events', worker]), /"text":"assigned task"/);
     const steer = await slopq.send(worker, jsCorrection);
@@ -90,5 +87,5 @@ test('shell and JS clients steer a worker and collect its report without attach'
   assert.deepEqual(inputs(parent), [...prompts, report, finish]);
   assert.deepEqual(inputs(worker), ['assigned task', jsCorrection, cliCorrection]);
   assert.deepEqual(inputs(other), ['Separate conversation']);
-  assert.equal(slopq.last(other), 'ack');
+  assert.equal(await slopq.last(other), 'ack');
 });
