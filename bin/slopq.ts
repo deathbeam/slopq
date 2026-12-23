@@ -123,7 +123,7 @@ async function main() {
 
   program
     .command('wait')
-    .description('Wait for this session to finish')
+    .description('Wait for this session and its active workers to finish')
     .argument('<id>', 'session ID')
     .action((id) => slopq.wait(id));
 

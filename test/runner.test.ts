@@ -12,8 +12,10 @@ import fs, {
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from '@earendil-works/pi-ai';
+import { createSlopq } from '../src/api.ts';
 import { clear, listSessions, rm, send, wait } from '../src/runner.ts';
 import {
   clearProviderData,
@@ -24,9 +26,10 @@ import {
   type SessionStatus,
   sessionConfig,
   sessionDir,
+  sessionsDir,
 } from '../src/session.ts';
 import { freshAgent } from './agent.ts';
-import { bin, home, runChild, until, withEnv } from './home.ts';
+import { bin, holdRunnerLock, home, runChild, until, withEnv } from './home.ts';
 
 const gate = `--import=${new URL('./gate-fixture.ts', import.meta.url)}`;
 
@@ -199,6 +202,7 @@ test('ls counts a newly published request as activity before the sender wakes a 
   const then = Date.now() / 1000 - 9000;
   for (const name of ['status.json', 'events.jsonl']) utimesSync(s.path(name), then, then);
   s.hold('publish');
+  s.hold('launch');
   const sender = s.start('send', s.id, 'queued');
   let waiter: Promise<string> | undefined;
   try {
@@ -206,11 +210,15 @@ test('ls counts a newly published request as activity before the sender wakes a 
     s.hold('contend');
     waiter = s.start('wait', s.id);
     await s.wait('wait-blocked');
+    s.release('publish');
+    await s.wait('launch-ready');
     assert.equal(s.status().state, 'idle');
     assert.equal(s.pending().length, 1);
     assert.match(s.ok(['ls']), new RegExp(`^${s.id}\\tdefault\\tpending\\t\\d+s\\t[^\\t]+\\t\\n$`));
+    s.release('launch');
   } finally {
-    s.release('publish');
+    rmSync(s.file('publish'), { force: true });
+    rmSync(s.file('launch'), { force: true });
     await sender;
     assert.equal(await waiter, '');
   }
@@ -720,10 +728,12 @@ test('a probe surviving SIGKILL of the observer keeps send behind the directory 
   );
 });
 
-test('an idle parent waiter does not strand a future worker report', async (t) => {
+test('an idle parent waiter stays for a future worker report', async (t) => {
   const s = session(t, 'orchestrator');
   s.env.NODE_OPTIONS = `${gate} --import=${new URL('./tools-fixture.ts', import.meta.url)}`;
-  const first = s.send(JSON.stringify(fauxToolCall('delegate', { task: 'assigned task' })));
+  const first = s.send(
+    JSON.stringify(fauxToolCall('delegate', { task: 'assigned task', model: 'faux/faux-1' })),
+  );
   await s.idle();
   await s.wait('ready');
   const worker = firstText(s.messages().at(-1));
@@ -736,13 +746,305 @@ test('an idle parent waiter does not strand a future worker report', async (t) =
   assert.deepEqual(s.pending(), []);
   s.release('observe');
   assert.equal(await waiter, '');
-  assert.equal(await s.start('wait', worker), '');
-  await s.idle();
+  // The report must already be handled, rather than arriving after wait returns.
   const users = s.messages().filter((m) => m.role === 'user');
   assert.equal(users.length, 2);
   assert.equal(users[0].requestId, first);
   assert.match(firstText(users[1]), new RegExp(`^\\[worker ${worker} stop\\] done`));
   assert.equal(await s.start('last', s.id), 'ack');
+  assert.equal(await s.start('wait', worker), '');
+  await s.idle();
+});
+
+test('wait includes active workers for CLI and client until the parent handles the report', async (t) => {
+  const s = session(t, 'orchestrator');
+  withEnv(t, s.env);
+  s.env.NODE_OPTIONS = `${gate} --import=${new URL('./tools-fixture.ts', import.meta.url)}`;
+  s.send(JSON.stringify(fauxToolCall('delegate', { task: 'assigned task', model: 'faux/faux-1' })));
+  await s.idle();
+  await s.wait('ready');
+  const worker = firstText(s.messages().at(-1));
+  assert.equal(s.json(worker, 'status').state, 'running');
+
+  let cliReturned = false;
+  let clientReturned = false;
+  const cliWaiter = s.start('wait', s.id).then((value) => {
+    cliReturned = true;
+    return value;
+  });
+  const clientWaiter = createSlopq()
+    .wait(s.id)
+    .then(() => {
+      clientReturned = true;
+    });
+  await sleep(250);
+  const returnedWhileWorkerRan = [cliReturned, clientReturned];
+  s.hold('release');
+  await Promise.all([cliWaiter, clientWaiter]);
+
+  assert.deepEqual(returnedWhileWorkerRan, [false, false]);
+  assert.equal(await s.start('last', s.id), 'ack');
+  assert.equal(s.json(worker, 'status').state, 'idle');
+});
+
+test('wait and ls include a running grandchild below an idle worker', async (t) => {
+  const s = session(t);
+  withEnv(t, s.env);
+  s.env.NODE_OPTIONS = `${gate} --import=${new URL('./tools-fixture.ts', import.meta.url)}`;
+  const parent = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
+  const worker = createSession({}, loadSession(parent.id));
+  const grandchild = createSession({}, loadSession(worker.id));
+  await send(grandchild.id, 'assigned task', worker.id);
+  await s.wait('ready');
+
+  const stateOf = (id: string) => listSessions().find((row) => row.id === id)?.state;
+  const before = [stateOf(grandchild.id), stateOf(worker.id), stateOf(parent.id)];
+  let returned = false;
+  let scopedReturned = false;
+  const waiter = s.start('wait', parent.id).then((value) => {
+    returned = true;
+    return value;
+  });
+  const scopedWaiter = createSlopq(loadSession(parent.id))
+    .wait(worker.id)
+    .then(() => {
+      scopedReturned = true;
+    });
+  await sleep(250);
+  const returnedWhileGrandchildRan = [returned, scopedReturned];
+  s.hold('release');
+  await Promise.all([waiter, scopedWaiter]);
+
+  assert.deepEqual(before, ['running', 'waiting', 'waiting']);
+  assert.deepEqual(returnedWhileGrandchildRan, [false, false]);
+  assert.equal(s.json(grandchild.id, 'status').state, 'idle');
+  assert.equal(s.json(worker.id, 'status').state, 'idle');
+  assert.equal(await s.start('last', worker.id), 'ack');
+  const workerMessages = readFileSync(join(sessionDir(worker.id), 'messages.jsonl'), 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line) as SessionMessage);
+  assert.match(firstText(workerMessages.at(-2)), new RegExp(`^\\[worker ${grandchild.id} stop\\]`));
+});
+
+test('wait ignores worker failures and crashes but preserves the parent error', async (t) => {
+  const s = session(t);
+  withEnv(t, s.env);
+  const parent = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
+  const worker = createSession({}, loadSession(parent.id));
+  const client = createSlopq();
+  writeFileSync(
+    join(sessionDir(parent.id), 'messages.jsonl'),
+    `${JSON.stringify(fauxAssistantMessage('answer'))}\n`,
+  );
+  writeFileSync(
+    join(sessionDir(worker.id), 'status.json'),
+    JSON.stringify({ state: 'error', message: 'worker failed' }),
+  );
+  await client.wait(parent.id);
+
+  const grandchild = createSession({}, loadSession(worker.id));
+  writeFileSync(
+    join(sessionDir(grandchild.id), 'inbox', 'queued'),
+    JSON.stringify({ text: 'work' }),
+  );
+  holdRunnerLock(t, join(sessionDir(grandchild.id), 'lock'));
+  const states = new Map(listSessions().map(({ id, state }) => [id, state]));
+  assert.equal(states.get(worker.id), 'error');
+  assert.equal(states.get(parent.id), 'idle');
+  await client.wait(parent.id);
+
+  writeFileSync(
+    join(sessionDir(worker.id), 'status.json'),
+    JSON.stringify({ state: 'running', runId: 'crashed', pid: 999999 }),
+  );
+  await client.wait(parent.id);
+
+  writeFileSync(join(sessionDir(worker.id), 'inbox', 'queued'), JSON.stringify({ text: 'work' }));
+  holdRunnerLock(t, join(sessionDir(worker.id), 'lock'));
+  writeFileSync(
+    join(sessionDir(parent.id), 'status.json'),
+    JSON.stringify({ state: 'error', message: 'parent failed' }),
+  );
+  await assert.rejects(client.wait(parent.id), /parent failed/);
+});
+
+test('wait ignores an orphaned worker inbox but the worker itself still fails', async (t) => {
+  const s = session(t);
+  withEnv(t, s.env);
+  const parent = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
+  const worker = createSession({}, loadSession(parent.id));
+  const client = createSlopq();
+  writeFileSync(
+    join(sessionDir(parent.id), 'messages.jsonl'),
+    `${JSON.stringify(fauxAssistantMessage('answer'))}\n`,
+  );
+  writeFileSync(join(sessionDir(worker.id), 'inbox', 'queued'), JSON.stringify({ text: 'work' }));
+  const states = new Map(listSessions().map(({ id, state }) => [id, state]));
+  assert.equal(states.get(worker.id), 'pending');
+  assert.equal(states.get(parent.id), 'idle');
+  await client.wait(parent.id);
+  await assert.rejects(client.wait(worker.id), /Pending requests without a runner/);
+});
+
+test('wait carries a live grandchild through an orphaned pending worker', async (t) => {
+  const s = session(t);
+  withEnv(t, s.env);
+  const parent = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
+  const worker = createSession({}, loadSession(parent.id));
+  const grandchild = createSession({}, loadSession(worker.id));
+  const client = createSlopq();
+  writeFileSync(
+    join(sessionDir(parent.id), 'messages.jsonl'),
+    `${JSON.stringify(fauxAssistantMessage('answer'))}\n`,
+  );
+  writeFileSync(join(sessionDir(worker.id), 'inbox', 'queued'), JSON.stringify({ text: 'work' }));
+  writeFileSync(
+    join(sessionDir(grandchild.id), 'status.json'),
+    JSON.stringify({ state: 'running', runId: 'held', pid: process.pid }),
+  );
+  const release = holdRunnerLock(t, join(sessionDir(grandchild.id), 'lock'));
+  const stateOf = (id: string) => listSessions().find((row) => row.id === id)?.state;
+  const before = [stateOf(grandchild.id), stateOf(worker.id), stateOf(parent.id)];
+  let returned = false;
+  const waiter = client.wait(parent.id).then(() => {
+    returned = true;
+  });
+  await sleep(250);
+  const returnedWhileGrandchildRan = returned;
+  writeFileSync(join(sessionDir(grandchild.id), 'status.json'), JSON.stringify({ state: 'idle' }));
+  release();
+  await waiter;
+
+  assert.deepEqual(
+    { before, returnedWhileGrandchildRan },
+    { before: ['running', 'pending', 'waiting'], returnedWhileGrandchildRan: false },
+  );
+  assert.deepEqual(
+    [stateOf(grandchild.id), stateOf(worker.id), stateOf(parent.id)],
+    ['idle', 'pending', 'idle'],
+  );
+});
+
+test('wait rechecks a new grandchild before returning', async (t) => {
+  const s = session(t);
+  withEnv(t, s.env);
+  const parent = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
+  const worker = createSession({}, loadSession(parent.id));
+  const grandchild = createSession({}, loadSession(worker.id));
+  writeFileSync(
+    join(sessionDir(parent.id), 'messages.jsonl'),
+    `${JSON.stringify(fauxAssistantMessage('answer'))}\n`,
+  );
+  writeFileSync(
+    join(sessionDir(grandchild.id), 'inbox', 'queued'),
+    JSON.stringify({ text: 'work' }),
+  );
+  holdRunnerLock(t, join(sessionDir(grandchild.id), 'lock'));
+
+  const readDir = fs.readdirSync;
+  let sessionReads = 0;
+  t.mock.method(fs, 'readdirSync', ((dir: string) => {
+    if (dir === sessionsDir() && ++sessionReads === 1) return [parent.id, worker.id];
+    return readDir(dir);
+  }) as typeof fs.readdirSync);
+  syncBuiltinESMExports();
+  let returned = false;
+  const waiter = createSlopq()
+    .wait(parent.id)
+    .then(() => {
+      returned = true;
+    });
+  try {
+    await until(() => sessionReads >= 2);
+    await sleep(50);
+    const returnedBeforeDelete = returned;
+    rmSync(sessionDir(grandchild.id), { recursive: true, force: true });
+    await waiter;
+    assert.equal(returnedBeforeDelete, false);
+  } finally {
+    rmSync(sessionDir(grandchild.id), { recursive: true, force: true });
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});
+
+test('wait compares session IDs for a new worker before its first message', async (t) => {
+  const s = session(t);
+  withEnv(t, s.env);
+  const parent = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
+  const worker = createSession({}, loadSession(parent.id));
+  writeFileSync(
+    join(sessionDir(parent.id), 'messages.jsonl'),
+    `${JSON.stringify(fauxAssistantMessage('answer'))}\n`,
+  );
+  const readDir = fs.readdirSync;
+  let sessionReads = 0;
+  t.mock.method(fs, 'readdirSync', ((dir: string) => {
+    if (dir === sessionsDir() && ++sessionReads === 1) return [parent.id];
+    return readDir(dir);
+  }) as typeof fs.readdirSync);
+  syncBuiltinESMExports();
+  try {
+    await createSlopq().wait(parent.id);
+    assert.equal(sessionReads, 4);
+    assert.deepEqual(s.pending(worker.id), []);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});
+
+test('wait does not reuse a snapshot across clear', async (t) => {
+  const s = session(t);
+  withEnv(t, s.env);
+  const parent = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
+  writeFileSync(
+    join(sessionDir(parent.id), 'messages.jsonl'),
+    `${JSON.stringify(fauxAssistantMessage('old'))}\n`,
+  );
+  const readDir = fs.readdirSync;
+  let sessionReads = 0;
+  let clearing: Promise<void> | undefined;
+  t.mock.method(fs, 'readdirSync', ((dir: string) => {
+    if (dir === sessionsDir() && ++sessionReads === 2) clearing = clear(parent.id);
+    return readDir(dir);
+  }) as typeof fs.readdirSync);
+  syncBuiltinESMExports();
+  try {
+    await createSlopq().wait(parent.id);
+    await clearing;
+    assert.equal(sessionReads, 4);
+    assert.equal(readFileSync(join(sessionDir(parent.id), 'messages.jsonl'), 'utf8'), '');
+    assert.equal(s.events(parent.id).at(-1)?.type, 'clear');
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});
+
+test('wait tolerates a worker deleted while it is active', async (t) => {
+  const s = session(t);
+  withEnv(t, s.env);
+  const parent = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
+  const worker = createSession({}, loadSession(parent.id));
+  writeFileSync(
+    join(sessionDir(parent.id), 'messages.jsonl'),
+    `${JSON.stringify(fauxAssistantMessage('answer'))}\n`,
+  );
+  writeFileSync(join(sessionDir(worker.id), 'inbox', 'queued'), JSON.stringify({ text: 'work' }));
+  holdRunnerLock(t, join(sessionDir(worker.id), 'lock'));
+  let returned = false;
+  const waiter = createSlopq()
+    .wait(parent.id)
+    .then(() => {
+      returned = true;
+    });
+  await sleep(100);
+  const returnedBeforeDelete = returned;
+  rmSync(sessionDir(worker.id), { recursive: true, force: true });
+  await waiter;
+  assert.equal(returnedBeforeDelete, false);
 });
 
 test('failure retains uncommitted input but retries on a new send during handoff', async (t) => {
@@ -958,10 +1260,12 @@ test('ls reports waiting, then pending and running after a worker report arrives
   const worker = createSession({}, loadSession(parent.id));
   const stateOf = (id: string) => listSessions().find((row) => row.id === id)?.state;
   writeFileSync(join(sessionDir(worker.id), 'inbox', 'queued'), JSON.stringify({ text: 'queued' }));
+  const release = holdRunnerLock(t, join(sessionDir(worker.id), 'lock'));
   assert.equal(stateOf(worker.id), 'pending');
   assert.equal(stateOf(parent.id), 'waiting');
   rmSync(join(sessionDir(worker.id), 'inbox', 'queued'));
   assert.equal(stateOf(parent.id), 'idle');
+  release();
 
   s.hold('tool');
   await send(worker.id, 'tool', parent.id);
@@ -971,13 +1275,16 @@ test('ls reports waiting, then pending and running after a worker report arrives
   const workerPid = running(s.json(worker.id, 'status')).pid;
 
   s.hold('publish');
+  s.hold('launch');
   s.release('tool');
   await s.wait('publish-ready');
+  s.release('publish');
+  await s.wait('launch-ready');
   assert.equal(stateOf(worker.id), 'running');
   assert.equal(stateOf(parent.id), 'pending');
 
   s.hold('final');
-  s.release('publish');
+  s.release('launch');
   await s.wait('final-ready');
   assert.equal(stateOf(parent.id), 'running');
   const parentPid = running(s.json(parent.id, 'status')).pid;

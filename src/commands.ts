@@ -176,7 +176,8 @@ const lsCommand: CommandRegistrar = (command, context) => {
     )
     .option('--parent <id>', 'match direct workers of a parent')
     .action((options) => {
-      for (const row of sessionRows(context.slopq.ls(options))) context.print(row);
+      const sessions = context.slopq.ls({ parent: context.session?.id, ...options });
+      for (const row of sessionRows(sessions)) context.print(row);
     });
 };
 

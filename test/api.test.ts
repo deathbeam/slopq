@@ -7,11 +7,12 @@ import { run } from '../src/agent.ts';
 import { createSlopq } from '../src/api.ts';
 import { createRuntime } from '../src/extensions.ts';
 import { createSession, loadSession, sessionConfig } from '../src/session.ts';
-import { localHome } from './home.ts';
+import { localHome, writeAgent } from './home.ts';
 
 test('package and CLI share sessions, but only a scoped send requests a worker report', async (t) => {
   const { env, fake, messages, ok, events } = localHome(t);
   fake();
+  writeAgent(env.HOME, 'worker', '---\ntools: [bash, plan_get]\n---\nWork.');
   const id = ok(['new', '--dir', 'config', '--model', 'faux/faux-1:high']).trim();
   const children = createSlopq(loadSession(id));
   const child = children.new({

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import {
   appendFileSync,
@@ -13,10 +13,27 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { stripVTControlCharacters as plain } from 'node:util';
+import { Command } from 'commander';
 import { slopq } from 'slopq';
-import type { SessionMessage } from '../src/session.ts';
+import { createSlopq } from '../src/api.ts';
+import { builtinCommands, installCommand } from '../src/commands.ts';
+import {
+  createSession,
+  type Session,
+  type SessionMessage,
+  type SessionState,
+} from '../src/session.ts';
 import { authPath, readAuth } from './auth-fixture.ts';
-import { bin, home, localHome, until, writeAgent, writeAgents, writeSkill } from './home.ts';
+import {
+  bin,
+  holdRunnerLock,
+  home,
+  localHome,
+  until,
+  writeAgent,
+  writeAgents,
+  writeSkill,
+} from './home.ts';
 import { emptyPlan, writePlan } from './plan-fixture.ts';
 import { assistant, call, end, lines, result, start } from './transcript-fixture.ts';
 
@@ -51,7 +68,36 @@ function tty(t: TestContext, env: ReturnType<typeof home>['env'], id: string, re
   });
   return {
     text: () => output,
+    frame: () => {
+      const start = output.lastIndexOf(fullRedraw);
+      return plain(output.slice(start < 0 ? 0 : start + fullRedraw.length));
+    },
+    rawFrame: () => {
+      const start = output.lastIndexOf(fullRedraw);
+      return output.slice(start < 0 ? 0 : start + fullRedraw.length);
+    },
     type: (text: string) => child.stdin.write(text),
+    async resize(rows: number, columns: number) {
+      const before = output.length;
+      const pid = Number(readFileSync(join(env.HOME, 'pid'), 'utf8'));
+      const terminal = execFileSync('ps', ['-o', 'tty=', '-p', String(pid)], {
+        encoding: 'utf8',
+      }).trim();
+      execFileSync('stty', [
+        '-F',
+        `/dev/${terminal}`,
+        'rows',
+        String(rows),
+        'cols',
+        String(columns),
+      ]);
+      process.kill(pid, 'SIGWINCH');
+      await until(() => {
+        const redraw = output.slice(before);
+        const start = redraw.indexOf(fullRedraw);
+        return start >= 0 && redraw.slice(start + fullRedraw.length).includes('\x1b[?2026l');
+      }, 5000);
+    },
     async done(code = 0) {
       assert.deepEqual(await closed, [code, null], output);
       if (redirect) return;
@@ -61,6 +107,38 @@ function tty(t: TestContext, env: ReturnType<typeof home>['env'], id: string, re
         output.replaceAll(fullRedraw, ''),
         /\x1b\[3J|\x1b\[\?1049h|\x1b\]8;;[^\x07]/,
       );
+    },
+  };
+}
+
+function holdDirectoryGate(t: TestContext, dir: string, cwd: string) {
+  const gate = join(cwd, 'directory-gate');
+  const ready = join(cwd, 'directory-gate-ready');
+  writeFileSync(gate, '');
+  const child = spawn(
+    'flock',
+    [
+      '-x',
+      dir,
+      'sh',
+      '-c',
+      'printf "" > "$1"; while test -e "$2"; do sleep 0.02; done',
+      'sh',
+      ready,
+      gate,
+    ],
+    { cwd, stdio: 'ignore' },
+  );
+  const closed = once(child, 'close');
+  t.after(() => {
+    rmSync(gate, { force: true });
+    child.kill();
+  });
+  return {
+    ready,
+    async release() {
+      rmSync(gate, { force: true });
+      await closed;
     },
   };
 }
@@ -76,6 +154,196 @@ async function attached(t: TestContext, env: ReturnType<typeof home>['env'], id:
   await shows('', 'Ctrl+C detach');
   return { ...screen, text, shows };
 }
+
+async function waitFooter(
+  screen: Awaited<ReturnType<typeof attached>>,
+  state: SessionState,
+  before: number,
+) {
+  const footer = `${state} · default · faux/faux-1`;
+  await until(() => screen.text().slice(before).includes(footer), 5000);
+}
+
+test('PTY footer follows direct and nested workers and returns to idle', async (t) => {
+  const h = localHome(t);
+  const { env, path } = h;
+  const parent = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const worker = createSession({ cwd: env.HOME }, parent);
+  const grandchild = createSession({ cwd: env.HOME }, worker);
+  const screen = await attached(t, env, parent.id);
+  assert.ok(plain(screen.text()).includes('idle · default · faux/faux-1'));
+
+  for (const active of [worker, grandchild]) {
+    let before = screen.text().length;
+    writeFileSync(
+      path(active.id, 'status.json'),
+      JSON.stringify({ state: 'running', runId: 'held', pid: process.pid }),
+    );
+    const release = holdRunnerLock(t, path(active.id, 'lock'));
+    await waitFooter(screen, 'waiting', before);
+    assert.match(screen.rawFrame(), /\x1b\[38;5;3mwaiting/);
+
+    before = screen.text().length;
+    release();
+    writeFileSync(path(active.id, 'status.json'), JSON.stringify({ state: 'idle' }));
+    await waitFooter(screen, 'idle', before);
+  }
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY footer carries a live grandchild through an orphaned pending worker', async (t) => {
+  const h = localHome(t);
+  const { env, path } = h;
+  const parent = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const worker = createSession({ cwd: env.HOME }, parent);
+  const grandchild = createSession({ cwd: env.HOME }, worker);
+  const screen = await attached(t, env, parent.id);
+  writeFileSync(path(worker.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
+  let before = screen.text().length;
+  writeFileSync(
+    path(grandchild.id, 'status.json'),
+    JSON.stringify({ state: 'running', runId: 'held', pid: process.pid }),
+  );
+  const release = holdRunnerLock(t, path(grandchild.id, 'lock'));
+  await waitFooter(screen, 'waiting', before);
+
+  before = screen.text().length;
+  writeFileSync(path(grandchild.id, 'status.json'), JSON.stringify({ state: 'idle' }));
+  release();
+  await waitFooter(screen, 'idle', before);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY footer shows and colours a queued message as pending', async (t) => {
+  const h = localHome(t);
+  const { env, path } = h;
+  const session = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const screen = await attached(t, env, session.id);
+  let before = screen.text().length;
+  writeFileSync(path(session.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
+  await waitFooter(screen, 'pending', before);
+  assert.match(screen.rawFrame(), /\x1b\[38;5;3mpending/);
+
+  before = screen.text().length;
+  rmSync(path(session.id, 'inbox/queued'));
+  await waitFooter(screen, 'idle', before);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY footer shows error when a running owner dies', async (t) => {
+  const h = localHome(t);
+  const { env, path } = h;
+  const session = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const screen = await attached(t, env, session.id);
+  let before = screen.text().length;
+  writeFileSync(
+    path(session.id, 'status.json'),
+    JSON.stringify({ state: 'running', runId: 'killed', pid: process.pid }),
+  );
+  const release = holdRunnerLock(t, path(session.id, 'lock'));
+  await waitFooter(screen, 'running', before);
+
+  before = screen.text().length;
+  release();
+  await waitFooter(screen, 'error', before);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY footer follows a normal run from running back to idle', async (t) => {
+  const h = home(t);
+  const { env, ok, idle } = h;
+  h.fake();
+  env.NODE_OPTIONS = `${env.NODE_OPTIONS} --import=${new URL('./runner-fixture.ts', import.meta.url).href}`;
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const gate = join(env.HOME, 'tool');
+  writeFileSync(gate, '');
+  const screen = await attached(t, env, id);
+  let before = screen.text().length;
+  screen.type('tool\r');
+  await until(
+    () =>
+      existsSync(join(env.HOME, 'tool-ready')) &&
+      plain(screen.text().slice(before)).includes('running · default · faux/faux-1'),
+  );
+
+  before = screen.text().length;
+  rmSync(gate);
+  await idle(id);
+  await waitFooter(screen, 'idle', before);
+  screen.type('\x03');
+  await screen.done();
+});
+
+async function erase(screen: Awaited<ReturnType<typeof attached>>) {
+  for (const key of ['\x1b', '\x15']) {
+    screen.type(key);
+    await sleep(50);
+  }
+}
+
+async function runs(screen: Awaited<ReturnType<typeof attached>>, input: string, output: string) {
+  const before = screen.text().length;
+  screen.type(input);
+  await until(() => screen.text().slice(before).includes(input.trimEnd()));
+  await sleep(100);
+  screen.type('\r');
+  await until(() => screen.text().slice(before).includes(output), 5000);
+}
+
+async function lsThroughCommandContext(session: Session, args: string[] = []) {
+  let output = '';
+  const parser = new Command().name('slopq').enablePositionalOptions().exitOverride();
+  installCommand(parser, 'ls', builtinCommands.ls, {
+    slopq: createSlopq(),
+    cwd: session.cwd,
+    session,
+    signal: undefined,
+    print: (text) => {
+      output += `${text}\n`;
+    },
+    login: () => Promise.resolve(),
+  });
+  await parser.parseAsync(['ls', ...args], { from: 'user' });
+  return output;
+}
+
+function listedIds(output: string) {
+  return output
+    .trimEnd()
+    .split('\n')
+    .filter(Boolean)
+    .map((row) => row.split('\t')[0])
+    .sort();
+}
+
+test('attached ls lists direct workers by default and supports explicit scopes', async (t) => {
+  const { env } = localHome(t);
+  const parent = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const worker = createSession({ cwd: env.HOME }, parent);
+  const grandchild = createSession({ cwd: env.HOME }, worker);
+  const otherParent = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const otherWorker = createSession({ cwd: env.HOME }, otherParent);
+
+  const direct = await lsThroughCommandContext(parent);
+  assert.deepEqual(listedIds(direct), [worker.id]);
+  assert.doesNotMatch(direct, new RegExp(grandchild.id));
+  assert.equal(await lsThroughCommandContext(grandchild), '');
+
+  const explicit = await lsThroughCommandContext(parent, ['--parent', otherParent.id]);
+  assert.deepEqual(listedIds(explicit), [otherWorker.id]);
+  assert.deepEqual(listedIds(await lsThroughCommandContext(parent, ['--cwd', env.HOME])), [
+    worker.id,
+  ]);
+  assert.equal(await lsThroughCommandContext(parent, ['--cwd', join(env.HOME, 'missing')]), '');
+  assert.deepEqual(listedIds(await lsThroughCommandContext(parent, ['--state', 'idle'])), [
+    worker.id,
+  ]);
+  assert.equal(await lsThroughCommandContext(parent, ['--state', 'pending']), '');
+});
 
 function attachFixture(h: ReturnType<typeof home>) {
   const fixture = new URL('./attach-fixture.ts', import.meta.url).href;
@@ -100,6 +368,300 @@ test('plain attach sends only terminal input with redirected stdout', async (t) 
   screen.type('\x04');
   await screen.done();
   await idle(id);
+});
+
+test('PTY command output is replaced, survives model output, and clears when empty', async (t) => {
+  const h = home(t);
+  const { env, fake, ok, idle } = h;
+  fake();
+  h.extension(
+    'output.mjs',
+    `export default api => {
+       api.registerCommand('output', (command, ctx) => {
+         command.option('--value <value>').action(options => ctx.print('note-' + options.value));
+       });
+       api.registerCommand('empty', command => command.action(() => {}));
+     }`,
+  );
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+  await screen.shows('/output --value first\r', 'note-first');
+  await screen.resize(10, 71);
+  assert.match(screen.frame(), /note-first/);
+  assert.ok(screen.frame().indexOf('note-first') < screen.frame().indexOf('─'));
+
+  await screen.shows('/output --value second\r', 'note-second');
+  await screen.resize(10, 70);
+  assert.match(screen.frame(), /note-second/);
+  assert.doesNotMatch(screen.frame(), /note-first/);
+
+  ok(['send', id, 'outside']);
+  await idle(id);
+  await screen.resize(10, 71);
+  await until(() => screen.frame().includes('outside'));
+  assert.match(screen.frame(), /note-second/);
+  assert.match(screen.frame(), /outside/);
+
+  screen.type('/empty\r');
+  await sleep(100);
+  await screen.resize(10, 70);
+  assert.doesNotMatch(screen.frame(), /note-second/);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY sending plain, literal slash, and unknown slash prompts clears command output', async (t) => {
+  const h = home(t);
+  const { env, fake, ok, messages, idle } = h;
+  fake();
+  h.extension(
+    'output.mjs',
+    `export default api => api.registerCommand('output', (command, ctx) => {
+       command.argument('<value>').action(value => ctx.print('note-' + value));
+     });`,
+  );
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+  const cases = [
+    ['plain message', 'plain message', 'plain'],
+    ['//literal', '/literal', 'literal'],
+    ['/unknown', '/unknown', 'unknown'],
+  ] as const;
+  for (const [index, [input, sent, note]] of cases.entries()) {
+    await screen.shows(`/output ${note}\r`, `note-${note}`);
+    screen.type(`${input}\r`);
+    await until(() => userTexts(messages(id)).includes(sent));
+    await idle(id);
+    await screen.resize(10, index % 2 ? 70 : 71);
+    assert.doesNotMatch(screen.frame(), new RegExp(`note-${note}`));
+  }
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY Esc closes autocomplete before clearing command output', async (t) => {
+  const { env, fake, ok, extension } = home(t);
+  fake();
+  extension(
+    'output.mjs',
+    `export default api => api.registerCommand('output', (command, ctx) => {
+       command.action(() => ctx.print('escape-note'));
+     });`,
+  );
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+  await screen.shows('/output\r', 'escape-note');
+  await screen.shows('/pla', 'List and read plans');
+  screen.type('\x1b');
+  await sleep(100);
+  await screen.resize(10, 71);
+  assert.match(screen.frame(), /escape-note/);
+  assert.doesNotMatch(screen.frame(), /List and read plans/);
+
+  screen.type('\x1b');
+  await sleep(100);
+  await screen.resize(10, 70);
+  assert.doesNotMatch(screen.frame(), /escape-note/);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY command output and thrown errors share a transient error-styled panel', async (t) => {
+  const { env, fake, ok, extension } = home(t);
+  fake();
+  extension(
+    'failure.mjs',
+    `export default api => api.registerCommand('fail', (command, ctx) => {
+       command.action(() => {
+         ctx.print('printed-before-failure');
+         throw new Error('panel boom');
+       });
+     });`,
+  );
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+  await screen.shows('/fail\r', 'printed-before-failure');
+  await screen.resize(10, 71);
+  const frame = screen.frame().replace(/\s+/g, ' ');
+  assert.match(frame, /printed-before-failure/);
+  assert.match(frame, /Error:.*panel boom/);
+  assert.match(screen.rawFrame(), /\x1b\[38;5;1m.*Error:/);
+
+  screen.type('\x1b');
+  await sleep(100);
+  await screen.resize(10, 70);
+  assert.doesNotMatch(screen.frame(), /printed-before-failure|panel boom/);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY failed sends clear the panel but stay in the transcript', async (t) => {
+  const h = localHome(t);
+  const { env, ok, path } = h;
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const metaPath = path(id, 'meta.json');
+  const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
+  delete meta.model;
+  writeFileSync(metaPath, JSON.stringify(meta));
+  h.extension(
+    'output.mjs',
+    `export default api => api.registerCommand('output', (command, ctx) => {
+       command.action(() => ctx.print('before-failed-send'));
+     });`,
+  );
+  const screen = await attached(t, env, id);
+  await screen.shows('/output\r', 'before-failed-send');
+  const before = screen.text().length;
+  screen.type('cannot send\r');
+  await until(() => screen.text().slice(before).includes('Select a model'));
+  await screen.resize(10, 71);
+  assert.match(screen.frame(), /Select a model/);
+  assert.doesNotMatch(screen.frame(), /before-failed-send/);
+
+  screen.type('\x1b');
+  await sleep(100);
+  await screen.resize(10, 70);
+  assert.match(screen.frame(), /Select a model/);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY trailing ANSI text does not add a row at the half-height boundary', async (t) => {
+  const { env, fake, ok, extension } = home(t);
+  fake();
+  const boundary = `${Array.from({ length: 5 }, (_, i) => `boundary-${i + 1}`).join('\n')}\n\x1b[31m`;
+  extension(
+    'output.mjs',
+    `export default api => {
+       api.registerCommand('boundary', (command, ctx) => command.action(() => ctx.print(${JSON.stringify(boundary)})));
+       api.registerCommand('ansi-empty', (command, ctx) => command.action(() => ctx.print('\\n\\x1b[31m')));
+     }`,
+  );
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+  await screen.shows('/boundary\r', 'boundary-5');
+  await screen.resize(10, 71);
+  for (let i = 1; i <= 5; i++) assert.match(screen.frame(), new RegExp(`boundary-${i}`));
+
+  screen.type('\x1b');
+  await sleep(100);
+  await screen.resize(10, 70);
+  assert.doesNotMatch(screen.frame(), /boundary-[1-5]/);
+
+  await screen.shows('/boundary\r', 'boundary-5');
+  screen.type('/ansi-empty\r');
+  await sleep(100);
+  await screen.resize(10, 71);
+  assert.doesNotMatch(screen.frame(), /boundary-[1-5]/);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY output taller than half the wrapped terminal stays in the transcript', async (t) => {
+  const { env, fake, ok, extension } = home(t);
+  fake();
+  const tall = `tall-${'x'.repeat(400)}-end`;
+  extension(
+    'output.mjs',
+    `export default api => {
+       api.registerCommand('tall', (command, ctx) => command.action(() => ctx.print(${JSON.stringify(tall)})));
+       api.registerCommand('short', (command, ctx) => command.action(() => ctx.print('short-output')));
+       api.registerCommand('empty', command => command.action(() => {}));
+     }`,
+  );
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+  await screen.shows('/tall\r', 'tall-');
+  await screen.resize(10, 71);
+  assert.ok(screen.frame().replace(/\s/g, '').includes(tall));
+
+  await screen.shows('/short\r', 'short-output');
+  await screen.resize(10, 70);
+  assert.ok(screen.frame().replace(/\s/g, '').includes(tall));
+  assert.match(screen.frame(), /short-output/);
+  screen.type('\x1b');
+  await sleep(100);
+  await screen.resize(10, 71);
+  assert.ok(screen.frame().replace(/\s/g, '').includes(tall));
+  assert.doesNotMatch(screen.frame(), /short-output/);
+
+  await screen.shows('/short\r', 'short-output');
+  screen.type('/empty\r');
+  await sleep(100);
+  await screen.resize(10, 70);
+  assert.ok(screen.frame().replace(/\s/g, '').includes(tall));
+  assert.doesNotMatch(screen.frame(), /short-output/);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY output and error spill only when their combined height exceeds half', async (t) => {
+  const { env, fake, ok, extension } = home(t);
+  fake();
+  const five = Array.from({ length: 5 }, (_, i) => `five-${i + 1}`).join('\n');
+  extension(
+    'output.mjs',
+    `export default api => {
+       api.registerCommand('five', (command, ctx) => command.action(() => ctx.print(${JSON.stringify(five)})));
+       api.registerCommand('error', command => command.action(() => { throw new Error('combined-error'); }));
+       api.registerCommand('both', (command, ctx) => command.action(() => {
+         ctx.print(${JSON.stringify(five)});
+         throw new Error('combined-error');
+       }));
+     }`,
+  );
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+
+  await screen.shows('/five\r', 'five-5');
+  screen.type('\x1b');
+  await sleep(100);
+  await screen.resize(10, 71);
+  assert.doesNotMatch(screen.frame(), /five-[1-5]/);
+
+  await screen.shows('/error\r', 'combined-error');
+  screen.type('\x1b');
+  await sleep(100);
+  await screen.resize(10, 70);
+  assert.doesNotMatch(screen.frame(), /combined-error/);
+
+  await screen.shows('/both\r', 'combined-error');
+  await screen.resize(10, 71);
+  assert.match(screen.frame(), /five-5/);
+  assert.match(screen.frame().replace(/\s+/g, ' '), /combined-error/);
+  screen.type('\x1b');
+  await sleep(100);
+  await screen.resize(10, 70);
+  assert.match(screen.frame(), /five-5/);
+  assert.match(screen.frame().replace(/\s+/g, ' '), /combined-error/);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY command output rerenders after the terminal shrinks', async (t) => {
+  const { env, fake, ok, extension } = home(t);
+  fake();
+  const wrapped = `resize-${'x'.repeat(150)}-end`;
+  extension(
+    'output.mjs',
+    `export default api => {
+       api.registerCommand('wrap', (command, ctx) => command.action(() => ctx.print(${JSON.stringify(wrapped)})));
+       api.registerCommand('empty', command => command.action(() => {}));
+     }`,
+  );
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+  await screen.shows('/wrap\r', 'resize-');
+  await screen.resize(4, 20);
+  assert.ok(screen.frame().replace(/\s/g, '').includes(wrapped));
+  assert.doesNotMatch(screen.frame(), /Rendered line|exceeds terminal width/);
+
+  screen.type('/empty\r');
+  await sleep(100);
+  await screen.resize(10, 70);
+  assert.doesNotMatch(screen.frame(), /resize-/);
+  screen.type('\x03');
+  await screen.done();
 });
 
 for (const [scheme, background, foreground, high, low] of [
@@ -260,6 +822,7 @@ test('PTY shows all live thinking above the editor until the answer starts', asy
     path(id, 'thinking.json'),
     JSON.stringify({ runId: 'stale', text: 'THOUGHT-STALE' }),
   );
+  holdRunnerLock(t, path(id, 'lock'));
   const reattached = tty(t, env, id);
   const replay = () => plain(reattached.text());
   await until(() => replay().includes('running'));
@@ -310,6 +873,10 @@ test('PTY commands reuse CLI operations and preserve literal slash prompts', asy
   attachFixture(h);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const other = ok(['new', '--model', 'faux/faux-1']).trim();
+  writeFileSync(
+    h.path(other, 'meta.json'),
+    JSON.stringify({ ...h.json(other, 'meta'), parentId: id }),
+  );
   ok(['send', id, 'final-answer']);
   await idle(id);
   assert.equal(ok(['attach', other], '/clear\n/login fake --api-key\n'), '');
@@ -339,10 +906,10 @@ test('PTY commands reuse CLI operations and preserve literal slash prompts', asy
   await until(() => text().slice(before).includes('final-answer'));
   before = text().length;
   screen.type('/ls\r');
-  await until(() => {
-    const output = text().slice(before);
-    return output.includes(id) && output.includes(other);
-  });
+  await until(() => text().slice(before).includes(other));
+  const listing = text().slice(before);
+  assert.match(listing, new RegExp(other));
+  assert.doesNotMatch(listing, new RegExp(id));
   before = text().length;
   screen.type('/last one two\r');
   await until(() => text().slice(before).includes('too many arguments'));
@@ -522,6 +1089,11 @@ test('PTY isolates extension callback failures to the requested command', async 
   const { env, ok, messages } = h;
   h.fake();
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const worker = ok(['new', '--model', 'faux/faux-1']).trim();
+  writeFileSync(
+    h.path(worker, 'meta.json'),
+    JSON.stringify({ ...h.json(worker, 'meta'), parentId: id }),
+  );
   h.extension(
     'a-bad.mjs',
     `export default api => api.registerCommand('bad', (command, ctx) => {
@@ -543,8 +1115,10 @@ test('PTY isolates extension callback failures to the requested command', async 
   await until(() => /bad\s+attach\s+callback/.test(text().slice(before)));
   before = text().length;
   screen.type('/ls\r');
-  await until(() => text().slice(before).includes(id), 2000);
-  assert.match(text().slice(before), /default/);
+  await until(() => text().slice(before).includes(worker), 2000);
+  const listing = text().slice(before);
+  assert.match(listing, /default/);
+  assert.doesNotMatch(listing, new RegExp(id));
   before = text().length;
   screen.type('/good\r');
   await until(() => text().slice(before).includes(`good ${id}`), 2000);
@@ -817,7 +1391,7 @@ test('PTY rm deletes other sessions and exits when the attached one is gone', as
   await screen.shows('/rm\r', "missing required argument 'id'");
   screen.type(`/rm ${other}\r`);
   await until(() => !existsSync(path(other)));
-  await screen.shows('/ls\r', worker);
+  await screen.shows(`/ls --parent ${parent}\r`, worker);
   screen.type(`/rm ${parent}\r`);
   await screen.done();
   assert.ok(screen.text().includes(`Session deleted: ${worker}`));
@@ -915,6 +1489,179 @@ test('PTY completes arguments without changing what Enter runs', async (t) => {
   await screen.done();
 });
 
+test('PTY completes option names, option values, and positionals', async (t) => {
+  const h = home(t);
+  const { env, fake, ok, idle, messages } = h;
+  fake();
+  const cwd = join(env.HOME, 'project');
+  mkdirSync(join(cwd, 'alpha'), { recursive: true });
+  writeAgent(env.HOME, 'custom', '---\ndescription: Custom agent description\n---\nCustom.');
+  h.extension(
+    'options.mjs',
+    `export default api => api.registerCommand('ext', command => {
+       command.description('Extension options');
+       command.option('--visible <value>', 'visible option description');
+       command.addOption(command.createOption('--hidden', 'hidden option description').hideHelp());
+       command.command('child').option('--child-option <value>', 'child option description');
+     })`,
+  );
+  const id = ok(['new', '--model', 'faux/faux-1', '--cwd', cwd]).trim();
+  const other = ok(['new', '--model', 'faux/faux-1']).trim();
+  ok(['send', other, 'parent subject']);
+  await idle(other);
+  const screen = await attached(t, env, id);
+
+  await screen.shows('/ls --p', 'match direct workers of a parent');
+  await erase(screen);
+  await screen.shows('/ls --h', 'display help for command');
+  await erase(screen);
+  const before = screen.text().length;
+  await screen.shows('/ext --', 'visible option description');
+  assert.doesNotMatch(screen.text().slice(before), /hidden option description/);
+  await erase(screen);
+  await screen.shows('/ext child --c', 'child option description');
+  await erase(screen);
+  await screen.shows('/new --a', 'agent to use');
+  await erase(screen);
+
+  await screen.shows('/ls --state i', 'idle');
+  await erase(screen);
+  await screen.shows('/ls --state idle w', 'waiting');
+  await erase(screen);
+  await screen.shows(`/ls --parent ${other.slice(0, 8)}`, 'parent subject');
+  await erase(screen);
+  await screen.shows('/new --agent cust', 'Custom agent description');
+  await erase(screen);
+  await screen.shows('/new --cwd al', 'alpha/');
+  await erase(screen);
+  await screen.shows('/models --refresh fau', 'faux');
+  await erase(screen);
+
+  assert.deepEqual(messages(id), []);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY Enter submits complete option input on the first press', async (t) => {
+  const h = home(t);
+  const { env, fake, ok } = h;
+  fake();
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const worker = ok(['new', '--model', 'faux/faux-1']).trim();
+  writeFileSync(
+    h.path(worker, 'meta.json'),
+    JSON.stringify({ ...h.json(worker, 'meta'), parentId: id }),
+  );
+  const screen = await attached(t, env, id);
+
+  await runs(screen, '/ls --state idle', worker);
+  await runs(screen, '/ls --all-typed-option', "unknown option '--all-typed-option'");
+  await runs(screen, '/ls ', worker);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY Enter submits a complete directory option', async (t) => {
+  const h = home(t);
+  const { env, fake, ok } = h;
+  fake();
+  const cwd = join(env.HOME, 'project');
+  mkdirSync(join(cwd, 'alpha'), { recursive: true });
+  const id = ok(['new', '--model', 'faux/faux-1', '--cwd', cwd]).trim();
+  const screen = await attached(t, env, id);
+  const before = screen.text().length;
+  screen.type('/new --cwd alpha');
+  await until(() => screen.text().slice(before).includes('/new --cwd alpha'));
+  await sleep(100);
+  screen.type('\r');
+  let created = '';
+  await until(() => {
+    created = listedIds(ok(['ls'])).find((value) => value !== id) ?? '';
+    return created !== '';
+  }, 5000);
+  assert.equal(h.json(created, 'meta').cwd, join(cwd, 'alpha'));
+  await sleep(100);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY slash-terminated choices are not treated as directories', async (t) => {
+  const h = home(t);
+  const { env, fake, ok } = h;
+  fake();
+  h.extension(
+    'choice.mjs',
+    `export default api => api.registerCommand('format', (command, ctx) => {
+       command.addOption(command.createOption('--format <format>', 'output format').choices(['json/', 'xml']));
+       command.action(options => ctx.print('ran ' + options.format));
+     })`,
+  );
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+  await screen.shows('/format --format json', 'json/');
+  await screen.shows('\r', '/format --format json/');
+  await screen.shows('\r', 'ran json/');
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY literal double dash prevents subcommand option completion', async (t) => {
+  const h = home(t);
+  const { env, fake, ok } = h;
+  fake();
+  h.extension(
+    'literal.mjs',
+    `export default api => api.registerCommand('ext', (command, ctx) => {
+       command.command('child')
+         .option('--child-option <value>', 'child option description')
+         .argument('[value]')
+         .action(value => ctx.print('child ran ' + value));
+     })`,
+  );
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+  await runs(screen, '/ext -- child --', 'child ran --');
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY caches agent completion until submit', async (t) => {
+  const h = home(t);
+  const { env, fake, ok } = h;
+  fake();
+  const agent = (description: string) =>
+    writeAgent(env.HOME, 'custom', `---\ndescription: ${description}\n---\nCustom.`);
+  agent('First agent description');
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+  await screen.shows('/new --agent cust', 'First agent description');
+  await erase(screen);
+  agent('Second agent description');
+  await screen.shows('/new --agent cust', 'First agent description');
+  await erase(screen);
+  await screen.shows('/help\r', '//text');
+  await screen.shows('/new --agent cust', 'Second agent description');
+  await erase(screen);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY new does not suggest agents after cwd', async (t) => {
+  const h = home(t);
+  const { env, fake, ok } = h;
+  fake();
+  const cwd = join(env.HOME, 'project');
+  const sub = join(cwd, 'sub');
+  mkdirSync(sub, { recursive: true });
+  writeAgent(cwd, 'custom', '---\ndescription: Session agent\n---\nCustom.');
+  writeAgent(sub, 'nested', '---\ndescription: Nested agent\n---\nNested.');
+  const id = ok(['new', '--model', 'faux/faux-1', '--cwd', cwd]).trim();
+  const screen = await attached(t, env, id);
+  await runs(screen, '/new --cwd sub --agent ', "option '--agent <name>' argument missing");
+  screen.type('\x03');
+  await screen.done();
+});
+
 test('PTY Enter prefers the fully typed name', async (t) => {
   const { env, fake, ok, extension, messages } = home(t);
   fake();
@@ -988,8 +1735,34 @@ test('PTY switches and detaches without waiting for the next log poll', async (t
   await screen.done();
 });
 
+test('PTY detaches while a footer directory gate is held', async (t) => {
+  const h = localHome(t);
+  const { env, path } = h;
+  const parent = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const worker = createSession({ cwd: env.HOME }, parent);
+  const screen = await attached(t, env, parent.id);
+  writeFileSync(
+    path(worker.id, 'status.json'),
+    JSON.stringify({ state: 'running', runId: 'held', pid: process.pid }),
+  );
+  const held = holdDirectoryGate(t, path(worker.id), env.HOME);
+  let done: Promise<void> | undefined;
+  try {
+    await until(() => existsSync(held.ready));
+    await sleep(1200);
+    screen.type('\x03');
+    done = screen.done();
+    const detached = await Promise.race([done.then(() => true), sleep(500).then(() => false)]);
+    assert.ok(detached, 'Ctrl+C did not detach before the directory gate was released');
+  } finally {
+    await held.release();
+    await done;
+  }
+});
+
 test('PTY resolves relative paths from the session directory', async (t) => {
-  const { env, fake, ok, json } = home(t);
+  const h = home(t);
+  const { env, fake, ok, json } = h;
   fake();
   const cwd = join(env.HOME, 'project');
   const sub = join(cwd, 'sub');
@@ -998,8 +1771,10 @@ test('PTY resolves relative paths from the session directory', async (t) => {
   writeAgent(sub, 'local', 'Local.');
   writeSkill(sub, 'tidy', '---\nname: tidy\ndescription: Tidy up\n---\nTidy.');
   const id = ok(['new', '--model', 'faux/faux-1', '--cwd', cwd]).trim();
+  const parent = ok(['new', '--model', 'faux/faux-1']).trim();
+  writeFileSync(h.path(id, 'meta.json'), JSON.stringify({ ...json(id, 'meta'), parentId: parent }));
   const screen = await attached(t, env, id);
-  await screen.shows('/ls --cwd .\r', id);
+  await screen.shows(`/ls --parent ${parent} --cwd .\r`, id);
   await screen.shows('/agents --cwd sub\r', 'sub/.agents/agents/local.md');
   await screen.shows('/skills --cwd sub\r', 'sub/.agents/skills/tidy/SKILL.md');
   await screen.shows('/instructions --cwd sub\r', 'sub/AGENTS.md');

@@ -1,6 +1,7 @@
 ---
 name: worker
 description: Multi-step implementation, debugging loops (reproduce, fix, verify), wide repetitive edits, and test or build runs whose output you need summarized.
+model: combo/cheap:high
 tools: [bash, plan_get]
 ---
 

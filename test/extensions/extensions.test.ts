@@ -265,7 +265,7 @@ test('throwing message observers cannot undo a commit, lose a worker report or c
         if (existsSync(dir + '/inbox/' + message.requestId) || saved.role !== message.role ||
             ctx.messages.at(-1) !== message || !ctx.signal) throw Error('not committed');
         if (message.role === 'user' && message.content[0].text === 'start') {
-          const child = ctx.slopq.new({ agent: 'worker' });
+          const child = ctx.slopq.new({ agent: 'worker', model: 'faux/faux-1' });
           writeFileSync('child', child);
           await ctx.slopq.send(child, 'task');
         }

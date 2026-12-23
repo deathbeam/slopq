@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
@@ -33,6 +42,30 @@ export async function runChild(env: NodeJS.ProcessEnv, script: string, cwd = env
     killSignal: 'SIGKILL',
   });
   return stdout;
+}
+
+export function holdRunnerLock(t: TestContext, path: string) {
+  const fd = openSync(path, 'a', 0o600);
+  const flock = (flag: '-x' | '-u') => {
+    const child = spawnSync('flock', [flag, '3'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'ignore', 'pipe', fd],
+    });
+    assert.equal(child.status, 0, child.stderr);
+  };
+  flock('-x');
+  let held = true;
+  const release = () => {
+    if (!held) return;
+    held = false;
+    try {
+      flock('-u');
+    } finally {
+      closeSync(fd);
+    }
+  };
+  t.after(release);
+  return release;
 }
 
 export function withEnv(t: TestContext, env: NodeJS.ProcessEnv) {

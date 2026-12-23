@@ -90,25 +90,36 @@ function deriveState(current: SessionStatus, pending: boolean): SessionState {
   return pending && current.state === 'idle' ? 'pending' : current.state;
 }
 
-// Probe only sessions that claim to be running, and close the probe before releasing the gate.
-function readState(dir: string): { state: SessionState; pending: boolean } {
+function deriveWaiting(state: SessionState, workersActive: boolean): SessionState {
+  return state === 'idle' && workersActive ? 'waiting' : state;
+}
+
+type StateReading = { state: SessionState; pending: boolean; owned: boolean };
+type StateOptions = { nonblocking?: boolean };
+
+// Probe running sessions and non-empty inboxes, and close the probe before releasing the gate.
+function readState(dir: string, options?: StateOptions): StateReading | undefined {
   const initial = readStatus(dir);
-  if (initial.state !== 'running') {
-    const pending = inbox(dir).length > 0;
-    return { state: deriveState(initial, pending), pending };
-  }
-  return withDirLock(dir, (lock): { state: SessionState; pending: boolean } => {
-    const current = readStatus(dir);
-    const pending = inbox(dir).length > 0;
-    if (current.state !== 'running') return { state: deriveState(current, pending), pending };
-    const fd = openLock(dir);
-    try {
-      if (fd === undefined || lock(fd, '-n')) return { state: 'error', pending };
-      return { state: 'running', pending };
-    } finally {
-      if (fd !== undefined) closeSync(fd);
-    }
-  });
+  const pending = initial.state !== 'running' && inbox(dir).length > 0;
+  if (initial.state !== 'running' && (!pending || initial.state === 'error'))
+    return { state: deriveState(initial, pending), pending, owned: false };
+  return withDirLock(
+    dir,
+    (lock): StateReading => {
+      const current = readStatus(dir);
+      const pending = inbox(dir).length > 0;
+      const state = deriveState(current, pending);
+      if (state === 'idle' || state === 'error') return { state, pending, owned: false };
+      const fd = openLock(dir);
+      try {
+        const owned = fd !== undefined && !lock(fd, '-n');
+        return { state: current.state === 'running' && !owned ? 'error' : state, pending, owned };
+      } finally {
+        if (fd !== undefined) closeSync(fd);
+      }
+    },
+    options ?? {},
+  );
 }
 
 function disappeared(error: unknown, id: string) {
@@ -162,6 +173,83 @@ function loadSessions(root?: Session): Session[] {
   };
   for (const session of root ? [root] : (children.get(undefined) ?? [])) visit(session);
   return ordered;
+}
+
+type StateRow = { session: Session; state: SessionState; pending: boolean };
+type StateSnapshot = { rows: StateRow[]; activeWorkers: Set<string> };
+
+function readSessionStates(root?: Session): StateSnapshot;
+function readSessionStates(
+  root: Session | undefined,
+  options: StateOptions | undefined,
+): StateSnapshot | undefined;
+function readSessionStates(root?: Session, options?: StateOptions): StateSnapshot | undefined {
+  const rows: StateRow[] = [];
+  const activeWorkers = new Set<string>();
+  for (const session of loadSessions(root)) {
+    try {
+      const reading = readState(sessionDir(session.id), options);
+      if (!reading) return undefined;
+      const { state: current, pending, owned } = reading;
+      const active = current !== 'error' && (owned || activeWorkers.has(session.id));
+      const state = deriveWaiting(current, active);
+      rows.push({ session, state, pending });
+      if (session.parentId && active) activeWorkers.add(session.parentId);
+    } catch (error) {
+      if (!disappeared(error, session.id)) throw error;
+    }
+  }
+  return { rows, activeWorkers };
+}
+
+export function readSessionState(session: Session): SessionState;
+export function readSessionState(
+  session: Session,
+  options: StateOptions | undefined,
+): SessionState | undefined;
+export function readSessionState(
+  session: Session,
+  options?: StateOptions,
+): SessionState | undefined {
+  const dir = sessionDir(session.id);
+  const reading = readState(dir, options);
+  if (!reading) return undefined;
+  const { state } = reading;
+  if (state !== 'idle') return state;
+  const snapshot = readSessionStates(session, options);
+  if (!snapshot) return undefined;
+  return snapshot.rows.find((row) => row.session.id === session.id)?.state ?? state;
+}
+
+function snapshot(root: Session) {
+  try {
+    const { rows } = readSessionStates(root);
+    const byId = new Map(rows.map((row) => [row.session.id, row]));
+    const markers = rows
+      .flatMap((row) => {
+        let current = row;
+        while (current.session.id !== root.id) {
+          const parent = current.session.parentId ? byId.get(current.session.parentId) : undefined;
+          if (!parent || parent.state === 'error') return [];
+          current = parent;
+        }
+        const dir = sessionDir(row.session.id);
+        const events = statSync(join(dir, 'events.jsonl'));
+        return [
+          {
+            id: row.session.id,
+            // Runs and clear append events; inbox IDs mark queued requests; state marks crashes.
+            marker: JSON.stringify([row.state, events.size, events.mtimeMs, inbox(dir)]),
+          },
+        ];
+      })
+      .sort((a, b) => a.id.localeCompare(b.id));
+    return { state: byId.get(root.id)?.state, markers };
+  } catch (error) {
+    // A disappeared worker invalidates this snapshot; the root is checked by observe on retry.
+    if (isMissing(error)) return { state: undefined, markers: [] };
+    throw error;
+  }
 }
 
 // Launch, drain, ownership and delivery recurse through parent reports; keep this cluster together.
@@ -489,16 +577,11 @@ export function listSessions(
     parent: parentFilter,
   }: { cwd?: string; state?: readonly SessionState[]; parent?: string } = {},
 ): SessionSummary[] {
-  const waiting = new Set<string>();
-  return loadSessions()
-    .flatMap((session): SessionSummary[] => {
+  return readSessionStates()
+    .rows.flatMap(({ session, state, pending }): SessionSummary[] => {
       const { id, agent, cwd } = session;
       const dir = sessionDir(id);
       try {
-        const { state: current, pending } = readState(dir);
-        if (session.parentId && (current === 'running' || current === 'pending'))
-          waiting.add(session.parentId);
-        const state = current === 'idle' && waiting.has(id) ? 'waiting' : current;
         if (
           (parentId && session.parentId !== parentId) ||
           (parentFilter !== undefined && session.parentId !== parentFilter) ||
@@ -554,9 +637,19 @@ export function rm(id: string, parentId?: string): void {
 }
 
 export async function wait(id: string, parentId?: string) {
-  const dir = sessionDir(loadSession(id, parentId).id);
+  const session = loadSession(id, parentId);
+  const dir = sessionDir(session.id);
   try {
-    while (observe(dir) === false) await sleep(50);
+    for (;;) {
+      while (observe(dir) === false) await sleep(50);
+      const first = snapshot(session);
+      const second = first.state === 'idle' ? snapshot(session) : undefined;
+      const quiet =
+        second?.state === 'idle' &&
+        JSON.stringify(first.markers) === JSON.stringify(second.markers);
+      if (quiet && observe(dir) !== false) return;
+      await sleep(quiet ? 50 : 500);
+    }
   } catch (error) {
     if (isMissing(error)) throw new Error(`Unknown session: ${id}`);
     throw error;

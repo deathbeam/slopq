@@ -18,7 +18,7 @@ import { createSlopq } from '../src/api.ts';
 import { lastRecord } from '../src/log.ts';
 import { listSessions } from '../src/runner.ts';
 import { createSession, loadSession } from '../src/session.ts';
-import { bin, home, localHome, scriptSync } from './home.ts';
+import { bin, holdRunnerLock, home, localHome, scriptSync } from './home.ts';
 
 test('ls orders status and event activity, shows one line of the first committed prompt and resets on clear', (t) => {
   const { env, ok, path } = home(t);
@@ -84,13 +84,18 @@ test('ls reads workers before parents at every depth and computes waiting before
     syncBuiltinESMExports();
   }
   writeFileSync(path(worker.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
+  holdRunnerLock(t, path(worker.id, 'lock'));
   assert.deepEqual(
     listSessions(parent.id).map(({ id, state }) => [id, state]),
     [[child.id, 'waiting']],
   );
+  const states = new Map(listSessions().map(({ id, state }) => [id, state]));
+  assert.equal(states.get(worker.id), 'pending');
+  assert.equal(states.get(child.id), 'waiting');
+  assert.equal(states.get(parent.id), 'waiting');
 });
 
-test('ls leaves session files unchanged and starts no flock when no session claims to be running', (t) => {
+test('ls leaves session files unchanged and probes only running or pending sessions', (t) => {
   const { env, ok, path } = localHome(t);
   const idle = createSession({ model: 'faux/faux-1' });
   const pending = createSession({ model: 'faux/faux-1' });
@@ -117,7 +122,7 @@ test('ls leaves session files unchanged and starts no flock when no session clai
     walk(root, '');
     return result;
   };
-  const before = snapshot();
+  let before = snapshot();
   const listing = ok(['ls']);
   assert.match(listing, /\tidle\t/);
   assert.match(listing, /\tpending\t/);
@@ -127,11 +132,22 @@ test('ls leaves session files unchanged and starts no flock when no session clai
   syncBuiltinESMExports();
   try {
     const rows = listSessions().map(({ id, state }) => `${id}\t${state}`);
-    assert.equal(spawnSyncMock.mock.callCount(), 0);
+    assert.equal(spawnSyncMock.mock.callCount(), 1);
     assert.deepEqual(
       rows.sort(),
       [`${idle.id}\tidle`, `${pending.id}\tpending`, `${errored.id}\terror`].sort(),
     );
+    assert.deepEqual(snapshot(), before);
+    rmSync(path(pending.id, 'inbox/queued'));
+    before = snapshot();
+    spawnSyncMock.mock.resetCalls();
+    assert.deepEqual(
+      listSessions()
+        .map(({ id, state }) => `${id}\t${state}`)
+        .sort(),
+      [`${idle.id}\tidle`, `${pending.id}\tidle`, `${errored.id}\terror`].sort(),
+    );
+    assert.equal(spawnSyncMock.mock.callCount(), 0);
   } finally {
     t.mock.restoreAll();
     syncBuiltinESMExports();
@@ -175,6 +191,7 @@ test('ls filters by cwd and state for API and CLI and validates before listing',
   const dirWaiting = createSession({ cwd: dir, model: 'faux/faux-1' }).id;
   const nestedPending = createSession({ cwd: nested }, loadSession(dirWaiting)).id;
   writeFileSync(path(nestedPending, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
+  holdRunnerLock(t, path(nestedPending, 'lock'));
   const sorted = (...values: string[]) => [...values].sort();
   const ids = (rows: readonly { id: string }[]) => rows.map(({ id }) => id).sort();
   const cliIds = (text: string) =>

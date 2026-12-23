@@ -234,7 +234,11 @@ test('delegated children snapshot current AGENTS.md while the parent keeps its s
   assert.ok(parentPrompt.includes('Old root rules'));
   writeFileSync(join(project, 'AGENTS.md'), 'New root rules');
   writeFileSync(join(nested, 'AGENTS.md'), 'New nested rules');
-  ok(['send', parent, JSON.stringify(fauxToolCall('delegate', { task: 'assigned task' }))]);
+  ok([
+    'send',
+    parent,
+    JSON.stringify(fauxToolCall('delegate', { task: 'assigned task', model: 'faux/faux-1' })),
+  ]);
   await idle(parent);
   const reply = messages(parent).at(-1);
   assert.ok(reply && typeof reply.content !== 'string');
@@ -323,18 +327,22 @@ test('appends sorted agent and skill catalogs with raw descriptions only for age
       '<agent>',
       '<name>delegator</name>',
       '<description>Can delegate</description>',
+      '<tools>delegate</tools>',
       '</agent>',
       '<agent>',
       '<name>explorer</name>',
       '<description>Read-only codebase search for anything beyond one targeted search, or before editing unfamiliar code.</description>',
+      '<tools>read, grep, find, ls, bash</tools>',
       '</agent>',
       '<agent>',
       '<name>researcher</name>',
       '<description>Web research with cited sources for external docs, versions, or current facts, instead of searching and fetching pages yourself.</description>',
+      '<tools>read, web_search, web_fetch</tools>',
       '</agent>',
       '<agent>',
       '<name>reviewer</name>',
       '<description>Independent review of a diff, plan, or finished change before claiming non-trivial work is done.</description>',
+      '<tools>read, grep, find, ls, bash</tools>',
       '</agent>',
       '</available_agents>',
       '',

@@ -32,11 +32,13 @@ test('shell and JS clients steer a worker and collect its report without attach'
     'Review the release checklist.\nKeep the report short.',
     call('plan', { plan, title: 'Release', goal: 'Review checklist', detail: 'Before shipping' }),
     call('plan_task', { plan, title: 'Read checklist', goal: 'Return task', detail: 'Check tags' }),
-    call('delegate', { task: 'assigned task' }),
+    call('delegate', { task: 'assigned task', model: 'faux/faux-1' }),
   ];
-  for (const prompt of prompts) {
+  for (const [index, prompt] of prompts.entries()) {
     await slopq.send(parent, prompt);
-    await slopq.wait(parent);
+    // The last prompt delegates a held worker; wait only for the parent's own runner here.
+    if (index === prompts.length - 1) await idle(parent);
+    else await slopq.wait(parent);
   }
   const worker = slopq.last(parent);
   const jsCorrection = 'Read task t1 before reporting.';

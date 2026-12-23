@@ -126,7 +126,7 @@ test('interrupt kills the bash group even after the shell exits with a child hol
   const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
   const pidFile = join(env.HOME, 'pids');
   const task = bash(`(trap '' TERM; exec sleep 15) & echo "$$ $!" > pids; exit 0`);
-  ok(['send', parent, delegate(task)]);
+  ok(['send', parent, call('delegate', { task, model: 'faux/faux-1' })]);
   await idle(parent);
   const id = text(messages(parent).at(-1));
   await until(() => existsSync(pidFile) && readFileSync(pidFile, 'utf8').includes('\n'));
@@ -275,7 +275,7 @@ test('the final worker result steers a busy parent once without cancelling bash'
 test('failed worker reports status without presenting a partial answer as success', async (t) => {
   const { ok, idle, messages, events } = setup(t);
   const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
-  ok(['send', parent, delegate('fail')]);
+  ok(['send', parent, call('delegate', { task: 'fail', model: 'faux/faux-1' })]);
   // The worker can report immediately, so don't probe the parent's lock yet.
   await until(() => messages(parent).some((m) => m.role === 'toolResult'));
   const id = text(messages(parent).find((m) => m.role === 'toolResult'));
@@ -352,7 +352,7 @@ test('delegate defaults to worker without description and refuses delegation fro
 test('delegate with id continues an idle or running worker and reports once per run', async (t) => {
   const { env, ok, idle, messages, events, json, pending } = setup(t);
   const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
-  ok(['send', parent, delegate('assigned task')]);
+  ok(['send', parent, call('delegate', { task: 'assigned task', model: 'faux/faux-1' })]);
   await idle(parent);
   const worker = text(messages(parent).at(-1));
   await until(() => existsSync(join(env.HOME, 'ready')));
@@ -449,7 +449,7 @@ test('delegate with id rejects creation options, unknown ids and another parent'
   const { ok, idle, messages, events } = setup(t);
   const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
   const other = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
-  ok(['send', parent, delegate('first')]);
+  ok(['send', parent, call('delegate', { task: 'first', model: 'faux/faux-1' })]);
   await idle(parent);
   const worker = text(messages(parent).find((message) => message.role === 'toolResult'));
   await idle(worker);
@@ -535,7 +535,7 @@ test('delegate saves long reports and the parent can read them after worker remo
   mkdirSync(spill);
   env.TMPDIR = spill;
   const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
-  ok(['send', parent, delegate('long task')]);
+  ok(['send', parent, call('delegate', { task: 'long task', model: 'faux/faux-1' })]);
   await until(() => messages(parent).some((message) => message.role === 'toolResult'));
   const worker = text(messages(parent).find((message) => message.role === 'toolResult'));
   const reports = () =>

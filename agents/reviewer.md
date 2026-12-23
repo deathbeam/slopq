@@ -1,6 +1,7 @@
 ---
 name: reviewer
 description: Independent review of a diff, plan, or finished change before claiming non-trivial work is done.
+model: combo/cheap:max
 tools: [read, grep, find, ls, bash]
 ---
 

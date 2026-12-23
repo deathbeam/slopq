@@ -19,6 +19,12 @@ export function pause(name: string) {
 
 const command = process.argv[2];
 const observer = command === 'wait' || command === 'last';
+cp.spawn = new Proxy(cp.spawn, {
+  apply(spawn, _, args: Parameters<typeof cp.spawn>) {
+    if (waiting('launch') && args[0] === process.execPath) pause('launch');
+    return spawn(...args);
+  },
+});
 if (observer) {
   cp.spawn = () => {
     throw new Error('Observer started a runner');

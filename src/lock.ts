@@ -46,11 +46,23 @@ export async function withFileLock<T>(
   }
 }
 
+type DirLockOptions = { nonblocking?: boolean };
+
 // Keep this synchronous: a probe must never look like a runner to a sender.
-export function withDirLock<T>(dir: string, check: (lock: Lock) => T) {
+export function withDirLock<T>(dir: string, check: (lock: Lock) => T): T;
+export function withDirLock<T>(
+  dir: string,
+  check: (lock: Lock) => T,
+  options: DirLockOptions,
+): T | undefined;
+export function withDirLock<T>(
+  dir: string,
+  check: (lock: Lock) => T,
+  options: DirLockOptions = {},
+): T | undefined {
   const gate = openSync(dir, 'r');
   try {
-    flock('-x', gate);
+    if (!flock(options.nonblocking ? '-n' : '-x', gate)) return undefined;
     // A helper surviving its parent must keep the gate for as long as it holds the probe.
     return check((fd, flag) => flock(flag, fd, gate));
   } finally {

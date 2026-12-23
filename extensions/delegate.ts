@@ -38,7 +38,7 @@ export default function register(api: ExtensionAPI) {
     },
     async execute(_toolCallId, { task, agent, id: worker, model }, _signal, _onUpdate, ctx) {
       if (ctx.session.parentId) throw new Error('Workers cannot delegate');
-      if (worker !== undefined) {
+      if (worker) {
         if (agent !== undefined || model !== undefined)
           throw new Error('Cannot use agent or model with id');
         await ctx.slopq.send(worker, task);

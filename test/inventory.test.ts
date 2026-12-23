@@ -195,7 +195,7 @@ test('inventory agrees with composed prompts for agents, skills and instructions
   assert.deepEqual(
     [
       ...prompt.matchAll(
-        /<agent>\n<name>(.*?)<\/name>\n<description>(.*?)<\/description>\n<\/agent>/g,
+        /<agent>\n<name>(.*?)<\/name>\n<description>(.*?)<\/description>\n(?:<tools>.*?<\/tools>\n)?<\/agent>/g,
       ),
     ].map((match) => ({ id: match[1], description: match[2] })),
     agents

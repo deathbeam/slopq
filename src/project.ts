@@ -197,10 +197,11 @@ export function describeAgentsAndSkills(agent: string, tools: string[], cwd: str
     sections.push(
       [
         '<available_agents>',
-        ...agents.flatMap(({ id, description }) => [
+        ...agents.flatMap(({ id, description, tools }) => [
           '<agent>',
           `<name>${id}</name>`,
           `<description>${description}</description>`,
+          ...(tools.length ? [`<tools>${tools.join(', ')}</tools>`] : []),
           '</agent>',
         ]),
         '</available_agents>',

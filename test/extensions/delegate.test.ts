@@ -137,7 +137,6 @@ test('the orchestrator delegates to bundled agents, but not to an override witho
   ] as const) {
     const child = loadSession(await runTool(h.tools, 'delegate', { task: 'look', agent }));
     assert.equal(child.agent, agent);
-    assert.equal(child.model, 'faux/faux-1');
     assert.deepEqual(child.tools, expected);
   }
   writeAgent(h.env.HOME, 'researcher', '---\nname: researcher\ntools: [web_search]\n---\nResearch');
@@ -275,6 +274,19 @@ test('delegate resolves model suffixes over agent and parent defaults', async (t
   await check({}, 'faux/faux-1', 'xhigh');
 });
 
+test('delegate treats an empty id as a new worker', async (t) => {
+  const h = await delegateTools(t, {});
+  const id = await runTool(h.tools, 'delegate', {
+    task: 'work',
+    id: '',
+    agent: 'worker',
+    model: 'faux/faux-2',
+  });
+  const child = loadSession(id);
+  assert.equal(child.agent, 'worker');
+  assert.equal(child.model, 'faux/faux-2');
+});
+
 test('bare model names fail and id rejects every creation option without changing the session', async (t) => {
   const h = await delegateTools(t, {});
   await assert.rejects(
@@ -319,7 +331,7 @@ test('delegate_list is child-scoped and delegate_cancel preserves queued input',
   const { env, ok, idle, messages, events, json, pending } = toolHome(t);
   const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
   const foreign = ok(['new', '--model', 'faux/faux-1']).trim();
-  ok(['send', parent, call('delegate', { task: 'assigned task' })]);
+  ok(['send', parent, call('delegate', { task: 'assigned task', model: 'faux/faux-1' })]);
   await idle(parent);
   const worker = toolText(messages(parent), 'delegate');
   await until(() => existsSync(join(env.HOME, 'ready')));

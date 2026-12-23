@@ -201,8 +201,12 @@ export class Transcript extends Container {
     this.addChild(new Spacer());
   }
 
+  errorBlock(message?: string): Component {
+    return new Panel(this.theme.failure, 'Error:', errorText(message), 0);
+  }
+
   error(message?: string) {
-    this.add(new Panel(this.theme.failure, 'Error:', errorText(message), 0));
+    this.add(this.errorBlock(message));
   }
 
   toggle() {
