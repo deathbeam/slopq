@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -6,17 +7,24 @@ import {
   readFileSync,
   readlinkSync,
   statSync,
+  truncateSync,
   writeFileSync,
 } from 'node:fs';
+import fsp from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { sessionConfig } from '../../src/session.ts';
+import { capToolResult } from '../../src/truncate.ts';
 import { localHome, until } from '../home.ts';
-import { directTools, runTool } from '../tool-helpers.ts';
+import { directTools, runTool, runToolResult } from '../tool-helpers.ts';
 
 const cap = 50 * 1024;
+const imageLimit = 4.5 * 1024 * 1024;
+const png =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEX/AAAZ4gk3AAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==';
+const gif = 'R0lGODlhAQABAPAAAP8AAAAAACH5BAAAAAAALAAAAAABAAEAAAICRAEAOw==';
 
 async function setup(t: TestContext) {
   const h = localHome(t);
@@ -32,11 +40,19 @@ async function setup(t: TestContext) {
   const tools = await directTools(
     sessionConfig({ model: 'faux/faux-1', agent: 'worker', cwd: h.env.HOME }),
   );
+  const args = (command: string, images?: string[]) => ({
+    command,
+    ...(images === undefined ? {} : { images }),
+  });
   return {
     ...h,
     spill,
     tools,
     bash: (command: string, signal?: AbortSignal) => runTool(tools, 'bash', { command }, signal),
+    bashImages: (command: string, images: string[], signal?: AbortSignal) =>
+      runTool(tools, 'bash', args(command, images), signal),
+    bashResult: (command: string, images?: string[], signal?: AbortSignal) =>
+      runToolResult(tools, 'bash', args(command, images), signal),
   };
 }
 
@@ -138,4 +154,172 @@ test('read and grep keep plain markers and create no files', async (t) => {
   assert.match(reread, /\[output truncated\]/);
   assert.doesNotMatch(reread, /full output:/);
   assert.deepEqual(readdirSync(spill), [path.split('/').at(-1)]);
+});
+
+test('bash prints command output before an image created by that command', async (t) => {
+  const { bashResult } = await setup(t);
+  const result = await bashResult(
+    `printf '%s' '${png}' | base64 -d > shot.png; printf 'created\\n'`,
+    ['shot.png'],
+  );
+  assert.deepEqual(result.content, [
+    { type: 'text', text: 'created\n' },
+    { type: 'text', text: 'Read image file shot.png [image/png]' },
+    { type: 'image', data: png, mimeType: 'image/png' },
+  ]);
+});
+
+test('bash attaches several relative images in argument order', async (t) => {
+  const { env, bashResult } = await setup(t);
+  writeFileSync(join(env.HOME, 'one.gif'), Buffer.from(gif, 'base64'));
+  writeFileSync(join(env.HOME, 'two.png'), Buffer.from(png, 'base64'));
+  const result = await bashResult("printf 'done'", ['two.png', 'one.gif']);
+  assert.deepEqual(result.content, [
+    { type: 'text', text: 'done' },
+    { type: 'text', text: 'Read image file two.png [image/png]' },
+    { type: 'image', data: png, mimeType: 'image/png' },
+    { type: 'text', text: 'Read image file one.gif [image/gif]' },
+    { type: 'image', data: gif, mimeType: 'image/gif' },
+  ]);
+});
+
+test('bash reports each image failure beside a good image and continues in order', async (t) => {
+  const { env, bashResult } = await setup(t);
+  writeFileSync(join(env.HOME, 'good.png'), Buffer.from(png, 'base64'));
+  writeFileSync(join(env.HOME, 'unsupported.txt'), 'plain text');
+  execFileSync('mkfifo', [join(env.HOME, 'fifo')]);
+  writeFileSync(join(env.HOME, 'large.png'), Buffer.from(png, 'base64'));
+  truncateSync(join(env.HOME, 'large.png'), (imageLimit / 4) * 3);
+  const unavailable = (path: string) =>
+    `Image ${path} could not be opened or is not a PNG, JPEG, GIF or WebP file.`;
+  const failures = [
+    ['missing.png', unavailable('missing.png')],
+    ['unsupported.txt', unavailable('unsupported.txt')],
+    ['fifo', unavailable('fifo')],
+    [
+      'large.png',
+      `Image ${join(env.HOME, 'large.png')} is too large: base64 data must be below 4.5 MiB (${imageLimit} bytes). Resize the image and try again.`,
+    ],
+    ['/proc/self/mem', 'EIO: i/o error, read'],
+  ] as const;
+  for (const [path, message] of failures) {
+    const result = await bashResult("printf 'ok'", [path, 'good.png']);
+    assert.deepEqual(result.content[0], { type: 'text', text: 'ok' }, path);
+    assert.deepEqual(result.content[1], { type: 'text', text: message }, path);
+    assert.deepEqual(result.content.slice(2), [
+      { type: 'text', text: 'Read image file good.png [image/png]' },
+      { type: 'image', data: png, mimeType: 'image/png' },
+    ]);
+  }
+});
+
+test('bash nonzero exit adds an images notice only when images were given', async (t) => {
+  const { bash, bashImages, bashResult } = await setup(t);
+  await assert.rejects(
+    bashImages("printf 'failed\\n'; exit 7", ['missing.png']),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal(
+        error.message,
+        'Bash exited with 7\nfailed\nImages were not attached because the command failed. Use a second call to view them.',
+      );
+      return true;
+    },
+  );
+  await assert.rejects(bash("printf 'failed\\n'; exit 7"), (error: unknown) => {
+    assert.ok(error instanceof Error);
+    assert.equal(error.message, 'Bash exited with 7\nfailed\n');
+    return true;
+  });
+  assert.deepEqual((await bashResult("printf 'plain\\n'")).content, [
+    { type: 'text', text: 'plain\n' },
+  ]);
+});
+
+test('bash validates the images schema without running the command', async (t) => {
+  const { env, tools, bashImages } = await setup(t);
+  const tool = tools.get('bash');
+  assert.ok(tool);
+  const parameters = tool.parameters as {
+    properties: {
+      images: {
+        maxItems: number;
+        items: { minLength: number };
+        description: string;
+      };
+    };
+  };
+  const schema = parameters.properties.images;
+  assert.equal(schema.maxItems, 4);
+  assert.equal(schema.items.minLength, 1);
+  assert.match(schema.description, /PNG, JPEG, GIF or WebP/);
+  assert.match(schema.description, /4\.5 MiB/);
+  assert.match(schema.description, /after the command succeeds/);
+  await assert.rejects(bashImages('touch unexpected', ['']));
+  await assert.rejects(bashImages('touch unexpected', ['1', '2', '3', '4', '5']));
+  assert.equal(existsSync(join(env.HOME, 'unexpected')), false);
+});
+
+test('bash abort during image loading preserves background processes', async (t) => {
+  const { env, bashResult } = await setup(t);
+  writeFileSync(join(env.HOME, 'image.png'), Buffer.from(png, 'base64'));
+  const pidFile = join(env.HOME, 'background.pid');
+  const survived = join(env.HOME, 'survived');
+  t.after(() => {
+    if (!existsSync(pidFile)) return;
+    try {
+      process.kill(Number(readFileSync(pidFile, 'utf8')), 'SIGKILL');
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'ESRCH')) throw error;
+    }
+  });
+  const controller = new AbortController();
+  const open = fsp.open;
+  const mocked = t.mock.method(fsp, 'open', (async (...args: unknown[]) => {
+    const handle = await (open as (...values: unknown[]) => ReturnType<typeof fsp.open>)(...args);
+    const readFile = handle.readFile.bind(handle);
+    handle.readFile = (async () => {
+      controller.abort();
+      return readFile({ signal: controller.signal });
+    }) as typeof handle.readFile;
+    return handle;
+  }) as typeof fsp.open);
+  syncBuiltinESMExports();
+  const pending = bashResult(
+    `( sleep 0.1; printf survived > ${survived} ) </dev/null >/dev/null 2>&1 & echo $! > ${pidFile}`,
+    ['image.png'],
+    controller.signal,
+  );
+  const rejection = assert.rejects(pending, { name: 'AbortError' });
+  try {
+    await until(() => existsSync(pidFile));
+    await rejection;
+    await until(() => existsSync(survived));
+  } finally {
+    mocked.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('bash long output keeps its cap and image note order through capToolResult', async (t) => {
+  const { env, spill, bashResult } = await setup(t);
+  writeFileSync(join(env.HOME, 'good.png'), Buffer.from(png, 'base64'));
+  writeFileSync(join(env.HOME, 'second.gif'), Buffer.from(gif, 'base64'));
+  const result = await bashResult("printf '%60000s' x", ['good.png', 'second.gif']);
+  assert.equal(capToolResult(result), undefined);
+  assert.deepEqual(
+    result.content.map((block) => block.type),
+    ['text', 'text', 'image', 'text', 'image'],
+  );
+  const output = result.content[0];
+  assert.ok(output?.type === 'text');
+  assert.ok(Buffer.byteLength(output.text) <= cap + 2048);
+  assert.equal(readFileSync(savedPath(output.text), 'utf8').length, 60000);
+  assert.deepEqual(result.content.slice(1), [
+    { type: 'text', text: 'Read image file good.png [image/png]' },
+    { type: 'image', data: png, mimeType: 'image/png' },
+    { type: 'text', text: 'Read image file second.gif [image/gif]' },
+    { type: 'image', data: gif, mimeType: 'image/gif' },
+  ]);
+  assert.equal(readdirSync(spill).length, 1);
 });

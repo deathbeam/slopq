@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import fs, {
   existsSync,
   mkdirSync,
@@ -6,18 +8,51 @@ import fs, {
   readFileSync,
   statSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import type { JsonObject } from '@earendil-works/pi-ai';
-import { sessionConfig } from '../../src/session.ts';
+import {
+  fauxAssistantMessage,
+  fauxToolCall,
+  type JsonObject,
+  type TranscriptContext,
+} from '@earendil-works/pi-ai';
+import { createSession, sessionConfig } from '../../src/session.ts';
+import { freshAgent } from '../agent.ts';
 import { localHome, until } from '../home.ts';
 import { directTools, runTool } from '../tool-helpers.ts';
 
 const cap = 50 * 1024;
 const marker = '[output truncated]';
+const imageLimit = 4.5 * 1024 * 1024;
+const images = [
+  {
+    file: 'png.jpg',
+    mimeType: 'image/png',
+    base64:
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEX/AAAZ4gk3AAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==',
+  },
+  {
+    file: 'jpeg.png',
+    mimeType: 'image/jpeg',
+    base64:
+      '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/2wBDAQMDAwQDBAgEBAgQCwkLEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBD/wAARCAABAAEDAREAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAACP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAVAQEBAAAAAAAAAAAAAAAAAAAHCf/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/ADoDFU3/2Q==',
+  },
+  {
+    file: 'gif.webp',
+    mimeType: 'image/gif',
+    base64: 'R0lGODlhAQABAPAAAP8AAAAAACH5BAAAAAAALAAAAAABAAEAAAICRAEAOw==',
+  },
+  {
+    file: 'webp.gif',
+    mimeType: 'image/webp',
+    base64:
+      'UklGRjwAAABXRUJQVlA4IDAAAADQAQCdASoBAAEAAgA0JaACdLoB+AADsAD+8MQL/yC5YXXI1/8gP+QH/ID/+PIAAAA=',
+  },
+] as const;
 const rows = (text: string) => text.trimEnd().split('\n');
 
 async function setup(t: TestContext) {
@@ -31,11 +66,18 @@ async function setup(t: TestContext) {
   );
   const tool = (name: string) => (args: JsonObject, signal?: AbortSignal) =>
     runTool(tools, name, args, signal);
+  const content = (name: string) => async (args: JsonObject, signal?: AbortSignal) => {
+    const tool = tools.get(name);
+    assert.ok(tool, name);
+    const result = await tool.execute('test', args, signal, undefined);
+    return result.content;
+  };
   return {
     ...h,
     cwd,
     other,
     read: tool('read'),
+    readResult: content('read'),
     ls: tool('ls'),
     find: tool('find'),
     grep: tool('grep'),
@@ -452,4 +494,99 @@ test('read-only filesystem tools leave the session tree unchanged', async (t) =>
   assert.deepEqual(readdirSync(env.HOME, { recursive: true }).sort(), before);
   assert.equal(statSync(join(cwd, 'file.txt')).mtimeMs, mtime);
   assert.equal(readFileSync(join(cwd, 'file.txt'), 'utf8'), 'content\n');
+});
+
+test('read detects each image format by bytes and returns its note and original data', async (t) => {
+  const { cwd, readResult } = await setup(t);
+  for (const fixture of images) {
+    const bytes = Buffer.from(fixture.base64, 'base64');
+    writeFileSync(join(cwd, fixture.file), bytes);
+    const content = await readResult({ path: fixture.file, offset: 2, limit: 1 });
+    assert.deepEqual(content, [
+      { type: 'text', text: `Read image file ${fixture.file} [${fixture.mimeType}]` },
+      { type: 'image', data: fixture.base64, mimeType: fixture.mimeType },
+    ]);
+    const block = content[1];
+    assert.ok(block?.type === 'image');
+    assert.deepEqual(Buffer.from(block.data, 'base64'), bytes);
+  }
+});
+
+test('read keeps text behaviour when a non-image has an image extension', async (t) => {
+  const { cwd, read } = await setup(t);
+  writeFileSync(join(cwd, 'text.png'), 'one\ntwo\nthree\n');
+  assert.equal(await read({ path: 'text.png', offset: 2 }), 'two\nthree\n');
+  assert.equal(await read({ path: 'text.png', offset: 2, limit: 1 }), `two\n${marker}`);
+});
+
+test('read rejects an image whose base64 size equals the limit', async (t) => {
+  const { cwd, read } = await setup(t);
+  const path = join(cwd, 'large.txt');
+  writeFileSync(path, Buffer.from(images[0].base64, 'base64'));
+  truncateSync(path, (imageLimit / 4) * 3);
+  await assert.rejects(read({ path: 'large.txt' }), (error: unknown) => {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /below 4\.5 MiB \(4718592 bytes\)/);
+    assert.match(error.message, /Resize the image/);
+    return true;
+  });
+});
+
+test('read honours an aborted signal for an image', async (t) => {
+  const { cwd, read } = await setup(t);
+  writeFileSync(join(cwd, 'abort.txt'), Buffer.from(images[0].base64, 'base64'));
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(read({ path: 'abort.txt' }, controller.signal), { name: 'AbortError' });
+});
+
+test('read does not consume FIFO bytes while checking for images', async (t) => {
+  const { cwd, read } = await setup(t);
+  const path = join(cwd, 'fifo');
+  execFileSync('mkfifo', [path]);
+  const writer = spawn(
+    process.execPath,
+    ['-e', "require('node:fs').writeFileSync(process.argv[1], 'GIF89a\\nhello\\n')", path],
+    { stdio: 'ignore' },
+  );
+  const closed = once(writer, 'close');
+  try {
+    assert.equal(await read({ path: 'fifo' }, AbortSignal.timeout(5000)), 'GIF89a\nhello\n');
+    await closed;
+  } finally {
+    writer.kill('SIGKILL');
+  }
+});
+
+test('the next faux request and messages.jsonl retain an image returned by read', async (t) => {
+  const h = localHome(t);
+  const cwd = join(h.env.HOME, 'session');
+  mkdirSync(cwd);
+  const fixture = images[0];
+  writeFileSync(join(cwd, 'pixel.txt'), Buffer.from(fixture.base64, 'base64'));
+  const session = createSession({ model: 'faux/faux-1', agent: 'orchestrator', cwd });
+  const { faux } = await import('../faux.ts');
+  const requests: TranscriptContext[] = [];
+  faux.setResponses([
+    fauxAssistantMessage(fauxToolCall('read', { path: 'pixel.txt' }), {
+      stopReason: 'toolUse',
+    }),
+    (context) => {
+      requests.push(context);
+      return fauxAssistantMessage('done');
+    },
+  ]);
+  const agent = await freshAgent(session);
+  await agent.prompt('inspect');
+  assert.equal(requests.length, 1);
+  const requested = requests[0].messages.find((message) => message.role === 'toolResult');
+  assert.ok(requested?.role === 'toolResult');
+  const expected = [
+    { type: 'text', text: 'Read image file pixel.txt [image/png]' },
+    { type: 'image', data: fixture.base64, mimeType: fixture.mimeType },
+  ];
+  assert.deepEqual(requested.content, expected);
+  const saved = h.messages(session.id).find((message) => message.role === 'toolResult');
+  assert.ok(saved?.role === 'toolResult');
+  assert.deepEqual(saved.content, expected);
 });

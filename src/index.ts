@@ -18,6 +18,7 @@ export type {
   ExtensionHooks,
   ExtensionTool,
 } from './extensions.ts';
+export { loadImage } from './image.ts';
 export type { FileLockOptions } from './lock.ts';
 export { withFileLock } from './lock.ts';
 export type { ListModelsOptions } from './models.ts';

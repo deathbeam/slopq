@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { createReadStream } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { createOutputCollector, type ExtensionAPI } from 'slopq';
+import { createOutputCollector, type ExtensionAPI, loadImage } from 'slopq';
 
 const defaultLimit = 100;
 
@@ -98,7 +98,7 @@ export default function register(api: ExtensionAPI) {
     name: 'read',
     label: 'Read',
     description:
-      'Read UTF-8 text. Relative paths resolve against the session directory. offset is 1-based; limit caps lines. Returns up to 50 KiB of text, then a truncation marker.',
+      'Read UTF-8 text or PNG, JPEG, GIF and WebP images with base64 data below 4.5 MiB. Relative paths resolve against the session directory. For text, offset is 1-based, limit caps lines, and output stops at 50 KiB with a truncation marker. Images ignore offset and limit.',
     parameters: {
       type: 'object',
       properties: {
@@ -110,7 +110,14 @@ export default function register(api: ExtensionAPI) {
       additionalProperties: false,
     },
     async execute(_toolCallId, { path, offset = 1, limit }, signal, _onUpdate, ctx) {
-      const input = createReadStream(resolve(ctx.cwd, path), { encoding: 'utf8', signal });
+      const resolved = resolve(ctx.cwd, path);
+      const image = await loadImage(resolved, signal);
+      if (image) {
+        return {
+          content: [{ type: 'text', text: `Read image file ${path} [${image.mimeType}]` }, image],
+        };
+      }
+      const input = createReadStream(resolved, { encoding: 'utf8', signal });
       let line = 1;
       let selected = 0;
       const output = createOutputCollector();

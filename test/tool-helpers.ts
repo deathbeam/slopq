@@ -34,7 +34,7 @@ export async function directTools(
   });
 }
 
-export async function runTool(
+export async function runToolResult(
   tools: ReturnType<typeof bindTools>,
   name: string,
   args: JsonObject,
@@ -43,6 +43,15 @@ export async function runTool(
   const tool = tools.get(name);
   assert.ok(tool, name);
   const call = fauxToolCall(name, args);
-  const result = await tool.execute(call.id, validateToolArguments(tool, call), signal, undefined);
+  return tool.execute(call.id, validateToolArguments(tool, call), signal, undefined);
+}
+
+export async function runTool(
+  tools: ReturnType<typeof bindTools>,
+  name: string,
+  args: JsonObject,
+  signal?: AbortSignal,
+) {
+  const result = await runToolResult(tools, name, args, signal);
   return contentText(result.content);
 }

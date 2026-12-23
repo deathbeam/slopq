@@ -1,6 +1,8 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { createOutputCollector, type ExtensionAPI } from 'slopq';
+import { resolve } from 'node:path';
+import type { ImageContent, TextContent } from '@earendil-works/pi-ai';
+import { createOutputCollector, type ExtensionAPI, loadImage } from 'slopq';
 
 // Nobody can answer a prompt, close an editor or quit a pager here.
 const nonInteractive = {
@@ -27,17 +29,26 @@ const nonInteractive = {
 };
 
 export default function register(api: ExtensionAPI) {
-  api.registerTool<{ command: string }>({
+  api.registerTool<{ command: string; images?: string[] }>({
     name: 'bash',
     label: 'Bash',
     description: 'Run a Bash command in the session directory.',
     parameters: {
       type: 'object',
-      properties: { command: { type: 'string', minLength: 1 } },
+      properties: {
+        command: { type: 'string', minLength: 1 },
+        images: {
+          type: 'array',
+          items: { type: 'string', minLength: 1 },
+          maxItems: 4,
+          description:
+            'PNG, JPEG, GIF or WebP paths with base64 data below 4.5 MiB per image, attached after the command succeeds.',
+        },
+      },
       required: ['command'],
       additionalProperties: false,
     },
-    async execute(_toolCallId, { command }, signal, _onUpdate, ctx) {
+    async execute(_toolCallId, { command, images }, signal, _onUpdate, ctx) {
       signal?.throwIfAborted();
       const child = spawn('/bin/bash', ['--noprofile', '--norc', '-c', command], {
         cwd: ctx.cwd,
@@ -64,13 +75,47 @@ export default function register(api: ExtensionAPI) {
       }
       signal?.addEventListener('abort', cancel, { once: true });
       try {
-        const [code, killed] = await once(child, 'close');
+        const [code, killed] = await once(child, 'close').finally(() => {
+          signal?.removeEventListener('abort', cancel);
+        });
         if (signal?.aborted) throw new Error('Bash cancelled');
-        if (code !== 0) throw new Error(`Bash exited with ${killed || code}\n${output.text()}`);
-        return { content: [{ type: 'text', text: output.text() }] };
+        const text = output.text();
+        if (code !== 0) {
+          const notice =
+            images === undefined
+              ? ''
+              : `${text.endsWith('\n') ? '' : '\n'}Images were not attached because the command failed. Use a second call to view them.`;
+          throw new Error(`Bash exited with ${killed || code}\n${text}${notice}`);
+        }
+        if (images === undefined) return { content: [{ type: 'text', text }] };
+        const content: (TextContent | ImageContent)[] = [{ type: 'text', text }];
+        for (const path of images) {
+          const resolved = resolve(ctx.cwd, path);
+          try {
+            const image = await loadImage(resolved, signal);
+            if (!image) {
+              content.push({
+                type: 'text',
+                text: `Image ${path} could not be opened or is not a PNG, JPEG, GIF or WebP file.`,
+              });
+              continue;
+            }
+            content.push(
+              { type: 'text', text: `Read image file ${path} [${image.mimeType}]` },
+              image,
+            );
+          } catch (error) {
+            signal?.throwIfAborted();
+            content.push({
+              type: 'text',
+              text: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+        signal?.throwIfAborted();
+        return { content };
       } finally {
         output.close();
-        signal?.removeEventListener('abort', cancel);
       }
     },
   });

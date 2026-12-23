@@ -26,6 +26,7 @@ The output limit is 50 KiB of kept text plus the marker. Core allows 2 KiB of he
 executed tool results and tool-thrown errors, preserves text/image block order, and saves joined text to
 mode 0600 files in `os.tmpdir()`. Worker reports use `capText`; bash uses `createOutputCollector({ save: true })`
 with a 10 MiB file bound. Files are left for OS temp cleanup.
+Image blocks are outside the 50 KiB text cap. The read and bash tools require base64 data below 4.5 MiB per image.
 Argument-validation errors, blocked calls, and hook-thrown errors bypass `afterToolCall` and are not capped.
 Validation errors can echo full arguments.
 
