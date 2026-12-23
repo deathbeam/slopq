@@ -1,28 +1,28 @@
 import { type ExtensionAPI, sessionSubject } from 'slopq';
 
-interface DelegateArgs {
+interface WorkerArgs {
   task: string;
   agent?: string;
   id?: string;
   model?: string;
 }
 
-const delegatePrompt =
+const workerPrompt =
   "The orchestrator wrote your task. You cannot see its conversation or ask it questions, so treat the task as the user's whole request. Stay within its scope and fill its gaps with your tools; if you are still blocked, stop and report what you tried and the exact blocker. The orchestrator sees only your final message, none of your tool calls, so make your report self-contained. List every file you changed, including through shell commands, formatters or generators; list each verification command with its result; and name what remains unverified.";
 
 export default function register(api: ExtensionAPI) {
   api.on('transformContext', (messages, ctx) => {
     if (!ctx.session.parentId) return;
     const [first, ...rest] = messages;
-    const sections = { delegate: delegatePrompt };
+    const sections = { worker: workerPrompt };
     return first?.role === 'system'
       ? [{ ...first, sections: { ...first.sections, ...sections } }, ...rest]
       : [{ role: 'system', content: '', sections, timestamp: Date.now() }, ...messages];
   });
 
-  api.registerTool<DelegateArgs>({
-    name: 'delegate',
-    label: 'Delegate',
+  api.registerTool<WorkerArgs>({
+    name: 'worker',
+    label: 'Worker',
     description:
       'Start a new worker for a task, or pass the id of an earlier worker to continue it or steer it while it runs. Its final report will arrive later. The agent defaults to worker. On creation, model takes provider/model[:thinking] or combo/name[:thinking]; without a suffix, thinking is off.',
     parameters: {
@@ -36,12 +36,12 @@ export default function register(api: ExtensionAPI) {
       required: ['task'],
       additionalProperties: false,
     },
-    async execute(_toolCallId, { task, agent, id: worker, model }, _signal, _onUpdate, ctx) {
+    async execute(_toolCallId, { task, agent, id: workerId, model }, _signal, _onUpdate, ctx) {
       if (ctx.session.parentId) throw new Error('Workers cannot delegate');
-      if (worker) {
+      if (workerId) {
         if (agent || model) throw new Error('Cannot use agent or model with id');
-        await ctx.slopq.send(worker, task);
-        return { content: [{ type: 'text', text: worker }] };
+        await ctx.slopq.send(workerId, task);
+        return { content: [{ type: 'text', text: workerId }] };
       }
       const target = agent || 'worker';
       const candidate = ctx.slopq.agents().find((entry) => entry.id === target);
@@ -58,8 +58,8 @@ export default function register(api: ExtensionAPI) {
   });
 
   api.registerTool({
-    name: 'delegate_list',
-    label: 'List delegates',
+    name: 'worker_list',
+    label: 'List workers',
     description: "List this session's direct workers as compact id, agent, state and prompt rows.",
     parameters: { type: 'object', properties: {}, additionalProperties: false },
     async execute(_toolCallId, _args, signal, _onUpdate, ctx) {
@@ -74,8 +74,8 @@ export default function register(api: ExtensionAPI) {
   });
 
   api.registerTool<{ id: string }>({
-    name: 'delegate_cancel',
-    label: 'Cancel delegate',
+    name: 'worker_cancel',
+    label: 'Cancel worker',
     description: "Interrupt a direct worker's active run without dropping its queued messages.",
     parameters: {
       type: 'object',

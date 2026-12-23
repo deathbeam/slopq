@@ -344,10 +344,10 @@ test('extensions load in basename order and override bundled files', (t) => {
   extension('mock.mjs', append('mock'));
   extension('mock.n.mjs', append('mock.n'));
   extension('bash.ts', append('bash'));
-  extension('delegate.mjs', append('delegate'));
+  extension('worker.mjs', append('worker'));
   assert.equal(
     ok(['run', 'test', '--model', 'faux/faux-1']),
-    'test-bash-delegate-mock-override-mock.a-mock.n\n',
+    'test-bash-mock-override-mock.a-mock.n-worker\n',
   );
 });
 
@@ -397,9 +397,9 @@ test('XDG filenames shadow bundled tools and management warns while agents fail'
   );
   extension(
     'bad.mjs',
-    `export default api => api.registerTool({name:'delegate', parameters:{type:'object'}, execute() {}})`,
+    `export default api => api.registerTool({name:'worker', parameters:{type:'object'}, execute() {}})`,
   );
-  assert.match(cli(['run', 'x', '--model', 'faux/faux-1']).stderr, /Duplicate tool: delegate/);
+  assert.match(cli(['run', 'x', '--model', 'faux/faux-1']).stderr, /Duplicate tool: worker/);
 });
 
 test('copied user extensions resolve slopq and pi-ai from the source package', (t) => {

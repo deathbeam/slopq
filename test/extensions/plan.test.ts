@@ -46,7 +46,7 @@ test('bundled agents expose their tool inventories', async (t) => {
     ['explorer', ['read', 'grep', 'find', 'ls', 'bash']],
     [
       'orchestrator',
-      ['delegate', 'delegate_list', 'delegate_cancel', ...plans, 'read', 'ls', 'find', 'grep'],
+      ['worker', 'worker_list', 'worker_cancel', ...plans, 'read', 'ls', 'find', 'grep'],
     ],
     ['researcher', ['read', 'web_search', 'web_fetch']],
     ['reviewer', ['read', 'grep', 'find', 'ls', 'bash']],

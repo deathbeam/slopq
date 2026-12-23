@@ -17,7 +17,7 @@ export function toolHome(t: TestContext) {
 }
 
 export const call = (name: string, args: JsonObject) => JSON.stringify(fauxToolCall(name, args));
-export const delegateById = (id: string, task: string) => call('delegate', { task, id });
+export const workerById = (id: string, task: string) => call('worker', { task, id });
 
 export async function directTools(
   session: ExtensionContext['session'],

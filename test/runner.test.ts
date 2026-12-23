@@ -769,7 +769,7 @@ test('an idle parent waiter stays for a future worker report', async (t) => {
   const s = session(t, 'orchestrator');
   s.env.NODE_OPTIONS = `${gate} --import=${new URL('./tools-fixture.ts', import.meta.url)}`;
   const first = s.send(
-    JSON.stringify(fauxToolCall('delegate', { task: 'assigned task', model: 'faux/faux-1' })),
+    JSON.stringify(fauxToolCall('worker', { task: 'assigned task', model: 'faux/faux-1' })),
   );
   await s.idle();
   await s.wait('ready');
@@ -797,7 +797,7 @@ test('wait includes active workers for CLI and client until the parent handles t
   const s = session(t, 'orchestrator');
   withEnv(t, s.env);
   s.env.NODE_OPTIONS = `${gate} --import=${new URL('./tools-fixture.ts', import.meta.url)}`;
-  s.send(JSON.stringify(fauxToolCall('delegate', { task: 'assigned task', model: 'faux/faux-1' })));
+  s.send(JSON.stringify(fauxToolCall('worker', { task: 'assigned task', model: 'faux/faux-1' })));
   await s.idle();
   await s.wait('ready');
   const worker = firstText(s.messages().at(-1));

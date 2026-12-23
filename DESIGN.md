@@ -24,7 +24,7 @@ Model choices use `provider/model[:thinking]`; an omitted suffix means `off`. Re
 
 The output limit is 50 KiB of kept text plus the marker. Core allows 2 KiB of headroom before cutting
 executed tool results and tool-thrown errors, preserves text/image block order, and saves joined text to
-mode 0600 files in `os.tmpdir()`. Delegate reports use `capText`; bash uses `createOutputCollector({ save: true })`
+mode 0600 files in `os.tmpdir()`. Worker reports use `capText`; bash uses `createOutputCollector({ save: true })`
 with a 10 MiB file bound. Files are left for OS temp cleanup.
 Argument-validation errors, blocked calls, and hook-thrown errors bypass `afterToolCall` and are not capped.
 Validation errors can echo full arguments.

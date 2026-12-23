@@ -21,7 +21,7 @@ import {
 import { freshAgent } from '../agent.ts';
 import { faux } from '../faux.ts';
 import { localHome, until, withEnv, writeAgent } from '../home.ts';
-import { call, delegateById, directTools, runTool, toolHome } from '../tool-helpers.ts';
+import { call, directTools, runTool, toolHome, workerById } from '../tool-helpers.ts';
 
 function text(message: SessionMessage | undefined) {
   assert.ok(message && typeof message.content !== 'string');
@@ -43,7 +43,7 @@ function reports(messages: SessionMessage[], worker: string) {
     .filter((value) => value.startsWith(`[worker ${worker}`));
 }
 
-async function delegateTools(t: TestContext, settings: unknown) {
+async function workerTools(t: TestContext, settings: unknown) {
   const h = localHome(t);
   t.mock.method(globalThis, 'fetch', async () => {
     throw new Error('Unexpected network request');
@@ -60,7 +60,7 @@ async function delegateTools(t: TestContext, settings: unknown) {
   return { ...h, slopq, tools: await directTools(session, slopq) };
 }
 
-test('delegate uses a static description and accepts described or worker targets unless self', async (t) => {
+test('worker uses a static description and accepts described or worker targets unless self', async (t) => {
   const { env } = localHome(t);
   writeAgent(
     env.HOME,
@@ -73,16 +73,16 @@ test('delegate uses a static description and accepts described or worker targets
   writeAgent(
     env.HOME,
     'delegator',
-    '---\ndescription: Can delegate\ntools: [delegate, bash]\n---\nSECRET DELEGATOR',
+    '---\ndescription: Can delegate\ntools: [worker, bash]\n---\nSECRET DELEGATOR',
   );
   writeAgent(env.HOME, 'broken', '---\nname: wrong\ndescription: Broken\n---\nSECRET BROKEN');
   writeAgent(env.HOME, 'worker', '---\ntools: [bash]\n---\nSECRET WORKER');
   const session = {
     ...sessionConfig({ model: 'faux/faux-1', agent: 'orchestrator', cwd: env.HOME }),
-    tools: ['delegate'],
+    tools: ['worker'],
   };
   const tools = await directTools(session);
-  const tool = tools.get('delegate');
+  const tool = tools.get('worker');
   assert.ok(tool);
   const toolDescription = tool.description ?? '';
   assert.match(toolDescription, /agent defaults to worker/);
@@ -100,7 +100,7 @@ test('delegate uses a static description and accepts described or worker targets
   assert.equal(parameters.properties.thinking, undefined);
   assert.match(toolDescription, /provider\/model\[:thinking\]/);
   const run = (agent?: string) =>
-    runTool(tools, 'delegate', agent === undefined ? { task: 'work' } : { task: 'work', agent });
+    runTool(tools, 'worker', agent === undefined ? { task: 'work' } : { task: 'work', agent });
   for (const agent of ['orchestrator', 'plain', 'broken', 'missing']) {
     await assert.rejects(run(agent), /Agent not available for delegation/);
   }
@@ -111,7 +111,7 @@ test('delegate uses a static description and accepts described or worker targets
   writeAgent(
     env.HOME,
     'reviewer',
-    '---\nname: reviewer\ndescription: Reviews code changes\ntools: [delegate]\n---\nSECRET',
+    '---\nname: reviewer\ndescription: Reviews code changes\ntools: [worker]\n---\nSECRET',
   );
   await assert.rejects(run('reviewer'), /requires a persistent session/);
   writeAgent(env.HOME, 'reviewer', '---\nname: reviewer\ntools: [bash]\n---\nSECRET');
@@ -119,7 +119,7 @@ test('delegate uses a static description and accepts described or worker targets
   writeAgent(
     env.HOME,
     'worker',
-    '---\ndescription: Worker with delegate\ntools: [delegate]\n---\nSECRET',
+    '---\ndescription: Worker with worker tool\ntools: [worker]\n---\nSECRET',
   );
   await assert.rejects(run('worker'), /requires a persistent session/);
   await assert.rejects(run(), /requires a persistent session/);
@@ -129,25 +129,25 @@ test('delegate uses a static description and accepts described or worker targets
 });
 
 test('the orchestrator delegates to bundled agents, but not to an override without a description', async (t) => {
-  const h = await delegateTools(t, {});
+  const h = await workerTools(t, {});
   for (const [agent, expected] of [
     ['explorer', ['read', 'grep', 'find', 'ls', 'bash']],
     ['researcher', ['read', 'web_search', 'web_fetch']],
     ['reviewer', ['read', 'grep', 'find', 'ls', 'bash']],
   ] as const) {
-    const child = loadSession(await runTool(h.tools, 'delegate', { task: 'look', agent }));
+    const child = loadSession(await runTool(h.tools, 'worker', { task: 'look', agent }));
     assert.equal(child.agent, agent);
     assert.deepEqual(child.tools, expected);
   }
   writeAgent(h.env.HOME, 'researcher', '---\nname: researcher\ntools: [web_search]\n---\nResearch');
   await assert.rejects(
-    runTool(h.tools, 'delegate', { task: 'research', agent: 'researcher' }),
+    runTool(h.tools, 'worker', { task: 'research', agent: 'researcher' }),
     /Agent not available for delegation: researcher/,
   );
   assert.equal((await h.slopq.ls()).length, 3);
 });
 
-test('only child sessions get the delegate instructions, once per request', async (t) => {
+test('only child sessions get the worker instructions, once per request', async (t) => {
   const { env } = localHome(t);
   const options = { agent: 'explorer', model: 'faux/faux-1', cwd: env.HOME };
   const parent = createSession(options);
@@ -172,12 +172,12 @@ test('only child sessions get the delegate instructions, once per request', asyn
   }
 });
 
-test('delegate rejects self even when the current agent can delegate', async (t) => {
+test('worker rejects self even when the current agent can delegate', async (t) => {
   const { env } = localHome(t);
   writeAgent(
     env.HOME,
     'worker',
-    '---\nname: worker\ndescription: Delegating worker\ntools: [delegate, bash]\n---\nSECRET',
+    '---\nname: worker\ndescription: Delegating worker\ntools: [worker, bash]\n---\nSECRET',
   );
   writeAgent(
     env.HOME,
@@ -186,20 +186,20 @@ test('delegate rejects self even when the current agent can delegate', async (t)
   );
   const session = {
     ...sessionConfig({ model: 'faux/faux-1', agent: 'worker', cwd: env.HOME }),
-    tools: ['delegate'],
+    tools: ['worker'],
   };
   const tools = await directTools(session);
   await assert.rejects(
-    runTool(tools, 'delegate', { task: 'work', agent: 'worker' }),
+    runTool(tools, 'worker', { task: 'work', agent: 'worker' }),
     /Agent not available for delegation: worker/,
   );
   await assert.rejects(
-    runTool(tools, 'delegate', { task: 'work', agent: 'reviewer' }),
+    runTool(tools, 'worker', { task: 'work', agent: 'reviewer' }),
     /requires a persistent session/,
   );
 });
 
-test('delegate registration does not read agent directories', async (t) => {
+test('worker registration does not read agent directories', async (t) => {
   const { env, agentDir } = localHome(t);
   rmSync(agentDir, { recursive: true });
   writeFileSync(agentDir, 'not a directory');
@@ -213,10 +213,10 @@ test('delegate registration does not read agent directories', async (t) => {
     dirs: [],
   };
   const tools = await directTools(session);
-  assert.ok(tools.get('delegate'));
+  assert.ok(tools.get('worker'));
 });
 
-test('delegate discovery and revalidation use session cwd instead of process cwd', async (t) => {
+test('worker discovery and revalidation use session cwd instead of process cwd', async (t) => {
   const { env, agentDir } = localHome(t);
   const project = join(env.HOME, 'project');
   const local = writeAgent(
@@ -230,25 +230,25 @@ test('delegate discovery and revalidation use session cwd instead of process cwd
   );
   const session = {
     ...sessionConfig({ model: 'faux/faux-1', agent: 'orchestrator', cwd: project }),
-    tools: ['delegate'],
+    tools: ['worker'],
   };
   const tools = await directTools(session);
-  const tool = tools.get('delegate');
+  const tool = tools.get('worker');
   assert.ok(tool);
   assert.match(tool.description ?? '', /agent defaults to worker/);
   await assert.rejects(
-    runTool(tools, 'delegate', { task: 'work', agent: 'reviewer' }),
+    runTool(tools, 'worker', { task: 'work', agent: 'reviewer' }),
     /requires a persistent session/,
   );
   writeFileSync(local, '---\nname: wrong\n---\nBroken');
   await assert.rejects(
-    runTool(tools, 'delegate', { task: 'work', agent: 'reviewer' }),
+    runTool(tools, 'worker', { task: 'work', agent: 'reviewer' }),
     /Agent not available for delegation/,
   );
 });
 
-test('delegate resolves model suffixes over agent and parent defaults', async (t) => {
-  const h = await delegateTools(t, {
+test('worker resolves model suffixes over agent and parent defaults', async (t) => {
+  const h = await workerTools(t, {
     combos: { cheap: ['faux/faux-2'] },
   });
   const worker = (model?: string) =>
@@ -257,7 +257,7 @@ test('delegate resolves model suffixes over agent and parent defaults', async (t
       `---${model ? `\nmodel: ${model}` : ''}\n---\nWork.`,
     );
   const check = async (args: JsonObject, model: string, thinking: string) => {
-    const child = loadSession(await runTool(h.tools, 'delegate', { task: 'work', ...args }));
+    const child = loadSession(await runTool(h.tools, 'worker', { task: 'work', ...args }));
     assert.equal(child.model, model);
     assert.equal(child.thinking, thinking);
   };
@@ -274,9 +274,9 @@ test('delegate resolves model suffixes over agent and parent defaults', async (t
   await check({}, 'faux/faux-1', 'xhigh');
 });
 
-test('delegate treats an empty id as a new worker', async (t) => {
-  const h = await delegateTools(t, {});
-  const id = await runTool(h.tools, 'delegate', {
+test('worker treats an empty id as a new worker', async (t) => {
+  const h = await workerTools(t, {});
+  const id = await runTool(h.tools, 'worker', {
     task: 'work',
     id: '',
     agent: 'worker',
@@ -287,40 +287,40 @@ test('delegate treats an empty id as a new worker', async (t) => {
   assert.equal(child.model, 'faux/faux-2');
 });
 
-test('delegate treats empty agent and model placeholders as omitted for new workers', async (t) => {
-  const h = await delegateTools(t, {});
-  const defaults = loadSession(await runTool(h.tools, 'delegate', { task: 'work' }));
+test('worker treats empty agent and model placeholders as omitted for new workers', async (t) => {
+  const h = await workerTools(t, {});
+  const defaults = loadSession(await runTool(h.tools, 'worker', { task: 'work' }));
   for (const options of [{ model: '' }, { agent: '', model: '' }] as JsonObject[]) {
-    const child = loadSession(await runTool(h.tools, 'delegate', { task: 'work', ...options }));
+    const child = loadSession(await runTool(h.tools, 'worker', { task: 'work', ...options }));
     assert.equal(child.agent, defaults.agent);
     assert.equal(child.model, defaults.model);
     assert.equal(child.thinking, defaults.thinking);
   }
 });
 
-test('delegate treats empty agent and model placeholders as omitted when continuing by id', async (t) => {
-  const h = await delegateTools(t, {});
-  const id = await runTool(h.tools, 'delegate', { task: 'work' });
+test('worker treats empty agent and model placeholders as omitted when continuing by id', async (t) => {
+  const h = await workerTools(t, {});
+  const id = await runTool(h.tools, 'worker', { task: 'work' });
   const before = loadSession(id);
   for (const options of [{ model: '' }, { agent: '', model: '' }] as JsonObject[]) {
-    assert.equal(await runTool(h.tools, 'delegate', { task: 'steer', id, ...options }), id);
+    assert.equal(await runTool(h.tools, 'worker', { task: 'steer', id, ...options }), id);
     assert.deepEqual(loadSession(id), before);
   }
 });
 
 test('bare model names fail and id rejects every creation option without changing the session', async (t) => {
-  const h = await delegateTools(t, {});
+  const h = await workerTools(t, {});
   await assert.rejects(
-    runTool(h.tools, 'delegate', { task: 'work', model: 'cheap' }),
+    runTool(h.tools, 'worker', { task: 'work', model: 'cheap' }),
     /Expected model as provider\/model/,
   );
   assert.equal((await h.slopq.ls()).length, 0);
 
-  const id = await runTool(h.tools, 'delegate', { task: 'work', model: 'faux/faux-2' });
+  const id = await runTool(h.tools, 'worker', { task: 'work', model: 'faux/faux-2' });
   const before = loadSession(id);
   for (const options of [{ agent: 'worker' }, { model: 'faux/faux-1' }] as JsonObject[]) {
     await assert.rejects(
-      runTool(h.tools, 'delegate', { task: 'steer', id, ...options }),
+      runTool(h.tools, 'worker', { task: 'steer', id, ...options }),
       /Cannot use agent or model with id/,
     );
   }
@@ -328,13 +328,13 @@ test('bare model names fail and id rejects every creation option without changin
   assert.equal((await h.slopq.ls()).length, 1);
 });
 
-test('pi-ai rejects removed delegate thinking input before execution', async (t) => {
+test('pi-ai rejects removed worker thinking input before execution', async (t) => {
   const { ok, idle, events } = toolHome(t);
   const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
-  ok(['send', parent, call('delegate', { task: 'work', thinking: 'extreme' })]);
+  ok(['send', parent, call('worker', { task: 'work', thinking: 'extreme' })]);
   await idle(parent);
   const end = events(parent).findLast(
-    (event) => event.type === 'tool_execution_end' && event.toolName === 'delegate',
+    (event) => event.type === 'tool_execution_end' && event.toolName === 'worker',
   );
   assert.ok(end?.type === 'tool_execution_end');
   assert.equal(end.isError, true);
@@ -348,21 +348,21 @@ test('pi-ai rejects removed delegate thinking input before execution', async (t)
   );
 });
 
-test('delegate_list is child-scoped and delegate_cancel preserves queued input', async (t) => {
+test('worker_list is child-scoped and worker_cancel preserves queued input', async (t) => {
   const { env, ok, idle, messages, events, json, pending } = toolHome(t);
   const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
   const foreign = ok(['new', '--model', 'faux/faux-1']).trim();
-  ok(['send', parent, call('delegate', { task: 'assigned task', model: 'faux/faux-1' })]);
+  ok(['send', parent, call('worker', { task: 'assigned task', model: 'faux/faux-1' })]);
   await idle(parent);
-  const worker = toolText(messages(parent), 'delegate');
+  const worker = toolText(messages(parent), 'worker');
   await until(() => existsSync(join(env.HOME, 'ready')));
   assert.equal(json(worker, 'status').state, 'running');
   const queued = ok(['send', worker, 'queued after cancel']).trim();
   await until(() => pending(worker).includes(queued));
 
-  ok(['send', parent, call('delegate_list', {})]);
+  ok(['send', parent, call('worker_list', {})]);
   await idle(parent);
-  const rows = toolText(messages(parent), 'delegate_list').split('\n');
+  const rows = toolText(messages(parent), 'worker_list').split('\n');
   assert.equal(rows.length, 1);
   const [id, agent, state, prompt] = rows[0].split('\t');
   assert.equal(id, worker);
@@ -371,16 +371,16 @@ test('delegate_list is child-scoped and delegate_cancel preserves queued input',
   assert.equal(JSON.parse(prompt), 'assigned task');
   assert.ok(!rows[0].includes(parent) && !rows[0].includes(foreign));
 
-  ok(['send', parent, call('delegate_cancel', { id: foreign })]);
+  ok(['send', parent, call('worker_cancel', { id: foreign })]);
   await idle(parent);
   const rejected = events(parent).findLast(
-    (event) => event.type === 'tool_execution_end' && event.toolName === 'delegate_cancel',
+    (event) => event.type === 'tool_execution_end' && event.toolName === 'worker_cancel',
   );
   assert.ok(rejected?.type === 'tool_execution_end');
   assert.equal(rejected.isError, true);
   assert.match(rejected.error ?? '', /Not a child session/);
 
-  ok(['send', parent, call('delegate_cancel', { id: worker })]);
+  ok(['send', parent, call('worker_cancel', { id: worker })]);
   await idle(parent);
   assert.ok(pending(worker).includes(queued));
   await until(() => events(worker).some((event) => event.type === 'interrupt'));
@@ -415,15 +415,15 @@ for (const [model, error] of [
          }`,
       );
     const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
-    ok(['send', parent, call('delegate', { task: 'first task', model })]);
+    ok(['send', parent, call('worker', { task: 'first task', model })]);
     await idle(parent);
-    const worker = toolText(messages(parent), 'delegate');
+    const worker = toolText(messages(parent), 'worker');
     const errors = () => events(worker).filter((event) => event.type === 'error');
     const parentReports = () => reports(messages(parent), worker);
     await until(() => errors().length === 1 && parentReports().length === 1 && unlocked(worker));
     await idle(parent);
 
-    ok(['send', parent, delegateById(worker, 'second task')]);
+    ok(['send', parent, workerById(worker, 'second task')]);
     await until(() => errors().length === 2 && parentReports().length === 2 && unlocked(worker));
     await idle(parent);
     await sleep(75);
@@ -463,14 +463,14 @@ test('a broken extension fails each detached attempt before committing input', a
   assert.deepEqual(h.messages(worker.id), []);
 });
 
-test('delegate_list caps long multiline subjects at 80 code points in one JSON row', async (t) => {
-  const h = await delegateTools(t, {});
+test('worker_list caps long multiline subjects at 80 code points in one JSON row', async (t) => {
+  const h = await workerTools(t, {});
   const prompt = `first line\n${'😀'.repeat(100)}\tsecond`;
   h.slopq.ls = async () => [
     { id: 'worker', agent: 'worker', cwd: h.env.HOME, activity: 0, state: 'idle', prompt },
   ];
 
-  const output = await runTool(h.tools, 'delegate_list', {});
+  const output = await runTool(h.tools, 'worker_list', {});
   const rows = output.split('\n');
   assert.equal(rows.length, 1);
   const fields = rows[0].split('\t');
@@ -478,9 +478,9 @@ test('delegate_list caps long multiline subjects at 80 code points in one JSON r
   assert.equal(JSON.parse(fields[3]), `first line ${'😀'.repeat(69)}`);
 });
 
-test('delegate_list passes its abort signal to the listing', async (t) => {
-  const h = await delegateTools(t, {});
-  await assert.rejects(runTool(h.tools, 'delegate_list', {}, AbortSignal.abort()), {
+test('worker_list passes its abort signal to the listing', async (t) => {
+  const h = await workerTools(t, {});
+  await assert.rejects(runTool(h.tools, 'worker_list', {}, AbortSignal.abort()), {
     name: 'AbortError',
   });
 });
@@ -541,16 +541,16 @@ test('a failed worker spawn returns a tool error without a separate report', asy
   );
   rmSync(cwd, { recursive: true });
 
-  h.ok(['send', parent.id, delegateById(worker.id, 'retry after spawn failure')]);
+  h.ok(['send', parent.id, workerById(worker.id, 'retry after spawn failure')]);
   await until(() => h.json(worker.id, 'status').state === 'error');
   await h.idle(parent.id);
 
   const end = h
     .events(parent.id)
-    .findLast((event) => event.type === 'tool_execution_end' && event.toolName === 'delegate');
+    .findLast((event) => event.type === 'tool_execution_end' && event.toolName === 'worker');
   assert.ok(end?.type === 'tool_execution_end');
   assert.equal(end.isError, true);
-  assert.match(toolText(h.messages(parent.id), 'delegate'), /spawn.*ENOENT/);
+  assert.match(toolText(h.messages(parent.id), 'worker'), /spawn.*ENOENT/);
   assert.deepEqual(reports(h.messages(parent.id), worker.id), []);
   assert.equal(h.pending(worker.id).length, 1);
   assert.deepEqual(h.messages(worker.id), []);

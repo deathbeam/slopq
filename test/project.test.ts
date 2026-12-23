@@ -253,7 +253,7 @@ test('new and restarted sessions keep stored prompts after edits while run snaps
   assert.ok(!sent.includes('Old rules'));
 });
 
-test('delegated children snapshot current AGENTS.md while the parent keeps its saved prompt', async (t) => {
+test('children from the worker tool snapshot current AGENTS.md while the parent keeps its saved prompt', async (t) => {
   const { env, ok, idle, messages, json } = toolHome(t);
   const { project, nested } = gitProject(env.HOME);
   writeFileSync(join(project, 'AGENTS.md'), 'Old root rules');
@@ -273,7 +273,7 @@ test('delegated children snapshot current AGENTS.md while the parent keeps its s
   ok([
     'send',
     parent,
-    JSON.stringify(fauxToolCall('delegate', { task: 'assigned task', model: 'faux/faux-1' })),
+    JSON.stringify(fauxToolCall('worker', { task: 'assigned task', model: 'faux/faux-1' })),
   ]);
   await idle(parent);
   const reply = messages(parent).at(-1);
@@ -315,7 +315,7 @@ test('appends sorted agent and skill catalogs with raw descriptions only for age
   );
   writeFileSync(
     join(agentDir, 'delegator.md'),
-    '---\nname: delegator\ndescription: Can delegate\ntools: [delegate]\n---\nSECRET DELEGATOR BODY',
+    '---\nname: delegator\ndescription: Can delegate\ntools: [worker]\n---\nSECRET DELEGATOR BODY',
   );
   writeFileSync(join(agentDir, 'worker.md'), '---\nname: worker\ntools: []\n---\nWorker');
   writeFileSync(
@@ -363,7 +363,7 @@ test('appends sorted agent and skill catalogs with raw descriptions only for age
       '<agent>',
       '<name>delegator</name>',
       '<description>Can delegate</description>',
-      '<tools>delegate</tools>',
+      '<tools>worker</tools>',
       '</agent>',
       '<agent>',
       '<name>explorer</name>',

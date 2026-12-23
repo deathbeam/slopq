@@ -43,7 +43,7 @@ test('agents() reports effective agents sorted by ID with paths and masks invali
   const { project, nested } = gitProject(env.HOME);
   const globalWorker = describedAgent(env.HOME, 'worker', 'Global worker');
   const projectWorker = describedAgent(project, 'worker', 'Project worker');
-  const nestedWorker = describedAgent(nested, 'worker', 'Nested worker', ['bash', 'delegate']);
+  const nestedWorker = describedAgent(nested, 'worker', 'Nested worker', ['bash', 'worker']);
   const projectMasked = describedAgent(project, 'masked', 'Project masked');
   describedAgent(env.HOME, 'masked', 'Global masked');
   writeAgent(nested, 'masked', '---\nname: wrong\ndescription: Broken\n---\nBroken');
@@ -60,7 +60,7 @@ test('agents() reports effective agents sorted by ID with paths and masks invali
     {
       id: 'worker',
       description: 'Nested worker',
-      tools: ['bash', 'delegate'],
+      tools: ['bash', 'worker'],
       path: nestedWorker,
     },
   );
@@ -264,7 +264,7 @@ test('CLI prints headerless inventories with --cwd or process cwd and leaves ls 
   const global = writeAgents(join(env.HOME, '.agents'), 'Global rules');
   const root = writeAgents(project, 'Root rules');
   const leaf = writeAgents(nested, 'Nested rules');
-  const agentPath = describedAgent(nested, 'local-agent', 'Local agent', ['bash', 'delegate']);
+  const agentPath = describedAgent(nested, 'local-agent', 'Local agent', ['bash', 'worker']);
   const skillPath = describedSkill(nested, 'skill-one', 'Skill one');
   const row = (fields: string[]) => fields.map(oneLine).join('\t');
   const expectedAgents = `${slopq
