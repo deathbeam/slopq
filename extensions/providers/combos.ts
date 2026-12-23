@@ -12,7 +12,16 @@ import {
 } from '@earendil-works/pi-ai';
 import { isRecord } from '@earendil-works/pi-ai/api/json-request';
 import { MODEL_THINKING_LEVELS } from '@earendil-works/pi-ai/providers/model-schema';
-import { type ExtensionAPI, hasContent, parseModel, readSettings } from 'slopq';
+import {
+  type ExtensionAPI,
+  emptyEvent,
+  hasOutput,
+  isAborted,
+  isRetryableError,
+  markComboRetryable,
+  parseModel,
+  readSettings,
+} from 'slopq';
 
 // Keeps the members a run started with when settings change.
 type ComboModel = Model<Api> & { refs: string[] };
@@ -104,7 +113,7 @@ export default function register(api: ExtensionAPI) {
     } = options as StreamOptions & { reasoning?: ModelThinkingLevel; model?: Model<Api> };
     const now = Date.now();
     const ready = members.filter(({ model }) => (cooldowns.get(memberKey(model)) ?? 0) <= now);
-    const failures: string[] = [];
+    const failures: { key: string; message: string; retryable: boolean }[] = [];
     let last: Extract<AssistantMessageEvent, { type: 'error' }> | undefined;
     for (const { model: member, thinking: pinned } of [
       ...ready,
@@ -134,15 +143,18 @@ export default function register(api: ExtensionAPI) {
         reasoning: level === 'off' ? undefined : level,
       } as object)) {
         if (event.type === 'error') {
-          answering ||= event.error.content.some(hasContent);
+          answering ||= hasOutput(event.error);
           const final =
-            event.reason === 'aborted' ||
-            options.signal?.aborted ||
+            isAborted(event.error, options.signal, event.reason) ||
             isContextOverflow(event.error, requestModel.contextWindow);
           attempt.abort();
           if (!final) cooldowns.set(key, Date.now() + COOLDOWN_MS);
           if (!final && !answering) {
-            failures.push(`${key}: ${event.error.errorMessage || event.reason}`);
+            failures.push({
+              key,
+              message: event.error.errorMessage || event.reason,
+              retryable: isRetryableError(event.error, requestModel.contextWindow, options.signal),
+            });
             last = event;
             failed = true;
             break;
@@ -150,7 +162,7 @@ export default function register(api: ExtensionAPI) {
         } else if (event.type === 'done') {
           cooldowns.delete(key);
         }
-        if (!answering && 'partial' in event && !event.partial.content.some(hasContent)) {
+        if (!answering && emptyEvent(event)) {
           pending.push(event);
           continue;
         }
@@ -161,8 +173,12 @@ export default function register(api: ExtensionAPI) {
       if (!failed) return;
     }
     if (last) {
-      const errorMessage = `Combo ${name} failed: ${failures.join('; ')}`;
-      yield { ...last, error: { ...last.error, errorMessage } };
+      const errorMessage = `Combo ${name} failed: ${failures
+        .map(({ key, message }) => `${key}: ${message}`)
+        .join('; ')}`;
+      const error = { ...last.error, errorMessage };
+      if (failures.some((failure) => failure.retryable)) markComboRetryable(error);
+      yield { ...last, error };
     }
   }
 

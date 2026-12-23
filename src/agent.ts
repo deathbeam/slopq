@@ -9,6 +9,7 @@ import { readSettings } from './config.ts';
 import { bindTools, type ExtensionContext, type Runtime } from './extensions.ts';
 import { repairAndReadLog } from './log.ts';
 import { loadCachedModels } from './models.ts';
+import { readRetrySettings } from './retry.ts';
 import { type Session, type SessionConfig, type SessionMessage, sessionDir } from './session.ts';
 import { sanitizeText } from './text.ts';
 import { capToolResult } from './truncate.ts';
@@ -21,7 +22,7 @@ export async function createAgent(
   if (runtime.errors[0]) throw runtime.errors[0];
   if (!session.model)
     throw new Error('Select a model with --model provider/model or configure the agent');
-  readSettings(); // Fail before the runner commits input, not during compaction.
+  const retry = readRetrySettings(readSettings()); // Fail before the runner commits input.
   const { registry, hooks } = runtime;
   const ctx: ExtensionContext = {
     session: structuredClone(session),
@@ -55,7 +56,7 @@ export async function createAgent(
         .filter(Boolean)
         .map((line) => JSON.parse(line))
     : [];
-  const compaction = createCompaction(registry, sessionId, dir);
+  const compaction = createCompaction(registry, sessionId, dir, retry);
   const agent = new Agent({
     sessionId,
     streamFn: compaction.streamFn,

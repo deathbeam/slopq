@@ -6,7 +6,6 @@ import {
   type AssistantMessage,
   type AssistantMessageEvent,
   contentText,
-  isContextOverflow,
   lazyStream,
   type Message,
   type Model,
@@ -22,16 +21,14 @@ import {
   estimateMessageTokens,
   estimateTextTokens,
 } from '@earendil-works/pi-ai/utils/estimate';
-import { retryAssistantCall } from '@earendil-works/pi-ai/utils/retry';
 import { isMissing, readSettings } from './config.ts';
+import { type RetrySettings, streamWithRetry } from './retry.ts';
 import { parseModel, writeJsonAtomic } from './session.ts';
-import { hasContent, oneLine, sanitizeText } from './text.ts';
+import { oneLine, sanitizeText } from './text.ts';
 
 const VERSION = 1;
 const SUMMARY_PREFIX = 'Summary of earlier conversation messages:\n';
 const DEFAULT_THRESHOLD_PERCENT = 90;
-// Pi's own defaults for agent retries.
-const SUMMARY_RETRY = { enabled: true, maxRetries: 3, baseDelayMs: 2000 };
 
 type Cache = {
   version: number;
@@ -166,20 +163,6 @@ function compactedRequest(
   };
 }
 
-function hasOutput(message: AssistantMessage) {
-  return message.usage.output > 0 || message.content.some(hasContent);
-}
-
-function emptyEvent(event: AssistantMessageEvent) {
-  return (
-    'partial' in event &&
-    !hasOutput(event.partial) &&
-    !event.type.startsWith('toolcall') &&
-    !('delta' in event && event.delta) &&
-    !('content' in event && event.content)
-  );
-}
-
 function summaryContent(message: Message) {
   if (typeof message.content === 'string') return message.content;
   return message.content
@@ -243,7 +226,12 @@ function compactionSettings(models: Models, fallback: Model<Api>) {
   return { model: selected, thinking, thresholdPercent };
 }
 
-export function createCompaction(models: Models, sessionId: string, dir?: string) {
+export function createCompaction(
+  models: Models,
+  sessionId: string,
+  dir: string | undefined,
+  retry: RetrySettings,
+) {
   let cache = dir ? readCache(dir) : undefined;
   let retryUsed = false;
 
@@ -283,21 +271,20 @@ export function createCompaction(models: Models, sessionId: string, dir?: string
     signal?.throwIfAborted();
     let message: AssistantMessage;
     try {
-      message = await retryAssistantCall(
-        () =>
-          models.completeSimple(selected, summaryContext, {
-            reasoning: thinking === 'off' ? undefined : thinking,
-            signal,
-            toolChoice: 'none',
-            maxRetries: 0,
-            maxTokens: output,
-            sessionId,
-            disableContinuation: true,
-            cacheRetention: 'none',
-          }),
-        SUMMARY_RETRY,
-        signal,
-      );
+      message = await streamWithRetry(
+        selected,
+        {
+          reasoning: thinking === 'off' ? undefined : thinking,
+          signal,
+          toolChoice: 'none',
+          maxTokens: output,
+          sessionId,
+          disableContinuation: true,
+          cacheRetention: 'none',
+        },
+        retry,
+        (options) => models.streamSimple(selected, summaryContext, options),
+      ).result();
     } catch (error) {
       throw new Error(
         `Compaction summary failed: ${error instanceof Error ? error.message : error}`,
@@ -413,58 +400,28 @@ export function createCompaction(models: Models, sessionId: string, dir?: string
       signal,
       false,
     );
-    for (;;) {
-      const pending: AssistantMessageEvent[] = [];
-      let output = false;
-      let retry = false;
-      const stream = models.streamSimple(model, prepared.context, options);
-      for await (const event of stream) {
-        const terminal = event.type === 'done' || event.type === 'error';
-        const retryableTerminal =
-          event.type === 'error' || (event.type === 'done' && event.reason === 'length');
-        const message =
-          event.type === 'done' ? event.message : event.type === 'error' ? event.error : undefined;
-        if (
-          retryableTerminal &&
-          message &&
-          !output &&
-          !hasOutput(message) &&
-          !retryUsed &&
-          !signal?.aborted &&
-          isContextOverflow(message, model.contextWindow)
-        ) {
-          const forced = await prepare(
-            context,
-            model,
-            selected,
-            thinking,
-            thresholdPercent,
-            signal,
-            true,
-          );
-          if (forced.context !== context && forced.key !== prepared.key) {
-            retryUsed = true;
-            prepared = forced;
-            retry = true;
-            break;
-          }
-        }
-
-        if (!output && emptyEvent(event)) {
-          pending.push(event);
-          continue;
-        }
-        if (!output) {
-          output = true;
-          yield* pending.splice(0);
-        }
-        yield event;
-        if (terminal) return;
-      }
-      if (retry) continue;
-      yield* pending;
-      return;
-    }
+    yield* streamWithRetry(
+      model,
+      options,
+      retry,
+      (requestOptions) => models.streamSimple(model, prepared.context, requestOptions),
+      async () => {
+        if (retryUsed) return false;
+        const forced = await prepare(
+          context,
+          model,
+          selected,
+          thinking,
+          thresholdPercent,
+          signal,
+          true,
+        );
+        if (forced.context === context || forced.key === prepared.key) return false;
+        retryUsed = true;
+        prepared = forced;
+        return true;
+      },
+    );
   }
 
   return {

@@ -39,12 +39,11 @@ export default function register(api: ExtensionAPI) {
     async execute(_toolCallId, { task, agent, id: worker, model }, _signal, _onUpdate, ctx) {
       if (ctx.session.parentId) throw new Error('Workers cannot delegate');
       if (worker) {
-        if (agent !== undefined || model !== undefined)
-          throw new Error('Cannot use agent or model with id');
+        if (agent || model) throw new Error('Cannot use agent or model with id');
         await ctx.slopq.send(worker, task);
         return { content: [{ type: 'text', text: worker }] };
       }
-      const target = agent ?? 'worker';
+      const target = agent || 'worker';
       const candidate = ctx.slopq.agents().find((entry) => entry.id === target);
       if (
         !candidate ||
@@ -52,7 +51,7 @@ export default function register(api: ExtensionAPI) {
         (!candidate.description && candidate.id !== 'worker')
       )
         throw new Error(`Agent not available for delegation: ${target}`);
-      const id = ctx.slopq.new({ agent: target, model });
+      const id = ctx.slopq.new({ agent: target, model: model || undefined });
       await ctx.slopq.send(id, task);
       return { content: [{ type: 'text', text: id }] };
     },

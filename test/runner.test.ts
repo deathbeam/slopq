@@ -1308,6 +1308,29 @@ test('spawn, model and runner startup failures are visible and release ownership
   assert.match(s.ok(['ls']), new RegExp(`^${bad}\\tdefault\\terror\\t`, 'm'));
 });
 
+test('background retry diagnostics sanitize non-TTY runner.log output', async (t) => {
+  const s = session(t);
+  s.settings({ retry: { maxRetries: 1, baseDelayMs: 0, maxDelayMs: 0 } });
+  s.fake([
+    fauxAssistantMessage([], {
+      stopReason: 'error',
+      errorMessage: 'bad\x1b[31m\x07\u202e\nforged',
+    }),
+    fauxAssistantMessage('recovered'),
+  ]);
+  s.send('goal');
+  await s.idle();
+  const log = readFileSync(s.path('runner.log'), 'utf8');
+  assert.match(log, /slopq: retry attempt 1\/1 in 0ms: bad forged/);
+  for (const control of ['\x1b', '\x07', '\u202e']) assert.ok(!log.includes(control));
+  assert.doesNotMatch(log, /\nforged/);
+  assert.equal(
+    s.events().some((event) => JSON.stringify(event).includes('slopq: retry')),
+    false,
+  );
+  assert.equal(await s.start('last', s.id), 'recovered');
+});
+
 test('ls reports waiting, then pending and running after a worker report arrives', async (t) => {
   const s = session(t);
   withEnv(t, s.env);
@@ -1693,6 +1716,31 @@ test('a detached startup report stays queued once when the parent cannot start',
   assert.match(report.text, new RegExp(`^\\[worker ${worker.id} error\\].*Unknown model`));
   assert.equal(h.unlocked(worker.id), true);
   assert.equal(h.unlocked(parent.id), true);
+});
+
+test('invalid retry settings fail before input is committed', async (t) => {
+  const s = session(t);
+  s.settings({ retry: { maxRetries: -1 } });
+  const first = s.send('original');
+  await until(() => s.status().state === 'error' && s.unlocked(s.id));
+  assert.deepEqual(s.status(), {
+    state: 'error',
+    message: 'Invalid settings: retry.maxRetries must be a non-negative integer',
+  });
+  assert.deepEqual(s.pending(), [first]);
+  assert.deepEqual(s.messages(), []);
+
+  s.settings({ retry: { maxRetries: 0 } });
+  const next = s.send('wake');
+  await s.idle();
+  assert.deepEqual(s.pending(), []);
+  assert.deepEqual(
+    s
+      .messages()
+      .filter((message) => message.role === 'user')
+      .map((message) => message.requestId),
+    [first, next],
+  );
 });
 
 test('malformed settings leave non-combo input pending until the next send', async (t) => {

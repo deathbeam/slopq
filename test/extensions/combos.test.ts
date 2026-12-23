@@ -929,6 +929,162 @@ test('6. actual member identity replays into a following turn answered by anothe
   );
 });
 
+test('6. a fully failed combo retries all members in order before succeeding', async (t) => {
+  const first = fauxProvider({ provider: 'retry-round-a', models: [{ id: 'one' }] });
+  const second = fauxProvider({ provider: 'retry-round-b', models: [{ id: 'two' }] });
+  const h = streamHome(t, [first.provider, second.provider], {
+    ...settings('retry-round-a/one', 'retry-round-b/two'),
+    retry: { maxRetries: 1, baseDelayMs: 0, maxDelayMs: 0 },
+  });
+  t.mock.method(console, 'error', () => {});
+  const firstCalls = script(first, () =>
+    firstCalls.length === 1 ? earlyError('first temporary') : fauxAssistantMessage('recovered'),
+  );
+  const secondCalls = script(second, () => earlyError('second temporary'));
+  const session = createSession({ model: 'combo/cheap', cwd: h.env.HOME });
+  const agent = await freshAgent(session);
+  await agent.prompt('question');
+  assert.equal(firstCalls.length, 2);
+  assert.equal(secondCalls.length, 1);
+  const last = agent.state.messages.at(-1);
+  assert.ok(last?.role === 'assistant');
+  assert.equal(contentText(last.content), 'recovered');
+});
+
+test('6. connection aborted makes a combo with another quota failure retryable', async (t) => {
+  const first = fauxProvider({ provider: 'retry-mixed-a', models: [{ id: 'one' }] });
+  const second = fauxProvider({ provider: 'retry-mixed-b', models: [{ id: 'two' }] });
+  const h = streamHome(t, [first.provider, second.provider], {
+    ...settings('retry-mixed-a/one', 'retry-mixed-b/two'),
+    retry: { maxRetries: 1, baseDelayMs: 0, maxDelayMs: 0 },
+  });
+  t.mock.method(console, 'error', () => {});
+  const firstCalls = script(first, () => earlyError('connection aborted'));
+  const secondCalls = script(second, () =>
+    secondCalls.length === 1 ? earlyError('insufficient_quota') : fauxAssistantMessage('recovered'),
+  );
+  const session = createSession({ model: 'combo/cheap', cwd: h.env.HOME });
+  const agent = await freshAgent(session);
+  await agent.prompt('question');
+  assert.equal(firstCalls.length, 2);
+  assert.equal(secondCalls.length, 2);
+  const last = agent.state.messages.at(-1);
+  assert.ok(last?.role === 'assistant');
+  assert.equal(contentText(last.content), 'recovered');
+});
+
+test('6. quota on every combo member is not retried and names every member', async (t) => {
+  const first = fauxProvider({ provider: 'retry-quota-a', models: [{ id: 'one' }] });
+  const second = fauxProvider({ provider: 'retry-quota-b', models: [{ id: 'two' }] });
+  const h = streamHome(t, [first.provider, second.provider], {
+    ...settings('retry-quota-a/one', 'retry-quota-b/two'),
+    retry: { maxRetries: 3, baseDelayMs: 0, maxDelayMs: 0 },
+  });
+  t.mock.method(console, 'error', () => {});
+  const firstCalls = script(first, () => earlyError('insufficient_quota'));
+  const secondCalls = script(second, () => earlyError('billing limit'));
+  const session = createSession({ model: 'combo/cheap', cwd: h.env.HOME });
+  const agent = await freshAgent(session);
+  await agent.prompt('question');
+  assert.equal(firstCalls.length, 1);
+  assert.equal(secondCalls.length, 1);
+  const last = agent.state.messages.at(-1);
+  assert.ok(last?.role === 'assistant');
+  assert.match(last.errorMessage ?? '', /retry-quota-a\/one: insufficient_quota/);
+  assert.match(last.errorMessage ?? '', /retry-quota-b\/two: billing limit/);
+});
+
+test('6. usage-only member output prevents fallback and a whole-combo retry', async (t) => {
+  const first = fauxProvider({ provider: 'retry-usage-a', models: [{ id: 'one' }] });
+  const second = fauxProvider({ provider: 'retry-usage-b', models: [{ id: 'two' }] });
+  const failure = earlyError('first empty');
+  failure.usage = { ...failure.usage, output: 1 };
+  const terminal = { type: 'error', reason: 'error', error: failure } as AssistantMessageEvent;
+  const eventsProvider = eventProvider(first, [terminal]);
+  let firstCalls = 0;
+  const firstProvider: Provider = {
+    ...eventsProvider,
+    streamSimple: (model, context, options) => {
+      firstCalls++;
+      return eventsProvider.streamSimple(model, context, options);
+    },
+  };
+  const h = streamHome(t, [firstProvider, second.provider], {
+    ...settings('retry-usage-a/one', 'retry-usage-b/two'),
+    retry: { maxRetries: 1, baseDelayMs: 0, maxDelayMs: 0 },
+  });
+  t.mock.method(console, 'error', () => {});
+  const secondCalls = script(second, () => earlyError('second unknown'));
+  const session = createSession({ model: 'combo/cheap', cwd: h.env.HOME });
+  const agent = await freshAgent(session);
+  await agent.prompt('question');
+  assert.equal(firstCalls, 1);
+  assert.equal(secondCalls.length, 0);
+  const last = agent.state.messages.at(-1);
+  assert.ok(last?.role === 'assistant');
+  assert.equal(last.stopReason, 'error');
+  assert.equal(last.errorMessage, 'first empty');
+  assert.equal(last.usage.output, 1);
+});
+
+test('4. usage in a buffered partial prevents fallback and preserves events', async (t) => {
+  const first = fauxProvider({ provider: 'buffered-usage-a', models: [{ id: 'one' }] });
+  const second = fauxProvider({ provider: 'buffered-usage-b', models: [{ id: 'two' }] });
+  const partial = fauxAssistantMessage([]);
+  partial.stopReason = 'pending';
+  partial.usage = { ...partial.usage, output: 1 };
+  const failure = earlyError('empty terminal');
+  const firstEvents: AssistantMessageEvent[] = [
+    { type: 'start', partial },
+    { type: 'error', reason: 'error', error: failure },
+  ];
+  second.setResponses([fauxAssistantMessage('must not run')]);
+  const { models } = await setup(t, settings('buffered-usage-a/one', 'buffered-usage-b/two'), [
+    eventProvider(first, firstEvents),
+    second.provider,
+  ]);
+  const { message, events } = await request(models);
+  assert.equal(message, failure);
+  assert.deepEqual(events, firstEvents);
+  assert.equal(second.state.callCount, 0);
+});
+
+for (const [index, [name, terminal]] of (
+  [
+    ['event reason', { type: 'error', reason: 'aborted', error: earlyError('odd gateway blip') }],
+    [
+      'message stop reason',
+      {
+        type: 'error',
+        reason: 'error',
+        error: fauxAssistantMessage([], {
+          stopReason: 'aborted',
+          errorMessage: 'odd gateway blip',
+        }),
+      },
+    ],
+    [
+      'explicit cancellation text',
+      { type: 'error', reason: 'error', error: earlyError('This operation was aborted') },
+    ],
+  ] as const
+).entries()) {
+  test(`4. abort ${name} is final with inconsistent metadata`, async (t) => {
+    const first = fauxProvider({ provider: `abort-metadata-${index}-a`, models: [{ id: 'one' }] });
+    const second = fauxProvider({ provider: `abort-metadata-${index}-b`, models: [{ id: 'two' }] });
+    second.setResponses([fauxAssistantMessage('must not run')]);
+    const { models } = await setup(
+      t,
+      settings(`abort-metadata-${index}-a/one`, `abort-metadata-${index}-b/two`),
+      [eventProvider(first, [terminal]), second.provider],
+    );
+    const { message, events } = await request(models);
+    assert.equal(message.errorMessage, terminal.error.errorMessage);
+    assert.equal(events.at(-1), terminal);
+    assert.equal(second.state.callCount, 0);
+  });
+}
+
 test('7. models lists combo IDs and combos never implicitly select a model', (t) => {
   const h = home(t);
   h.fake();

@@ -287,6 +287,27 @@ test('delegate treats an empty id as a new worker', async (t) => {
   assert.equal(child.model, 'faux/faux-2');
 });
 
+test('delegate treats empty agent and model placeholders as omitted for new workers', async (t) => {
+  const h = await delegateTools(t, {});
+  const defaults = loadSession(await runTool(h.tools, 'delegate', { task: 'work' }));
+  for (const options of [{ model: '' }, { agent: '', model: '' }] as JsonObject[]) {
+    const child = loadSession(await runTool(h.tools, 'delegate', { task: 'work', ...options }));
+    assert.equal(child.agent, defaults.agent);
+    assert.equal(child.model, defaults.model);
+    assert.equal(child.thinking, defaults.thinking);
+  }
+});
+
+test('delegate treats empty agent and model placeholders as omitted when continuing by id', async (t) => {
+  const h = await delegateTools(t, {});
+  const id = await runTool(h.tools, 'delegate', { task: 'work' });
+  const before = loadSession(id);
+  for (const options of [{ model: '' }, { agent: '', model: '' }] as JsonObject[]) {
+    assert.equal(await runTool(h.tools, 'delegate', { task: 'steer', id, ...options }), id);
+    assert.deepEqual(loadSession(id), before);
+  }
+});
+
 test('bare model names fail and id rejects every creation option without changing the session', async (t) => {
   const h = await delegateTools(t, {});
   await assert.rejects(

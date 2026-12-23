@@ -22,6 +22,13 @@ export type { FileLockOptions } from './lock.ts';
 export { withFileLock } from './lock.ts';
 export type { ListModelsOptions } from './models.ts';
 export type { AgentInfo, SkillInfo } from './project.ts';
+export {
+  emptyEvent,
+  hasOutput,
+  isAborted,
+  isRetryableError,
+  markComboRetryable,
+} from './retry.ts';
 export type {
   Session,
   SessionConfig,

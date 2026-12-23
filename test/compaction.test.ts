@@ -682,7 +682,10 @@ test('compaction threshold rejects invalid settings before dispatch', async (t) 
 
 test('summary failure and oversized latest input fail clearly before a main request', async (t) => {
   await t.test('summary failure', async (t) => {
-    const { faux, config } = environment(t, 300, { compaction: { model: 'faux/summary' } });
+    const { faux, config } = environment(t, 300, {
+      retry: { maxRetries: 0 },
+      compaction: { model: 'faux/summary' },
+    });
     const calls = script(faux, (call) =>
       isSummary(call) ? earlyError('summary broken') : fauxAssistantMessage('must not run'),
     );
@@ -786,7 +789,7 @@ test('a temporary summary error succeeds on retry', async (t) => {
 
 for (const [error, expected] of [
   ['503 service unavailable', [2000, 4000, 8000]],
-  ['summary broken', []],
+  ['summary broken', [2000, 4000, 8000]],
 ] as const) {
   test(`raw history that still fits is sent after ${error}`, async (t) => {
     const { faux, config } = environment(t);
@@ -802,8 +805,13 @@ for (const [error, expected] of [
     assert.equal(summaryCalls(calls).length, expected.length + 1);
     assert.equal(mainCalls(calls).length, 1);
     assert.match(requestText(mainCalls(calls)[0]), /u{400}\n.*a{400}\ngoal/s);
-    assert.equal(warnings.length, 1);
-    assert.match(warnings[0], new RegExp(`^slopq: compaction: .*${error}$`));
+    const fallback = warnings.filter((line) => line.startsWith('slopq: compaction:'));
+    assert.equal(fallback.length, 1);
+    assert.match(fallback[0], new RegExp(`^slopq: compaction: .*${error}$`));
+    assert.equal(
+      warnings.filter((line) => line.startsWith('slopq: retry')).length,
+      expected.length,
+    );
     assert.equal(existsSync(join(sessionDir(session.id), 'compaction.json')), false);
 
     await agent.prompt('next');
@@ -834,7 +842,11 @@ for (const [size, fits] of [
     assert.deepEqual(delays, [2000, 4000, 8000]);
     assert.ok(readFileSync(cachePath).equals(saved));
     assert.equal(mainCalls(calls).length, fits ? 2 : 1);
-    assert.equal(warnings.length, fits ? 1 : 0);
+    assert.equal(
+      warnings.filter((line) => line.startsWith('slopq: compaction:')).length,
+      fits ? 1 : 0,
+    );
+    assert.equal(warnings.filter((line) => line.startsWith('slopq: retry')).length, 3);
     const last = agent.state.messages.at(-1);
     assert.ok(last?.role === 'assistant');
     if (fits) {
@@ -845,6 +857,34 @@ for (const [size, fits] of [
     }
   });
 }
+
+test('summary retries an unknown error with the configured backoff', async (t) => {
+  const { faux, config } = environment(t, 300, {
+    retry: { maxRetries: 2, baseDelayMs: 2000, maxDelayMs: 3000 },
+    compaction: { model: 'faux/summary' },
+  });
+  const delays = mockBackoff(t);
+  const warnings = captureWarnings(t);
+  const calls = script(faux, (call) => {
+    if (!isSummary(call)) return fauxAssistantMessage('answer');
+    return summaryCalls(calls).length <= 2
+      ? earlyError('odd summary gateway')
+      : fauxAssistantMessage('summary');
+  });
+  const session = save(config, largeHistory());
+  const agent = await freshAgent(session);
+  await agent.prompt('goal');
+  assert.deepEqual(delays, [2000, 3000]);
+  assert.equal(summaryCalls(calls).length, 3);
+  assert.equal(mainCalls(calls).length, 1);
+  assert.equal(warnings.length, 2);
+  assert.match(warnings[0], /attempt 1\/2 in 2000ms: odd summary gateway/);
+  assert.match(warnings[1], /attempt 2\/2 in 3000ms: odd summary gateway/);
+  const last = agent.state.messages.at(-1);
+  assert.ok(last?.role === 'assistant');
+  assert.equal(last.stopReason, 'stop');
+  assert.ok(existsSync(join(sessionDir(session.id), 'compaction.json')));
+});
 
 test('an empty summary for a request that still fits sends the raw history', async (t) => {
   const { faux, config } = environment(t);
@@ -861,7 +901,7 @@ test('an empty summary for a request that still fits sends the raw history', asy
 });
 
 test('a failed summary in a forced overflow retry ends with the summary error', async (t) => {
-  const { faux, config } = environment(t);
+  const { faux, config } = environment(t, 300, { retry: { maxRetries: 0 } });
   const warnings = captureWarnings(t);
   const calls = script(faux, (call) =>
     isSummary(call) ? earlyError('summary broken') : overflow(),
@@ -909,7 +949,8 @@ test('abort during the summary backoff ends the run as aborted', async (t) => {
   assert.ok(last?.role === 'assistant');
   assert.equal(last.stopReason, 'aborted');
   assert.equal(calls.length, 1);
-  assert.deepEqual(warnings, []);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /^slopq: retry attempt 1\/3 in 2000ms: 503 service unavailable$/);
 });
 
 test('abort cancels the direct summary call', async (t) => {
@@ -973,6 +1014,38 @@ test('early overflow compacts and retries once without duplicating saved message
     events.filter((event) => event.type === 'message_end' && event.message.role === 'assistant')
       .length,
     1,
+  );
+});
+
+test('an unknown error followed by overflow still compacts and succeeds', async (t) => {
+  const { h, faux, config } = environment(t, 300, {
+    retry: { maxRetries: 1, baseDelayMs: 0, maxDelayMs: 0 },
+  });
+  captureWarnings(t);
+  const calls = script(faux, (call) => {
+    if (isSummary(call)) return fauxAssistantMessage('summary');
+    const attempt = mainCalls(calls).length;
+    if (attempt === 1) return earlyError('odd gateway blip');
+    if (attempt === 2) return overflow();
+    return fauxAssistantMessage('answer');
+  });
+  const session = save(config, [
+    user('old goal'),
+    fauxAssistantMessage('old answer', { timestamp: 2 }),
+  ]);
+  const agent = await freshAgent(session);
+  await agent.prompt('new goal');
+  assert.equal(mainCalls(calls).length, 3);
+  assert.equal(summaryCalls(calls).length, 1);
+  assert.match(requestText(mainCalls(calls)[2]), /Summary of earlier conversation/);
+  const last = agent.state.messages.at(-1);
+  assert.ok(last?.role === 'assistant');
+  assert.equal(contentText(last.content), 'answer');
+  assert.equal(
+    h
+      .messages(session.id)
+      .filter((message) => message.role === 'assistant' && message.stopReason === 'error').length,
+    0,
   );
 });
 
@@ -1046,7 +1119,9 @@ for (const [name, message] of [
   ['normal length', fauxAssistantMessage([], { stopReason: 'length' })],
 ] as const) {
   test(`${name} is not an early overflow retry`, async (t) => {
-    const { faux, config } = environment(t);
+    const settings =
+      name === 'throttling' || name === 'other error' ? { retry: { maxRetries: 0 } } : undefined;
+    const { faux, config } = environment(t, 300, settings);
     const calls = script(faux, () => message);
     const session = save(config, [
       user('old goal'),
@@ -1535,7 +1610,7 @@ for (const [kind, response, expected] of [
 
 for (const coverage of ['unchanged', 'extended']) {
   test(`a smaller window regenerates an oversized summary with ${coverage} coverage`, async (t) => {
-    const { faux, config } = environment(t, 32768);
+    const { faux, config } = environment(t, 32768, { retry: { maxRetries: 0 } });
     faux.models[0].maxTokens = 8192;
     faux.models[1].contextWindow = 8192;
     const session = save(config, [
@@ -1581,7 +1656,9 @@ test('a failed summary after a hook model switch sends the saved summary and kee
     provider: 'other',
     models: [{ id: 'other', contextWindow: 300, maxTokens: 2000 }],
   });
-  const { h, faux, config, project } = environment(t, 300, undefined, [other.provider]);
+  const { h, faux, config, project } = environment(t, 300, { retry: { maxRetries: 0 } }, [
+    other.provider,
+  ]);
   const switchPath = join(project, 'model');
   writeFileSync(switchPath, 'faux/main');
   h.extension(

@@ -492,11 +492,22 @@ test('mutations validate ids, text, statuses, dependencies and cycles and preser
       { plan: 'good-plan', title: 'T', goal: 'G', detail: 'D', status: 'done' },
       /status: expected one of/,
     ],
+    [
+      'plan_task',
+      { plan: 'good-plan', title: 'T', goal: 'G', detail: 'D', status: '' },
+      /status: expected one of/,
+    ],
     ['plan_update', { plan: 'good-plan', task: 't1', status: 'done' }, /status: expected one of/],
     ['plan_update', { plan: 'good-plan', task: 't1', note: {} }, /note: expected string/],
     ['plan_update', { plan: 'good-plan', task: 't1', dependsOn: [{}] }, /dependsOn\.0: expected/],
     ['plan_update', { plan: 'good-plan', task: 't1' }, /needs status/],
     ['plan_update', { plan: 'good-plan', status: 'completed' }, /needs a task/],
+    [
+      'plan_update',
+      { plan: 'good-plan', task: '', status: 'completed', dependsOn: [], note: 'n' },
+      /needs a task/,
+    ],
+    ['plan_update', { plan: 'good-plan', task: '', dependsOn: ['t1'], note: 'n' }, /needs a task/],
     [
       'plan_task',
       { plan: 'good-plan', title: 'T', goal: 'G', detail: 'D', dependsOn: ['t9'] },
@@ -526,6 +537,40 @@ test('mutations validate ids, text, statuses, dependencies and cycles and preser
     await runTool(tools, 'plan_update', { plan: 'good-plan', task: 't1', dependsOn: [] }),
     't1 [pending] First\ngood-plan 0/2',
   );
+  assert.equal(
+    await runTool(tools, 'plan_update', {
+      plan: 'good-plan',
+      task: '',
+      dependsOn: [],
+      note: 'plan note',
+    }),
+    'note: plan note\ngood-plan Good plan 0/2',
+  );
+  assert.equal(
+    await runTool(tools, 'plan_update', {
+      plan: 'good-plan',
+      task: '',
+      dependsOn: [],
+      status: '',
+      title: 'Renamed plan',
+    }),
+    'good-plan Renamed plan 0/2',
+  );
+  assert.equal(
+    await runTool(tools, 'plan_update', {
+      plan: 'good-plan',
+      task: 't2',
+      dependsOn: [],
+      status: '',
+    }),
+    't2 [pending] Second\ngood-plan 0/2',
+  );
+  await unchanged('plan_update', { plan: 'good-plan', task: 't1', status: '' }, /needs status/);
+  const updated = JSON.parse(snapshot());
+  assert.equal(updated.title, 'Renamed plan');
+  assert.deepEqual(updated.notes, ['plan note']);
+  assert.deepEqual(updated.tasks[1].dependsOn, []);
+  assert.equal(updated.tasks[1].status, 'pending');
 });
 
 test('concurrent writers serialize task ids and atomic writes across processes', async (t) => {

@@ -25,6 +25,7 @@ export type Call = {
   sessionId: string | undefined;
   disableContinuation: boolean | undefined;
   cacheRetention: string | undefined;
+  maxRetries: number | undefined;
 };
 
 export const earlyError = (message: string) =>
@@ -73,6 +74,7 @@ export function script(
       sessionId: options?.sessionId,
       disableContinuation: options?.disableContinuation,
       cacheRetention: options?.cacheRetention,
+      maxRetries: options?.maxRetries,
     };
     calls.push(current);
     faux.appendResponses([response]);

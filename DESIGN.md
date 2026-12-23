@@ -56,11 +56,23 @@ quarter of the model's window for the answer, whichever is smaller. Requests reu
 until they exceed this budget for the current model. The size check counts the usage that providers
 report for answers given after the summary was written, and ignores older usage. High usage alone does
 not repeat a summary that would cover nothing new. When single turns nearly fill the window, every
-request can need a new summary. Temporary summary errors are retried three times. If the summary still
+request can need a new summary. Summary errors are retried three times by default. If the summary still
 fails, slopq sends the request without a new one when that leaves at least half of the reserve free.
 Otherwise the turn ends with the summary error. A retry after a context overflow does not reuse the
 saved summary as is and has no such fallback. If it can cover nothing new and the text already fits,
 slopq makes no summary and the provider's error stands. Cancelling ends the turn without a fallback.
+
+Top-level `retry` settings apply to normal answers, summaries, and fully failed combos.
+`retry.maxRetries` defaults to 3, `retry.baseDelayMs` to 2000, and `retry.maxDelayMs` to 60000.
+Set `retry.maxRetries` to 0 to disable retries. It must be a non-negative safe integer. Delay settings
+must be integers from 0 through 2147483647. The first delay is the smaller of the base and the cap.
+Later delays double up to the cap, and a zero base stays zero. Aborts, context overflow, quota or
+billing limits, and permanent errors are not retried. Retries and combo fallback stop when
+`usage.output` is positive or text, thinking, signatures, redacted content, tool-call events, or
+nonempty deltas arrive. Buffered events from failed attempts are discarded unless output makes the
+terminal event final, which preserves that evidence. Combo members still run in order before the
+combo itself retries. Each retry prints one sanitized stderr line. Detached runners write that line
+to `runner.log`. Attach does not display it.
 
 `src/session.ts` owns generic provider data within session metadata. Named sessions persist it in
 `meta.json` under `providerData`, keyed by provider, instead of adding another state file. One-off

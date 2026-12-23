@@ -34,7 +34,7 @@ interface PlanTaskArgs extends PlanArgs {
 interface PlanUpdateArgs {
   plan: string;
   task?: string;
-  status?: PlanStatus;
+  status?: PlanStatus | '';
   note?: string;
   title?: string;
   goal?: string;
@@ -322,7 +322,7 @@ async function updatePlan(
     const detail = argText(input.detail);
     const note = input.note?.trim() ? input.note : undefined;
     if (!input.task) {
-      if (status || dependsOn)
+      if (status || dependsOn?.length)
         throw new Error('plan_update needs a task to change its status or dependsOn.');
       if (!note && !title && !goal && !detail)
         throw new Error('plan_update needs a task, or a note, title, goal or detail for the plan.');
@@ -493,9 +493,9 @@ export default function register(api: ExtensionAPI) {
         },
         status: {
           type: 'string',
-          enum: [...STATUSES],
+          enum: ['', ...STATUSES],
           description:
-            "Set in_progress when work starts. Mark completed only after the goal's check passes and put the result in note. Use blocked for stalled or unverified work and note what remains. Use cancelled for dropped tasks and note why.",
+            "Set in_progress when work starts. Mark completed only after the goal's check passes and put the result in note. Use blocked for stalled or unverified work and note what remains. Use cancelled for dropped tasks and note why. Use an empty string when a value is required but no status change is intended.",
         },
         note: { type: 'string', description: 'The note to append.' },
         title: { type: 'string', description: 'New title.' },
@@ -522,6 +522,7 @@ export default function register(api: ExtensionAPI) {
         'detail',
         'dependsOn',
       ]);
+      if (args.status === '') delete args.status;
       const result = await updatePlan(repoRoot(ctx.cwd), args, signal);
       const text = result.task
         ? `${taskLine(result.task)}\n${result.plan.id} ${planCount(result.plan)}`

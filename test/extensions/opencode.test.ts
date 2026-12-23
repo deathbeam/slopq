@@ -217,7 +217,9 @@ const catalog = {
 };
 
 test('OpenCode Go sends a fresh x-opencode-session per run and reuses persistent IDs', async (t) => {
-  const { env } = home(t);
+  const h = home(t);
+  const { env } = h;
+  h.settings({ retry: { maxRetries: 0 } });
   withEnv(t, {
     ...env,
     OPENCODE_API_KEY: 'dummy',
