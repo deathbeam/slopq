@@ -29,7 +29,8 @@ import {
   type SessionMessage,
   type SessionState,
 } from '../src/session.ts';
-import { renderFooter, tokenize } from '../src/tui/attach.ts';
+import { sessionSubject } from '../src/text.ts';
+import { PendingInputs, renderFooter, tokenize } from '../src/tui/attach.ts';
 import { Transcript } from '../src/tui/transcript.ts';
 import { authPath, readAuth } from './auth-fixture.ts';
 import {
@@ -389,6 +390,93 @@ test('footer sanitizes before colouring and resets colours truncated inside perc
   }
 });
 
+test('queued previews follow IDs through handoff, crash recovery and clear', async (t) => {
+  const h = localHome(t);
+  const session = createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
+  const dir = h.path(session.id);
+  let transcript = new Transcript();
+  let pending = new PendingInputs();
+  function request(id: string, text: string) {
+    writeFileSync(h.path(session.id, `inbox/${id}`), JSON.stringify({ text }));
+  }
+  function commit(id: string, text: string) {
+    appendFileSync(
+      h.path(session.id, 'messages.jsonl'),
+      lines({ role: 'user', requestId: id, content: [{ type: 'text', text }], timestamp: 0 }),
+    );
+  }
+  async function refresh() {
+    const ids = readdirSync(h.path(session.id, 'inbox')).sort();
+    const readMessages = ids.some((id) => !transcript.committed.has(id));
+    await transcript.refresh(dir, undefined, readMessages);
+    return pending.refresh(dir, ids, transcript.committed);
+  }
+  function rows(width = 120) {
+    return pending.render(width).map((line) => plain(line));
+  }
+  const unsafe = 'first\n\x1b]52;c;secret\x07\t\u202e' + 'x'.repeat(100);
+  request('b', 'same text');
+  request('a', 'same text');
+  request('c', unsafe);
+  assert.equal(await refresh(), true);
+  assert.deepEqual(rows(), [
+    'Queued: same text',
+    'Queued: same text',
+    `Queued: ${sessionSubject(unsafe)}`,
+  ]);
+  assert.equal(await refresh(), false);
+  request('a', 'changed in place');
+  assert.equal(await refresh(), false);
+  assert.deepEqual(rows().slice(0, 2), ['Queued: same text', 'Queued: same text']);
+  for (const width of [4, 9, 24])
+    assert.ok(pending.render(width).every((line) => visibleWidth(line) <= width));
+  assert.doesNotMatch(rows().join(''), /secret|\u202e|\x1b\]52/);
+
+  commit('a', 'same text');
+  assert.equal(await refresh(), true);
+  assert.ok(existsSync(h.path(session.id, 'inbox/a')));
+  assert.equal(rows().filter((row) => row === 'Queued: same text').length, 1);
+  rmSync(h.path(session.id, 'inbox/a'));
+  appendFileSync(
+    h.path(session.id, 'events.jsonl'),
+    lines({ type: 'user', requestId: 'a', text: 'same text' }),
+  );
+  await refresh();
+  assert.equal(plain(transcript.render(200).join('\n')).match(/> same text/g)?.length, 1);
+
+  request('d', 'committed crash');
+  commit('d', 'committed crash');
+  transcript = new Transcript();
+  pending = new PendingInputs();
+  await refresh();
+  assert.deepEqual(rows(), ['Queued: same text', `Queued: ${sessionSubject(unsafe)}`]);
+  assert.equal(plain(transcript.render(200).join('\n')).match(/> same text/g)?.length, 1);
+
+  for (const id of h.pending(session.id)) rmSync(h.path(session.id, `inbox/${id}`));
+  writeFileSync(h.path(session.id, 'messages.jsonl'), '');
+  appendFileSync(h.path(session.id, 'events.jsonl'), lines({ type: 'clear' }));
+  await refresh();
+  assert.deepEqual(rows(), []);
+  assert.equal(transcript.committed.size, 0);
+  request('d', 'after clear');
+  appendFileSync(h.path(session.id, 'events.jsonl'), lines({ type: 'interrupt', runId: 'held' }));
+  writeFileSync(h.path(session.id, 'inbox/invalid'), JSON.stringify({ text: 42 }));
+  writeFileSync(h.path(session.id, 'inbox/malformed'), '{');
+  writeFileSync(h.path(session.id, 'inbox/null'), 'null');
+  symlinkSync('missing-target', h.path(session.id, 'inbox/gone'));
+  mkdirSync(h.path(session.id, 'inbox/z-directory'));
+  await refresh();
+  assert.deepEqual(rows(), ['Queued: after clear']);
+  assert.equal(await refresh(), false);
+  request('malformed', 'now valid');
+  await refresh();
+  assert.deepEqual(rows(), ['Queued: after clear', 'Queued: now valid']);
+  rmSync(h.path(session.id, 'inbox/malformed'));
+  rmSync(h.path(session.id, 'inbox/d'));
+  await refresh();
+  assert.deepEqual(rows(), []);
+});
+
 test('PTY footer replays and follows context and the summed session cache rate', async (t) => {
   const h = localHome(t);
   const { env, path } = h;
@@ -523,6 +611,121 @@ test('PTY footer shows and colours a queued message as pending', async (t) => {
   await waitFooter(screen, 'idle', before);
   screen.type('\x03');
   await screen.done();
+});
+
+test('PTY batches sorted sanitized previews into separate transcript entries', async (t) => {
+  const h = home(t);
+  const { env, ok, path, idle } = h;
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  env.NODE_OPTIONS = `--import=${new URL('./runner-fixture.ts', import.meta.url).href}`;
+  const gate = join(env.HOME, 'tool');
+  writeFileSync(gate, '');
+  t.after(() => rmSync(gate, { force: true }));
+  const screen = await attached(t, env, id);
+  screen.type('tool\r');
+  await until(() => existsSync(join(env.HOME, 'tool-ready')));
+  const toolRequestId = h.events(id).find((event) => event.type === 'user')?.requestId;
+  assert.ok(toolRequestId);
+
+  screen.type('own queued\r');
+  await until(() => h.pending(id).length === 1);
+  const own = h.pending(id)[0];
+  const external = ok([
+    'send',
+    id,
+    'external\n\x1b]52;c;secret\x07\t\u202e' + 'x'.repeat(100),
+  ]).trim();
+  const same = ok(['send', id, 'same text']).trim();
+  const duplicate = ok(['send', id, 'same text']).trim();
+  const report = ok(['send', id, '[worker 1234-5678 stop] report']).trim();
+  const final = ok(['send', id, 'final marker']).trim();
+  const queuedIds = [own, external, same, duplicate, report, final].sort();
+  assert.deepEqual(h.pending(id), queuedIds);
+  await until(() => {
+    const text = plain(screen.text());
+    return (
+      text.includes('Queued: own queued') &&
+      text.includes('Queued: [worker 1234-5678 stop] report') &&
+      text.includes('Queued: final marker')
+    );
+  });
+  function expected() {
+    return h.pending(id).map((requestId) => {
+      const { text } = JSON.parse(readFileSync(path(id, `inbox/${requestId}`), 'utf8'));
+      return `Queued: ${sessionSubject(text)}`;
+    });
+  }
+  function previews(frame: string) {
+    return frame
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line.startsWith('Queued:'));
+  }
+  await screen.resize(12, 120);
+  assert.deepEqual(previews(screen.frame()), expected());
+  assert.equal(previews(screen.frame()).filter((line) => line === 'Queued: same text').length, 2);
+  assert.doesNotMatch(screen.rawFrame(), /secret|\u202e|\x1b\]52/);
+  await screen.resize(10, 24);
+  assert.ok(
+    screen
+      .frame()
+      .split('\n')
+      .every((line) => visibleWidth(line) <= 24),
+  );
+  assert.ok(previews(screen.frame()).every((line) => visibleWidth(line) <= 24));
+
+  const queuedText = new Map(
+    queuedIds.map((requestId) => [
+      requestId,
+      JSON.parse(readFileSync(path(id, `inbox/${requestId}`), 'utf8')).text as string,
+    ]),
+  );
+  screen.type('\x03');
+  await screen.done();
+  const reattached = tty(t, env, id);
+  await until(() => plain(reattached.text()).includes('Queued: own queued'));
+  await reattached.resize(12, 120);
+  assert.deepEqual(previews(reattached.frame()), expected());
+
+  rmSync(gate);
+  await idle(id);
+  await until(() => plain(reattached.text()).includes('> final marker'));
+  await reattached.resize(12, 121);
+  const frame = reattached.frame();
+  assert.deepEqual(previews(frame), []);
+
+  const messages = h.messages(id);
+  const users = messages.filter((message) => message.role === 'user');
+  assert.deepEqual(
+    users.map((message) => message.requestId),
+    [toolRequestId, ...queuedIds],
+  );
+  assert.deepEqual(userTexts(messages), ['tool', ...queuedIds.map((id) => queuedText.get(id))]);
+  const eventUsers = h.events(id).filter((event) => event.type === 'user');
+  assert.deepEqual(
+    eventUsers.map((event) => event.requestId),
+    [toolRequestId, ...queuedIds],
+  );
+  assert.equal(h.events(id).filter((event) => event.type === 'run_start').length, 1);
+  assert.equal(messages.filter((message) => message.role === 'assistant').length, 2);
+  const firstQueued = messages.findIndex(
+    (message) => message.role === 'user' && message.requestId === queuedIds[0],
+  );
+  assert.deepEqual(
+    messages.slice(firstQueued).map((message) => message.role),
+    [...queuedIds.map(() => 'user'), 'assistant'],
+  );
+
+  const rows = frame.split('\n').map((line) => line.trim());
+  assert.deepEqual(
+    rows.filter((line) => line.startsWith('> ')),
+    ['> tool', '> own queued', '> external', '> same text', '> same text', '> final marker'],
+  );
+  assert.equal(rows.filter((line) => line.includes('[worker 1234-5678 stop]')).length, 1);
+  assert.ok(frame.indexOf('> same text') < frame.indexOf('[worker 1234-5678 stop]'));
+  assert.ok(frame.indexOf('[worker 1234-5678 stop]') < frame.indexOf('> final marker'));
+  reattached.type('\x03');
+  await reattached.done();
 });
 
 test('PTY footer shows error when a running owner dies', async (t) => {
@@ -1705,14 +1908,12 @@ test('PTY new inherits the session settings and lets options win', async (t) => 
   const { env, fake, ok, path, json, messages, idle } = home(t);
   fake();
   const cwd = join(env.HOME, 'project');
-  const extra = join(env.HOME, 'extra');
   mkdirSync(cwd);
-  mkdirSync(extra);
   writeAgent(env.HOME, 'one', '---\nmodel: faux/faux-1:low\n---\nOne.');
   writeAgent(env.HOME, 'two', '---\nmodel: faux/faux-1:medium\n---\nTwo.');
   writeAgent(env.HOME, 'bare', 'Bare.');
   const options = ['--agent', 'one', '--model', 'faux/faux-2:high'];
-  const id = ok(['new', ...options, '--cwd', cwd, '--dir', extra]).trim();
+  const id = ok(['new', ...options, '--cwd', cwd]).trim();
   const original = json(id, 'meta');
   const parentId = ok(['new', ...options]).trim();
   writeFileSync(path(id, 'meta.json'), JSON.stringify({ ...original, parentId }));
@@ -1744,15 +1945,15 @@ test('PTY new inherits the session settings and lets options win', async (t) => 
   assert.ok(!offFrame.includes('faux/faux-2:off'));
   assert.deepEqual(json(created(), 'meta'), { ...original, thinking: 'off' });
   await screen.shows('/new --agent two\r', 'faux/faux-1:medium');
-  const { agent, dirs, cwd: newCwd } = json(created(), 'meta');
-  assert.deepEqual({ agent, dirs, newCwd }, { agent: 'two', dirs: [extra], newCwd: cwd });
+  const { agent, cwd: newCwd } = json(created(), 'meta');
+  assert.deepEqual({ agent, newCwd }, { agent: 'two', newCwd: cwd });
   // Naming the current agent still selects that agent's own model.
   await screen.shows(`/attach ${id}\r`, 'faux/faux-2:high');
   await screen.shows('/new --agent one\r', 'faux/faux-1:low');
 
   const beforeHelp = screen.text().length;
   await screen.shows('/new --help\r', '--model <provider/model[:thinking]>');
-  assert.doesNotMatch(screen.text().slice(beforeHelp), /--thinking/);
+  assert.doesNotMatch(screen.text().slice(beforeHelp), /--dir|--thinking/);
   screen.type('\x03');
   await screen.done();
 });
@@ -1843,8 +2044,24 @@ test('PTY rm of an ancestor deletes the attached tree and ends attach', async (t
     path(grandchild, 'meta.json'),
     JSON.stringify({ ...json(grandchild, 'meta'), parentId: worker }),
   );
+  h.env.RM_TEST_RENAME = path(grandchild);
+  h.preload(`import { writeFileSync } from 'node:fs';
+    import fsp from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { setTimeout as sleep } from 'node:timers/promises';
+    const rename = fsp.rename;
+    fsp.rename = async (from, to) => {
+      const result = await rename(from, to);
+      if (from === process.env.RM_TEST_RENAME) {
+        writeFileSync(process.env.HOME + '/rm-rename-ready', '');
+        await sleep(500);
+      }
+      return result;
+    };
+    syncBuiltinESMExports();`);
   const screen = await attached(t, env, grandchild);
   screen.type(`/rm ${parent}\r`);
+  await until(() => existsSync(join(env.HOME, 'rm-rename-ready')));
   await screen.done();
   assert.ok(screen.text().includes(`Session deleted: ${grandchild}`));
   for (const id of [parent, worker, grandchild]) assert.ok(!existsSync(path(id)), id);
@@ -2276,14 +2493,13 @@ test('PTY attach expands home in path options and completed paths', async (t) =>
   const screen = await attached(t, env, id);
   await screen.shows('/ls --cwd ~/project\r', id);
 
-  await screen.shows('/new --cwd ~/project --dir ~/project\r', 'Ctrl+C detach');
+  await screen.shows('/new --cwd ~/project\r', 'Ctrl+C detach');
   let created = '';
   await until(() => {
     created = listedIds(ok(['ls', '--cwd', project])).find((value) => value !== id) ?? '';
     return created !== '';
   });
   assert.equal(h.json(created, 'meta').cwd, project);
-  assert.deepEqual(h.json(created, 'meta').dirs, [project]);
 
   await screen.shows('/new --cwd ~/my', 'my dir/');
   await screen.shows('\t', '~/my dir/');
@@ -2987,7 +3203,6 @@ test('PTY resolves relative paths from the session directory', async (t) => {
   fake();
   const cwd = join(env.HOME, 'project');
   const sub = join(cwd, 'sub');
-  mkdirSync(join(cwd, 'extra'), { recursive: true });
   writeAgents(sub, 'Rules');
   writeAgent(sub, 'local', 'Local.');
   writeSkill(sub, 'tidy', '---\nname: tidy\ndescription: Tidy up\n---\nTidy.');
@@ -2999,11 +3214,11 @@ test('PTY resolves relative paths from the session directory', async (t) => {
   await screen.shows('/agents --cwd sub\r', 'sub/.agents/agents/local.md');
   await screen.shows('/skills --cwd sub\r', 'sub/.agents/skills/tidy/SKILL.md');
   await screen.shows('/instructions --cwd sub\r', 'sub/AGENTS.md');
-  await screen.shows('/new --cwd sub --dir extra --dir .\r', 'Ctrl+C detach');
+  await screen.shows('/new --cwd sub\r', 'Ctrl+C detach');
   screen.type('\x03');
   await screen.done();
   const [created] = ok(['ls', '--cwd', sub]).split('\t');
-  assert.deepEqual(json(created, 'meta').dirs, [join(cwd, 'extra'), cwd]);
+  assert.equal(json(created, 'meta').cwd, sub);
 });
 
 test('PTY extension commands use attach context and shared completion kinds', async (t) => {

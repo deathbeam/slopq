@@ -107,6 +107,7 @@ function chooseCovered(
   messages: readonly Message[],
   groups: number[][],
   mandatory: Set<number>,
+  goal: number,
   previous: Cache | undefined,
   budget: number,
   force: boolean,
@@ -119,9 +120,22 @@ function chooseCovered(
     );
   }
 
-  let remaining = force ? 0 : Math.min(20000, Math.floor((budget - fixed) / 2));
+  const allowance = Math.floor((budget - fixed) / 2);
+  let remaining = force ? 0 : Math.min(20000, allowance);
   const covered = new Set(previous?.indices);
+  const batch = new Set<number>();
+  let batchTokens = 0;
+  // The unanswered batch gets first claim without making saved summaries invalid.
+  for (let index = goal - 1; index >= 0 && messages[index].role === 'user'; index--) {
+    if (covered.has(index)) continue;
+    const cost = tokens([messages[index]]);
+    if (batchTokens + cost > allowance) break;
+    batch.add(index);
+    batchTokens += cost;
+  }
+  remaining -= batchTokens;
   for (const group of groups.toReversed()) {
+    if (group.some((index) => batch.has(index))) continue;
     if (remaining >= 0) remaining -= tokens(group.map((index) => messages[index]));
     if (remaining < 0) {
       for (const index of group) covered.add(index);
@@ -340,7 +354,16 @@ export function createCompaction(
       : { context, key: 'raw' };
     const currentTokens = requestTokens(current.context);
     if (!force && currentTokens <= budget) return current;
-    const indices = chooseCovered(messages, groups, mandatory, previous, budget, force, model);
+    const indices = chooseCovered(
+      messages,
+      groups,
+      mandatory,
+      goal,
+      previous,
+      budget,
+      force,
+      model,
+    );
     // Summarizing the same messages again would not lower the usage, so only text that does not fit needs it.
     if (
       indices.length === (previous?.indices.length ?? 0) &&

@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { readdir } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -33,6 +33,7 @@ import type { CommandContext } from '../extensions.ts';
 import { logPollMs } from '../log.ts';
 import { readSessionState } from '../runner.ts';
 import {
+  type InboxRequest,
   loadSession,
   readStatus,
   type Session,
@@ -53,6 +54,8 @@ type FooterOptions = {
   usage: Transcript['usageStats'];
   theme: Transcript['theme'];
 };
+
+type PendingRow = { id: string; text: string };
 
 function commandItem(command: Command): AutocompleteItem {
   return {
@@ -245,6 +248,49 @@ function completion(
   };
 }
 
+export class PendingInputs {
+  private cache = new Map<string, string | undefined>();
+  private rows: PendingRow[] = [];
+
+  async refresh(
+    dir: string,
+    ids: readonly string[],
+    committed: ReadonlySet<string>,
+    signal?: AbortSignal,
+  ) {
+    const cache = new Map<string, string | undefined>();
+    // Publications are immutable until unlink, so each ID needs only one read.
+    for (const id of ids) {
+      if (this.cache.has(id)) {
+        cache.set(id, this.cache.get(id));
+        continue;
+      }
+      try {
+        const request = JSON.parse(
+          await readFile(join(dir, 'inbox', id), { encoding: 'utf8', signal }),
+        ) as Partial<InboxRequest> | null;
+        cache.set(id, typeof request?.text === 'string' ? sessionSubject(request.text) : undefined);
+      } catch {
+        signal?.throwIfAborted();
+      }
+    }
+    this.cache = cache;
+    const rows = ids.flatMap((id) => {
+      const text = this.cache.get(id);
+      return text !== undefined && !committed.has(id) ? [{ id, text }] : [];
+    });
+    const changed = JSON.stringify(rows) !== JSON.stringify(this.rows);
+    this.rows = rows;
+    return changed;
+  }
+
+  render(width: number) {
+    return this.rows.map((row) => truncateToWidth(dim(`Queued: ${row.text}`), width));
+  }
+
+  invalidate() {}
+}
+
 class ThinkingIndicator {
   private text = '';
   private width?: number;
@@ -374,6 +420,7 @@ export async function attach(
   const blankFrame = tui.captureRenderState();
   const transcript = new Transcript();
   const liveThinking = new ThinkingIndicator();
+  const pendingInputs = new PendingInputs();
   const commandOutput = new Container();
   const editor = new CompletionEditor(tui, transcript.theme.editor, { paddingX: 1 });
   let state: SessionState | undefined;
@@ -382,6 +429,7 @@ export async function attach(
   let interaction: ReturnType<typeof createTerminalInteraction> | undefined;
   tui.addChild(transcript);
   tui.addChild(liveThinking);
+  tui.addChild(pendingInputs);
   tui.addChild(commandOutput);
   tui.addChild(editor);
   tui.addChild({
@@ -682,12 +730,15 @@ export async function attach(
     }
     tui.queryTerminalColors({ timeoutMs: 0, onLateReply: apply }).then(apply, () => {});
     while (!signal.aborted) {
-      const changed = await transcript.refresh(dir, signal);
+      const ids = (await readdir(join(dir, 'inbox'))).sort();
+      const readMessages = ids.some((id) => !transcript.committed.has(id));
+      const changed = await transcript.refresh(dir, signal, readMessages);
+      const pendingChanged = await pendingInputs.refresh(dir, ids, transcript.committed, signal);
       const status = readStatus(dir);
       const thinkingChanged = liveThinking.update(
         status.state === 'running' ? readLiveThinking(dir, status) : '',
       );
-      if (changed || thinkingChanged) tui.requestRender();
+      if (changed || pendingChanged || thinkingChanged) tui.requestRender();
       await sleep(logPollMs, undefined, { signal }).catch(() => {});
     }
     const reason: unknown = signal.reason;

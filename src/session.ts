@@ -16,7 +16,7 @@ import type {
 import { MODEL_THINKING_LEVELS } from '@earendil-works/pi-ai/providers/model-schema';
 
 import { isMissing, requireDirectory, stateDir } from './config.ts';
-import { addInstructions, describeAgentsAndSkills, readAgent } from './project.ts';
+import { buildSystemPrompt, readAgent } from './project.ts';
 
 const local = new Map<string, unknown>();
 
@@ -26,7 +26,6 @@ export interface SessionOptions {
   agent?: string;
   model?: string;
   cwd?: string;
-  dir?: readonly string[];
 }
 
 export interface SessionConfig {
@@ -37,7 +36,6 @@ export interface SessionConfig {
   tools: string[];
   systemPrompt: string;
   cwd: string;
-  dirs: string[];
 }
 
 export interface SessionMeta extends SessionConfig {
@@ -164,18 +162,14 @@ export function sessionConfig(options: SessionOptions = {}, parent?: SessionConf
   if (!selected)
     throw new Error('Select a model with --model provider/model or configure the agent');
   const { model, thinking = 'off' } = selected;
-  const { dir = parent?.dirs ?? [] } = options;
   return {
     agent,
     model,
     thinking,
     ...(cacheRetention === undefined ? {} : { cacheRetention }),
     tools,
-    systemPrompt: [addInstructions(agentPrompt, cwd), describeAgentsAndSkills(agent, tools, cwd)]
-      .filter(Boolean)
-      .join('\n\n'),
+    systemPrompt: buildSystemPrompt(agent, agentPrompt, tools, cwd),
     cwd,
-    dirs: dir.map(requireDirectory),
   };
 }
 

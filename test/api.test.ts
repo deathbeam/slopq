@@ -15,7 +15,7 @@ test('package and CLI share sessions, but only a scoped send requests a worker r
   const { env, fake, messages, ok, events } = localHome(t);
   fake();
   writeAgent(env.HOME, 'worker', '---\ntools: [bash, plan_get]\n---\nWork.');
-  const id = ok(['new', '--dir', 'config', '--model', 'faux/faux-1:high']).trim();
+  const id = ok(['new', '--model', 'faux/faux-1:high']).trim();
   const children = createSlopq(loadSession(id));
   const child = children.new({
     agent: 'worker',
@@ -27,7 +27,7 @@ test('package and CLI share sessions, but only a scoped send requests a worker r
   const session = loadSession(child);
   assert.equal(session.parentId, id);
   assert.equal(session.cwd, env.XDG_CONFIG_HOME);
-  assert.deepEqual(session.dirs, [env.XDG_CONFIG_HOME]);
+  assert.ok(!('dirs' in session));
   assert.equal(session.thinking, 'high');
   const result = children.exec(child, ['printf', '%s:%s', '$PWD', '*'], { shell: true });
   assert.equal(result.stdout, '$PWD:*');

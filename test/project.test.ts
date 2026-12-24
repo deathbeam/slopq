@@ -9,10 +9,10 @@ import { fauxAssistantMessage, fauxToolCall, getCurrentSystemPrompt } from '@ear
 
 import { createSlopq } from '../src/api.ts';
 import { readAgent } from '../src/project.ts';
-import { loadSession, sessionConfig } from '../src/session.ts';
+import { createSession, loadSession, sessionConfig } from '../src/session.ts';
 import { freshAgent } from './agent.ts';
 import { faux } from './faux.ts';
-import { gitProject, localHome, until, writeAgents, writeSkill } from './home.ts';
+import { gitProject, localHome, until, withEnvironment, writeAgents, writeSkill } from './home.ts';
 import { toolHome } from './tool-helpers.ts';
 
 const guidance =
@@ -92,21 +92,21 @@ test('composes global then Git root through nested AGENTS.md blocks after the ag
       `<instructions source="${leaf}">`,
       'Nested rules',
       '</instructions>',
+      '',
+      ...withEnvironment('', nested).split('\n'),
     ].join('\n'),
   );
 });
 
-test('non-Git lookup uses only cwd and ignores ancestors, siblings and --dir', (t) => {
+test('non-Git lookup uses only cwd and ignores ancestors and siblings', (t) => {
   const { env } = localHome(t);
   const parent = join(env.HOME, 'plain', 'parent');
   const cwd = join(parent, 'child');
   const sibling = join(parent, 'sibling');
-  const extra = join(env.HOME, 'extra');
   writeAgents(parent, 'PARENT');
   writeAgents(cwd, 'CHILD');
   writeAgents(sibling, 'SIBLING');
-  writeAgents(extra, 'EXTRA');
-  const config = sessionConfig({ model: 'faux/faux-1', cwd, dir: [extra] });
+  const config = sessionConfig({ model: 'faux/faux-1', cwd });
   assert.equal(
     config.systemPrompt,
     [
@@ -117,9 +117,10 @@ test('non-Git lookup uses only cwd and ignores ancestors, siblings and --dir', (
       `<instructions source="${join(cwd, 'AGENTS.md')}">`,
       'CHILD',
       '</instructions>',
+      '',
+      ...withEnvironment('', cwd).split('\n'),
     ].join('\n'),
   );
-  assert.deepEqual(config.dirs, [extra]);
 });
 
 test('preserves raw instruction text and source paths', (t) => {
@@ -140,32 +141,35 @@ test('preserves raw instruction text and source paths', (t) => {
       'A & B < C > D "double" \'single\'',
       '# Heading',
       '</instructions>',
+      '',
+      ...withEnvironment('', cwd).split('\n'),
     ].join('\n'),
   );
 });
 
 test('skips missing, non-file and whitespace-only AGENTS.md and surfaces read errors', (t) => {
   const { env, agentDir } = localHome(t);
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 0, 2, 12).getTime() });
   writeFileSync(join(agentDir, 'plain.md'), '---\ntools: []\n---\n\nPlain prompt\n\n');
   const missing = join(env.HOME, 'missing');
   mkdirSync(missing);
   assert.equal(
     sessionConfig({ model: 'faux/faux-1', agent: 'plain', cwd: missing }).systemPrompt,
-    'Plain prompt',
+    withEnvironment('Plain prompt', missing),
   );
   const nonFile = join(env.HOME, 'non-file');
   mkdirSync(nonFile);
   mkdirSync(join(nonFile, 'AGENTS.md'));
   assert.equal(
     sessionConfig({ model: 'faux/faux-1', agent: 'plain', cwd: nonFile }).systemPrompt,
-    'Plain prompt',
+    withEnvironment('Plain prompt', nonFile),
   );
   const blank = join(env.HOME, 'blank');
   mkdirSync(blank);
   writeFileSync(join(blank, 'AGENTS.md'), ' \n\t ');
   assert.equal(
     sessionConfig({ model: 'faux/faux-1', agent: 'plain', cwd: blank }).systemPrompt,
-    'Plain prompt',
+    withEnvironment('Plain prompt', blank),
   );
   const denied = join(env.HOME, 'denied');
   mkdirSync(denied);
@@ -204,6 +208,7 @@ test('emits shared AGENTS.md once at its project position when the chain include
 
 test('composes instructions for agents without tools and avoids leading blank lines', (t) => {
   const { env, agentDir } = localHome(t);
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 0, 2, 12).getTime() });
   const project = join(env.HOME, 'project');
   writeAgents(project, 'Project rules');
   writeFileSync(join(agentDir, 'empty.md'), '---\n---\n');
@@ -219,13 +224,22 @@ test('composes instructions for agents without tools and avoids leading blank li
       `<instructions source="${join(project, 'AGENTS.md')}">`,
       'Project rules',
       '</instructions>',
+      '',
+      ...withEnvironment('', project).split('\n'),
     ].join('\n'),
   );
   assert.ok(!empty.systemPrompt.startsWith('\n'));
+  const bare = join(env.HOME, 'bare');
+  mkdirSync(bare);
+  assert.equal(
+    sessionConfig({ model: 'faux/faux-1', agent: 'empty', cwd: bare }).systemPrompt,
+    withEnvironment('', bare),
+  );
 });
 
 test('new and restarted sessions keep stored prompts after edits while run snapshots fresh', async (t) => {
   const { env, ok, json } = localHome(t);
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 0, 2, 12).getTime() });
   const project = join(env.HOME, 'project');
   mkdirSync(project);
   writeFileSync(join(project, 'AGENTS.md'), 'Old rules');
@@ -255,6 +269,34 @@ test('new and restarted sessions keep stored prompts after edits while run snaps
   assert.equal(sent, sessionConfig({ model: 'faux/faux-1', cwd: project }).systemPrompt);
   assert.ok(sent.includes('New rules'));
   assert.ok(!sent.includes('Old rules'));
+});
+
+test('a session resumed on a later day sends exactly its saved prompt', async (t) => {
+  const { env, json } = localHome(t);
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 0, 2, 12).getTime() });
+  const created = createSession({ model: 'faux/faux-1', cwd: env.HOME });
+  const saved = json(created.id, 'meta').systemPrompt;
+  assert.ok(saved.endsWith('date: 2026-01-02\n</environment>'));
+  let sent = '';
+  faux.setResponses([
+    (context) => {
+      sent = getCurrentSystemPrompt(context.messages);
+      return fauxAssistantMessage('ok');
+    },
+  ]);
+  await (await freshAgent(loadSession(created.id))).prompt('first');
+  assert.equal(sent, saved);
+
+  t.mock.timers.setTime(new Date(2026, 0, 3, 12).getTime());
+  faux.setResponses([
+    (context) => {
+      sent = getCurrentSystemPrompt(context.messages);
+      return fauxAssistantMessage('ok');
+    },
+  ]);
+  await (await freshAgent(loadSession(created.id))).prompt('second');
+  assert.equal(sent, saved);
+  assert.equal(json(created.id, 'meta').systemPrompt, saved);
 });
 
 test('children from the worker tool snapshot current AGENTS.md while the parent keeps its saved prompt', async (t) => {
@@ -298,6 +340,7 @@ test('children from the worker tool snapshot current AGENTS.md while the parent 
 
 test('appends sorted agent and skill catalogs with raw descriptions only for agents with tools', (t) => {
   const { env, agentDir } = localHome(t);
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 0, 2, 12).getTime() });
   const project = join(env.HOME, 'proj&<>');
   mkdirSync(project);
   writeAgents(project, 'Project rules');
@@ -403,6 +446,8 @@ test('appends sorted agent and skill catalogs with raw descriptions only for age
       `<location>${env.HOME}/proj&<>/.agents/skills/s&<>/SKILL.md</location>`,
       '</skill>',
       '</available_skills>',
+      '',
+      ...withEnvironment('', project).split('\n'),
     ].join('\n'),
   );
   assert.doesNotMatch(
@@ -438,7 +483,10 @@ test('omits catalog guidance when both catalogs are empty', (t) => {
   );
   const cwd = join(env.HOME, 'empty');
   mkdirSync(cwd);
-  assert.equal(sessionConfig({ model: 'faux/faux-1', agent: 'solo', cwd }).systemPrompt, 'Solo');
+  assert.equal(
+    sessionConfig({ model: 'faux/faux-1', agent: 'solo', cwd }).systemPrompt,
+    withEnvironment('Solo', cwd),
+  );
 });
 
 test('skills prefer the nearest valid copy and follow symlinks', (t) => {
@@ -604,7 +652,7 @@ test('skips unlistable agent directories while direct unreadable agents still fa
   try {
     assert.equal(
       sessionConfig({ model: 'faux/faux-1', agent: 'caller', cwd: project }).systemPrompt,
-      'Caller',
+      withEnvironment('Caller', project),
     );
     const unreadable = join(agentDir, 'unreadable.md');
     writeFileSync(unreadable, 'Secret');
@@ -700,7 +748,7 @@ test('nested skills and agents are listed, cataloged and usable for new sessions
     '--model',
     'faux/faux-1',
   ]).trim();
-  assert.equal(json(id, 'meta').systemPrompt, 'Nested reviewer prompt');
+  assert.equal(json(id, 'meta').systemPrompt, withEnvironment('Nested reviewer prompt', project));
 });
 
 test('a skill folder is a leaf and a root SKILL.md is not a skill', (t) => {
@@ -767,7 +815,7 @@ test('recursive duplicates prefer nearer sources, then shallowest and alphabetic
   assert.equal(agents.find((agent) => agent.id === 'tie')?.path, firstAgent);
   assert.equal(
     sessionConfig({ model: 'faux/faux-1', agent: 'source', cwd: nested }).systemPrompt,
-    'Near agent prompt',
+    withEnvironment('Near agent prompt', nested),
   );
 });
 
@@ -824,7 +872,7 @@ test('aliased directories are revisited for skills and agents', (t) => {
   );
   assert.equal(
     sessionConfig({ model: 'faux/faux-1', agent: 'reviewer', cwd: project }).systemPrompt,
-    'Aliased agent prompt',
+    withEnvironment('Aliased agent prompt', project),
   );
 });
 
@@ -839,7 +887,7 @@ test('a nested agent overrides a bundled agent with the same name', (t) => {
     path,
   );
   const id = ok(['new', '--agent', 'worker', '--cwd', project, '--model', 'faux/faux-1']).trim();
-  assert.equal(json(id, 'meta').systemPrompt, 'Nested worker prompt');
+  assert.equal(json(id, 'meta').systemPrompt, withEnvironment('Nested worker prompt', project));
 });
 
 test('unreadable nested folders do not break other recursive loading', (t) => {
@@ -924,7 +972,7 @@ test('bad entries are contained per entry for agents and matching errors still m
     assert.throws(() => readAgent('y-denied', project), /EACCES/);
     assert.equal(
       sessionConfig({ model: 'faux/faux-1', agent: 'a-valid', cwd: project }).systemPrompt,
-      'Valid agent prompt',
+      withEnvironment('Valid agent prompt', project),
     );
   } finally {
     chmodSync(denied, 0o755);

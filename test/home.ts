@@ -246,3 +246,12 @@ export function localHome(t: TestContext) {
   withEnv(t, h.env);
   return h;
 }
+
+export function withEnvironment(prompt: string, cwd: string) {
+  const now = new Date();
+  const year = String(now.getFullYear()).padStart(4, '0');
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  const environment = `<environment>\ncwd: ${cwd}\nos: ${process.platform} (${process.arch})\ndate: ${year}-${month}-${day}\n</environment>`;
+  return [prompt, environment].filter(Boolean).join('\n\n');
+}

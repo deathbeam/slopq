@@ -122,7 +122,6 @@ function environment(
     tools: [],
     systemPrompt: 'system',
     cwd: project,
-    dirs: [],
   };
   return { h, faux, config, project };
 }
@@ -745,7 +744,11 @@ test('a large window reuses one summary until the request is over budget', async
   const calls = script(faux, (call) =>
     fauxAssistantMessage(isSummary(call) ? 'summary' : 'a'.repeat(110000)),
   );
-  const session = save(config, [user('u'.repeat(500000)), user('u'.repeat(140000))]);
+  const session = save(config, [
+    user('u'.repeat(500000)),
+    user('u'.repeat(140000)),
+    fauxAssistantMessage([], { timestamp: 3 }),
+  ]);
   const cachePath = join(sessionDir(session.id), 'compaction.json');
   await (await freshAgent(session)).prompt('turn 1');
   assert.equal(summaryCalls(calls).length, 1);
@@ -767,7 +770,11 @@ test('a switch to a smaller window checks the saved summary against that window'
   const calls = script(faux, (call) =>
     fauxAssistantMessage(isSummary(call) ? 'summary' : 'a'.repeat(100000)),
   );
-  const session = save(config, [user('u'.repeat(500000)), user('u'.repeat(140000))]);
+  const session = save(config, [
+    user('u'.repeat(500000)),
+    user('u'.repeat(140000)),
+    fauxAssistantMessage([], { timestamp: 3 }),
+  ]);
   await (await freshAgent(session)).prompt('first');
   await (await freshAgent(loadSession(session.id))).prompt('second');
   assert.equal(summaryCalls(calls).length, 1);
@@ -933,7 +940,9 @@ test('a failed summary in a forced overflow retry ends with the summary error', 
   const calls = script(faux, (call) =>
     isSummary(call) ? earlyError('summary broken') : overflow(),
   );
-  const agent = await freshAgent(save(config, [user('small history')]));
+  const agent = await freshAgent(
+    save(config, [user('small history'), fauxAssistantMessage([], { timestamp: 2 })]),
+  );
   await agent.prompt('goal');
   const last = agent.state.messages.at(-1);
   assert.ok(last?.role === 'assistant');
@@ -1878,4 +1887,116 @@ test('an oversized active tool exchange fails preflight before dispatch', async 
   assert.ok(last?.role === 'assistant');
   assert.match(last.errorMessage ?? '', /Latest input cannot fit/);
   assert.equal(calls.length, 0);
+});
+
+test('batch compaction keeps a whole initial batch and reuses its summary', async (t) => {
+  const { faux, config } = environment(
+    t,
+    100000,
+    { compaction: { model: 'faux/summary' } },
+    [],
+    true,
+  );
+  faux.models[1].contextWindow = 500000;
+  const calls = script(faux, (call) =>
+    fauxAssistantMessage(isSummary(call) ? `summary ${summaryCalls(calls).length}` : 'answer'),
+  );
+  const first = `FIRST${'f'.repeat(45000)}`;
+  const second = `SECOND${'s'.repeat(45000)}`;
+  const session = save(config, [
+    user('u'.repeat(200000)),
+    fauxAssistantMessage('a'.repeat(200000), { timestamp: 2 }),
+  ]);
+  const agent = await freshAgent(session);
+  await agent.prompt([user(first, 3), user(second, 4), user('GOAL', 5)]);
+  assert.equal(summaryCalls(calls).length, 1);
+  const initial = requestText(mainCalls(calls)[0]);
+  assert.ok(initial.includes(first), 'FIRST is retained verbatim');
+  assert.ok(initial.includes(second), 'SECOND is retained verbatim');
+  assert.match(initial, /GOAL/);
+
+  const cachePath = join(sessionDir(session.id), 'compaction.json');
+  const saved = readFileSync(cachePath);
+  for (const text of ['next 1', 'next 2', 'next 3']) {
+    await (await freshAgent(loadSession(session.id))).prompt(text);
+    const request = requestText(mainCalls(calls).at(-1)!);
+    assert.ok(request.includes(first), `${text} keeps FIRST`);
+    assert.ok(request.includes(second), `${text} keeps SECOND`);
+  }
+  assert.equal(summaryCalls(calls).length, 1, 'following turns reuse the saved summary');
+  assert.ok(readFileSync(cachePath).equals(saved), 'following turns leave the cache valid');
+});
+
+test('batch compaction keeps an initial batch on a forced retry', async (t) => {
+  const { faux, config } = environment(t);
+  const calls = script(faux, (call) => {
+    if (isSummary(call)) return fauxAssistantMessage('summary');
+    return mainCalls(calls).length === 1 ? overflow() : fauxAssistantMessage('answer');
+  });
+  const agent = await freshAgent(
+    save(config, [user('old'), fauxAssistantMessage('old answer', { timestamp: 2 })]),
+  );
+  await agent.prompt([user('FIRST', 3), user('SECOND', 4)]);
+  assert.equal(mainCalls(calls).length, 2);
+  assert.equal(summaryCalls(calls).length, 1);
+  assert.match(requestText(mainCalls(calls)[0]), /FIRST[\s\S]*SECOND/);
+  const retry = requestText(mainCalls(calls)[1]);
+  assert.match(retry, /FIRST/, 'the forced request keeps FIRST verbatim');
+  assert.match(retry, /SECOND/, 'the forced request keeps SECOND verbatim');
+});
+
+test('batch compaction keeps a steered batch on a forced retry', async (t) => {
+  const { h, faux, config, project } = environment(t);
+  const marker = join(project, 'tool-runs');
+  config.tools = ['echo'];
+  h.extension('zz-compaction-test.mjs', echoTool(marker));
+  const gate = Promise.withResolvers<void>();
+  t.after(() => gate.resolve());
+  let started = false;
+  const calls = script(faux, (call) => {
+    if (isSummary(call)) return fauxAssistantMessage('summary');
+    const attempt = mainCalls(calls).length;
+    if (attempt === 1) {
+      started = true;
+      return gate.promise.then(() => toolExchange('once', 2));
+    }
+    return attempt === 2 ? overflow() : fauxAssistantMessage('answer');
+  });
+  const agent = await freshAgent(
+    save(config, [user('old'), fauxAssistantMessage('old answer', { timestamp: 2 })]),
+  );
+  const prompting = agent.prompt('start');
+  await until(() => started);
+  agent.steer(user('FIRST', 3));
+  agent.steer(user('SECOND', 4));
+  gate.resolve();
+  await prompting;
+  assert.equal(readFileSync(marker, 'utf8'), 'x');
+  assert.equal(mainCalls(calls).length, 3);
+  assert.match(requestText(mainCalls(calls)[1]), /FIRST[\s\S]*SECOND/);
+  const retry = requestText(mainCalls(calls)[2]);
+  assert.match(retry, /FIRST/, 'the steered request keeps FIRST verbatim');
+  assert.match(retry, /SECOND/, 'the steered request keeps SECOND verbatim');
+});
+
+test('batch compaction keeps the newest inputs that fit', async (t) => {
+  const { faux, config } = environment(t);
+  const calls = script(faux, (call) => {
+    if (isSummary(call)) return fauxAssistantMessage('summary');
+    return mainCalls(calls).length === 1 ? overflow() : fauxAssistantMessage('answer');
+  });
+  const first = `FIRST${'f'.repeat(600)}`;
+  const agent = await freshAgent(
+    save(config, [user('old'), fauxAssistantMessage('old answer', { timestamp: 2 })]),
+  );
+  await agent.prompt([user(first, 3), user('SECOND', 4), user('THIRD', 5)]);
+  const last = agent.state.messages.at(-1);
+  assert.ok(last?.role === 'assistant');
+  assert.equal(last.stopReason, 'stop');
+  assert.doesNotMatch(last.errorMessage ?? '', /Latest input cannot fit/);
+  assert.equal(mainCalls(calls).length, 2);
+  const retry = requestText(mainCalls(calls)[1]);
+  assert.ok(!retry.includes(first), 'the oldest oversized input is summarized');
+  assert.match(retry, /SECOND/, 'the newest input that fits is retained');
+  assert.match(retry, /THIRD/, 'the goal is retained');
 });

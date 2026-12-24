@@ -6,7 +6,7 @@ import test from 'node:test';
 
 import { listAgents } from '../src/project.ts';
 import { sessionConfig } from '../src/session.ts';
-import { gitProject, home, localHome, writeAgent } from './home.ts';
+import { gitProject, home, localHome, withEnvironment, writeAgent } from './home.ts';
 
 test('agent metadata validates optional matching name and nonempty description without storing it', (t) => {
   const { cli, ok, agentDir, json } = home(t);
@@ -14,7 +14,7 @@ test('agent metadata validates optional matching name and nonempty description w
   const id = ok(['new', '--agent', 'good', '--model', 'faux/faux-1']).trim();
   const meta = json(id, 'meta');
   assert.deepEqual(meta.tools, []);
-  assert.equal(meta.systemPrompt, 'Prompt');
+  assert.equal(meta.systemPrompt, withEnvironment('Prompt', meta.cwd));
   assert.ok(!('name' in meta));
   assert.ok(!('description' in meta));
   for (const [agent, source, message] of [
@@ -71,6 +71,7 @@ test('agent discovery uses shared overrides, skips malformed agents and never fa
 
 test('agent lookup uses the Git root through cwd for .git directories and files', (t) => {
   const { env } = localHome(t);
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 0, 2, 12).getTime() });
   const outer = join(env.HOME, 'outer');
   const repo = join(outer, 'repo');
   const nested = join(repo, 'a', 'b');
@@ -87,7 +88,7 @@ test('agent lookup uses the Git root through cwd for .git directories and files'
   ] as const) {
     assert.equal(
       sessionConfig({ model: 'faux/faux-1', agent: id, cwd: nested }).systemPrompt,
-      prompt,
+      withEnvironment(prompt, nested),
     );
   }
   assert.throws(
@@ -109,11 +110,11 @@ test('agent lookup uses the Git root through cwd for .git directories and files'
   writeAgent(worktreeNested, 'file-leaf', 'File leaf prompt');
   assert.equal(
     sessionConfig({ model: 'faux/faux-1', agent: 'file-root', cwd: worktreeNested }).systemPrompt,
-    'File root prompt',
+    withEnvironment('File root prompt', worktreeNested),
   );
   assert.equal(
     sessionConfig({ model: 'faux/faux-1', agent: 'file-leaf', cwd: worktreeNested }).systemPrompt,
-    'File leaf prompt',
+    withEnvironment('File leaf prompt', worktreeNested),
   );
   assert.throws(
     () => sessionConfig({ model: 'faux/faux-1', agent: 'file-outside', cwd: worktreeNested }),
@@ -136,7 +137,7 @@ test('agent lookup without Git uses only cwd and ignores parent .agents', (t) =>
   );
   assert.equal(
     sessionConfig({ model: 'faux/faux-1', agent: 'child-only', cwd: child }).systemPrompt,
-    'Child prompt',
+    withEnvironment('Child prompt', child),
   );
   const listed = listAgents(child).map((agent) => agent.id);
   assert.ok(listed.includes('child-only'));
@@ -145,17 +146,18 @@ test('agent lookup without Git uses only cwd and ignores parent .agents', (t) =>
 
 test('agent lookup precedence is nearest local, parent project, global, then bundled', (t) => {
   const { env, agentDir } = localHome(t);
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 0, 2, 12).getTime() });
   const { project, nested } = gitProject(env.HOME);
   function prompt(cwd: string) {
     return sessionConfig({ model: 'faux/faux-1', agent: 'worker', cwd }).systemPrompt;
   }
   assert.match(prompt(nested), /You are a delegated coding agent/);
   writeFileSync(join(agentDir, 'worker.md'), '---\ndescription: Global worker\n---\nGlobal prompt');
-  assert.equal(prompt(nested), 'Global prompt');
+  assert.equal(prompt(nested), withEnvironment('Global prompt', nested));
   writeAgent(project, 'worker', '---\ndescription: Root worker\n---\nRoot prompt');
-  assert.equal(prompt(nested), 'Root prompt');
+  assert.equal(prompt(nested), withEnvironment('Root prompt', nested));
   writeAgent(nested, 'worker', '---\ndescription: Leaf worker\n---\nLeaf prompt');
-  assert.equal(prompt(nested), 'Leaf prompt');
+  assert.equal(prompt(nested), withEnvironment('Leaf prompt', nested));
   assert.equal(
     listAgents(nested).find((agent) => agent.id === 'worker')?.description,
     'Leaf worker',
@@ -208,6 +210,7 @@ test('old XDG agent directory is ignored', (t) => {
 
 test('regular .agents files do not break agent discovery', (t) => {
   const { env, agentDir } = localHome(t);
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 0, 2, 12).getTime() });
   writeFileSync(join(agentDir, 'shared.md'), 'Shared prompt');
   const agentsFile = join(env.HOME, 'agents-file');
   const agentsDirFile = join(env.HOME, 'agents-dir-file');
@@ -218,7 +221,7 @@ test('regular .agents files do not break agent discovery', (t) => {
   for (const cwd of [agentsFile, agentsDirFile]) {
     assert.equal(
       sessionConfig({ model: 'faux/faux-1', agent: 'shared', cwd }).systemPrompt,
-      'Shared prompt',
+      withEnvironment('Shared prompt', cwd),
     );
     assert.match(
       sessionConfig({ model: 'faux/faux-1', agent: 'worker', cwd }).systemPrompt,

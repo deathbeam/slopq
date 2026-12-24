@@ -408,11 +408,12 @@ async function drain(session: Session, dir: string) {
   }
 
   for (;;) {
-    const [first] = inbox(dir);
+    const pending = inbox(dir);
+    const [first] = pending;
     if (!first) break;
     const runId = randomUUID();
     const cancel = join(dir, `interrupt-${runId}`);
-    const queued = new Set([first]);
+    const queued = new Set(pending);
     let failure: unknown;
     function poll() {
       if (agent.signal?.aborted) return;
@@ -449,9 +450,9 @@ async function drain(session: Session, dir: string) {
     });
     const timer = setInterval(poll, 25);
     try {
-      await agent.prompt(request(first));
+      await agent.prompt(pending.map(request));
       if (failure) throw failure;
-      if (existsSync(path(first)))
+      if (pending.some((id) => existsSync(path(id))))
         throw new Error(agent.state.errorMessage || 'Input was not committed');
     } finally {
       clearInterval(timer);
@@ -667,6 +668,8 @@ export async function rm(id: string, parentId?: string, signal?: AbortSignal): P
   const ordered = await loadSessions(await readSession(id, parentId, signal), signal);
   // Workers already deleted stay deleted if a later session turns out to be busy.
   for (const deleting of [false, true]) {
+    // Finish the tree once deletion starts so cancellation cannot leave it half-deleted.
+    if (deleting) signal?.throwIfAborted();
     for (const session of ordered) {
       const dir = sessionDir(session.id);
       const hidden = join(sessionsDir(), `.${session.id}`);
@@ -681,7 +684,7 @@ export async function rm(id: string, parentId?: string, signal?: AbortSignal): P
             await file.close();
           }
         },
-        { signal },
+        { signal: deleting ? undefined : signal },
       );
       if (deleting) {
         await remove(hidden, { recursive: true, force: true });

@@ -18,14 +18,14 @@ import { createRuntime } from '../src/extensions.ts';
 import { createSession, loadSession, type SessionMeta, sessionConfig } from '../src/session.ts';
 import { freshAgent } from './agent.ts';
 import { faux } from './faux.ts';
-import { gitProject, home, localHome, writeAgent } from './home.ts';
+import { gitProject, home, localHome, withEnvironment, writeAgent } from './home.ts';
 import { script } from './stream-fixture.ts';
 
 test('new creates independent private sessions, not keyed by cwd', (t) => {
-  const { env, agentDir, ok, path } = home(t);
+  const { env, ok, path } = home(t);
   env.UNRELATED = 'do not persist';
   const first = ok(['new', '--model', 'faux/faux-1']).trim();
-  const second = ok(['new', '--dir', 'config', '--dir', agentDir, '--model', 'faux/a/b']).trim();
+  const second = ok(['new', '--model', 'faux/a/b']).trim();
   assert.notEqual(first, second);
   const then = Date.now() / 1000 - 9000;
   for (const id of [first, second]) {
@@ -42,11 +42,28 @@ test('new creates independent private sessions, not keyed by cwd', (t) => {
   const meta = readFileSync(path(second, 'meta.json'), 'utf8');
   assert.ok(!meta.includes(env.UNRELATED));
   const session: SessionMeta = JSON.parse(meta);
-  assert.deepEqual(session.dirs, [env.XDG_CONFIG_HOME, agentDir]);
+  assert.ok(!('dirs' in session));
   assert.deepEqual(session.tools, []);
   assert.equal(session.model, 'faux/a/b');
   assert.equal(session.agent, 'default');
   assert.ok(!('role' in session));
+});
+
+test('legacy dirs metadata loads and runs without migration', async (t) => {
+  const h = localHome(t);
+  const created = createSession({ model: 'faux/faux-1', cwd: h.env.HOME });
+  const path = h.path(created.id, 'meta.json');
+  const legacy = JSON.stringify({ ...h.json(created.id, 'meta'), dirs: ['/legacy'] });
+  writeFileSync(path, legacy);
+  const session = loadSession(created.id);
+  assert.equal(session.cwd, created.cwd);
+  faux.setResponses([fauxAssistantMessage('ok')]);
+  const agent = await freshAgent(session);
+  await agent.prompt('question');
+  const last = agent.state.messages.at(-1);
+  assert.ok(last?.role === 'assistant');
+  assert.equal(contentText(last.content), 'ok');
+  assert.equal(readFileSync(path, 'utf8'), legacy);
 });
 
 test('model suffixes set precedence and missing suffixes default to off', async (t) => {
@@ -170,17 +187,22 @@ test('--cwd selects local agents and child sessions inherit the parent cwd but d
     '--model',
     'faux/faux-1',
   ]).trim();
-  assert.equal(json(direct, 'meta').systemPrompt, 'Local prompt');
+  const directPrompt = json(direct, 'meta').systemPrompt;
+  assert.equal(directPrompt, withEnvironment('Local prompt', nested));
   assert.equal(json(direct, 'meta').cwd, json(parent, 'meta').cwd);
+  const date = /date: (\d{4}-\d{2}-\d{2})/.exec(directPrompt)?.[1];
+  assert.ok(date);
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(`${date}T12:00:00`).getTime() });
   const child = createSession({ agent: 'local-agent' }, loadSession(parent));
   assert.equal(child.agent, 'local-agent');
-  assert.equal(child.systemPrompt, 'Local prompt');
+  assert.equal(child.systemPrompt, directPrompt);
   assert.equal(child.cwd, json(parent, 'meta').cwd);
   assert.equal(createSession({}, loadSession(parent)).agent, 'default');
 });
 
 test('message_end commits full tool data and replays under a single role baseline', async (t) => {
   const { extension, agentDir, ok, messages } = localHome(t);
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 0, 2, 12).getTime() });
   const agentFile = join(agentDir, 'tester.md');
   writeFileSync(agentFile, '---\nmodel: faux/faux-1\ntools: [echo]\n---\nOriginal prompt');
   const id = ok(['new', '--agent', 'tester']).trim();

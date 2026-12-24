@@ -62,6 +62,7 @@ export async function createAgent(
   const compaction = createCompaction(registry, sessionId, dir, retry);
   const agent = new Agent({
     sessionId,
+    steeringMode: 'all',
     streamFn: (model, context, options) => {
       onContextWindow?.(model.contextWindow);
       return compaction.streamFn(model, context, {

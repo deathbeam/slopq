@@ -163,43 +163,7 @@ function parseSkill(id: string, source: string) {
   return { id, description: description.trim() };
 }
 
-export function readAgent(agent: string, cwd: string) {
-  if (typeof agent !== 'string' || !/^[\w-]+$/.test(agent)) throw new Error('Invalid agent name');
-  for (const dir of agentSourceDirs(cwd)) {
-    const direct = join(dir, `${agent}.md`);
-    if (statSync(direct, { throwIfNoEntry: false })) return readAgentFile(agent, direct);
-    for (const path of walk(dir, 'agents')) {
-      if (basename(path) === `${agent}.md`) return readAgentFile(agent, path);
-    }
-  }
-  throw new Error(`Unknown agent: ${agent}`);
-}
-
-export function listAgents(cwd: string): AgentInfo[] {
-  const agents = new Map<string, string>();
-  for (const dir of agentSourceDirs(cwd)) {
-    for (const path of walk(dir, 'agents')) {
-      const id = basename(path).slice(0, -3);
-      if (/^[\w-]+$/.test(id) && !agents.has(id)) agents.set(id, path);
-    }
-  }
-  return [...agents]
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .flatMap(([id, candidate]) => {
-      try {
-        const { description, tools, path } = readAgentFile(id, candidate);
-        return [{ id, description, tools, path }];
-      } catch {
-        return [];
-      }
-    });
-}
-
-export function listInstructions(cwd: string): string[] {
-  return instructionEntries(cwd).map(({ path }) => path);
-}
-
-export function addInstructions(agentPrompt: string, cwd: string) {
+function addInstructions(agentPrompt: string, cwd: string) {
   const blocks = instructionEntries(cwd);
   if (!blocks.length) return agentPrompt;
   const rendered = blocks.map(
@@ -208,25 +172,7 @@ export function addInstructions(agentPrompt: string, cwd: string) {
   return `${agentPrompt ? `${agentPrompt}\n\n` : ''}${instructionsGuidance}\n\n${rendered.join('\n\n')}`;
 }
 
-export function listSkills(cwd: string): SkillInfo[] {
-  const skills = new Map<string, SkillInfo>();
-  for (const dir of agentDirs(cwd, 'skills')) {
-    for (const path of walk(dir, 'skills')) {
-      const id = basename(dirname(path));
-      if (skills.has(id)) continue;
-      try {
-        if (!statSync(path).isFile()) continue;
-        const skill = parseSkill(id, readFileSync(path, 'utf8'));
-        if (skill) skills.set(id, { ...skill, path });
-      } catch {
-        // Try the next copy if this one is missing, unreadable or malformed.
-      }
-    }
-  }
-  return [...skills.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-}
-
-export function describeAgentsAndSkills(agent: string, tools: string[], cwd: string) {
+function describeAgentsAndSkills(agent: string, tools: string[], cwd: string) {
   if (!tools.length) return '';
   const agents = listAgents(cwd).filter((entry) => entry.id !== agent && entry.description);
   const skills = listSkills(cwd);
@@ -263,4 +209,81 @@ export function describeAgentsAndSkills(agent: string, tools: string[], cwd: str
     );
   }
   return sections.join('\n\n');
+}
+
+function describeEnvironment(cwd: string) {
+  const now = new Date();
+  const year = String(now.getFullYear()).padStart(4, '0');
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `<environment>\ncwd: ${cwd}\nos: ${process.platform} (${process.arch})\ndate: ${year}-${month}-${day}\n</environment>`;
+}
+
+export function readAgent(agent: string, cwd: string) {
+  if (typeof agent !== 'string' || !/^[\w-]+$/.test(agent)) throw new Error('Invalid agent name');
+  for (const dir of agentSourceDirs(cwd)) {
+    const direct = join(dir, `${agent}.md`);
+    if (statSync(direct, { throwIfNoEntry: false })) return readAgentFile(agent, direct);
+    for (const path of walk(dir, 'agents')) {
+      if (basename(path) === `${agent}.md`) return readAgentFile(agent, path);
+    }
+  }
+  throw new Error(`Unknown agent: ${agent}`);
+}
+
+export function listAgents(cwd: string): AgentInfo[] {
+  const agents = new Map<string, string>();
+  for (const dir of agentSourceDirs(cwd)) {
+    for (const path of walk(dir, 'agents')) {
+      const id = basename(path).slice(0, -3);
+      if (/^[\w-]+$/.test(id) && !agents.has(id)) agents.set(id, path);
+    }
+  }
+  return [...agents]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .flatMap(([id, candidate]) => {
+      try {
+        const { description, tools, path } = readAgentFile(id, candidate);
+        return [{ id, description, tools, path }];
+      } catch {
+        return [];
+      }
+    });
+}
+
+export function listInstructions(cwd: string): string[] {
+  return instructionEntries(cwd).map(({ path }) => path);
+}
+
+export function listSkills(cwd: string): SkillInfo[] {
+  const skills = new Map<string, SkillInfo>();
+  for (const dir of agentDirs(cwd, 'skills')) {
+    for (const path of walk(dir, 'skills')) {
+      const id = basename(dirname(path));
+      if (skills.has(id)) continue;
+      try {
+        if (!statSync(path).isFile()) continue;
+        const skill = parseSkill(id, readFileSync(path, 'utf8'));
+        if (skill) skills.set(id, { ...skill, path });
+      } catch {
+        // Try the next copy if this one is missing, unreadable or malformed.
+      }
+    }
+  }
+  return [...skills.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+export function buildSystemPrompt(
+  agent: string,
+  agentPrompt: string,
+  tools: string[],
+  cwd: string,
+) {
+  return [
+    addInstructions(agentPrompt, cwd),
+    describeAgentsAndSkills(agent, tools, cwd),
+    describeEnvironment(cwd),
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 }

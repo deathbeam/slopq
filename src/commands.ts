@@ -122,10 +122,6 @@ function fileRows(files: readonly { id: string; path: string }[]) {
   );
 }
 
-function collect(value: string, previous: string[] = []) {
-  return [...previous, value];
-}
-
 function sessionCommand(
   command: Command,
   description: string,
@@ -163,12 +159,7 @@ const newCommand: CommandRegistrar = (command, context) => {
     const id = context.slopq.new({
       ...inherited,
       ...options,
-      ...(session
-        ? {
-            cwd: path(options.cwd ?? session.cwd),
-            dir: options.dir?.map(path) ?? session.dirs,
-          }
-        : {}),
+      ...(session ? { cwd: path(options.cwd ?? session.cwd) } : {}),
     });
     return session ? context.attach(id) : context.print(id);
   });
@@ -364,13 +355,7 @@ export function addSessionOptions(command: Command, agent = 'default') {
       '--model <provider/model[:thinking]>',
       'override agent model and thinking (default: off)',
     )
-    .addOption(withCompletionKind(new Option('--cwd <path>', 'working directory'), 'directory'))
-    .addOption(
-      withCompletionKind(
-        new Option('--dir <path>', 'additional directory (repeatable)').argParser(collect),
-        'directory',
-      ),
-    );
+    .addOption(withCompletionKind(new Option('--cwd <path>', 'working directory'), 'directory'));
 }
 
 export const builtinCommands: Readonly<Record<string, CommandRegistrar>> = {

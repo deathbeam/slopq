@@ -160,15 +160,7 @@ test('worker returns before completion; only the short worker result wakes the i
     join(agentDir, 'worker.md'),
     '---\nmodel: faux/faux-2:xhigh\ntools: [bash]\n---\nWork.',
   );
-  const parent = ok([
-    'new',
-    '--agent',
-    'orchestrator',
-    '--dir',
-    'config',
-    '--model',
-    'faux/faux-1:xhigh',
-  ]).trim();
+  const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1:xhigh']).trim();
   ok(['send', parent, 'parent private']);
   await idle(parent);
   ok(['send', parent, worker('assigned task')]);
@@ -184,7 +176,6 @@ test('worker returns before completion; only the short worker result wakes the i
     agent: 'worker',
     tools: ['bash'],
     cwd: env.HOME,
-    dirs: [env.XDG_CONFIG_HOME],
     model: 'faux/faux-2',
     thinking: 'xhigh',
   });

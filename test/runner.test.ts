@@ -280,25 +280,39 @@ test('ls counts a newly published request as activity before the sender wakes a 
   );
 });
 
-test('concurrent sends commit each ID once, including identical text; deltas are compact and sequenced', async (t) => {
+test('concurrent sends batch each ID once, including identical text; staggered deltas stay compact and sequenced', async (t) => {
   const s = session(t);
   s.fake();
   assert.equal(s.ok(['send', s.id], ' \n'), '');
   assert.deepEqual(s.pending(), []);
   const text = 'same long text for more than one chunk 👋';
-  const ids = await Promise.all(Array.from({ length: 6 }, () => s.start('send', s.id, text)));
-  assert.equal(new Set(ids).size, ids.length);
+  function batch() {
+    return Promise.all(Array.from({ length: 3 }, () => s.start('send', s.id, text)));
+  }
+  const first = await batch();
   await s.idle();
+  const second = await batch();
+  await s.idle();
+  const ids = [...first, ...second];
+  const ordered = [...ids].sort();
+  assert.equal(new Set(ids).size, ids.length);
   const messages = s.messages();
+  const users = messages.filter((message) => message.role === 'user');
   assert.deepEqual(
-    messages
-      .filter((m) => m.role === 'user')
-      .map((m) => m.requestId)
-      .sort(),
-    ids.sort(),
+    users.map((message) => message.requestId),
+    ordered,
   );
-  assert.equal(messages.filter((m) => m.role === 'assistant').length, ids.length);
+  assert.deepEqual(users.map(firstText), Array(6).fill(text));
+  assert.deepEqual(
+    messages.map((message) => message.role),
+    ['user', 'user', 'user', 'assistant', 'user', 'user', 'user', 'assistant'],
+  );
   const events = s.events();
+  assert.equal(events.filter((event) => event.type === 'run_start').length, 2);
+  assert.deepEqual(
+    events.filter((event) => event.type === 'user').map((event) => event.requestId),
+    ordered,
+  );
   assert.deepEqual(
     events.map((e) => e.seq),
     events.map((_, i) => i + 1),
@@ -308,7 +322,7 @@ test('concurrent sends commit each ID once, including identical text; deltas are
       .filter((e) => e.type === 'text_delta')
       .map((e) => e.delta)
       .join(''),
-    text.repeat(ids.length),
+    text.repeat(2),
   );
   const answers = messages.filter((message) => message.role === 'assistant');
   const endings = events.filter((event) => event.type === 'assistant_end');
@@ -319,6 +333,69 @@ test('concurrent sends commit each ID once, including identical text; deltas are
   }
   assert.doesNotMatch(JSON.stringify(events), /private|partial/);
 });
+
+test('initial batches preserve duplicate and mixed parent inputs and report once per run', async (t) => {
+  const h = home(t);
+  h.fake();
+  withEnv(t, h.env);
+  const parent = createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
+  const worker = createSession({}, loadSession(parent.id));
+  const release = holdRunnerLock(t, join(sessionDir(worker.id), 'lock'));
+  const first = await send(worker.id, 'same', parent.id);
+  const second = await send(worker.id, 'same');
+  const third = await send(worker.id, 'scoped', parent.id);
+  assert.deepEqual(h.pending(worker.id), [first, second, third].sort());
+  release();
+  const fourth = await send(worker.id, 'same');
+  await h.idle(worker.id);
+  await h.idle(parent.id);
+
+  const messages = h.messages(worker.id);
+  const users = messages.filter((message) => message.role === 'user');
+  assert.deepEqual(
+    messages.map((message) => message.role),
+    ['user', 'user', 'user', 'user', 'assistant'],
+  );
+  assert.deepEqual(
+    users.map((message) => message.requestId),
+    [first, second, third, fourth],
+  );
+  assert.deepEqual(users.map(firstText), ['same', 'same', 'scoped', 'same']);
+  assert.deepEqual(
+    users.map((message) => message.parentId),
+    [parent.id, undefined, parent.id, undefined],
+  );
+  assert.equal(h.events(worker.id).filter((event) => event.type === 'run_start').length, 1);
+  function reports() {
+    return h
+      .messages(parent.id)
+      .filter((message) => message.role === 'user')
+      .map(firstText)
+      .filter((value) => value.startsWith(`[worker ${worker.id}`));
+  }
+  assert.deepEqual(reports(), [`[worker ${worker.id} stop] same`]);
+
+  const fifth = await send(worker.id, 'ordinary');
+  await h.idle(worker.id);
+  await h.idle(parent.id);
+  assert.deepEqual(reports(), [`[worker ${worker.id} stop] same`]);
+  assert.equal(h.events(worker.id).filter((event) => event.type === 'run_start').length, 2);
+  assert.deepEqual(
+    h
+      .messages(worker.id)
+      .slice(-2)
+      .map((message) => message.role),
+    ['user', 'assistant'],
+  );
+  assert.equal(
+    h
+      .messages(worker.id)
+      .filter((message) => message.role === 'user')
+      .at(-1)?.requestId,
+    fifth,
+  );
+});
+
 test('assistant_end uses the stream model window after a prepareRequest switch', async (t) => {
   const s = session(t);
   s.extension(
@@ -1191,13 +1268,18 @@ test('failure retains uncommitted input but retries on a new send during handoff
       .map((m) => m.requestId),
     [first, second],
   );
+  assert.deepEqual(
+    s.messages().map((message) => message.role),
+    ['user', 'user', 'assistant'],
+  );
+  assert.deepEqual(s.messages().map(firstText), ['first', 'retry', 'retry']);
   assert.equal(s.events().filter((e) => e.type === 'error').length, 1);
 });
 
-test('tools finish before ordered steers; idle runner exits and next send restores history', async (t) => {
+test('tools finish before ordered steers batch into one next turn; idle runner exits and next send restores history', async (t) => {
   const s = session(t);
   s.hold('tool');
-  s.send('tool');
+  const first = s.send('tool');
   await s.wait('tool-ready');
   const { pid } = running(s.status());
   const waiter = s.start('wait', s.id);
@@ -1220,7 +1302,14 @@ test('tools finish before ordered steers; idle runner exits and next send restor
       const [block] = m.content;
       return typeof block !== 'string' && block.type === 'toolCall' ? block.name : firstText(m);
     }),
-    ['tool', 'gate', 'result', 'steer', 'steer', 'later', 'later'],
+    ['tool', 'gate', 'result', 'steer', 'later', 'later'],
+  );
+  assert.deepEqual(
+    s
+      .messages()
+      .filter((message) => message.role === 'user')
+      .map((message) => message.requestId),
+    [first, steer, later],
   );
   const events = s.events();
   assert.equal(events.filter((e) => e.type === 'run_start').length, 1);
@@ -1257,7 +1346,10 @@ test('steers remain durable after the final poll until user message_end', async 
       .map((m) => m.requestId),
     [first, steer, later],
   );
-  assert.equal(s.messages().length, 6);
+  assert.deepEqual(
+    s.messages().map((message) => message.role),
+    ['user', 'assistant', 'user', 'user', 'assistant'],
+  );
 });
 
 test('interrupt with no later work leaves no usable answer', async (t) => {
@@ -1275,7 +1367,7 @@ test('interrupt with no later work leaves no usable answer', async (t) => {
 test('abort clears only the current Pi run; queued and mid-abort requests survive', async (t) => {
   const s = session(t);
   s.hold('tool');
-  s.send('tool');
+  const first = s.send('tool');
   await s.wait('tool-ready');
   const { runId } = running(s.status());
   const queued = s.send('queued');
@@ -1288,14 +1380,26 @@ test('abort clears only the current Pi run; queued and mid-abort requests surviv
   await s.idle();
   s.ok(['interrupt', s.id]);
   writeFileSync(s.path(`interrupt-${runId}`), 'true');
-  s.send('next');
+  const next = s.send('next');
   await s.idle();
   assert.deepEqual(
     s
       .messages()
       .filter((m) => m.role === 'assistant')
       .map((m) => m.stopReason),
-    ['toolUse', 'aborted', 'stop', 'stop', 'stop'],
+    ['toolUse', 'aborted', 'stop', 'stop'],
+  );
+  const messages = s.messages();
+  assert.deepEqual(
+    messages.filter((message) => message.role === 'user').map((message) => message.requestId),
+    [first, queued, during, next],
+  );
+  const queuedIndex = messages.findIndex(
+    (message) => 'requestId' in message && message.requestId === queued,
+  );
+  assert.deepEqual(
+    messages.slice(queuedIndex).map((message) => message.role),
+    ['user', 'user', 'assistant', 'user', 'assistant'],
   );
   assert.deepEqual(
     s
@@ -1305,6 +1409,61 @@ test('abort clears only the current Pi run; queued and mid-abort requests surviv
     ['tool', 'queued', 'during', 'next'],
   );
   assert.equal(s.events().find((e) => e.type === 'tool_execution_end')?.error, 'cancelled');
+});
+
+test('later inbox unlink failures recover without repeating committed inputs', async (t) => {
+  const s = session(t);
+  const release = holdRunnerLock(t, s.path('lock'));
+  const first = s.send('first');
+  const second = s.send('second');
+  s.hold(`eio-${second}`);
+  release();
+  const wake = s.send('wake');
+  await until(() => {
+    const state = s.status().state;
+    return state === 'error' || (state === 'idle' && s.unlocked(s.id));
+  });
+  const failure = s.status();
+  const next = s.send('next');
+  await s.idle();
+  const users = s.messages().filter((message) => message.role === 'user');
+  assert.deepEqual(
+    users.map((message) => message.requestId),
+    [first, second, wake, next],
+    'startup recovery drops the committed inbox file instead of prompting it again',
+  );
+  assert.equal(failure.state, 'error');
+  assert.match(failure.message ?? '', /EIO|Input was not committed/);
+});
+
+test('interrupt at the start of a batch does not report uncommitted input', async (t) => {
+  const s = session(t);
+  const release = holdRunnerLock(t, s.path('lock'));
+  const first = s.send('first');
+  const second = s.send('second');
+  release();
+  s.hold('hold-text_start-0');
+  const wake = s.send('wake');
+  await s.wait('text_start-0-ready');
+  const { runId } = running(s.status());
+  writeFileSync(s.path(`interrupt-${runId}`), 'true');
+  await until(() => s.events().some((event) => event.type === 'interrupt'));
+  s.release('hold-text_start-0');
+  await s.idle();
+  assert.deepEqual(
+    s
+      .messages()
+      .filter((message) => message.role === 'user')
+      .map((message) => message.requestId),
+    [first, second, wake],
+  );
+  assert.doesNotMatch(
+    s
+      .events()
+      .flatMap((event) => (event.type === 'error' ? [event.message] : []))
+      .join('\n'),
+    /Input was not committed/,
+  );
 });
 
 test('crash during tool: repair torn logs, skip committed IDs, preserve unconsumed requests, never resume effects', async (t) => {
@@ -1591,7 +1750,7 @@ test('rm takes one ID and rejects several without deleting anything', (t) => {
   assert.ok(!existsSync(pathOf(first)) && existsSync(pathOf(second)));
 });
 
-test('rm finishes child deletion and cache cleanup before aborting the parent', async (t) => {
+test('rm finishes tree deletion and cache cleanup when cancelled after deletion starts', async (t) => {
   const h = localHome(t);
   const parent = createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
   const child = createSession({ cwd: h.env.HOME, model: 'faux/faux-1' }, parent);
@@ -1605,7 +1764,7 @@ test('rm finishes child deletion and cache cleanup before aborting the parent', 
   });
   syncBuiltinESMExports();
   try {
-    await assert.rejects(rm(parent.id, undefined, controller.signal), { name: 'AbortError' });
+    await createSlopq().rm(parent.id, { signal: controller.signal });
   } finally {
     t.mock.restoreAll();
     syncBuiltinESMExports();
@@ -1616,7 +1775,7 @@ test('rm finishes child deletion and cache cleanup before aborting the parent', 
     providerData('test', child.id, () => 'fresh'),
     'fresh',
   );
-  assert.ok(existsSync(sessionDir(parent.id)));
+  assert.ok(!existsSync(sessionDir(parent.id)));
 });
 
 test('a send racing with rm fails without restoring the deleted session', async (t) => {
@@ -1843,6 +2002,11 @@ test('invalid retry settings fail before input is committed', async (t) => {
       .map((message) => message.requestId),
     [first, next],
   );
+  assert.deepEqual(
+    s.messages().map((message) => message.role),
+    ['user', 'user', 'assistant'],
+  );
+  assert.deepEqual(s.messages().map(firstText), ['original', 'wake', 'wake']);
 });
 
 test('malformed settings leave non-combo input pending until the next send', async (t) => {
@@ -1863,5 +2027,9 @@ test('malformed settings leave non-combo input pending until the next send', asy
     messages.filter((m) => m.role === 'user').map((m) => m.requestId),
     [first, next],
   );
-  assert.deepEqual(messages.map(firstText), ['original', 'original', 'wake', 'wake']);
+  assert.deepEqual(
+    messages.map((message) => message.role),
+    ['user', 'user', 'assistant'],
+  );
+  assert.deepEqual(messages.map(firstText), ['original', 'wake', 'wake']);
 });

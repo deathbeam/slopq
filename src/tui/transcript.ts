@@ -209,6 +209,7 @@ export class Transcript extends Container {
   theme = createTheme();
   eventOffset = 0;
   messageOffset = 0;
+  committed = new Set<string>();
   tools = new Map<string, ToolGroup>();
   pending = new Set<Detail>();
   answer?: Markdown;
@@ -323,6 +324,7 @@ export class Transcript extends Container {
         this.add(new Text(dim('[interrupted]'), 1, 0));
         break;
       case 'clear':
+        this.committed.clear();
         this.latest = undefined;
         this.session = { input: 0, cacheRead: 0, cacheWrite: 0 };
         for (const { blocks } of this.tools.values()) {
@@ -337,6 +339,8 @@ export class Transcript extends Container {
   }
 
   message(message: SessionMessage) {
+    if (message.role === 'user' && typeof message.requestId === 'string')
+      this.committed.add(message.requestId);
     if (message.role === 'assistant' && Array.isArray(message.content)) {
       // Pi saves partial calls on these turns without emitting tool execution events.
       if (message.stopReason === 'error' || message.stopReason === 'aborted') return;
@@ -354,7 +358,7 @@ export class Transcript extends Container {
     }
   }
 
-  async refresh(dir: string, signal?: AbortSignal) {
+  async refresh(dir: string, signal?: AbortSignal, readMessages = false) {
     const before = this.eventOffset;
     const events: () => Promise<void> = async () => {
       for await (const { data, offset } of readBatches(join(dir, 'events.jsonl'), {
@@ -368,7 +372,7 @@ export class Transcript extends Container {
     await events();
     let changed = before !== this.eventOffset;
     // The end event can precede the committed result, especially for parallel tools.
-    if (this.pending.size) {
+    if (this.pending.size || readMessages) {
       const generation = this.tools;
       for await (const { data, offset } of readBatches(join(dir, 'messages.jsonl'), {
         offset: this.messageOffset,

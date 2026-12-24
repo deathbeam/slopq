@@ -33,6 +33,20 @@ fsp.rename = (from, to) => {
     pause('rm-rename');
   return rename(from, to);
 };
+const { unlinkSync } = fs;
+fs.unlinkSync = (target) => {
+  if (typeof target === 'string' && dirname(target).endsWith('/inbox')) {
+    const gate = file(`eio-${basename(target)}`);
+    if (waiting(`eio-${basename(target)}`)) {
+      unlinkSync(gate);
+      const error = new Error(`Injected EIO for ${basename(target)}`) as NodeJS.ErrnoException;
+      error.code = 'EIO';
+      throw error;
+    }
+  }
+  return unlinkSync(target);
+};
+
 const { renameSync } = fs;
 fs.renameSync = (from, to) => {
   renameSync(from, to);

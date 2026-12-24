@@ -217,7 +217,6 @@ test('worker registration does not read agent directories', async (t) => {
     tools: [],
     systemPrompt: '',
     cwd: env.HOME,
-    dirs: [],
   };
   const tools = await directTools(session);
   assert.ok(tools.get('worker'));

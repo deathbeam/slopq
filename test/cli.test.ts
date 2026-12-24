@@ -62,7 +62,6 @@ test('invalid paths, agents and unknown sessions fail without creating sessions'
     ['new', '--agent', 'bad', '--model', 'faux/faux-1'],
     ['new', '--agent', 'missing', '--model', 'faux/faux-1'],
     ['new', '--cwd', 'missing', '--model', 'faux/faux-1'],
-    ['new', '--dir', join(agentDir, 'bad.md'), '--model', 'faux/faux-1'],
     ['exec', '../bad', '--', 'true'],
     ['exec', '00000000-0000-0000-0000-000000000000', '--', 'true'],
     ['wait', '00000000-0000-0000-0000-000000000000'],
@@ -72,6 +71,16 @@ test('invalid paths, agents and unknown sessions fail without creating sessions'
     assert.match(fail(args), /^slopq: /);
   }
   assert.equal(ok(['ls']), '');
+});
+
+test('--dir is rejected as an unknown option', (t) => {
+  const { fail } = home(t);
+  for (const args of [
+    ['new', '--dir', 'config', '--model', 'faux/faux-1'],
+    ['run', '--dir', 'config', '--model', 'faux/faux-1'],
+  ]) {
+    assert.match(fail(args), /unknown option '--dir'/);
+  }
 });
 
 test('exec inherits cwd, stdin, stdout, stderr and status, with literal arguments', (t) => {

@@ -26,7 +26,7 @@ import { createRuntime } from '../../src/extensions.ts';
 import { type createRegistry, FileModelsStore, loadCachedModels } from '../../src/models.ts';
 import { createSession, loadSession, sessionConfig } from '../../src/session.ts';
 import { freshAgent } from '../agent.ts';
-import { home, until } from '../home.ts';
+import { home, until, writeAgent } from '../home.ts';
 import { earlyError, generatedStream, script, streamHome } from '../stream-fixture.ts';
 
 function settings(...members: string[]) {
@@ -436,7 +436,10 @@ test('3. a real agent hook keeps member auth and headers isolated', async (t) =>
       });
     };`,
   );
-  const agent = await freshAgent(sessionConfig({ model: 'combo/cheap', cwd: h.env.HOME }));
+  writeAgent(h.env.HOME, 'empty', '---\n---\n');
+  const agent = await freshAgent(
+    sessionConfig({ agent: 'empty', model: 'combo/cheap', cwd: h.env.HOME }),
+  );
   await agent.prompt('question');
   const message = agent.state.messages.at(-1);
   assert.ok(message?.role === 'assistant');
