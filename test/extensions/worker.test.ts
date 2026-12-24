@@ -404,20 +404,21 @@ test('worker_list is child-scoped and worker_cancel preserves queued input', asy
   assert.deepEqual(reports(messages(parent), worker), [`[worker ${worker} aborted]`]);
 });
 
-for (const [model, error] of [
+for (const [model, error, thrown = error] of [
   ['faux/missing', 'Unknown model: faux/missing'],
   ['noauth/one', 'Missing credentials for noauth'],
+  ['noauth/empty', 'Runner failed', ''],
 ]) {
   test(`${error} reports once per failed attempt without consuming input`, async (t) => {
     const h = toolHome(t);
     const { ok, idle, messages, events, json, pending, unlocked } = h;
-    if (model === 'noauth/one')
+    if (model.startsWith('noauth/'))
       h.extension(
         'startup.mjs',
         `import { fauxProvider } from '@earendil-works/pi-ai';
          export default api => {
-           const faux = fauxProvider({ provider: 'noauth', models: [{ id: 'one' }] });
-           faux.provider.getModels = () => { throw new Error('Missing credentials for noauth'); };
+           const faux = fauxProvider({ provider: 'noauth', models: [{ id: ${JSON.stringify(model.split('/')[1])} }] });
+           faux.provider.getModels = () => { throw new Error(${JSON.stringify(thrown)}); };
            api.registerProvider(faux.provider);
          }`,
       );
@@ -440,11 +441,9 @@ for (const [model, error] of [
     await sleep(75);
     assert.equal(errors().length, 2);
     assert.equal(parentReports().length, 2);
-    for (const report of parentReports()) {
-      assert.ok(report.startsWith(`[worker ${worker} error] `), report);
-      assert.ok(report.includes(error), report);
-    }
-    assert.equal(json(worker, 'status').state, 'error');
+    for (const report of parentReports()) assert.equal(report, `[worker ${worker} error] ${error}`);
+    for (const event of errors()) assert.equal(event.message, error);
+    assert.deepEqual(json(worker, 'status'), { state: 'error', message: error });
     assert.equal(pending(worker).length, 2);
     assert.deepEqual(messages(worker), []);
     assert.equal(unlocked(worker), true);

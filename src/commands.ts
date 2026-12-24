@@ -78,10 +78,20 @@ function sessionRows(sessions: readonly SessionSummary[]) {
 }
 
 function activeSessions(sessions: readonly SessionSummary[]) {
-  const finished = sessions.find(
-    ({ parentId, state }) => parentId === undefined && !activeStates.has(state),
-  );
-  return sessions.filter((session) => activeStates.has(session.state) || session === finished);
+  const byId = new Map(sessions.map((session) => [session.id, session]));
+  let latest: SessionSummary | undefined;
+  for (let session of sessions) {
+    while (session.parentId !== undefined) {
+      const parent = byId.get(session.parentId);
+      if (!parent) break;
+      session = parent;
+    }
+    if (session.parentId === undefined) {
+      latest = session;
+      break;
+    }
+  }
+  return sessions.filter((session) => activeStates.has(session.state) || session === latest);
 }
 
 function displayPath(path: string) {
@@ -212,7 +222,7 @@ const lsCommand: CommandRegistrar = (command, context) => {
     .addOption(
       new Option(
         '--active',
-        'show running, pending and waiting sessions, plus the latest idle or error top-level session',
+        'show all running, pending and waiting sessions, plus the latest top-level session by subtree activity',
       ).conflicts('state'),
     )
     .addOption(

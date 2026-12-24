@@ -309,7 +309,7 @@ test('ls filters a parent and its direct workers and intersects with the bound s
   assert.match(bad.stderr, /^error: option '--parent <id>' argument missing/);
 });
 
-test('ls --active includes active workers and only the newest finished top-level session', (t) => {
+test('ls --active includes active sessions and only the latest root by subtree activity', (t) => {
   const { env, cli, ok, path } = localHome(t);
   const options = { cwd: env.HOME, model: 'faux/faux-1' };
   const running = createSession(options);
@@ -334,7 +334,7 @@ test('ls --active includes active workers and only the newest finished top-level
     if (pending) utimesSync(path(id, 'inbox'), time, time);
   }
   at(idleWorker.id, 1);
-  at(waiting.id, 5);
+  at(waiting.id, 60);
   at(running.id, 10);
   at(pendingWorker.id, 15, true);
   at(finished.id, 30);
@@ -346,7 +346,7 @@ test('ls --active includes active workers and only the newest finished top-level
       .filter(Boolean)
       .map((line) => line.split('\t')[0]);
   }
-  const expected = [waiting.id, running.id, pendingWorker.id, finished.id];
+  const expected = [running.id, pendingWorker.id, waiting.id];
   assert.deepEqual(ids(ok(['ls', '--active'])), expected);
   assert.deepEqual(ids(ok(['ls', '--active', '--cwd', env.HOME])), expected);
   assert.deepEqual(ids(ok(['ls', '--active', '--parent', waiting.id])), [
@@ -369,9 +369,27 @@ test('ls --active includes active workers and only the newest finished top-level
   const rows = terminal.stdout.replace(/\r\n/g, '\n').trimEnd().split('\n');
   assert.deepEqual(
     rows.map((row) => /[0-9a-f-]{36}/.exec(row)?.[0]),
-    [waiting.id, pendingWorker.id, running.id, finished.id],
+    [running.id, waiting.id, pendingWorker.id],
   );
   assert.ok(rows.every((row) => !row.includes('\t')));
+
+  at(idle.id, 1);
+  at(idleWorker.id, 2);
+  assert.deepEqual(ids(ok(['ls', '--active'])), [
+    idle.id,
+    running.id,
+    pendingWorker.id,
+    waiting.id,
+  ]);
+  at(errored.id, 1);
+  at(idle.id, 2);
+  at(idleWorker.id, 3);
+  assert.deepEqual(ids(ok(['ls', '--active'])), [
+    errored.id,
+    running.id,
+    pendingWorker.id,
+    waiting.id,
+  ]);
 });
 
 test('ls renders a terminal tree ordered by newest subtree activity and keeps pipes flat', (t) => {

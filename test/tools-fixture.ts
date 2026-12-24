@@ -40,8 +40,11 @@ const respond: FauxResponseFactory = async ({ messages }) => {
       fauxText(`done${'.'.repeat(3000)}`),
     ]);
   }
-  if (text === 'fail')
-    return fauxAssistantMessage('partial', { stopReason: 'error', errorMessage: 'failed' });
+  if (text === 'fail' || text === 'fail-empty')
+    return fauxAssistantMessage('partial', {
+      stopReason: 'error',
+      errorMessage: text === 'fail' ? 'failed' : '',
+    });
   return fauxAssistantMessage('ack');
 };
 

@@ -283,7 +283,15 @@ test('failed worker reports status without presenting a partial answer as succes
   await idle(id);
   await idle(parent);
   assert.equal(events(id).find((e) => e.type === 'error')?.message, 'failed');
-  assert.equal(text(messages(parent).at(-2)), `[worker ${id} error]`);
+  assert.equal(text(messages(parent).at(-2)), `[worker ${id} error] failed`);
+
+  ok(['send', parent, call('worker', { task: 'fail-empty', model: 'faux/faux-1' })]);
+  await until(() => messages(parent).filter((m) => m.role === 'toolResult').length === 2);
+  const emptyId = text(messages(parent).findLast((m) => m.role === 'toolResult'));
+  await idle(emptyId);
+  await idle(parent);
+  assert.equal(events(emptyId).find((e) => e.type === 'error')?.message, 'Model failed');
+  assert.equal(text(messages(parent).at(-2)), `[worker ${emptyId} error] Model failed`);
 });
 
 test('worker starts a selected described agent and receives its report', async (t) => {

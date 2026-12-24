@@ -471,7 +471,14 @@ async function drain(session: Session, dir: string) {
     // Only a committed delegation requests a report. Replies and ordinary sends don't.
     if (reportTo) {
       const reason = stopReason && stopReason !== 'toolUse' ? stopReason : 'error';
-      const text = reason === 'stop' || reason === 'length' ? contentText(last.content) : '';
+      const errorMessage =
+        last.role === 'assistant' && last.stopReason === 'error' ? last.errorMessage : '';
+      const text =
+        reason === 'stop' || reason === 'length'
+          ? contentText(last.content)
+          : reason === 'error'
+            ? errorMessage || 'Model failed'
+            : '';
       const report = capText(`[worker ${session.id} ${reason}] ${text}`).trimEnd();
       await send(reportTo, report);
     }
@@ -538,7 +545,7 @@ export async function runAsOwner(
         // Include local publications already queued behind this wake in the same failure.
         if (operation === 'wake') await ownerGates.get(dir);
         blocked = new Set(inbox(dir)); // Don't spin on a startup failure. A new send can retry.
-        const message = error instanceof Error ? error.message : String(error);
+        const message = (error instanceof Error ? error.message : String(error)) || 'Runner failed';
         writeJsonAtomic(dir, 'status.json', { state: 'error', message });
         createEventWriter(dir)({ type: 'error', message });
         const parentId = session.parentId;
