@@ -29,7 +29,7 @@ The bundled orchestrator uses `long` because it often waits more than five minut
 
 `sessionConfig` saves an `<environment>` block with the prompt at session creation, containing the session `cwd`, `process.platform` with `process.arch`, and the local calendar date. The prompt never changes during a session, so the cached prefix stays valid.
 
-`assistant_end` events include response token usage and the context window of the model passed to the stream function. For combos, this is the combo window rather than a member window. Non-finite windows are omitted. The attach footer aggregates these events instead of rereading `messages.jsonl`. Older events without usage remain valid.
+`assistant_end` events include response token usage and the context window of the model passed to the stream function. For a combo model, this is the combo window rather than a member window. Non-finite windows are omitted. The attach footer aggregates these events instead of rereading `messages.jsonl`. Older events without usage remain valid.
 
 The output limit is 50 KiB of kept text plus the marker. Core allows 2 KiB of headroom before cutting
 executed tool results and tool-thrown errors, preserves text/image block order, and saves joined text to
@@ -59,7 +59,7 @@ traffic on the built-in provider and routes only its zero-cost `openai-completio
 through the OpenCode header and gate-tool shaping, with a dynamic catalog for unknown Zen models.
 `anthropic` wraps Anthropic OAuth traffic at the transport seam, prepends the Claude Code
 billing-header system block, and leaves prompts, messages, and API-key requests untouched.
-`combos` registers the `combo` provider from settings, dispatching to ordered member models
+`combo` registers the `combo` provider from settings, dispatching to ordered member models
 through their own providers. A member suffix pins its thinking; an unpinned member uses the combo
 request's level. `compaction.model` accepts the same suffix for summary requests.
 `compaction.thresholdPercent` controls when automatic compaction starts (default `90`; values must
@@ -74,7 +74,7 @@ Otherwise the turn ends with the summary error. A retry after a context overflow
 saved summary as is and has no such fallback. If it can cover nothing new and the text already fits,
 slopq makes no summary and the provider's error stands. Cancelling ends the turn without a fallback.
 
-Top-level `retry` settings apply to normal answers, summaries, and fully failed combos.
+Top-level `retry` settings apply to normal answers, summaries, and a fully failed combo.
 `retry.maxRetries` defaults to 3, `retry.baseDelayMs` to 2000, and `retry.maxDelayMs` to 60000.
 Set `retry.maxRetries` to 0 to disable retries. It must be a non-negative safe integer. Delay settings
 must be integers from 0 through 2147483647. The first delay is the smaller of the base and the cap.

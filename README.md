@@ -31,7 +31,7 @@ npm ci && npm link
 
 ```json
 {
-  "combos": {
+  "combo": {
     "cheap": [
       "anthropic/claude-haiku-5-5"
     ],

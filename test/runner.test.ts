@@ -418,7 +418,7 @@ test('assistant_end uses the stream model window after a prepareRequest switch',
 test('assistant_end omits non-finite combo context windows', async (t) => {
   const h = home(t);
   h.env.NODE_OPTIONS = `--import=${new URL('./runner-fixture.ts', import.meta.url).href}`;
-  h.settings({ combos: { empty: ['missing/a'] } });
+  h.settings({ combo: { empty: ['missing/a'] } });
   const id = h.ok(['new', '--model', 'combo/empty']).trim();
   h.ok(['send', id, 'goal']);
   await h.idle(id);
@@ -1909,7 +1909,7 @@ test('malformed settings leave non-combo input pending until the next send', asy
   assert.deepEqual(s.pending(), [first]);
   assert.deepEqual(s.messages(), []);
 
-  writeFileSync(path, '{"combos":{"unused":false}}');
+  writeFileSync(path, '{"combo":{"unused":false}}');
   const next = s.send('wake');
   await s.idle();
   const messages = s.messages();

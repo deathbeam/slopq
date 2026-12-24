@@ -412,7 +412,7 @@ test('copied user extensions resolve slopq and pi-ai from the source package', (
   const h = home(t);
   const directory = join(h.env.XDG_CONFIG_HOME, 'slopq', 'extensions');
   mkdirSync(directory, { recursive: true });
-  for (const name of ['anthropic', 'combos', 'inferhub', 'mistral', 'opencode']) {
+  for (const name of ['anthropic', 'combo', 'inferhub', 'mistral', 'opencode']) {
     copyFileSync(
       new URL(`../../extensions/providers/${name}.ts`, import.meta.url),
       join(directory, `${name}.ts`),

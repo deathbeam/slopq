@@ -34,13 +34,13 @@ function memberKey(model: Model<Api>) {
   return `${model.provider}/${model.id}`;
 }
 
-function readCombos() {
-  const configured = readSettings().combos;
+function readCombo() {
+  const configured = readSettings().combo;
   if (configured !== undefined && !isRecord(configured))
-    throw new Error('Invalid settings.json combos: expected an object');
-  const combos = new Map<string, string[]>();
+    throw new Error('Invalid settings.json combo: expected an object');
+  const combo = new Map<string, string[]>();
   for (const [name, refs] of Object.entries(configured ?? {})) {
-    if (!name) throw new Error('Invalid settings.json combos: combo name must not be empty');
+    if (!name) throw new Error('Invalid settings.json combo: combo name must not be empty');
     function valid(ref: unknown) {
       if (typeof ref !== 'string') return false;
       try {
@@ -50,10 +50,12 @@ function readCombos() {
       }
     }
     if (!Array.isArray(refs) || !refs.length || !refs.every(valid))
-      throw new Error(`Combo ${name} must be a list of provider/model IDs, without other combos`);
-    combos.set(name, [...new Set<string>(refs)]);
+      throw new Error(
+        `Combo ${name} must be a list of provider/model IDs, without nested combo models`,
+      );
+    combo.set(name, [...new Set<string>(refs)]);
   }
-  return combos;
+  return combo;
 }
 
 export default function register(api: ExtensionAPI) {
@@ -187,9 +189,9 @@ export default function register(api: ExtensionAPI) {
 
   api.registerProvider({
     id: 'combo',
-    name: 'Combos',
+    name: 'Combo',
     auth: { apiKey: { name: 'Combo members', resolve: async () => ({ auth: {} }) } },
-    getModels: () => [...readCombos()].map(comboModel),
+    getModels: () => [...readCombo()].map(comboModel),
     stream: (model, context, options) =>
       lazyStream(model, async () => dispatch(model, context, options)),
     streamSimple: (model, context, options) =>

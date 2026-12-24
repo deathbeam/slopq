@@ -255,7 +255,7 @@ test('worker discovery and revalidation use session cwd instead of process cwd',
 
 test('worker resolves model suffixes over agent and parent defaults', async (t) => {
   const h = await workerTools(t, {
-    combos: { cheap: ['faux/faux-2'] },
+    combo: { cheap: ['faux/faux-2'] },
   });
   function worker(model?: string) {
     return writeFileSync(

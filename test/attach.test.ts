@@ -990,7 +990,7 @@ for (const [scheme, background, foreground, high, low, reportInk] of [
     function tint(r: number, g: number, b: number) {
       return `\x1b[48;2;${r};${g};${b}m`;
     }
-    assert.ok(redraw.includes(`${tint(low, low, high)} question`));
+    assert.ok(hasColoredLine(redraw, '> question', tint(low, low, high)));
     for (const [text, color] of [
       ['question', tint(low, low, high)],
       ['worker', tint(high, low, high)],

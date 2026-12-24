@@ -82,6 +82,22 @@ test('panel labels wrap like unstyled text', () => {
   }
 });
 
+test('user panels keep their prefix when tinted', () => {
+  const transcript = new Transcript();
+  transcript.theme.apply({
+    palette: Array.from({ length: 6 }, () => ({ r: 0, g: 0, b: 0 })),
+    background: { r: 0, g: 0, b: 0 },
+  });
+  const panel = new Panel(transcript.theme.input, '>', 'question');
+  for (const width of [1, 4, 8, 20]) {
+    assert.deepEqual(
+      panel.render(width).map(plain),
+      new Text('> question', 1, 1).render(width).map(plain),
+      `width ${width}`,
+    );
+  }
+});
+
 test('streamed Markdown, ANSI labels and expandable reports are safe at narrow widths', () => {
   const transcript = new Transcript();
   replay(
@@ -142,14 +158,24 @@ test('streamed paragraphs and tool output keep only the intended row gaps', () =
   assert.deepEqual(rows(), expected);
 });
 
-test('collapsed tools show readable arguments and expand to the original JSON', () => {
+test('tool arguments omit empty values and expand as labeled lines', () => {
   const transcript = new Transcript();
   const command = 'echo "bash is working" && uname -a && pwd';
   const args: JsonObject[] = [
-    { command },
+    { command, empty: '', whitespace: ' ', nil: null, list: [], object: {} },
     {},
-    { count: 0 },
-    { text: 'two words', flag: false, n: null, data: { a: [1, 2] } },
+    { count: 0, nil: null },
+    {
+      text: 'two words',
+      flag: false,
+      n: null,
+      data: { a: [1, 2] },
+      w: 'multi\nline',
+      empty: '',
+      list: [],
+      object: {},
+    },
+    { empty: '', whitespace: '\t', nil: null, list: [], object: {} },
   ];
   for (const [index, fields] of args.entries()) {
     const id = String(index);
@@ -159,24 +185,41 @@ test('collapsed tools show readable arguments and expand to the original JSON', 
   }
   function rows() {
     return transcript
-      .render(90)
+      .render(160)
       .map((line) => plain(line).slice(1).trimEnd())
       .filter(Boolean);
   }
   assert.deepEqual(rows(), [
     `sample ${command}`,
     'sample',
-    'sample count=0',
-    'sample text=two words  flag=false  n=null  data={"a":[1,2]}',
+    'sample 0',
+    'sample text two words  flag false  data {"a":[1,2]}  w multi…',
+    'sample',
   ]);
+  const collapsed = transcript.render(160).join('\n');
+  assert.match(collapsed, /\x1b\[1mtext\x1b\[22m two words/);
+  assert.match(collapsed, /\x1b\[1mflag\x1b\[22m false/);
+  assert.doesNotMatch(collapsed, /\x1b\[1m(?:command|count)\x1b\[22m/);
+
   transcript.toggle();
   assert.equal(
     rows().join('\n'),
-    args.map((fields) => `sample\n${JSON.stringify(fields, null, 2)}`).join('\n'),
+    [
+      `sample\n${command}`,
+      'sample',
+      'sample\n0',
+      'sample\ntext two words\nflag false\ndata {"a":[1,2]}\nw multi\n        line',
+      'sample',
+    ].join('\n'),
   );
+  const expanded = transcript.render(160).join('\n');
+  assert.match(expanded, /\x1b\[1mw\x1b\[22m multi/);
+  assert.doesNotMatch(expanded, /\x1b\[1m(?:command|count)\x1b\[22m/);
+  const continuation = transcript.render(160).find((line) => plain(line).trim() === 'line');
+  assert.ok(continuation && !continuation.includes('\x1b[1m'));
 });
 
-test('tool previews keep untrusted keys and multiline values on one row', () => {
+test('tool previews sanitize untrusted keys and multiline values', () => {
   const transcript = new Transcript();
   replay(transcript, start('x'));
   const args = { 'key\nextra': '⚡\ttext\r\nhidden', other: '\x1b[3Jok\u202e\u2028more' };
@@ -187,7 +230,13 @@ test('tool previews keep untrusted keys and multiline values on one row', () => 
     assert.doesNotMatch(rows.join(''), /\x1b\[3J|\u202e|\u2028|\r|\n/);
     const text = rows.map((line) => plain(line).trim()).filter(Boolean);
     assert.equal(text.length, 1);
-    if (width === 80) assert.equal(text[0], 'sample … key…=⚡ text…  other=ok…');
+    if (width === 80) assert.equal(text[0], 'sample … key… ⚡ text…  other ok…');
+  }
+  transcript.toggle();
+  for (const width of [80, 16, 4]) {
+    const rows = transcript.render(width);
+    assert.ok(rows.every((line) => visibleWidth(line) <= width));
+    assert.doesNotMatch(rows.join(''), /\x1b\[3J|\u202e|\u2028|\r|\n/);
   }
 });
 

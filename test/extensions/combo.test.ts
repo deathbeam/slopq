@@ -30,7 +30,7 @@ import { home, until, writeAgent } from '../home.ts';
 import { earlyError, generatedStream, script, streamHome } from '../stream-fixture.ts';
 
 function settings(...members: string[]) {
-  return { combos: { cheap: members } };
+  return { combo: { cheap: members } };
 }
 
 function emptyBlockEvents(type: 'text' | 'thinking'): AssistantMessageEvent[] {
@@ -116,7 +116,7 @@ async function scriptedAttempt(
   return { order, message };
 }
 
-test('1. no configured combos gives an empty combo catalog', async (t) => {
+test('1. no combo configuration gives an empty catalog', async (t) => {
   const { models } = await setup(t, undefined);
   assert.ok(models.getProvider('combo'));
   assert.deepEqual(models.getModels('combo'), []);
@@ -177,7 +177,7 @@ test('1. parallel runs both use a first member known only from the saved catalog
   assert.deepEqual(answers, ['first', 'first']);
 });
 
-test('1. edited and added combos apply without a restart', async (t) => {
+test('1. edited and added combo models apply without a restart', async (t) => {
   const a = fauxProvider({ provider: 'a', models: [{ id: 'one' }] });
   const b = fauxProvider({ provider: 'b', models: [{ id: 'two' }] });
   a.setResponses([fauxAssistantMessage('from a'), fauxAssistantMessage('from a')]);
@@ -188,7 +188,7 @@ test('1. edited and added combos apply without a restart', async (t) => {
     return run(sessionConfig({ model, cwd: h.env.HOME }), 'question', runtime);
   }
   assert.equal(await ask('combo/cheap'), 'from a');
-  h.settings({ combos: { cheap: ['b/two'], added: ['a/one'] } });
+  h.settings({ combo: { cheap: ['b/two'], added: ['a/one'] } });
   assert.equal(await ask('combo/cheap'), 'from b');
   assert.equal(await ask('combo/added'), 'from a');
 });
@@ -209,10 +209,10 @@ test('1. a combo edited during a run keeps its members until the run ends', asyn
   assert.equal(contentText(next.content), 'from a');
 });
 
-test('1. nested combos are rejected', async (t) => {
+test('1. nested combo models are rejected', async (t) => {
   await assert.rejects(
     setup(t, settings('combo/other')),
-    /Combo cheap must be a list of provider\/model IDs, without other combos/,
+    /Combo cheap must be a list of provider\/model IDs, without nested combo models/,
   );
 });
 
@@ -223,10 +223,10 @@ for (const [label, value] of [
   ['array', ['DO_NOT_PRINT_SETTING']],
   ['string', 'DO_NOT_PRINT_SETTING'],
 ] as const) {
-  test(`1. rejects ${label} combos settings without echoing content`, async (t) => {
-    await assert.rejects(setup(t, { combos: value }), (error: unknown) => {
+  test(`1. rejects ${label} combo settings without echoing content`, async (t) => {
+    await assert.rejects(setup(t, { combo: value }), (error: unknown) => {
       assert.ok(error instanceof Error);
-      assert.match(error.message, /settings\.json.*combos/i);
+      assert.match(error.message, /settings\.json.*combo/i);
       assert.doesNotMatch(error.message, /DO_NOT_PRINT_SETTING/);
       return true;
     });
@@ -235,8 +235,8 @@ for (const [label, value] of [
 
 test('1. rejects an empty combo name with a settings path and field', async (t) => {
   await assert.rejects(
-    setup(t, { combos: { '': ['faux/faux-1'] } }),
-    /settings\.json.*combos.*name/i,
+    setup(t, { combo: { '': ['faux/faux-1'] } }),
+    /settings\.json.*combo.*name/i,
   );
 });
 
@@ -280,7 +280,7 @@ test('2. metadata uses available members, common capabilities and thinking suffi
   const { models } = await setup(
     t,
     {
-      combos: {
+      combo: {
         cheap: ['missing/nope', 'meta-a/nested/model:high', 'meta-b/other'],
         other: ['meta-b/other'],
       },
@@ -1096,7 +1096,7 @@ for (const [index, [name, terminal]] of (
   });
 }
 
-test('7. models lists combo IDs and combos never implicitly select a model', (t) => {
+test('7. models lists combo IDs and combo models never implicitly select a model', (t) => {
   const h = home(t);
   h.fake();
   h.settings(settings('faux/faux-1', 'faux/faux-2'));

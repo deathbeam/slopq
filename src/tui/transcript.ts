@@ -48,6 +48,17 @@ function promptTokens(usage: CacheUsage) {
   return usage.input + usage.cacheRead + usage.cacheWrite;
 }
 
+function emptyArg(value: unknown) {
+  if (value == null) return true;
+  if (typeof value === 'string') return value.trim() === '';
+  if (Array.isArray(value)) return value.length === 0;
+  return typeof value === 'object' && Object.keys(value).length === 0;
+}
+
+function argText(value: unknown) {
+  return typeof value === 'string' ? value : (JSON.stringify(value) ?? '');
+}
+
 function rgb({ r, g, b }: RgbColor) {
   return rgbColor(r, g, b);
 }
@@ -62,9 +73,6 @@ function createTheme() {
     return {
       fg: style(ink),
       bg: style(fill),
-      get tinted() {
-        return !!fill.bg;
-      },
     };
   }
   const input = tone(4),
@@ -121,8 +129,7 @@ export class Panel extends Text {
 
   constructor(tone: Tone, label: string, body: string) {
     super('', 1, 1, tone.bg);
-    this.content = () =>
-      label === '>' && tone.tinted ? body : `${styleWords(label, tone)} ${body}`;
+    this.content = () => `${styleWords(label, tone)} ${body}`;
     this.invalidate();
   }
 
@@ -165,24 +172,29 @@ class Detail extends Text {
       function preview(text: string) {
         return sanitizeText(text.replace(/[\n-\r\x85\u2028\u2029].*/s, '…').replaceAll('\t', ' '));
       }
-      const label = (this.expanded ? this.name : preview(this.name)) + state;
-      let args = '';
-      if (this.args && this.expanded) {
-        args = sanitizeText(JSON.stringify(this.args, null, 2));
-      } else if (this.args) {
-        const entries = Object.entries(this.args);
-        args = entries
-          .map(([key, value]) => {
-            const string = typeof value === 'string' && value !== '';
-            if (entries.length === 1 && string) return preview(value);
-            return `${preview(key)}=${preview(string ? value : JSON.stringify(value))}`;
-          })
-          .join('  ');
+      function multiline(text: string) {
+        return sanitizeText(text.replace(/\r\n|[\n\r\x85\u2028\u2029]/g, '\n')).replaceAll(
+          '\t',
+          ' ',
+        );
       }
-      const title = [label, args].filter(Boolean).join(this.expanded ? '\n' : ' ');
-      const header = this.expanded ? title : clip(title);
-      const heading =
-        styleWords(header.slice(0, label.length), this.tone) + header.slice(label.length);
+      const label = (this.expanded ? this.name : preview(this.name)) + state;
+      const entries = Object.entries(this.args ?? {}).filter(([, value]) => !emptyArg(value));
+      const single = entries.length === 1;
+      const args = entries
+        .map(([key, value]) => {
+          if (this.expanded) {
+            const text = multiline(argText(value)).replaceAll('\n', '\n        ');
+            return `${single ? '' : `${bold(preview(key))} `}${text}`;
+          }
+          const text = preview(argText(value));
+          return single ? text : `${bold(preview(key))} ${text}`;
+        })
+        .join(this.expanded ? '\n' : '  ');
+      const title = [styleWords(label, this.tone), args]
+        .filter(Boolean)
+        .join(this.expanded ? '\n' : ' ');
+      const heading = this.expanded ? title : truncateToWidth(title, width - 2, '…');
       let output = (this.result?.text || this.output).trimEnd();
       if (output && !this.expanded) {
         const lines = output.split('\n', 6);
