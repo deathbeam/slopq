@@ -94,7 +94,7 @@ cached provider data before it truncates history.
 The Anthropic extension vendors the host-independent modules from `@gotgenes/pi-anthropic-auth`
 3.9.0 (MIT) into one adapter. The port intentionally omits extension config files, Pi project
 trust, Pi TUI integration, and live verification. The billing header always uses the `sdk-cli`
-entrypoint, and the extension uses slopq commands for login, logout, and diagnostics. Tests cover
+entrypoint, and the extension uses slopq commands for login and logout. Tests cover
 billing-header shaping with offline fixtures only; live OAuth and provider behavior remain
 unverified.
 
@@ -109,6 +109,6 @@ command types that extensions use. The CLI loads it at startup. The JavaScript c
 runner load it on demand so importing `slopq` installs no Node resolver hooks.
 
 `src/commands.ts` defines shared commands, their output and completion kinds. Extensions use
-`withCompletionKind` from `slopq` to share attach's completion metadata. `src/session.ts` stores
+`withCompletionKind` from `slopq` to share slash-command completion metadata. `src/session.ts` stores
 provider data in session metadata or process memory. Only `src/view.ts` and
 `bin/slopq.ts` load `src/tui/`, for interactive attach and login.

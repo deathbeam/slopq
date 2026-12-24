@@ -4,7 +4,6 @@ import test, { type TestContext } from 'node:test';
 
 import {
   type Api,
-  type AssistantMessageEventStream,
   createAssistantMessageEventStream,
   type Model,
   normalizeContext,
@@ -18,13 +17,10 @@ import {
   buildBillingHeaderValue,
   CLAUDE_CODE_VERSION,
   CLAUDE_CODE_VERSION_ENV,
-  createAnthropicOAuthStreamSimple,
   createBillingVersionSync,
   createLearnedClaudeCodeFloor,
-  createStatusCommandHandler,
   DEFAULT_CLAUDE_CODE_ENTRYPOINT,
   describeRecoveryHint,
-  EXTENSION_VERSION,
   hasClaudeCodeVersionOverride,
   higherVersion,
   isAnthropicOAuthToken,
@@ -43,19 +39,6 @@ const USER_TEXT = 'Summarize the repository status.';
 const MESSAGES_URL = 'https://api.anthropic.com/v1/messages';
 const REJECTION_REQUEST_ID = 'req_test_rejection';
 
-const MODEL = {
-  id: 'claude-haiku-4-5',
-  name: 'Claude Haiku',
-  api: 'anthropic-messages',
-  provider: 'anthropic',
-  baseUrl: 'https://api.anthropic.com',
-  input: ['text'],
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-  reasoning: false,
-  contextWindow: 200000,
-  maxTokens: 8192,
-} as Model<'anthropic-messages'>;
-
 const CONTEXT = normalizeContext({ messages: [] });
 
 type SamplePayload = {
@@ -65,12 +48,6 @@ type SamplePayload = {
   system: Array<{ type: string; text: string; cache_control?: unknown }>;
   [key: string]: unknown;
 };
-
-type CapturingCalls = Array<{
-  model: Model<Api>;
-  context: TranscriptContext;
-  options?: SimpleStreamOptions;
-}>;
 
 /** Independent oracle for the Claude Code billing header recipe. */
 function expectedHeader(
@@ -125,15 +102,6 @@ function systemTexts(payload: unknown): string[] {
   return Array.isArray(system)
     ? system.map((block) => (typeof block.text === 'string' ? block.text : ''))
     : [];
-}
-
-function capturingDelegate(stream: AssistantMessageEventStream) {
-  const calls: CapturingCalls = [];
-  function delegate(model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) {
-    calls.push({ model, context, options });
-    return stream;
-  }
-  return { calls, delegate };
 }
 
 function tooOldResponse(
@@ -316,77 +284,6 @@ test('OAuth shaping prepends the billing block, preserves slopq prompts, and avo
   assert.equal(await shapeAnthropicOAuthPayload(other), other);
 });
 
-test('streamSimple wrapper shapes only OAuth tokens and preserves caller callbacks', async () => {
-  const stream = createAssistantMessageEventStream();
-  const { calls, delegate } = capturingDelegate(stream);
-  const wrapped = createAnthropicOAuthStreamSimple(delegate);
-
-  assert.equal(isAnthropicOAuthToken(OAUTH_TOKEN), true);
-  assert.equal(isAnthropicOAuthToken(API_KEY), false);
-  assert.equal(isAnthropicOAuthToken(undefined), false);
-
-  const callerFetch = (async () => okResponse()) as typeof fetch;
-  function callerOnPayload(payload: unknown) {
-    const next = payload as ReturnType<typeof samplePayload>;
-    return { ...next, system: [...next.system, { type: 'text', text: 'INJECTED_BY_CALLER' }] };
-  }
-  assert.equal(
-    wrapped(MODEL, CONTEXT, {
-      apiKey: OAUTH_TOKEN,
-      fetch: callerFetch,
-      onPayload: callerOnPayload,
-    }),
-    stream,
-  );
-  const oauthOptions = calls[0]?.options;
-  assert.equal(oauthOptions?.apiKey, OAUTH_TOKEN);
-  assert.equal(typeof oauthOptions?.onPayload, 'function');
-  assert.equal(typeof oauthOptions?.fetch, 'function');
-  assert.notEqual(oauthOptions?.fetch, callerFetch);
-  const shaped = await oauthOptions?.onPayload?.(samplePayload(), MODEL);
-  assert.equal(systemTexts(shaped)[0], expectedHeader(USER_TEXT));
-  assert.ok(systemTexts(shaped).includes('INJECTED_BY_CALLER'));
-
-  let received: RequestInit | undefined;
-  const baseFetch = (async (_input: unknown, init?: RequestInit) => {
-    received = init;
-    return okResponse();
-  }) as typeof fetch;
-  wrapped(MODEL, CONTEXT, { apiKey: OAUTH_TOKEN, fetch: baseFetch });
-  const injectedOptions = calls[1]?.options;
-  assert.equal(typeof injectedOptions?.fetch, 'function');
-  const body = JSON.stringify(await injectedOptions?.onPayload?.(samplePayload(), MODEL));
-  await injectedOptions?.fetch?.(MESSAGES_URL, {
-    method: 'POST',
-    headers: { 'user-agent': `claude-cli/${CLAUDE_CODE_VERSION}` },
-    body,
-  });
-  assert.equal(received?.method, 'POST');
-  assert.equal(received?.body, body);
-
-  const apiFetch = (async () => okResponse()) as typeof fetch;
-  function apiCallerOnPayload(payload: unknown) {
-    const next = payload as ReturnType<typeof samplePayload>;
-    return { ...next, system: [...next.system, { type: 'text', text: 'API_CALLER_BLOCK' }] };
-  }
-  wrapped(MODEL, CONTEXT, {
-    apiKey: API_KEY,
-    fetch: apiFetch,
-    onPayload: apiCallerOnPayload,
-  });
-  const apiOptions = calls[2]?.options;
-  assert.equal(apiOptions?.fetch, apiFetch);
-  const apiShaped = await apiOptions?.onPayload?.(samplePayload(), MODEL);
-  assert.equal(systemTexts(apiShaped)[0], samplePayload().system[0]?.text);
-  assert.ok(systemTexts(apiShaped).includes('API_CALLER_BLOCK'));
-  assert.ok(!systemTexts(apiShaped).some((text) => text.includes(BILLING_HEADER_MARKER)));
-
-  wrapped(MODEL, CONTEXT, { apiKey: API_KEY });
-  assert.equal(calls[3]?.options?.fetch, undefined);
-  const input = samplePayload();
-  assert.equal(await calls[3]?.options?.onPayload?.(input, MODEL), input);
-});
-
 test('billing version sync raises from user-agent and honors an explicit override', async (t) => {
   setEnv(t, CLAUDE_CODE_VERSION_ENV, undefined);
   const original = JSON.stringify(shapedPayload());
@@ -545,7 +442,7 @@ test('message-thread continuations receive the billing block and version sync', 
   assert.deepEqual(sent.messages, [{ role: 'user', content: 'next turn' }]);
 });
 
-test('extension wraps the built-in anthropic provider and reports status', async (t) => {
+test('extension wraps the built-in anthropic provider', async (t) => {
   const h = localHome(t);
   h.preload(noFetch);
 
@@ -602,13 +499,44 @@ test('extension wraps the built-in anthropic provider and reports status', async
 
   const model = registered.getModels()[0];
   assert.ok(model);
-  assert.equal(registered.streamSimple(model, CONTEXT, { apiKey: OAUTH_TOKEN }), stream);
+  assert.equal(isAnthropicOAuthToken(OAUTH_TOKEN), true);
+  assert.equal(isAnthropicOAuthToken(API_KEY), false);
+  assert.equal(isAnthropicOAuthToken(undefined), false);
+
+  let received: RequestInit | undefined;
+  const callerFetch = (async (_input: unknown, init?: RequestInit) => {
+    received = init;
+    return okResponse();
+  }) as typeof fetch;
+  function callerOnPayload(payload: unknown) {
+    const next = payload as ReturnType<typeof samplePayload>;
+    return { ...next, system: [...next.system, { type: 'text', text: 'INJECTED_BY_CALLER' }] };
+  }
+  assert.equal(
+    registered.streamSimple(model, CONTEXT, {
+      apiKey: OAUTH_TOKEN,
+      fetch: callerFetch,
+      onPayload: callerOnPayload,
+    }),
+    stream,
+  );
   let call = calls.at(-1);
   assert.equal(call?.kind, 'streamSimple');
+  assert.equal(call?.options?.apiKey, OAUTH_TOKEN);
   assert.equal(typeof call?.options?.onPayload, 'function');
   assert.equal(typeof call?.options?.fetch, 'function');
+  assert.notEqual(call?.options?.fetch, callerFetch);
   const shaped = await call?.options?.onPayload?.(samplePayload(), model);
   assert.equal(systemTexts(shaped)[0], expectedHeader(USER_TEXT, CLAUDE_CODE_VERSION));
+  assert.ok(systemTexts(shaped).includes('INJECTED_BY_CALLER'));
+  const body = JSON.stringify(shaped);
+  await call?.options?.fetch?.(MESSAGES_URL, {
+    method: 'POST',
+    headers: { 'user-agent': `claude-cli/${CLAUDE_CODE_VERSION}` },
+    body,
+  });
+  assert.equal(received?.method, 'POST');
+  assert.equal(received?.body, body);
 
   const beforeStream = calls.length;
   const streamOnly = {
@@ -640,68 +568,25 @@ test('extension wraps the built-in anthropic provider and reports status', async
   assert.equal(await call?.options?.onPayload?.(streamApiInput, model), streamApiInput);
 
   const apiFetch = (async () => okResponse()) as typeof fetch;
-  registered.streamSimple(model, CONTEXT, { apiKey: API_KEY, fetch: apiFetch });
+  function apiCallerOnPayload(payload: unknown) {
+    const next = payload as ReturnType<typeof samplePayload>;
+    return { ...next, system: [...next.system, { type: 'text', text: 'API_CALLER_BLOCK' }] };
+  }
+  registered.streamSimple(model, CONTEXT, {
+    apiKey: API_KEY,
+    fetch: apiFetch,
+    onPayload: apiCallerOnPayload,
+  });
   call = calls.at(-1);
   assert.equal(call?.options?.fetch, apiFetch);
+  const apiShaped = await call?.options?.onPayload?.(samplePayload(), model);
+  assert.equal(systemTexts(apiShaped)[0], samplePayload().system[0]?.text);
+  assert.ok(systemTexts(apiShaped).includes('API_CALLER_BLOCK'));
+  assert.ok(!systemTexts(apiShaped).some((text) => text.includes(BILLING_HEADER_MARKER)));
+
+  registered.streamSimple(model, CONTEXT, { apiKey: API_KEY });
+  call = calls.at(-1);
+  assert.equal(call?.options?.fetch, undefined);
   const input = samplePayload();
   assert.equal(await call?.options?.onPayload?.(input, model), input);
-
-  const status = h.ok(['anthropic:status']);
-  assert.match(status, /^anthropic diagnostics$/m);
-  assert.match(status, /^ {2}version: 3\.9\.0$/m);
-  assert.match(status, /^ {4}anthropic: no OAuth login$/m);
-  assert.doesNotMatch(status, /entrypoint|shaped providers|config warnings/);
-  assert.equal(EXTENSION_VERSION, '3.9.0');
-});
-
-test('status handler reports account profile and hides identity unless --account', async (t) => {
-  let fetchCalls = 0;
-  t.mock.method(globalThis, 'fetch', async (...args: Parameters<typeof fetch>) => {
-    fetchCalls++;
-    const init = args[1];
-    const headers = new Headers(init?.headers);
-    assert.equal(headers.get('authorization'), `Bearer ${OAUTH_TOKEN}`);
-    assert.equal(headers.get('anthropic-beta'), 'oauth-2025-04-20');
-    return new Response(
-      JSON.stringify({
-        account: { email: 'person@example.com' },
-        organization: {
-          organization_type: 'claude_team',
-          rate_limit_tier: 'default_raven',
-          seat_tier: 'team_standard',
-          subscription_status: 'active',
-          has_extra_usage_enabled: true,
-          name: "Person's Org",
-        },
-      }),
-      { status: 200, headers: { 'content-type': 'application/json' } },
-    );
-  });
-  const handler = createStatusCommandHandler(() => ({
-    version: EXTENSION_VERSION,
-  }));
-  const ctx = {
-    print: (text: string) => outputs.push(text),
-    modelRegistry: {
-      async getAuth(provider: string) {
-        return provider === 'anthropic' ? { auth: { apiKey: OAUTH_TOKEN } } : undefined;
-      },
-    },
-  };
-  const outputs: string[] = [];
-  await handler('', ctx);
-  assert.equal(fetchCalls, 1);
-  assert.match(
-    outputs[0] ?? '',
-    /^ {4}anthropic: claude_team, seat team_standard, rate limit default_raven, subscription active, extra usage on$/m,
-  );
-  assert.doesNotMatch(outputs[0] ?? '', /person@example\.com/);
-
-  outputs.length = 0;
-  await handler('--account', ctx);
-  assert.equal(fetchCalls, 2);
-  assert.match(
-    outputs[0] ?? '',
-    /^ {4}anthropic: person@example\.com \(Person's Org\), claude_team/m,
-  );
 });

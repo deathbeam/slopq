@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 
 import { type Api, createProvider, type Model, type StreamOptions } from '@earendil-works/pi-ai';
+import { isRecord } from '@earendil-works/pi-ai/api/json-request';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/compat';
 import { type ExtensionAPI, providerData } from 'slopq';
 
@@ -28,13 +29,6 @@ const GATE_TOOLS = ['bash', 'edit', 'glob', 'grep', 'read'].map((name) => ({
 
 let lastMs = 0;
 let counter = 0;
-
-type FreeModel = {
-  provider: string;
-  id: string;
-  api: string;
-  cost: { input: number; output: number };
-};
 
 type Price = { price?: number; cache?: { read?: number; write?: number } };
 
@@ -68,17 +62,13 @@ function generatedId(descending: boolean): string {
   );
 }
 
-function isFreeModel(model: FreeModel): boolean {
+function isFreeModel(model: Model<Api>): boolean {
   return (
     model.provider === 'opencode' &&
     model.api === API &&
     model.cost.input === 0 &&
     model.cost.output === 0
   );
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function openCodeHeaders(
@@ -98,7 +88,7 @@ function openCodeHeaders(
 }
 
 function withGateTools(payload: unknown): unknown {
-  if (!isObject(payload)) return payload;
+  if (!isRecord(payload)) return payload;
   const tools = (Array.isArray(payload.tools) ? payload.tools : []) as Array<{
     function?: { name?: string };
   }>;

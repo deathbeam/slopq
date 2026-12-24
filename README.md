@@ -14,11 +14,10 @@ tools run as your user with your whole environment and no sandbox. use at your o
 
 ## install
 
-needs linux, node 22.19+ or 24.3+, bash, flock, and ripgrep for file search.
+needs linux, node `^22.19.0 || >=24.3.0`, bash, flock, and ripgrep for file search.
 
 ```sh
 npm ci && npm link
-slopq login openai
 ```
 
 
@@ -49,7 +48,7 @@ slopq login openai
 }
 ```
 
-put that to `settings.json` and then `slop login anthropic`
+put that to `settings.json` and then `slopq login anthropic`
 
 ## use
 

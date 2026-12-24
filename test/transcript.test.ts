@@ -4,11 +4,11 @@ import test from 'node:test';
 import { stripVTControlCharacters as plain } from 'node:util';
 
 import type { JsonObject } from '@earendil-works/pi-ai';
-import { visibleWidth } from '@earendil-works/pi-tui';
+import { getCapabilities, setCapabilities, Text, visibleWidth } from '@earendil-works/pi-tui';
 
 import { parseRecords } from '../src/log.ts';
 import type { SessionEvent } from '../src/session.ts';
-import { Transcript } from '../src/tui/transcript.ts';
+import { Panel, Transcript } from '../src/tui/transcript.ts';
 import { home } from './home.ts';
 import {
   assistant,
@@ -26,6 +26,61 @@ function replay(transcript: Transcript, ...events: EventFixture[]) {
   for (const event of parseRecords<SessionEvent>(Buffer.from(lines(...events))))
     transcript.event(event);
 }
+
+test('theme names the five color categories', () => {
+  const theme = new Transcript().theme;
+  for (const [tone, index] of [
+    [theme.input, 4],
+    [theme.report, 5],
+    [theme.pending, 3],
+    [theme.success, 2],
+    [theme.failure, 1],
+  ] as const)
+    assert.ok(tone.fg('x').startsWith(`\x1b[38;5;${index}m`));
+});
+
+test('background tints use 0.2 in truecolor and 256-color fallback', (t) => {
+  const capabilities = getCapabilities();
+  t.after(() => setCapabilities(capabilities));
+  const transcript = new Transcript();
+  const palette = Array.from({ length: 6 }, () => ({ r: 0, g: 0, b: 0 }));
+  palette[4] = { r: 124, g: 175, b: 194 };
+  palette[5] = { r: 186, g: 139, b: 175 };
+  transcript.theme.apply({ palette, background: { r: 24, g: 24, b: 24 } });
+  for (const [trueColor, blue, magenta] of [
+    [false, '\x1b[48;5;23m', '\x1b[48;5;236m'],
+    [true, '\x1b[48;2;44;54;58m', '\x1b[48;2;56;47;54m'],
+  ] as const) {
+    setCapabilities({ ...capabilities, trueColor });
+    assert.equal(transcript.theme.input.bg('x'), `${blue}x\x1b[49m`);
+    assert.equal(transcript.theme.report.bg('x'), `${magenta}x\x1b[49m`);
+  }
+});
+
+test('panel labels wrap like unstyled text', () => {
+  const theme = new Transcript().theme;
+  const label = '/1234 5678 9012 /abcdefghijklmnopqrstuvwxyz';
+  const body = '\n\noutput words';
+  const widths = [1, 4, 5, 8, 12, 20];
+  for (const width of widths) {
+    const expected = new Text(`${label} ${body}`, 1, 1).render(width).map(plain);
+    assert.deepEqual(
+      new Panel(theme.report, label, body).render(width).map(plain),
+      expected,
+      `width ${width}`,
+    );
+  }
+
+  const worker = `[worker ${'a'.repeat(30)} stop]`;
+  const transcript = new Transcript();
+  replay(transcript, { type: 'user', text: `${worker} report` });
+  transcript.toggle();
+  for (const width of widths) {
+    const expected = new Text(worker, 1, 1).render(width).map(plain);
+    const rows = transcript.render(width).map(plain);
+    assert.deepEqual(rows.slice(0, expected.length), expected, `worker width ${width}`);
+  }
+});
 
 test('streamed Markdown, ANSI labels and expandable reports are safe at narrow widths', () => {
   const transcript = new Transcript();
@@ -195,6 +250,90 @@ test('incremental replay pairs parallel calls, late results and reused IDs acros
     '[sample started]\n[sample started]\n[sample done]\n[sample done]\n' +
       '[sample started]\n[sample failed: failed]\n[cleared]\n[sample started]\n[sample done]\n',
   );
+});
+
+test('tool tones distinguish running, done, failed, interrupted and cleared calls', () => {
+  const transcript = new Transcript();
+  function namedStart(id: string, toolName: string) {
+    return { ...start(id), toolName };
+  }
+  function namedEnd(id: string, toolName: string) {
+    return { ...end(id), toolName };
+  }
+  replay(
+    transcript,
+    namedStart('running', 'running'),
+    namedStart('done', 'done'),
+    namedEnd('done', 'done'),
+    namedStart('failed', 'failed'),
+    { ...namedEnd('failed', 'failed'), isError: true, error: 'boom' },
+    namedStart('interrupted', 'interrupted'),
+    { type: 'interrupt', runId: 'held' },
+    { ...namedEnd('interrupted', 'interrupted'), isError: true, error: 'cancelled' },
+  );
+  function tone(name: string) {
+    const line = transcript.render(100).find((line) => plain(line).includes(name));
+    assert.ok(line, name);
+    return line.match(/\x1b\[38;5;(\d+)m/)?.[1];
+  }
+  assert.equal(tone('running'), '3');
+  assert.equal(tone('done'), '2');
+  assert.equal(tone('failed'), '1');
+  assert.equal(tone('interrupted'), '1');
+
+  replay(transcript, { type: 'clear' });
+  assert.equal(tone('running'), '2');
+  replay(transcript, namedStart('after', 'after-clear'));
+  assert.equal(tone('after-clear'), '3');
+  replay(transcript, namedEnd('after', 'after-clear'));
+  assert.equal(tone('after-clear'), '2');
+});
+
+test('crash errors fail running calls without affecting the next run', async (t) => {
+  const { ok, path } = home(t);
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const transcript = new Transcript();
+  const beforeCrash: EventFixture[] = [
+    { ...start('a'), toolName: 'first' },
+    { ...start('b'), toolName: 'second' },
+    { type: 'error', message: 'ordinary error' },
+  ];
+  const crash: EventFixture = {
+    type: 'error',
+    runId: 'crashed',
+    message: 'Runner stopped unexpectedly',
+  };
+  const nextRun: EventFixture[] = [
+    { type: 'run_start', runId: 'next' },
+    { ...start('c'), toolName: 'next' },
+  ];
+  function tone(name: string) {
+    const line = transcript.render(100).find((line) => plain(line).includes(name));
+    assert.ok(line, name);
+    return line.match(/\x1b\[38;5;(\d+)m/)?.[1];
+  }
+
+  replay(transcript, ...beforeCrash);
+  assert.deepEqual([tone('first'), tone('second')], ['3', '3']);
+  replay(transcript, crash);
+  assert.deepEqual([tone('first'), tone('second')], ['1', '1']);
+  assert.match(plain(transcript.render(100).join(' ')), /Error: Runner stopped unexpectedly/);
+  replay(transcript, ...nextRun);
+  assert.equal(tone('next'), '3');
+
+  writeFileSync(path(id, 'events.jsonl'), lines(...beforeCrash, crash, ...nextRun));
+  const replayed = new Transcript();
+  await replayed.refresh(path(id));
+  assert.deepEqual(replayed.render(100), transcript.render(100));
+});
+
+test('crash errors include running calls whose results arrived first', () => {
+  const transcript = new Transcript();
+  replay(transcript, start('x'));
+  transcript.message(result('x', 'saved'));
+  replay(transcript, { type: 'error', runId: 'crash', message: 'crash' });
+  const line = transcript.render(80).find((line) => plain(line).includes('sample'));
+  assert.ok(line?.includes('\x1b[38;5;1m') && plain(line).includes('sample failed'), line);
 });
 
 test('usage replay sums cache tokens, ignores empty responses and resets on clear', () => {

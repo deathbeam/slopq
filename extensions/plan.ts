@@ -116,11 +116,26 @@ function planPath(root: string, id: unknown): string {
   return join(plansDir(root), `${id}.json`);
 }
 
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string');
+}
+
 function readPlan(root: string, id: string): Plan {
   const file = planPath(root, id);
   try {
     const plan: Plan = JSON.parse(readFileSync(file, 'utf8'));
     if (!Array.isArray(plan?.tasks)) throw new Error('Expected a tasks array');
+    if (
+      !isStringArray(plan?.notes) ||
+      !plan.tasks.every(
+        (task) =>
+          task !== null &&
+          typeof task === 'object' &&
+          isStringArray(task.dependsOn) &&
+          isStringArray(task.notes),
+      )
+    )
+      throw new Error('Expected string arrays for plan notes, dependsOn and task notes');
     return { ...plan, id }; // Only the filename determines where updates go.
   } catch (error) {
     if (isMissing(error)) throw new Error(`No plan ${id} in ${plansDir(root)}.`);

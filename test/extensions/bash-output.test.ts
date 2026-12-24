@@ -19,10 +19,14 @@ import test, { type TestContext } from 'node:test';
 import { sessionConfig } from '../../src/session.ts';
 import { capToolResult } from '../../src/truncate.ts';
 import { localHome, until } from '../home.ts';
-import { directTools, runTool, runToolResult } from '../tool-helpers.ts';
-
-const cap = 50 * 1024;
-const imageLimit = 4.5 * 1024 * 1024;
+import {
+  cap,
+  directTools,
+  imageLimit,
+  runTool,
+  runToolResult,
+  savedPath,
+} from '../tool-helpers.ts';
 
 const png =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEX/AAAZ4gk3AAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==';
@@ -60,12 +64,6 @@ async function setup(t: TestContext) {
     bashResult: (command: string, images?: string[], signal?: AbortSignal) =>
       runToolResult(tools, 'bash', args(command, images), signal),
   };
-}
-
-function savedPath(text: string) {
-  const match = /\[output truncated; full output: ([^\n]+)\]/.exec(text);
-  assert.ok(match, text.slice(-300));
-  return match[1].replace(/; only the first 10 MiB were saved$/, '');
 }
 
 function keptTail(text: string) {

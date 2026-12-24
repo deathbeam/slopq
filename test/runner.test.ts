@@ -15,7 +15,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { promisify } from 'node:util';
+import { promisify, stripVTControlCharacters as plain } from 'node:util';
 
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from '@earendil-works/pi-ai';
 
@@ -31,6 +31,7 @@ import {
   sessionDir,
   sessionsDir,
 } from '../src/session.ts';
+import { Transcript } from '../src/tui/transcript.ts';
 import { freshAgent } from './agent.ts';
 import { bin, holdRunnerLock, home, localHome, runChild, until, withEnv } from './home.ts';
 
@@ -1481,6 +1482,68 @@ test('crash during tool: repair torn logs, skip committed IDs, preserve unconsum
     s.events().map((e) => e.seq),
     s.events().map((_, i) => i + 1),
   );
+});
+
+test('failed launch after a crash marks dead calls and clears reasoning', async (t) => {
+  const s = session(t);
+  const cwd = s.file('work');
+  mkdirSync(cwd);
+  writeFileSync(s.path('meta.json'), JSON.stringify({ ...s.json(s.id, 'meta'), cwd }));
+  appendFileSync(
+    s.path('events.jsonl'),
+    `${JSON.stringify({ seq: 1, type: 'tool_execution_start', toolCallId: 'done', toolName: 'done' })}\n`,
+  );
+  s.hold('tool');
+  s.send('live-tool');
+  await s.wait('tool-ready');
+  await until(() => liveText(s) === 'tool thought');
+  appendFileSync(
+    s.path('events.jsonl'),
+    `${JSON.stringify({ seq: s.events().length + 1, type: 'tool_execution_end', toolCallId: 'done', toolName: 'done', isError: false })}\n`,
+  );
+  const { runId, pid } = running(s.status());
+  process.kill(pid, 'SIGKILL');
+  await until(() => s.unlocked(s.id));
+
+  rmSync(cwd, { recursive: true });
+  const failed = s.cli(['send', s.id, 'failed']);
+  assert.equal(failed.status, 1);
+  const failure = s.events().at(-1);
+  assert.ok(failure?.type === 'error');
+  assert.match(failure.message ?? '', /spawn.*ENOENT/);
+  assert.equal(failure.runId, runId);
+  assert.equal(existsSync(s.path('thinking.json')), false);
+
+  mkdirSync(cwd);
+  rmSync(s.file('tool-ready'));
+  s.send('tool');
+  await s.wait('tool-ready');
+  const transcript = new Transcript();
+  await transcript.refresh(s.path(''));
+  const rows = transcript.render(120);
+  function tones(name: string) {
+    return rows
+      .filter((line) => plain(line).includes(name))
+      .map((line) => line.match(/\x1b\[38;5;(\d+)m/)?.[1]);
+  }
+  assert.deepEqual(tones('gate'), ['1', '3']);
+  assert.deepEqual(tones('done'), ['2']);
+  s.release('tool');
+  await s.idle();
+});
+
+test('launch failure preserves the original error when status is unreadable', async (t) => {
+  const s = session(t);
+  const cwd = s.file('unreadable-status-work');
+  mkdirSync(cwd);
+  writeFileSync(s.path('meta.json'), JSON.stringify({ ...s.json(s.id, 'meta'), cwd }));
+  writeFileSync(s.path('status.json'), '{');
+  rmSync(cwd, { recursive: true });
+  s.cli(['send', s.id, 'failed']);
+  const failure = s.events().at(-1);
+  assert.ok(failure?.type === 'error');
+  assert.match(failure.message ?? '', /spawn.*ENOENT/);
+  assert.equal(failure.runId, undefined);
 });
 
 test('spawn, model and runner startup failures are visible and release ownership', async (t) => {

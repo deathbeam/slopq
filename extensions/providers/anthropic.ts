@@ -2,15 +2,12 @@
 // (@gotgenes/pi-anthropic-auth 3.9.0), MIT, Copyright Christopher D. Lasher.
 // Modified for slopq: host-independent modules are inlined and simplified for one extension adapter.
 import type {
-  Api,
-  AssistantMessageEventStream,
   FetchFunction,
-  Model,
   Provider,
   SimpleStreamOptions,
   StreamOptions,
-  TranscriptContext,
 } from '@earendil-works/pi-ai';
+import { isRecord } from '@earendil-works/pi-ai/api/json-request';
 import type { ExtensionAPI } from 'slopq';
 
 /** Salt used in the billing header suffix hash. */
@@ -98,23 +95,6 @@ const CONTINUE_MARKER = '"continue"';
  * our shaping aligned with Pi's own OAuth detection.
  */
 const ANTHROPIC_OAUTH_TOKEN_MARKER = 'sk-ant-oat';
-
-/**
- * Claude Code's account profile endpoint.  It answers an OAuth bearer token
- * with the account and organization behind it; an API key gets a 401
- * (measured live, Issue #80).
- */
-const PROFILE_URL = 'https://api.anthropic.com/api/oauth/profile';
-
-const OAUTH_BETA = 'oauth-2025-04-20';
-
-const PROFILE_TIMEOUT_MS = 5000;
-
-/** Version of the upstream pi-anthropic-auth port. */
-export const EXTENSION_VERSION = '3.9.0';
-
-/** The argument that opts the report in to identifying fields. */
-const ACCOUNT_ARGUMENT = '--account';
 
 type TextBlock = {
   type: string;
@@ -262,104 +242,6 @@ type AnthropicPayload = {
   stream?: unknown;
   [key: string]: unknown;
 };
-
-/**
- * The `streamSimple` function shape the wrapper returns.
- *
- * It matches `ApiStreamSimpleFunction` from `@earendil-works/pi-ai`, the shape
- * Pi's `ProviderConfig` accepts, and is intentionally wider than a single
- * concrete model type because Pi registers it per `Api`, not per model.
- *
- * `context` is pi-ai's branded `TranscriptContext`, which only
- * `normalizeContext()` produces.  We never read it — the wrapper forwards it
- * to the delegate untouched — but naming the type keeps this signature in step
- * with `provider-composer`'s own declaration, so a future upstream narrowing
- * surfaces as a type error rather than passing silently.
- */
-export type AnthropicStreamSimpleDelegate = (
-  model: Model<'anthropic-messages'>,
-  context: TranscriptContext,
-  options?: SimpleStreamOptions,
-) => AssistantMessageEventStream;
-
-export type AnthropicStreamSimple = (
-  model: Model<Api>,
-  context: TranscriptContext,
-  options?: SimpleStreamOptions,
-) => AssistantMessageEventStream;
-
-/** Optional collaborators for {@link createAnthropicOAuthStreamSimple}. */
-export interface AnthropicOAuthStreamOptions {
-  /** Shared owner of the learned Claude Code floor; defaults to a new floor. */
-  learnedFloor?: LearnedClaudeCodeFloor;
-}
-
-/**
- * The fields of the profile response the status report shows.  Every field is
- * `null` when the response omits it or gives it an unexpected type, because
- * the endpoint is undocumented.
- */
-export interface AccountProfile {
-  organizationType: string | null;
-  rateLimitTier: string | null;
-  seatTier: string | null;
-  subscriptionStatus: string | null;
-  hasExtraUsageEnabled: boolean | null;
-  /** Identifying: shown only on request. */
-  email: string | null;
-  /** Identifying: a personal organization is named after the account email. */
-  organizationName: string | null;
-}
-
-export type AccountLookup =
-  | { kind: 'not-oauth' }
-  | { kind: 'unavailable'; reason: string }
-  | { kind: 'profile'; profile: AccountProfile };
-
-/**
- * The credential lookups the account report reads: slopq's `Models.getAuth()`
- * resolves stored OAuth tokens and refreshes them when needed; Pi's
- * `getApiKeyForProvider` is accepted too.
- */
-export interface ProviderCredentials {
-  getApiKeyForProvider?(provider: string): Promise<string | undefined>;
-  getAuth?(provider: string): Promise<{ auth?: { apiKey?: string } } | undefined>;
-}
-
-/**
- * Diagnostic information surfaced via the `anthropic:status` command.
- */
-export interface ExtensionDiagnostics {
-  /** Version of the ported pi-anthropic-auth extension. */
-  version: string;
-}
-
-/** Narrow subset of slopq's command context the status handler uses. */
-export interface StatusCommandContext {
-  print(text: string): void;
-  /** Resolves each provider's stored credential for the account lookup. */
-  modelRegistry: ProviderCredentials;
-}
-
-/** One provider's account lookup, as the report lists it. */
-export interface ProviderAccount {
-  provider: string;
-  lookup: AccountLookup;
-}
-
-/** The accounts block of the report, fetched per invocation. */
-export interface AccountsReport {
-  accounts: readonly ProviderAccount[];
-  /**
-   * Whether to show the email and organization name. Off by default so a
-   * pasted report does not identify the user.
-   */
-  includeIdentity: boolean;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
 
 /** Lowercase hex SHA-256 of the string's UTF-8 bytes. */
 async function sha256Hex(text: string): Promise<string> {
@@ -536,80 +418,6 @@ function shapeRequestOptions<TOptions extends StreamOptions>(
   } as TOptions;
 }
 
-function parseProfile(body: Record<string, unknown>): AccountProfile {
-  const account = recordAt(body, 'account');
-  const organization = recordAt(body, 'organization');
-  return {
-    organizationType: stringAt(organization, 'organization_type'),
-    rateLimitTier: stringAt(organization, 'rate_limit_tier'),
-    seatTier: stringAt(organization, 'seat_tier'),
-    subscriptionStatus: stringAt(organization, 'subscription_status'),
-    hasExtraUsageEnabled: booleanAt(organization, 'has_extra_usage_enabled'),
-    email: stringAt(account, 'email'),
-    organizationName: stringAt(organization, 'name'),
-  };
-}
-
-function describeFailure(error: unknown): string {
-  if (error instanceof Error && error.name === 'TimeoutError') return 'timeout';
-  return error instanceof Error ? error.message : String(error);
-}
-
-function recordAt(source: Record<string, unknown>, key: string): Record<string, unknown> {
-  const value = source[key];
-  return isRecord(value) ? value : {};
-}
-
-function stringAt(source: Record<string, unknown>, key: string): string | null {
-  const value = source[key];
-  return typeof value === 'string' ? value : null;
-}
-
-function booleanAt(source: Record<string, unknown>, key: string): boolean | null {
-  const value = source[key];
-  return typeof value === 'boolean' ? value : null;
-}
-
-function formatAccounts(report: AccountsReport | undefined): string[] {
-  if (report === undefined) return [];
-  return [
-    '  accounts:',
-    ...report.accounts.map(
-      ({ provider, lookup }) =>
-        `    ${provider}: ${describeLookup(lookup, report.includeIdentity)}`,
-    ),
-  ];
-}
-
-function describeLookup(lookup: AccountLookup, includeIdentity: boolean): string {
-  switch (lookup.kind) {
-    case 'not-oauth':
-      return 'no OAuth login';
-    case 'unavailable':
-      return `unavailable (${lookup.reason})`;
-    case 'profile':
-      return describeProfile(lookup.profile, includeIdentity);
-  }
-}
-
-function describeProfile(profile: AccountProfile, includeIdentity: boolean): string {
-  const parts = [
-    ...(includeIdentity ? [describeIdentity(profile)] : []),
-    profile.organizationType,
-    profile.seatTier && `seat ${profile.seatTier}`,
-    profile.rateLimitTier && `rate limit ${profile.rateLimitTier}`,
-    profile.subscriptionStatus && `subscription ${profile.subscriptionStatus}`,
-    profile.hasExtraUsageEnabled === null
-      ? null
-      : `extra usage ${profile.hasExtraUsageEnabled ? 'on' : 'off'}`,
-  ].filter((part): part is string => Boolean(part));
-  return parts.length === 0 ? 'no plan details' : parts.join(', ');
-}
-
-function describeIdentity({ email, organizationName }: AccountProfile): string {
-  return [email, organizationName && `(${organizationName})`].filter(Boolean).join(' ');
-}
-
 /**
  * Replaces both provider stream entry points while preserving every other
  * member. Anthropic messages requests get OAuth shaping on the original
@@ -633,17 +441,6 @@ function wrapProvider(provider: Provider, learnedFloor: LearnedClaudeCodeFloor):
       return originalStreamSimple(model, context, options);
     },
   };
-}
-
-/**
- * The host's process environment, or an empty one on a runtime without
- * `process`, such as a Cloudflare Worker without Node compat (Issue #94).
- *
- * Every `PI_ANTHROPIC_AUTH_*` read goes through here, so a runtime without
- * `process` gets the defaults instead of a `ReferenceError`.
- */
-export function processEnvironment(): Environment {
-  return typeof process === 'undefined' ? {} : process.env;
 }
 
 /**
@@ -722,7 +519,7 @@ export async function buildBillingHeaderValue(
  * value throws rather than falling back, so a typo surfaces loudly instead of
  * silently sending the bundled version the user was trying to replace.
  */
-export function resolveClaudeCodeVersion(environment: Environment = processEnvironment()): string {
+export function resolveClaudeCodeVersion(environment: Environment = process.env): string {
   const configuredVersion = environment[CLAUDE_CODE_VERSION_ENV]?.trim();
   if (!configuredVersion) {
     return CLAUDE_CODE_VERSION;
@@ -741,9 +538,7 @@ export function resolveClaudeCodeVersion(environment: Environment = processEnvir
  * An override is absolute: `createBillingVersionSync` consults this to
  * leave a user's pin alone rather than raising it from Pi's reported version.
  */
-export function hasClaudeCodeVersionOverride(
-  environment: Environment = processEnvironment(),
-): boolean {
+export function hasClaudeCodeVersionOverride(environment: Environment = process.env): boolean {
   return Boolean(environment[CLAUDE_CODE_VERSION_ENV]?.trim());
 }
 
@@ -1108,128 +903,9 @@ export function isAnthropicOAuthToken(apiKey: string | undefined): apiKey is str
   return typeof apiKey === 'string' && apiKey.includes(ANTHROPIC_OAUTH_TOKEN_MARKER);
 }
 
-/**
- * Anthropic Claude Pro/Max OAuth request shaping, as a `streamSimple` wrapper.
- */
-/**
- * Wraps a pi-ai Anthropic transport with Claude Pro/Max OAuth shaping.
- *
- * OAuth requests get the billing header, version sync, and continuation
- * billing block. API-key requests pass through untouched. A caller's own
- * `onPayload` and `fetch` are composed, not replaced.
- */
-export function createAnthropicOAuthStreamSimple(
-  delegate: AnthropicStreamSimpleDelegate,
-  { learnedFloor = createLearnedClaudeCodeFloor() }: AnthropicOAuthStreamOptions = {},
-): AnthropicStreamSimple {
-  return (model, context, options) =>
-    delegate(
-      model as Model<'anthropic-messages'>,
-      context,
-      shapeRequestOptions(options, learnedFloor),
-    );
-}
-
-/**
- * Looks up the Anthropic account behind a provider's stored OAuth login.
- * Never throws: a provider without an OAuth token is `not-oauth` (and no
- * request is made), and every request failure is `unavailable`.
- */
-export async function lookupProviderAccount(
-  provider: string,
-  credentials: ProviderCredentials,
-): Promise<AccountLookup> {
-  let token: string | undefined;
-  try {
-    token = credentials.getApiKeyForProvider
-      ? await credentials.getApiKeyForProvider(provider)
-      : (await credentials.getAuth?.(provider))?.auth?.apiKey;
-  } catch (error) {
-    return { kind: 'unavailable', reason: describeFailure(error) };
-  }
-  if (!isAnthropicOAuthToken(token)) {
-    return { kind: 'not-oauth' };
-  }
-  try {
-    const response = await fetch(PROFILE_URL, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'anthropic-beta': OAUTH_BETA,
-      },
-      signal: AbortSignal.timeout(PROFILE_TIMEOUT_MS),
-    });
-    if (!response.ok) {
-      return { kind: 'unavailable', reason: `HTTP ${response.status}` };
-    }
-    const body: unknown = await response.json().catch(() => undefined);
-    if (!isRecord(body)) {
-      return { kind: 'unavailable', reason: 'unexpected response' };
-    }
-    return { kind: 'profile', profile: parseProfile(body) };
-  } catch (error) {
-    return { kind: 'unavailable', reason: describeFailure(error) };
-  }
-}
-
-/**
- * Returns a compact multi-line diagnostics report.
- */
-export function formatDiagnosticsReport(
-  d: ExtensionDiagnostics,
-  accounts?: AccountsReport,
-): string {
-  return ['anthropic diagnostics', `  version: ${d.version}`, ...formatAccounts(accounts)].join(
-    '\n',
-  );
-}
-
-/**
- * Returns a command handler that prints the diagnostics report through the
- * slopq command context.
- *
- * @param readDiagnostics Called on every invocation so state read at call time
- *   is reflected.
- */
-export function createStatusCommandHandler(
-  readDiagnostics: () => ExtensionDiagnostics,
-): (args: string, ctx: StatusCommandContext) => Promise<void> {
-  return async (args, ctx) => {
-    const diagnostics = readDiagnostics();
-    const accounts = [
-      {
-        provider: 'anthropic',
-        lookup: await lookupProviderAccount('anthropic', ctx.modelRegistry),
-      },
-    ];
-    const includeIdentity = args.trim().split(/\s+/).includes(ACCOUNT_ARGUMENT);
-    ctx.print(formatDiagnosticsReport(diagnostics, { accounts, includeIdentity }));
-  };
-}
-
 export default function register(api: ExtensionAPI) {
   const learnedFloor = createLearnedClaudeCodeFloor();
 
   const builtin = api.registry.getProvider('anthropic');
   if (builtin) api.registerProvider(wrapProvider(builtin, learnedFloor));
-
-  function readDiagnostics(): ExtensionDiagnostics {
-    return {
-      version: EXTENSION_VERSION,
-    };
-  }
-  const status = createStatusCommandHandler(readDiagnostics);
-
-  api.registerCommand('anthropic:status', (command, ctx) => {
-    command
-      .description(
-        'Show anthropic diagnostics: version and account info (--account adds email and organization).',
-      )
-      .option('--account', 'Also show each account email and organization name')
-      .action(async (options: { account?: boolean }) => {
-        await status(options.account ? '--account' : '', {
-          print: (text) => ctx.print(text),
-          modelRegistry: api.registry,
-        });
-      });
-  });
 }

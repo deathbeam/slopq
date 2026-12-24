@@ -27,11 +27,16 @@ import { createSession, sessionConfig } from '../../src/session.ts';
 import { capToolResult } from '../../src/truncate.ts';
 import { freshAgent } from '../agent.ts';
 import { localHome, until } from '../home.ts';
-import { directTools, runTool, runToolResult } from '../tool-helpers.ts';
-
-const cap = 50 * 1024;
-const marker = '[output truncated]';
-const imageLimit = 4.5 * 1024 * 1024;
+import {
+  cap,
+  directTools,
+  imageLimit,
+  marker,
+  runTool,
+  runToolResult,
+  savedPath,
+  suffix,
+} from '../tool-helpers.ts';
 
 const images = [
   {
@@ -142,7 +147,6 @@ test('read caps a long single line and clearly marks truncation', async (t) => {
   assert.equal(await read({ path: 'exact.txt' }), exact);
   writeFileSync(join(cwd, 'long.txt'), 'x'.repeat(cap + 1));
   const result = await read({ path: 'long.txt' });
-  const suffix = `\n${marker}`;
   assert.equal(result, `${'x'.repeat(cap)}${suffix}`);
   assert.equal(Buffer.byteLength(result), cap + Buffer.byteLength(suffix));
 });
@@ -160,7 +164,6 @@ test('read caps UTF-8 bytes without splitting multibyte code points', async (t) 
   const unit = '😀€abcd';
   writeFileSync(join(cwd, 'multibyte.txt'), unit.repeat(10000));
   const result = await read({ path: 'multibyte.txt' });
-  const suffix = `\n${marker}`;
   assert.ok(result.endsWith(suffix));
   assert.ok(Buffer.byteLength(result.slice(0, -suffix.length)) <= cap);
   assert.ok(Buffer.byteLength(result.slice(0, -suffix.length)) > cap - Buffer.byteLength(unit));
@@ -398,9 +401,7 @@ test('ls leaves size capping to core and saves the full selected text', async (t
   assert.ok(capped);
   const block = capped.content[0];
   assert.ok(block?.type === 'text');
-  const match = /\[output truncated; full output: ([^\n]+)\]/.exec(block.text);
-  assert.ok(match);
-  const path = match[1];
+  const path = savedPath(block.text);
   assert.equal(readFileSync(path, 'utf8'), full);
   assert.equal(statSync(path).mode & 0o777, 0o600);
   assert.equal(block.text.split('[output truncated').length - 1, 1);
@@ -420,7 +421,6 @@ test('grep caps exact and long multibyte output without splitting UTF-8', async 
   const unit = '😀€abcd';
   writeFileSync(multibyte, `${unit.repeat(10000)}\n`);
   const result = await grep({ pattern: '😀', path: multibyte });
-  const suffix = `\n${marker}`;
   assert.ok(result.endsWith(suffix));
   const selected = result.slice(0, -suffix.length);
   const expected = `${multibyte}:1:${unit.repeat(10000)}\n`;

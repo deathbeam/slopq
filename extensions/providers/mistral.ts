@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { arch, platform, release } from 'node:os';
 
 import { type Api, createProvider, type Model, type StreamOptions } from '@earendil-works/pi-ai';
+import { isRecord } from '@earendil-works/pi-ai/api/json-request';
 import { mistralConversationsApi } from '@earendil-works/pi-ai/compat';
 import { type ExtensionAPI, providerData } from 'slopq';
 
@@ -20,10 +21,6 @@ interface Card {
   aliases?: string[];
   capabilities?: { completion_chat?: boolean; reasoning?: boolean; vision?: boolean };
   max_context_length?: number;
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function newSessionId(): string {
@@ -71,7 +68,7 @@ function vibeOptions(options: StreamOptions | undefined, session: string) {
     onPayload: async (payload: unknown, model: Model<Api>) => {
       const next = await options?.onPayload?.(payload, model);
       const value = next !== undefined ? next : payload;
-      return isObject(value) ? { ...value, metadata: requestMetadata(session) } : value;
+      return isRecord(value) ? { ...value, metadata: requestMetadata(session) } : value;
     },
   };
 }

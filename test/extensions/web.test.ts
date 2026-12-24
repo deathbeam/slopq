@@ -10,20 +10,11 @@ import { fauxToolCall, type JsonObject, validateToolArguments } from '@earendil-
 import { sessionConfig } from '../../src/session.ts';
 import { capToolResult } from '../../src/truncate.ts';
 import { localHome } from '../home.ts';
-import { directTools } from '../tool-helpers.ts';
+import { cap, directTools, savedPath, suffix } from '../tool-helpers.ts';
 
 const base = 'https://api.keenable.ai/v1';
 const publicHeaders = { 'Content-Type': 'application/json', 'X-Keenable-Title': 'pi-keenable' };
 const privateHeaders = { 'Content-Type': 'application/json', 'X-API-Key': 'fake-key' };
-const cap = 50 * 1024;
-const marker = '[output truncated]';
-const suffix = `\n${marker}`;
-
-function savedPath(text: string) {
-  const match = /\[output truncated; full output: ([^\n]+)\]/.exec(text);
-  assert.ok(match, text.slice(-300));
-  return match[1];
-}
 
 async function setup(
   t: TestContext,

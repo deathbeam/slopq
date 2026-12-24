@@ -1,33 +1,23 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import {
-  type AutocompleteItem,
-  type AutocompleteProvider,
-  CombinedAutocompleteProvider,
   Container,
-  Editor,
   isKeyRelease,
   matchesKey,
   ProcessTerminal,
+  Spacer,
   type TerminalColors,
   Text,
   TuiMainScreen,
   truncateToWidth,
-  wrapTextWithAnsi,
 } from '@earendil-works/pi-tui';
-import { type Argument, Command, CommanderError, type Option } from 'commander';
+import { Command, CommanderError } from 'commander';
 
 import { createSlopq } from '../api.ts';
-import {
-  builtinCommands,
-  type CommandRouter,
-  getCompletionKind,
-  installCommand,
-  pathFrom,
-} from '../commands.ts';
+import { builtinCommands, type CommandRouter, installCommand } from '../commands.ts';
 import { isMissing } from '../config.ts';
 import type { CommandContext } from '../extensions.ts';
 import { logPollMs } from '../log.ts';
@@ -38,12 +28,12 @@ import {
   readStatus,
   type Session,
   type SessionState,
-  type SessionSummary,
   sessionDir,
 } from '../session.ts';
-import { formatTokens, sanitizeText, sessionSubject } from '../text.ts';
+import { errorText, formatTokens, oneLine, sanitizeText, sessionSubject } from '../text.ts';
 import { createTerminalInteraction } from './auth-prompt.ts';
-import { dim, Transcript } from './transcript.ts';
+import { CompletionEditor, createCompletion, tokenize, visibleCommands } from './completion.ts';
+import { dim, Panel, Transcript } from './transcript.ts';
 
 type FooterOptions = {
   width: number;
@@ -54,38 +44,6 @@ type FooterOptions = {
   usage: Transcript['usageStats'];
   theme: Transcript['theme'];
 };
-
-type PendingRow = { id: string; text: string };
-
-function commandItem(command: Command): AutocompleteItem {
-  return {
-    value: command.name(),
-    label: command.name(),
-    description: command.description(),
-  };
-}
-
-// Includes Commander's implicit help command and omits hidden ones.
-function visibleCommands(command: Command) {
-  return command.createHelp().visibleCommands(command);
-}
-
-function hasOptionName(option: Option, name: string) {
-  return option.short === name || option.long === name;
-}
-
-function completionValue(value: string) {
-  return tokenize(value)
-    .words.map((w) => w.value)
-    .join(' ');
-}
-
-function quoteWord(value: string) {
-  if (value.includes('"') && value.includes("'")) return undefined;
-  if (value.includes('"')) return `'${value}'`;
-  if (value.includes("'") || /\s/.test(value)) return `"${value}"`;
-  return value;
-}
 
 function readLiveThinking(dir: string, { runId, pid }: { runId: string; pid: number }) {
   try {
@@ -99,155 +57,15 @@ function readLiveThinking(dir: string, { runId, pid }: { runId: string; pid: num
   }
 }
 
-function parseWords(command: Command, words: string[]) {
-  let current = command;
-  let given = false;
-  let valueOption: Option | undefined;
-  let hasValue = false;
-  let optionsEnded = false;
-  for (const word of words) {
-    const optionWord = word.length > 1 && word.startsWith('-');
-    if (valueOption && (!optionWord || (valueOption.required && !hasValue))) {
-      hasValue = true;
-      if (!valueOption.variadic) valueOption = undefined;
-      continue;
-    }
-    valueOption = undefined;
-    if (!optionsEnded && word === '--') {
-      optionsEnded = true;
-      continue;
-    }
-    if (!optionsEnded && optionWord) {
-      const option = current.options.find((item) => hasOptionName(item, word));
-      if (option?.required || option?.optional) {
-        valueOption = option;
-        hasValue = false;
-      }
-      continue;
-    }
-    const subcommand = !given
-      ? visibleCommands(current).find((item) => item.name() === word)
-      : undefined;
-    if (subcommand) current = subcommand;
-    else given = true;
-  }
-  return { command: current, given, valueOption, hasValue, optionsEnded };
-}
-
-function completion(
-  editor: CompletionEditor,
-  menu: readonly Command[],
-  isCommand: (name: string) => boolean,
-  completionItems: (
-    value: Argument | Option,
-    prefix: string,
-  ) => AutocompleteItem[] | undefined | Promise<AutocompleteItem[] | undefined>,
-  pi: CombinedAutocompleteProvider,
-): AutocompleteProvider {
-  const suggest: AutocompleteProvider['getSuggestions'] = async (lines, row, column, options) => {
-    const current = lines[row].slice(0, column);
-    try {
-      const parsed = tokenize(current.trimStart());
-      if (!parsed.inWord) parsed.words.push({ value: '', raw: '' });
-      const [first, ...rest] = parsed.words;
-      const firstRaw = first?.raw ?? '';
-      if (row || !firstRaw.startsWith('/'))
-        return await pi.getSuggestions(lines, row, column, options);
-      const command = menu.find((item) => item.name() === firstRaw.slice(1));
-      // Pi would match //ls as /ls and /run as /instructions, and Enter would run the match.
-      if (firstRaw.startsWith('//') || (!command && isCommand(firstRaw.slice(1)))) return null;
-      const typedWord = rest.pop();
-      if (!command || !typedWord) return await pi.getSuggestions(lines, row, column, options);
-      const { value: typed, raw: rawTyped } = typedWord;
-      const state = parseWords(
-        command,
-        rest.map((word) => word.value),
-      );
-      const selected = state.command;
-      const optionWord = typed.length > 1 && typed.startsWith('-');
-      const valueOption = state.valueOption;
-      const takingValue = valueOption && (!optionWord || (valueOption.required && !state.hasValue));
-      if (typed.startsWith('-') && !state.optionsEnded && !takingValue) {
-        const visible = selected.createHelp().visibleOptions(selected);
-        const items = visible.flatMap((option) =>
-          [...new Set([option.short, option.long])].flatMap((value) =>
-            value ? [{ value, label: value, description: option.description }] : [],
-          ),
-        );
-        const matches = items.filter((item) => completionValue(item.value).startsWith(typed));
-        const option = visible.find((item) => hasOptionName(item, typed));
-        // Enter applies an open menu instead of submitting, so open none once the input can run as is.
-        if (!matches.length || (option && !option.required)) return null;
-        return { items: matches, prefix: rawTyped };
-      }
-      if (takingValue && valueOption) {
-        const items = valueOption.argChoices
-          ? valueOption.argChoices.map((value) => ({ value, label: value }))
-          : await completionItems(valueOption, typed);
-        if (!items) return null;
-        const complete = typed
-          ? items.some((item) => completionValue(item.value) === typed)
-          : !valueOption.required || state.hasValue;
-        if (complete) return null;
-        return {
-          items: items.filter((item) => completionValue(item.value).startsWith(typed)),
-          prefix: rawTyped,
-        };
-      }
-      const argument = selected.registeredArguments[0];
-      let items: AutocompleteItem[] | undefined;
-      if (!state.given) {
-        if (selected.commands.length) items = visibleCommands(selected).map(commandItem);
-        else if (argument) items = await completionItems(argument, typed);
-      }
-      if (!items) return await pi.getSuggestions(lines, row, column, options);
-      const complete = typed
-        ? items.some((item) => completionValue(item.value) === typed)
-        : state.given || argument?.required === false;
-      if (complete) return null;
-      return {
-        items: items.filter((item) => completionValue(item.value).startsWith(typed)),
-        prefix: rawTyped,
-      };
-    } catch {
-      return null; // Pi does not catch completion errors, so a bad read would end attach.
-    }
-  };
-  return {
-    async getSuggestions(lines, row, column, options) {
-      const textBeforeCursor = lines[row].slice(0, column);
-      const suggestions = await suggest(lines, row, column, options);
-      if (!suggestions) return suggestions;
-      return {
-        ...suggestions,
-        items: suggestions.items.map((item) => ({ ...item, textBeforeCursor })),
-      };
-    },
-    applyCompletion(lines, cursorLine, cursorCol, item, prefix) {
-      try {
-        if (
-          !('textBeforeCursor' in item) ||
-          item.textBeforeCursor !== lines[cursorLine].slice(0, cursorCol)
-        )
-          return { lines, cursorLine, cursorCol };
-        const result = pi.applyCompletion(lines, cursorLine, cursorCol, item, prefix);
-        editor.completionApplied = true;
-        return result;
-      } catch {
-        return { lines, cursorLine, cursorCol };
-      }
-    },
-  };
-}
-
-export class PendingInputs {
+export class PendingInputs extends Container {
   private cache = new Map<string, string | undefined>();
-  private rows: PendingRow[] = [];
+  private rows: string[] = [];
 
   async refresh(
     dir: string,
     ids: readonly string[],
     committed: ReadonlySet<string>,
+    theme: Transcript['theme'],
     signal?: AbortSignal,
   ) {
     const cache = new Map<string, string | undefined>();
@@ -269,55 +87,26 @@ export class PendingInputs {
     this.cache = cache;
     const rows = ids.flatMap((id) => {
       const text = this.cache.get(id);
-      return text !== undefined && !committed.has(id) ? [{ id, text }] : [];
+      return text !== undefined && !committed.has(id) ? [text] : [];
     });
     const changed = JSON.stringify(rows) !== JSON.stringify(this.rows);
     this.rows = rows;
+    if (changed) {
+      this.clear();
+      for (const text of rows)
+        this.children.push(new Panel(theme.pending, 'Queued:', text), new Spacer());
+    }
     return changed;
-  }
-
-  render(width: number) {
-    return this.rows.map((row) => truncateToWidth(dim(`Queued: ${row.text}`), width));
-  }
-
-  invalidate() {}
-}
-
-class ThinkingIndicator {
-  private text = '';
-  private width?: number;
-  private lines: readonly string[] = [];
-
-  update(text: string) {
-    const next = sanitizeText(text);
-    if (next === this.text) return false;
-    this.text = next;
-    this.invalidate();
-    return true;
-  }
-
-  invalidate() {
-    this.width = undefined;
-  }
-
-  render(width: number) {
-    if (this.width === width) return this.lines;
-    this.width = width;
-    this.lines =
-      width > 2 && this.text.trim()
-        ? wrapTextWithAnsi(this.text.trimEnd(), width - 2).map((line) => dim(` ${line}`))
-        : [];
-    return this.lines;
   }
 }
 
 export function renderFooter({ width, state, agent, model, cwd, usage, theme }: FooterOptions) {
-  const { failure, tool, user, warning, markdown } = theme;
+  const { failure, success, input, pending } = theme;
   const stateColor = {
-    idle: tool.fg,
-    running: markdown.code,
-    pending: markdown.code,
-    waiting: markdown.code,
+    idle: success.fg,
+    running: pending.fg,
+    pending: pending.fg,
+    waiting: pending.fg,
     error: failure.fg,
   }[state];
   function clean(text: string) {
@@ -327,19 +116,19 @@ export function renderFooter({ width, state, agent, model, cwd, usage, theme }: 
   let contextField: string | undefined;
   if (context) {
     const percent = Math.round((context.tokens / context.window) * 100);
-    const color = percent > 90 ? failure.fg : percent > 70 ? warning.fg : tool.fg;
+    const color = percent > 90 ? failure.fg : percent > 70 ? pending.fg : success.fg;
     contextField = `ctx ${formatTokens(context.tokens)}/${formatTokens(context.window)} ${color(`${percent}%`)}`;
   }
   let cacheField: string | undefined;
   if (cache !== undefined) {
     const percent = Math.round(cache * 100);
-    const color = percent >= 90 ? tool.fg : percent >= 75 ? warning.fg : failure.fg;
+    const color = percent >= 90 ? success.fg : percent >= 75 ? pending.fg : failure.fg;
     cacheField = `cache ${color(`${percent}%`)}`;
   }
   const fields: (string | undefined)[] = [
     state && stateColor(clean(state)),
     agent && clean(agent),
-    model && user.fg(clean(model)),
+    model && input.fg(clean(model)),
     contextField,
     cacheField,
     dim('Ctrl+C detach'),
@@ -348,26 +137,6 @@ export function renderFooter({ width, state, agent, model, cwd, usage, theme }: 
   ];
   const footer = fields.flatMap((text) => (text ? [text] : [])).join(dim(' · '));
   return truncateToWidth(footer, width);
-}
-
-class CompletionEditor extends Editor {
-  completionApplied = false;
-
-  protected confirmAutocomplete() {
-    this.completionApplied = false;
-    const result = super.confirmAutocomplete();
-    return this.completionApplied ? result : 'none';
-  }
-}
-
-export function tokenize(text: string) {
-  const open = !/^(?:\s|[^\s"']|"[^"]*"|'[^']*')*$/.test(text);
-  const words = [...text.matchAll(/(?:[^\s"']|"[^"]*"?|'[^']*'?)+/g)].map((match) => {
-    const raw = match[0];
-    return { raw, value: raw.replace(/"([^"]*)"?|'([^']*)'?/g, (_, a, b) => a ?? b) };
-  });
-  const inWord = open || (text.length > 0 && !/\s$/.test(text));
-  return { words, open, inWord };
 }
 
 /** Runs until the user detaches or the session is deleted. Returns the session to attach next, if any. */
@@ -411,18 +180,21 @@ export async function attach(
   const tui = new Screen(new ProcessTerminal());
   const blankFrame = tui.captureRenderState();
   const transcript = new Transcript();
-  const liveThinking = new ThinkingIndicator();
-  const pendingInputs = new PendingInputs();
+  const theme = transcript.theme;
+  const pinned = new Container();
+  const liveThinking = new Text('', 1, 0, dim);
+  const thinkingGap = new Spacer(0);
+  let liveThinkingText = '';
+  const pending = new PendingInputs();
   const commandOutput = new Container();
-  const editor = new CompletionEditor(tui, transcript.theme.editor, { paddingX: 1 });
+  pinned.children.push(liveThinking, thinkingGap, pending, commandOutput);
+  const editor = new CompletionEditor(tui, theme.editor, { paddingX: 1 });
   let state: SessionState | undefined;
   let stateLoop: Promise<void> | undefined;
   let running = false;
   let interaction: ReturnType<typeof createTerminalInteraction> | undefined;
   tui.addChild(transcript);
-  tui.addChild(liveThinking);
-  tui.addChild(pendingInputs);
-  tui.addChild(commandOutput);
+  tui.addChild(pinned);
   tui.addChild(editor);
   tui.addChild({
     render(width) {
@@ -435,7 +207,7 @@ export async function attach(
           model: displayModel,
           cwd,
           usage: transcript.usageStats,
-          theme: transcript.theme,
+          theme,
         }),
       ];
     },
@@ -448,19 +220,15 @@ export async function attach(
     commandOutput.clear();
     tui.requestRender();
   }
-  function showOutput(output: string, error?: string) {
+  function showOutput(command: string, output: string, error?: string) {
     if (signal.aborted) return;
     const text = sanitizeText(output).trimEnd();
-    const blocks = [
-      ...(text ? [new Text(text, 1, 0)] : []),
-      ...(error === undefined ? [] : [transcript.errorBlock(error)]),
-    ];
+    const title = sanitizeText(oneLine(command));
     commandOutput.clear();
-    for (const block of blocks) commandOutput.addChild(block);
-    if (commandOutput.render(tui.terminal.columns).length > tui.terminal.rows / 2) {
-      commandOutput.clear();
-      for (const block of blocks) transcript.add(block);
-    }
+    if (text.trim()) commandOutput.addChild(new Panel(theme.report, title, `\n\n${text}`));
+    if (error !== undefined)
+      commandOutput.addChild(new Panel(theme.failure, 'Error:', errorText(error)));
+    if (commandOutput.children.length) commandOutput.addChild(new Spacer());
     tui.requestRender();
   }
   async function login(provider: string, options: { apiKey?: boolean }) {
@@ -515,84 +283,13 @@ export async function attach(
   function isCommand(name: string) {
     return visibleCommands(router.program).some((command) => command.name() === name);
   }
-  const pi = new CombinedAutocompleteProvider(menu.map(commandItem), cwd);
-  let sessionItems: Promise<SessionSummary[]> | undefined;
-  let agentItems: AutocompleteItem[] | undefined;
-  async function sessionCompletionItems(related = true): Promise<AutocompleteItem[]> {
-    if (signal.aborted) return [];
-    sessionItems ??= slopq.ls({ signal }).catch(() => {
-      sessionItems = undefined;
-      return []; // An unreadable session must not end attach.
-    });
-    let items = await sessionItems;
-    if (related) {
-      const family = new Set([id]);
-      if (session.parentId !== undefined) family.add(session.parentId);
-      const parent = session.parentId ?? id;
-      items = items
-        .filter(
-          (item) =>
-            family.has(item.id) || (item.parentId !== undefined && family.has(item.parentId)),
-        )
-        .sort((a, b) => Number(b.id === parent) - Number(a.id === parent));
-    }
-    return items.map((item) => ({
-      value: item.id,
-      label: item.id,
-      description: sessionSubject(item.prompt),
-    }));
-  }
-  function agentCompletionItems() {
-    agentItems ??= slopq.agents({ cwd }).map((agent) => ({
-      value: agent.id,
-      label: agent.id,
-      description: agent.description,
-    }));
-    return agentItems;
-  }
-  async function completionItems(value: Argument | Option, prefix: string) {
-    switch (getCompletionKind(value)) {
-      case 'related-session':
-        return sessionCompletionItems();
-      case 'any-session':
-        return sessionCompletionItems(false);
-      case 'agent':
-        return agentCompletionItems();
-      case 'provider':
-        return router.runtime.registry.getProviders().map((provider) => ({
-          value: provider.id,
-          label: provider.id,
-          description: provider.name,
-        }));
-      case 'directory': {
-        const slash = prefix.lastIndexOf('/');
-        const base = prefix.slice(0, slash + 1);
-        const partial = prefix.slice(slash + 1);
-        const directory = pathFrom(context)(base || '.');
-        const entries = (await readdir(directory, { withFileTypes: true }))
-          .flatMap((entry) => {
-            if (!entry.name.toLowerCase().startsWith(partial.toLowerCase())) return [];
-            if (entry.isDirectory()) return [entry];
-            if (!entry.isSymbolicLink()) return [];
-            try {
-              return statSync(join(directory, entry.name)).isDirectory() ? [entry] : [];
-            } catch {
-              return [];
-            }
-          })
-          .sort((a, b) => a.name.localeCompare(b.name));
-        // A directory name without its trailing slash is already a valid value.
-        if (entries.some((entry) => `${base}${entry.name}/` === `${prefix}/`)) return undefined;
-        return entries.flatMap((entry) => {
-          const value = quoteWord(`${base}${entry.name}/`);
-          return value === undefined ? [] : [{ value, label: `${entry.name}/` }];
-        });
-      }
-    }
-    // Model catalogs need an async cache refresh, so completing them could delay every key.
-  }
-
-  const autocomplete = completion(editor, menu, isCommand, completionItems, pi);
+  const { autocomplete, resetCache } = createCompletion(
+    editor,
+    menu,
+    isCommand,
+    context,
+    router.runtime.registry,
+  );
   editor.setAutocompleteProvider(autocomplete);
 
   for (const error of router.runtime.errors) transcript.error(error.message);
@@ -602,7 +299,7 @@ export async function attach(
     const args = parsed.words.map((word, index) => (index === 0 ? word.raw : word.value));
     const name = args[0];
     if (parsed.open && (commands.some((command) => command.name === name) || isCommand(name))) {
-      showOutput('', 'Unmatched quote');
+      showOutput(text, '', 'Unmatched quote');
       return Promise.resolve();
     }
     const helpTarget = name === 'help' ? args[1] : undefined;
@@ -611,15 +308,15 @@ export async function attach(
     if (!registered) {
       if (!isCommand(target)) {
         if (!helpTarget) return;
-        showOutput('', `Unknown command '${target}'`);
+        showOutput(text, '', `Unknown command '${target}'`);
       } else if (name === 'help' && !helpTarget) {
         const rows = menu.map((command) => [
           command.createHelp().subcommandTerm(command),
           command.description(),
         ]);
         rows.push(['/text', 'Send /text to the model']);
-        showOutput(rows.map(([term, text]) => `/${term.padEnd(28)} ${text}`).join('\n'));
-      } else showOutput('', `/${target} only works in the shell`);
+        showOutput(text, rows.map(([term, text]) => `/${term.padEnd(28)} ${text}`).join('\n'));
+      } else showOutput(text, '', `/${target} only works in the shell`);
       return Promise.resolve();
     }
     let output = '';
@@ -650,7 +347,7 @@ export async function attach(
         const message = error instanceof Error ? error.message : String(error);
         failure = registered.source ? `${registered.source}: ${message}` : message;
       })
-      .finally(() => showOutput(output, failure));
+      .finally(() => showOutput(text, output, failure));
     return task;
   }
 
@@ -664,8 +361,7 @@ export async function attach(
   }
   let activeTask: ReturnType<typeof runCommand>;
   editor.onSubmit = (text) => {
-    sessionItems = undefined;
-    agentItems = undefined;
+    resetCache();
     if (!text) return;
     editor.addToHistory(text);
     if (text.startsWith('//')) return send(text.slice(1));
@@ -715,9 +411,9 @@ export async function attach(
     tui.start();
     stateLoop = pollState();
     function apply(colors: TerminalColors) {
-      if (signal.aborted || !transcript.theme.apply(colors)) return;
+      if (signal.aborted || !theme.apply(colors)) return;
       transcript.invalidate();
-      commandOutput.invalidate();
+      pinned.invalidate();
       tui.requestRender();
     }
     tui.queryTerminalColors({ timeoutMs: 0, onLateReply: apply }).then(apply, () => {});
@@ -725,11 +421,15 @@ export async function attach(
       const ids = (await readdir(join(dir, 'inbox'))).sort();
       const readMessages = ids.some((id) => !transcript.committed.has(id));
       const changed = await transcript.refresh(dir, signal, readMessages);
-      const pendingChanged = await pendingInputs.refresh(dir, ids, transcript.committed, signal);
+      const pendingChanged = await pending.refresh(dir, ids, transcript.committed, theme, signal);
       const status = readStatus(dir);
-      const thinkingChanged = liveThinking.update(
+      const thinking = sanitizeText(
         status.state === 'running' ? readLiveThinking(dir, status) : '',
-      );
+      ).trimEnd();
+      const thinkingChanged = thinking !== liveThinkingText;
+      liveThinkingText = thinking;
+      liveThinking.setText(thinking);
+      thinkingGap.setLines(thinking.trim() ? 1 : 0);
       if (changed || pendingChanged || thinkingChanged) tui.requestRender();
       await sleep(logPollMs, undefined, { signal }).catch(() => {});
     }

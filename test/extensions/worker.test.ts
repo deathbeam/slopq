@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -434,6 +434,35 @@ for (const [model, error, thrown = error] of [
     }
     await until(() => errors().length === 1 && parentReports().length === 1 && unlocked(worker));
     await idle(parent);
+
+    if (model === 'faux/missing') {
+      assert.equal(json(worker, 'status').state, 'error');
+      assert.equal(pending(worker).length, 1);
+      assert.equal(errors()[0]?.message, error);
+      assert.deepEqual(parentReports(), [`[worker ${worker} error] ${error}`]);
+      assert.deepEqual(messages(worker), []);
+
+      const metaPath = h.path(worker, 'meta.json');
+      const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
+      meta.model = 'faux/faux-1';
+      writeFileSync(metaPath, JSON.stringify(meta));
+      ok(['send', parent, workerById(worker, 'second task')]);
+      await idle(parent);
+      await idle(worker);
+      await idle(parent);
+
+      assert.equal(json(worker, 'status').state, 'idle');
+      assert.deepEqual(pending(worker), []);
+      assert.deepEqual(
+        messages(worker)
+          .filter((message) => message.role === 'user')
+          .map(text),
+        ['first task', 'second task'],
+      );
+      assert.equal(parentReports().length, 2);
+      assert.equal(parentReports().at(-1), `[worker ${worker} stop] ack`);
+      return;
+    }
 
     ok(['send', parent, workerById(worker, 'second task')]);
     await until(() => errors().length === 2 && parentReports().length === 2 && unlocked(worker));

@@ -272,7 +272,10 @@ async function launch(session: Session, dir: string, fd: number) {
     await once(child, 'spawn');
     child.unref();
   } finally {
-    closeSync(log);
+    // The runner has its own copy, so a close error must not fail the launch.
+    try {
+      closeSync(log);
+    } catch {}
   }
 }
 
@@ -295,16 +298,15 @@ async function drain(session: Session, dir: string) {
     });
   }
   const { createAgent } = await import('./agent.ts');
-  let activeRunId: string | undefined;
   let currentThinking = '';
   let writtenThinking = '';
-  function flushThinking() {
-    if (activeRunId === undefined || currentThinking === writtenThinking) return;
+  function flushThinking(runId: string) {
+    if (currentThinking === writtenThinking) return;
     const text = currentThinking;
     writtenThinking = text;
     try {
-      if (text) writeJsonAtomic(dir, thinkingFile, { runId: activeRunId, text });
-      else rmSync(join(dir, thinkingFile), { force: true });
+      if (text) writeJsonAtomic(dir, thinkingFile, { runId, text });
+      else removeThinking(dir);
     } catch {
       // Display failures must not fail the run.
     }
@@ -339,26 +341,10 @@ async function drain(session: Session, dir: string) {
     const { type } = event;
     if (type === 'message_update') {
       const update = event.assistantMessageEvent;
-      if (
-        update.type === 'thinking_start' ||
-        update.type === 'thinking_delta' ||
-        update.type === 'thinking_end'
-      ) {
+      if ('contentIndex' in update) {
         const block = update.partial.content[update.contentIndex];
-        const redacted = block?.type === 'thinking' && block.redacted === true;
-        if (update.type === 'thinking_start') {
-          currentThinking = '';
-        } else if (update.type === 'thinking_delta') {
-          currentThinking = redacted ? '' : currentThinking + update.delta;
-        } else {
-          currentThinking = redacted ? '' : update.content;
-        }
-      } else if (
-        update.type === 'text_start' ||
-        update.type === 'text_delta' ||
-        update.type === 'text_end'
-      ) {
-        currentThinking = '';
+        if (block?.type === 'thinking') currentThinking = block.redacted ? '' : block.thinking;
+        else if (block?.type === 'text') currentThinking = '';
       }
     }
     if (type === 'message_end' && event.message.role === 'user') {
@@ -430,13 +416,9 @@ async function drain(session: Session, dir: string) {
         agent.clearAllQueues();
         agent.abort();
       } finally {
-        flushThinking();
+        flushThinking(runId);
       }
     }
-    activeRunId = runId;
-    currentThinking = '';
-    writtenThinking = '';
-    removeThinking(dir);
     writeJsonAtomic(dir, 'status.json', { state: 'running', runId, pid: process.pid });
     emit({ type: 'run_start', runId });
     reportTo = undefined;
@@ -456,8 +438,7 @@ async function drain(session: Session, dir: string) {
       agent.clearAllQueues();
       rmSync(cancel, { force: true });
       currentThinking = '';
-      flushThinking();
-      activeRunId = undefined;
+      flushThinking(runId);
     }
     const last = agent.state.messages.at(-1);
     if (!last) throw new Error('Missing final message');
@@ -539,14 +520,19 @@ export async function runAsOwner(
           break;
         }
       } catch (error) {
-        removeThinking(dir);
         failure = error;
+        let runId: string | undefined;
+        try {
+          const current = readStatus(dir);
+          if (current.state === 'running') runId = current.runId;
+        } catch {}
+        removeThinking(dir);
         // Include local publications already queued behind this wake in the same failure.
         if (operation === 'wake') await ownerGates.get(dir);
         blocked = new Set(inbox(dir)); // Don't spin on a startup failure. A new send can retry.
         const message = (error instanceof Error ? error.message : String(error)) || 'Runner failed';
         writeJsonAtomic(dir, 'status.json', { state: 'error', message });
-        createEventWriter(dir)({ type: 'error', message });
+        createEventWriter(dir)({ type: 'error', runId, message });
         const parentId = session.parentId;
         // Only the sender that owns the wake sees the spawn error directly.
         if (parentId && !request?.data.parentId) {

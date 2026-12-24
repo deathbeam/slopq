@@ -13,10 +13,7 @@ import { capText, capToolResult, createOutputCollector } from '../src/truncate.t
 import { freshAgent } from './agent.ts';
 import { faux } from './faux.ts';
 import { localHome } from './home.ts';
-
-const limit = 50 * 1024;
-const marker = '[output truncated]';
-const suffix = `\n${marker}`;
+import { cap as limit, marker, savedPath, suffix } from './tool-helpers.ts';
 
 const extension = `
 import { createOutputCollector } from 'slopq';
@@ -118,12 +115,6 @@ function keptTail(text: string) {
   const end = text.indexOf('\n');
   assert.ok(text.startsWith('[output truncated') && end >= 0, text.slice(0, 300));
   return text.slice(end + 1);
-}
-
-function savedPath(text: string) {
-  const match = /\[output truncated; full output: ([^\n]+)\]/.exec(text);
-  assert.ok(match, text.slice(-300));
-  return match[1].replace(/; only the first 10 MiB were saved$/, '');
 }
 
 function assertSaved(text: string, fullText: string, spill: string) {

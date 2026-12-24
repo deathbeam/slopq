@@ -32,12 +32,16 @@ setCapabilityOverrides({ hyperlinks: false, images: null });
 export const dim = style({ dim: true });
 const bold = style({ bold: true });
 
-type Tone = ReturnType<typeof createTheme>['user'];
+type Tone = ReturnType<typeof createTheme>['input'];
 
 type CacheUsage = Pick<Usage, 'input' | 'cacheRead' | 'cacheWrite'>;
 
 function style(options: TextStyle) {
   return (text: string) => styleText(text, options, getTerminalColorMode());
+}
+
+function styleWords(text: string, tone: Tone) {
+  return text.replace(/\S+/g, (word) => tone.fg(bold(word)));
 }
 
 function promptTokens(usage: CacheUsage) {
@@ -63,14 +67,14 @@ function createTheme() {
       },
     };
   }
-  const user = tone(4),
-    accent = user.fg,
-    warning = tone(3);
+  const input = tone(4),
+    accent = input.fg,
+    pending = tone(3);
   return {
-    user,
-    warning,
-    worker: tone(5),
-    tool: tone(2),
+    input, // User messages
+    report: tone(5), // Worker reports and command output
+    pending, // Running tools and queued messages
+    success: tone(2),
     failure: tone(1),
     editor: {
       borderColor: accent,
@@ -86,7 +90,7 @@ function createTheme() {
       heading: accent,
       link: accent,
       linkUrl: dim,
-      code: warning.fg,
+      code: pending.fg,
       codeBlock: (text) => text,
       codeBlockBorder: dim,
       quote: dim,
@@ -105,19 +109,20 @@ function createTheme() {
       for (const { index, ink, fill } of tones) {
         const color = rgb(palette[index]);
         ink.fg = text ? mixColors(color, text, 0.5, 'srgb') : color;
-        fill.bg = mixColors(base, color, 0.125, 'srgb');
+        fill.bg = mixColors(base, color, 0.2, 'srgb');
       }
       return true;
     },
   };
 }
 
-class Panel extends Text {
+export class Panel extends Text {
   private content: () => string;
 
-  constructor(tone: Tone, label: string, body: string, padding: number) {
-    super('', 1, padding, tone.bg);
-    this.content = () => (label === '>' && tone.tinted ? body : `${tone.fg(bold(label))} ${body}`);
+  constructor(tone: Tone, label: string, body: string) {
+    super('', 1, 1, tone.bg);
+    this.content = () =>
+      label === '>' && tone.tinted ? body : `${styleWords(label, tone)} ${body}`;
     this.invalidate();
   }
 
@@ -177,7 +182,7 @@ class Detail extends Text {
       const title = [label, args].filter(Boolean).join(this.expanded ? '\n' : ' ');
       const header = this.expanded ? title : clip(title);
       const heading =
-        this.tone.fg(bold(header.slice(0, label.length))) + header.slice(label.length);
+        styleWords(header.slice(0, label.length), this.tone) + header.slice(label.length);
       let output = (this.result?.text || this.output).trimEnd();
       if (output && !this.expanded) {
         const lines = output.split('\n', 6);
@@ -239,12 +244,8 @@ export class Transcript extends Container {
     this.addChild(new Spacer());
   }
 
-  errorBlock(message?: string): Component {
-    return new Panel(this.theme.failure, 'Error:', errorText(message), 0);
-  }
-
   error(message?: string) {
-    this.add(this.errorBlock(message));
+    this.add(new Panel(this.theme.failure, 'Error:', errorText(message)));
   }
 
   toggle() {
@@ -280,11 +281,11 @@ export class Transcript extends Container {
       case 'user': {
         const text = sanitizeText(event.text);
         const report = text.match(/^\[worker [\w-]+ [\w-]+\]/);
-        if (!report) return this.add(new Panel(this.theme.user, '>', text, 1));
+        if (!report) return this.add(new Panel(this.theme.input, '>', text));
         const block = new Detail();
         block.update({
           worker: true,
-          tone: this.theme.worker,
+          tone: this.theme.report,
           name: report[0],
           output: text.slice(report[0].length).trim(),
           expanded: this.expanded,
@@ -304,11 +305,17 @@ export class Transcript extends Container {
         }
         const failed = !running && event.isError;
         const output = failed ? errorText(event.error) : '';
-        const tone = failed ? this.theme.failure : this.theme.tool;
+        const { failure, pending, success } = this.theme;
+        const tone = running ? pending : failed ? failure : success;
         block.update({ name, running, failed, tone, output, expanded: this.expanded });
         break;
       }
       case 'error':
+        if (event.runId)
+          for (const { blocks } of this.tools.values())
+            for (const block of blocks)
+              if (block.running)
+                block.update({ running: false, failed: true, tone: this.theme.failure });
         this.error(event.message);
         break;
       case 'assistant_end': {
@@ -328,7 +335,10 @@ export class Transcript extends Container {
         this.latest = undefined;
         this.session = { input: 0, cacheRead: 0, cacheWrite: 0 };
         for (const { blocks } of this.tools.values()) {
-          for (const block of blocks) block.update({ args: undefined, result: undefined });
+          for (const block of blocks) {
+            const tone = block.failed ? this.theme.failure : this.theme.success;
+            block.update({ args: undefined, result: undefined, running: false, tone });
+          }
         }
         this.tools = new Map();
         this.pending.clear();

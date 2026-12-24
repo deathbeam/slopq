@@ -12,6 +12,17 @@ import { createSlopq } from '../src/api.ts';
 import { bindTools, createRuntime, type ExtensionContext } from '../src/extensions.ts';
 import { home } from './home.ts';
 
+export const cap = 50 * 1024;
+export const imageLimit = 4.5 * 1024 * 1024;
+export const marker = '[output truncated]';
+export const suffix = `\n${marker}`;
+
+export function savedPath(text: string) {
+  const match = /\[output truncated; full output: ([^\n]+)\]/.exec(text);
+  assert.ok(match, text.slice(-300));
+  return match[1].replace(/; only the first 10 MiB were saved$/, '');
+}
+
 export function toolHome(t: TestContext) {
   const h = home(t);
   h.env.NODE_OPTIONS = `--import=${new URL('./tools-fixture.ts', import.meta.url)}`;

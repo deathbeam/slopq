@@ -661,7 +661,7 @@ test('device ID preserves a non-empty existing ID verbatim', async (t) => {
   assert.equal(stored['device-a']?.access, 'device-not-a-uuid');
 });
 
-test('login requires a TTY, rejects unsupported providers and creates no auth state for help', async (t) => {
+test('login requires a TTY and rejects unsupported providers without creating auth state', async (t) => {
   const h = setupCli(t);
   for (const args of [
     ['login', 'both'],
@@ -671,14 +671,6 @@ test('login requires a TTY, rejects unsupported providers and creates no auth st
     assert.equal(result.status, 1, args.join(' '));
     assert.equal(result.stdout, '');
     assert.match(result.stderr, /requires an interactive terminal/);
-  }
-  for (const args of [
-    ['login', '--help'],
-    ['logout', '--help'],
-    ['help', 'login'],
-    ['help', 'logout'],
-  ]) {
-    assert.match(h.ok(args), /Usage: slopq/);
   }
   assert.ok(!existsSync(authPath(h.env)));
   assert.ok(!existsSync(h.env.XDG_STATE_HOME));

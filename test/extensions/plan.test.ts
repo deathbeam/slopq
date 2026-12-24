@@ -330,6 +330,10 @@ test('reads leave no state and unreadable plans are reported without overwriting
   function rejectsMissing(error: unknown) {
     return error instanceof Error && error.message === missing;
   }
+  function rejectsUnreadable(id: string) {
+    return (error: unknown) =>
+      error instanceof Error && error.message === `Plan ${id} is unreadable.`;
+  }
   await assert.rejects(runTool(tools, 'plan_get', { plan: 'missing' }), rejectsMissing);
   assert.ok(!existsSync(join(project, '.pi')));
 
@@ -399,6 +403,41 @@ test('reads leave no state and unreadable plans are reported without overwriting
     assert.equal(readFileSync(broken, 'utf8'), before);
     if (deniedEnabled)
       await assert.rejects(runTool(tools, 'plan_get', { plan: 'denied-plan' }), /unreadable/);
+
+    const malformed = {
+      'missing-notes': { tasks: [] },
+      'null-task': { notes: [], tasks: [null] },
+      'incomplete-task': { notes: [], tasks: [{ id: 't1' }] },
+      'non-string-note': { notes: [null], tasks: [] },
+      'non-string-dependency': {
+        notes: [],
+        tasks: [{ id: 't1', dependsOn: [null], notes: [] }],
+      },
+      'non-string-task-note': {
+        notes: [],
+        tasks: [{ id: 't1', dependsOn: [], notes: [null] }],
+      },
+    };
+    for (const [id, shape] of Object.entries(malformed)) {
+      await t.test(`valid JSON with wrong shape: ${id}`, async (t) => {
+        const file = join(dir, `${id}.json`);
+        const before = `${JSON.stringify(shape, null, 2)}\n`;
+        writeFileSync(file, before);
+        await t.test('plan_list keeps readable plans visible', async () => {
+          const lines = (await runTool(tools, 'plan_list', {})).split('\n');
+          assert.ok(lines.includes('ok-plan OK plan 0/0'));
+          assert.ok(lines.includes(`? ${id} unreadable`));
+        });
+        await t.test('plan_get and plan_update reject without writing', async () => {
+          await assert.rejects(runTool(tools, 'plan_get', { plan: id }), rejectsUnreadable(id));
+          await assert.rejects(
+            runTool(tools, 'plan_update', { plan: id, note: 'n' }),
+            rejectsUnreadable(id),
+          );
+          assert.equal(readFileSync(file, 'utf8'), before);
+        });
+      });
+    }
   } finally {
     if (deniedEnabled) chmodSync(denied, 0o600);
   }

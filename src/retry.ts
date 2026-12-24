@@ -10,6 +10,7 @@ import {
 } from '@earendil-works/pi-ai';
 import { isRecord } from '@earendil-works/pi-ai/api/json-request';
 import { isRetryableAssistantError } from '@earendil-works/pi-ai/utils/retry';
+import { sleep } from '@earendil-works/pi-ai/utils/sleep';
 
 import { readSettings } from './config.ts';
 import { hasContent, oneLine, sanitizeText } from './text.ts';
@@ -46,24 +47,6 @@ export type RetrySettings = {
   baseDelayMs: number;
   maxDelayMs: number;
 };
-
-function wait(ms: number, signal: AbortSignal | undefined) {
-  return new Promise<void>((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(signal.reason ?? new Error('Aborted'));
-      return;
-    }
-    function abort() {
-      clearTimeout(timer);
-      reject(signal?.reason ?? new Error('Aborted'));
-    }
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', abort);
-      resolve();
-    }, ms);
-    signal?.addEventListener('abort', abort, { once: true });
-  });
-}
 
 export function readRetrySettings(
   settings: Record<string, unknown> = readSettings(),
@@ -188,7 +171,7 @@ export function streamWithRetry(
               `slopq: retry attempt ${attempt}/${settings.maxRetries} in ${currentDelay}ms:`,
               detail,
             );
-            await wait(currentDelay, signal);
+            await sleep(currentDelay, signal ?? new AbortController().signal);
             retry = true;
             break;
           }

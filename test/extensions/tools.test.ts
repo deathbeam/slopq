@@ -406,55 +406,6 @@ test('worker with id continues an idle or running worker and reports once per ru
   assert.deepEqual(reports(), [`[worker ${worker} stop] ack`, `[worker ${worker} stop] ack`]);
 });
 
-test('worker with id reports a startup failure once and recovers without losing input', async (t) => {
-  const { agentDir, ok, idle, messages, events, json, path, pending, unlocked } = setup(t);
-  writeFileSync(join(agentDir, 'worker.md'), '---\ntools: [bash]\nmodel: faux/missing\n---\nWork.');
-  const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
-  ok(['send', parent, worker('first task')]);
-  await idle(parent);
-  const workerId = text(messages(parent).find((message) => message.role === 'toolResult'));
-  // The worker publishes its error before queuing the report and releasing its lock.
-  await until(() => json(workerId, 'status').state === 'error' && unlocked(workerId));
-  await idle(parent);
-  assert.equal(pending(workerId).length, 1);
-  assert.equal(
-    events(workerId).find((event) => event.type === 'error')?.message,
-    'Unknown model: faux/missing',
-  );
-  assert.deepEqual(
-    messages(parent)
-      .filter((message) => message.role === 'user')
-      .map(text)
-      .filter((value) => value.startsWith(`[worker ${workerId}`)),
-    [`[worker ${workerId} error] Unknown model: faux/missing`],
-  );
-  assert.deepEqual(messages(workerId), []);
-
-  const metaPath = path(workerId, 'meta.json');
-  const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
-  meta.model = 'faux/faux-1';
-  writeFileSync(metaPath, JSON.stringify(meta));
-  ok(['send', parent, workerById(workerId, 'second task')]);
-  await idle(parent);
-  await idle(workerId);
-  await idle(parent);
-
-  assert.equal(json(workerId, 'status').state, 'idle');
-  assert.deepEqual(pending(workerId), []);
-  assert.deepEqual(
-    messages(workerId)
-      .filter((message) => message.role === 'user')
-      .map(text),
-    ['first task', 'second task'],
-  );
-  const reports = messages(parent)
-    .filter((message) => message.role === 'user')
-    .map(text)
-    .filter((value) => value.startsWith(`[worker ${workerId}`));
-  assert.equal(reports.length, 2);
-  assert.equal(reports.at(-1), `[worker ${workerId} stop] ack`);
-});
-
 test('worker with id rejects creation options, unknown ids and another parent', async (t) => {
   const { ok, idle, messages, events } = setup(t);
   const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();

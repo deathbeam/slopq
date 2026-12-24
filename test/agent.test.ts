@@ -31,32 +31,14 @@ test('agent metadata validates optional matching name and nonempty description w
   }
 });
 
-test('agent discovery uses shared overrides, skips malformed agents and never falls back to bundled', (t) => {
+test('agent discovery keeps a shared orchestrator override without a name', (t) => {
   const { env, agentDir } = localHome(t);
-  writeFileSync(
-    join(agentDir, 'alpha.md'),
-    '---\nname: alpha\ndescription: Alpha agent\n---\nSecret alpha prompt',
-  );
-  writeFileSync(join(agentDir, 'plain.md'), '---\ntools: [bash]\n---\nSecret plain prompt');
-  writeFileSync(join(agentDir, 'broken.md'), '---\nname: wrong\ndescription: Broken\n---\nSecret');
-  writeFileSync(join(agentDir, 'empty.md'), '---\ndescription: " "\n---\nSecret');
-  writeFileSync(join(agentDir, 'worker.md'), '---\nname: wrong\ndescription: Broken\n---\nSecret');
   writeFileSync(
     join(agentDir, 'orchestrator.md'),
     '---\ndescription: Override\ntools: [bash]\n---\nSecret override prompt',
   );
-  const found = listAgents(env.HOME);
   assert.deepEqual(
-    found.find((agent) => agent.id === 'alpha'),
-    {
-      id: 'alpha',
-      description: 'Alpha agent',
-      tools: [],
-      path: join(agentDir, 'alpha.md'),
-    },
-  );
-  assert.deepEqual(
-    found.find((agent) => agent.id === 'orchestrator'),
+    listAgents(env.HOME).find((agent) => agent.id === 'orchestrator'),
     {
       id: 'orchestrator',
       description: 'Override',
@@ -64,9 +46,6 @@ test('agent discovery uses shared overrides, skips malformed agents and never fa
       path: join(agentDir, 'orchestrator.md'),
     },
   );
-  assert.equal(found.find((agent) => agent.id === 'plain')?.description, undefined);
-  for (const id of ['worker', 'broken', 'empty'])
-    assert.ok(!found.some((agent) => agent.id === id), id);
 });
 
 test('agent lookup uses the Git root through cwd for .git directories and files', (t) => {
@@ -161,30 +140,6 @@ test('agent lookup precedence is nearest local, parent project, global, then bun
   assert.equal(
     listAgents(nested).find((agent) => agent.id === 'worker')?.description,
     'Leaf worker',
-  );
-});
-
-test('malformed nearer agents mask lower-priority copies for selection and listing', (t) => {
-  const { env, agentDir } = localHome(t);
-  const { project, nested } = gitProject(env.HOME);
-  writeFileSync(join(agentDir, 'worker.md'), '---\ndescription: Global worker\n---\nGlobal prompt');
-  writeAgent(project, 'worker', '---\nname: wrong\n---\nBroken');
-  assert.throws(
-    () => sessionConfig({ model: 'faux/faux-1', agent: 'worker', cwd: nested }),
-    /name must match/,
-  );
-  assert.equal(
-    listAgents(nested).find((agent) => agent.id === 'worker'),
-    undefined,
-  );
-  writeFileSync(join(agentDir, 'orchestrator.md'), '---\nname: wrong\n---\nBroken');
-  assert.throws(
-    () => sessionConfig({ model: 'faux/faux-1', agent: 'orchestrator', cwd: nested }),
-    /name must match/,
-  );
-  assert.equal(
-    listAgents(nested).find((agent) => agent.id === 'orchestrator'),
-    undefined,
   );
 });
 

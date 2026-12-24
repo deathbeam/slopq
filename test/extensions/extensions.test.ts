@@ -428,9 +428,6 @@ test('copied user extensions resolve slopq and pi-ai from the source package', (
   assert.equal(opencode.status, 0, opencode.stderr);
   assert.equal(opencode.stderr, '');
   assert.match(opencode.stdout, /^opencode\/big-pickle$/m);
-  const status = h.cli(['anthropic:status']);
-  assert.equal(status.status, 0, status.stderr);
-  assert.match(status.stdout, /^ {2}version: 3\.9\.0$/m);
 });
 
 test('user config providers subdirectory loads and overrides bundled files by basename', (t) => {
