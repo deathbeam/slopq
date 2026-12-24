@@ -309,6 +309,71 @@ test('ls filters a parent and its direct workers and intersects with the bound s
   assert.match(bad.stderr, /^error: option '--parent <id>' argument missing/);
 });
 
+test('ls --active includes active workers and only the newest finished top-level session', (t) => {
+  const { env, cli, ok, path } = localHome(t);
+  const options = { cwd: env.HOME, model: 'faux/faux-1' };
+  const running = createSession(options);
+  const waiting = createSession(options);
+  const pendingWorker = createSession({}, waiting);
+  const idleWorker = createSession({}, waiting);
+  const finished = createSession(options);
+  const idle = createSession(options);
+  const errored = createSession(options);
+  writeFileSync(
+    path(running.id, 'status.json'),
+    JSON.stringify({ state: 'running', runId: 'held', pid: process.pid }),
+  );
+  holdRunnerLock(t, path(running.id, 'lock'));
+  writeFileSync(path(pendingWorker.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
+  holdRunnerLock(t, path(pendingWorker.id, 'lock'));
+  writeFileSync(path(errored.id, 'status.json'), JSON.stringify({ state: 'error' }));
+  const now = Date.now() / 1000;
+  function at(id: string, seconds: number, pending = false) {
+    const time = now - seconds;
+    for (const name of ['status.json', 'events.jsonl']) utimesSync(path(id, name), time, time);
+    if (pending) utimesSync(path(id, 'inbox'), time, time);
+  }
+  at(idleWorker.id, 1);
+  at(waiting.id, 5);
+  at(running.id, 10);
+  at(pendingWorker.id, 15, true);
+  at(finished.id, 30);
+  at(errored.id, 40);
+  at(idle.id, 50);
+  function ids(text: string) {
+    return text
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => line.split('\t')[0]);
+  }
+  const expected = [waiting.id, running.id, pendingWorker.id, finished.id];
+  assert.deepEqual(ids(ok(['ls', '--active'])), expected);
+  assert.deepEqual(ids(ok(['ls', '--active', '--cwd', env.HOME])), expected);
+  assert.deepEqual(ids(ok(['ls', '--active', '--parent', waiting.id])), [
+    waiting.id,
+    pendingWorker.id,
+  ]);
+  assert.deepEqual(ids(ok(['ls', '--active', '--parent', finished.id])), [finished.id]);
+  const conflict = cli(['ls', '--active', '--state', 'idle']);
+  assert.equal(conflict.status, 1);
+  assert.equal(conflict.stdout, '');
+  assert.match(conflict.stderr, /--active.*cannot be used with.*--state/);
+
+  const terminal = scriptSync(
+    'exec "$NODE" "$BIN" ls --active',
+    { ...env, NODE: process.execPath, BIN: bin },
+    env.HOME,
+  );
+  if (terminal.error) throw terminal.error;
+  assert.equal(terminal.status, 0, terminal.stderr || terminal.stdout);
+  const rows = terminal.stdout.replace(/\r\n/g, '\n').trimEnd().split('\n');
+  assert.deepEqual(
+    rows.map((row) => /[0-9a-f-]{36}/.exec(row)?.[0]),
+    [waiting.id, pendingWorker.id, running.id, finished.id],
+  );
+  assert.ok(rows.every((row) => !row.includes('\t')));
+});
+
 test('ls renders a terminal tree ordered by newest subtree activity and keeps pipes flat', (t) => {
   const { env, ok, path } = localHome(t);
   const dir = join(env.HOME, 'dir');

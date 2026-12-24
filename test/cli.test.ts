@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
 import { fauxAssistantMessage, fauxText, fauxThinking } from '@earendil-works/pi-ai';
 import { slopq } from 'slopq';
 
-import { sessionConfig } from '../src/session.ts';
+import { createSession, sessionConfig } from '../src/session.ts';
 import { bin, home, localHome, scriptSync, writeAgent } from './home.ts';
 
 test('CLI and API reject missing models even with old selection env vars and write no state', async (t) => {
@@ -71,6 +71,46 @@ test('invalid paths, agents and unknown sessions fail without creating sessions'
     assert.match(fail(args), /^slopq: /);
   }
   assert.equal(ok(['ls']), '');
+});
+
+test('attach without an ID selects the newest top-level session in the current directory', (t) => {
+  const { env, ok, path } = localHome(t);
+  const elsewhere = join(env.HOME, 'elsewhere');
+  mkdirSync(elsewhere);
+  const older = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const latest = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const worker = createSession({}, latest);
+  const other = createSession({ cwd: elsewhere, model: 'faux/faux-1' });
+  for (const [id, marker] of [
+    [older.id, 'older\n'],
+    [latest.id, 'latest\n'],
+    [worker.id, 'worker\n'],
+    [other.id, 'other\n'],
+  ])
+    writeFileSync(
+      path(id, 'events.jsonl'),
+      `${JSON.stringify({ type: 'text_delta', delta: marker })}\n`,
+    );
+  const now = Date.now() / 1000;
+  function at(id: string, seconds: number) {
+    const time = now - seconds;
+    for (const name of ['status.json', 'events.jsonl']) utimesSync(path(id, name), time, time);
+  }
+  at(older.id, 400);
+  at(latest.id, 300);
+  at(worker.id, 200);
+  at(other.id, 100);
+  assert.equal(ok(['attach']), 'latest\n');
+  assert.equal(ok(['attach', older.id]), 'older\n');
+});
+
+test('attach without an ID fails when the current directory has no top-level session', (t) => {
+  const { env, fail } = localHome(t);
+  const elsewhere = join(env.HOME, 'elsewhere');
+  mkdirSync(elsewhere);
+  const parent = createSession({ cwd: elsewhere, model: 'faux/faux-1' });
+  createSession({ cwd: env.HOME }, parent);
+  assert.equal(fail(['attach']), 'slopq: No top-level session found in this directory\n');
 });
 
 test('--dir is rejected as an unknown option', (t) => {

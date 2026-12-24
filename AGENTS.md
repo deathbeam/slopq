@@ -40,5 +40,5 @@ A change is done when `npm run check` and `npm test` both pass. Do not format or
 
 ## Docs
 
-- `README.md` is a short user intro of at most 50 lines: what it is, why, install and a few common uses. Command details belong in `--help`.
+- `README.md` is a short user introduction plus common recipes: what it is, why, install and usage. Command details belong in `--help`.
 - Design decisions and internals go in `DESIGN.md`.

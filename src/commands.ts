@@ -11,6 +11,7 @@ import type { SessionOptions, SessionSummary } from './session.ts';
 import { oneLine, sanitizeText, sessionSubject } from './text.ts';
 
 const completionKinds = new WeakMap<Argument | Option, CompletionKind>();
+const activeStates = new Set(['running', 'pending', 'waiting']);
 
 export interface CommandRouter {
   program: Command;
@@ -74,6 +75,13 @@ function sessionRows(sessions: readonly SessionSummary[]) {
       .join('')
       .trimEnd(),
   );
+}
+
+function activeSessions(sessions: readonly SessionSummary[]) {
+  const finished = sessions.find(
+    ({ parentId, state }) => parentId === undefined && !activeStates.has(state),
+  );
+  return sessions.filter((session) => activeStates.has(session.state) || session === finished);
 }
 
 function displayPath(path: string) {
@@ -141,10 +149,26 @@ function sessionCommand(
 }
 
 const attachCommand: CommandRegistrar = (command, context) => {
+  if (context.session) {
+    command
+      .description('Attach to a session')
+      .addArgument(withCompletionKind(new Argument('<id>', 'session ID'), 'related-session'))
+      .action((id: string) => context.attach(id));
+    return;
+  }
   command
-    .description('Attach to a session')
-    .addArgument(withCompletionKind(new Argument('<id>', 'session ID'), 'related-session'))
-    .action((id: string) => context.attach(id));
+    .description(
+      'Attach to a session, defaulting to the newest top-level session in this directory',
+    )
+    .addArgument(withCompletionKind(new Argument('[id]', 'session ID'), 'related-session'))
+    .action(async (id: string | undefined) => {
+      if (id !== undefined) return context.attach(id);
+      const session = (await context.slopq.ls({ cwd: context.cwd, signal: context.signal })).find(
+        ({ parentId }) => parentId === undefined,
+      );
+      if (!session) throw new Error('No top-level session found in this directory');
+      return context.attach(session.id);
+    });
 };
 
 const newCommand: CommandRegistrar = (command, context) => {
@@ -186,18 +210,25 @@ const lsCommand: CommandRegistrar = (command, context) => {
       ]),
     )
     .addOption(
+      new Option(
+        '--active',
+        'show running, pending and waiting sessions, plus the latest idle or error top-level session',
+      ).conflicts('state'),
+    )
+    .addOption(
       withCompletionKind(
         new Option('--parent <id>', 'match parent and direct workers'),
         'any-session',
       ),
     )
-    .action(async (options) => {
+    .action(async ({ active, ...options }) => {
       const sessions = await context.slopq.ls({
         parent: context.session?.id,
         ...options,
         signal: context.signal,
       });
-      for (const row of sessionRows(sessions)) context.print(row);
+      for (const row of sessionRows(active ? activeSessions(sessions) : sessions))
+        context.print(row);
     });
 };
 

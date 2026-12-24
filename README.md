@@ -21,28 +21,96 @@ npm ci && npm link
 slopq login openai
 ```
 
-## use
 
-ask something once:
+## configure
 
-```sh
-git diff | slopq run --model openai/gpt-4.1-mini 'review this diff'
+- `~/.config/slopq/settings.json` - configuration
+- `~/.config/slopq/extensions` - extensions
+- `~/.agents/AGENTS.md`, `$PWD/AGENTS.md` - instructions 
+- `~/.agents/agents`, `$PWD/.agents/agents` - agent definitions
+- `~/.agents/skills`, `$PWD/.agents/skills` - skill definitions
+
+```json
+{
+  "combos": {
+    "cheap": [
+      "anthropic/claude-haiku-5-5"
+    ],
+    "balanced": [
+      "anthropic/claude-sonnet-5-5"
+    ],
+    "strong": [
+      "anthropic/claude-opus-5-6"
+    ]
+  },
+  "compaction": {
+    "model": "combo/cheap:high"
+  }
+}
 ```
 
-keep a session around:
+put that to `settings.json` and then `slop login anthropic`
+
+## use
 
 ```sh
-id=$(slopq new --agent worker --model openai/gpt-4.1-mini)
+id=$(slopq new --agent worker)
 slopq send "$id" 'fix the failing tests'
 slopq attach "$id"   # ctrl+c detaches, /help lists commands
 slopq last "$id"     # print the latest answer
 ```
 
-let an agent plan the work and hand it to others:
+`slopq --help` lists everything else, and `slopq <command> --help` explains it.
+
+## recipes
+
+start and attach, with or without a first prompt:
 
 ```sh
-id=$(slopq new --agent orchestrator --model openai/gpt-4.1-mini)
-slopq attach "$id"   # type what you want done
+sqn() {
+  id=$(slopq new --agent orchestrator) || return
+  [ $# -eq 0 ] || slopq send "$id" "$*" >/dev/null || return
+  slopq attach "$id"
+}
+
+sqn                          # start and attach
+sqn 'fix the failing tests'  # start with a prompt
 ```
 
-`slopq --help` lists everything else, and `slopq <command> --help` explains it. your own agents go in `~/.agents/agents`, extensions in `~/.config/slopq/extensions`.
+continue the last session in this directory:
+
+```sh
+slopq attach
+```
+
+pick from the sessions that need attention:
+
+```sh
+sqp() {
+  slopq ls --active --cwd . | fzf \
+    --bind 'enter:become(slopq attach {1})' \
+    --bind 'ctrl-r:become(tuicr -w --stdout | slopq send {1})'
+}
+
+sqp
+```
+
+one-off questions with pipes:
+
+```sh
+git diff | slopq run --agent worker 'review this diff'
+git diff --staged | slopq run --agent worker 'write only a commit message' | git commit -F -
+```
+
+start work from a script and get told when it is done:
+
+```sh
+id=$(slopq new --agent worker) || exit 1
+slopq send "$id" 'fix the failing tests' >/dev/null || exit 1
+if slopq wait "$id" && answer=$(slopq last "$id"); then
+  notify-send 'slopq finished' "$answer"
+else
+  notify-send 'slopq failed' "see slopq attach $id"
+fi
+```
+
