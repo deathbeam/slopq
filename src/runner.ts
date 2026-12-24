@@ -315,7 +315,10 @@ async function drain(session: Session, dir: string) {
     }
   }
   let reportTo: string | undefined;
-  const agent = await createAgent(session, runtime, onEvent);
+  let contextWindow: number | undefined;
+  const agent = await createAgent(session, runtime, onEvent, (window) => {
+    contextWindow = Number.isFinite(window) ? window : undefined;
+  });
   function path(id: string) {
     return join(dir, 'inbox', id);
   }
@@ -382,7 +385,14 @@ async function drain(session: Session, dir: string) {
         contentText(message.content)
       )
         currentThinking = '';
-      emit({ type: 'assistant_end', stopReason: message.stopReason });
+      const window = contextWindow;
+      contextWindow = undefined;
+      emit({
+        type: 'assistant_end',
+        stopReason: message.stopReason,
+        usage: message.usage,
+        ...(window === undefined ? {} : { contextWindow: window }),
+      });
       if (message.stopReason === 'error')
         emit({ type: 'error', message: message.errorMessage || 'Model failed' });
     } else if (type === 'tool_execution_start') {

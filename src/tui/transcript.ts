@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 
-import type { JsonObject } from '@earendil-works/pi-ai';
+import type { JsonObject, Usage } from '@earendil-works/pi-ai';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import {
   type Component,
@@ -34,8 +34,14 @@ const bold = style({ bold: true });
 
 type Tone = ReturnType<typeof createTheme>['user'];
 
+type CacheUsage = Pick<Usage, 'input' | 'cacheRead' | 'cacheWrite'>;
+
 function style(options: TextStyle) {
   return (text: string) => styleText(text, options, getTerminalColorMode());
+}
+
+function promptTokens(usage: CacheUsage) {
+  return usage.input + usage.cacheRead + usage.cacheWrite;
 }
 
 function rgb({ r, g, b }: RgbColor) {
@@ -58,9 +64,11 @@ function createTheme() {
     };
   }
   const user = tone(4),
-    accent = user.fg;
+    accent = user.fg,
+    warning = tone(3);
   return {
     user,
+    warning,
     worker: tone(5),
     tool: tone(2),
     failure: tone(1),
@@ -78,7 +86,7 @@ function createTheme() {
       heading: accent,
       link: accent,
       linkUrl: dim,
-      code: tone(3).fg,
+      code: warning.fg,
       codeBlock: (text) => text,
       codeBlockBorder: dim,
       quote: dim,
@@ -206,6 +214,24 @@ export class Transcript extends Container {
   answer?: Markdown;
   text = '';
   expanded = false;
+  private latest?: { usage: Usage; contextWindow?: number };
+  private session: CacheUsage = { input: 0, cacheRead: 0, cacheWrite: 0 };
+
+  get usageStats() {
+    const latest = this.latest;
+    const prompt = latest ? promptTokens(latest.usage) : 0;
+    const sessionPrompt = promptTokens(this.session);
+    return {
+      context:
+        latest && latest.contextWindow
+          ? { tokens: prompt + latest.usage.output, window: latest.contextWindow }
+          : undefined,
+      cache:
+        sessionPrompt > 0 && (this.session.cacheRead > 0 || this.session.cacheWrite > 0)
+          ? this.session.cacheRead / sessionPrompt
+          : undefined,
+    };
+  }
 
   add(block: Component) {
     this.addChild(block);
@@ -284,10 +310,21 @@ export class Transcript extends Container {
       case 'error':
         this.error(event.message);
         break;
+      case 'assistant_end': {
+        const { usage } = event;
+        if (!usage || promptTokens(usage) <= 0) break;
+        this.latest = { usage, contextWindow: event.contextWindow };
+        this.session.input += usage.input;
+        this.session.cacheRead += usage.cacheRead;
+        this.session.cacheWrite += usage.cacheWrite;
+        break;
+      }
       case 'interrupt':
         this.add(new Text(dim('[interrupted]'), 1, 0));
         break;
       case 'clear':
+        this.latest = undefined;
+        this.session = { input: 0, cacheRead: 0, cacheWrite: 0 };
         for (const { blocks } of this.tools.values()) {
           for (const block of blocks) block.update({ args: undefined, result: undefined });
         }

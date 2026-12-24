@@ -18,6 +18,7 @@ import {
   lines,
   result,
   start,
+  usage,
 } from './transcript-fixture.ts';
 
 // Replay intentionally incomplete log records, including legacy assistant_end text.
@@ -194,6 +195,69 @@ test('incremental replay pairs parallel calls, late results and reused IDs acros
     '[sample started]\n[sample started]\n[sample done]\n[sample done]\n' +
       '[sample started]\n[sample failed: failed]\n[cleared]\n[sample started]\n[sample done]\n',
   );
+});
+
+test('usage replay sums cache tokens, ignores empty responses and resets on clear', () => {
+  const transcript = new Transcript();
+  replay(transcript, { type: 'assistant_end', stopReason: 'stop' });
+  assert.deepEqual(transcript.usageStats, { context: undefined, cache: undefined });
+
+  replay(transcript, {
+    type: 'assistant_end',
+    stopReason: 'stop',
+    contextWindow: 200000,
+    usage: usage(100, 20, 0, 0),
+  });
+  assert.deepEqual(transcript.usageStats, {
+    context: { tokens: 120, window: 200000 },
+    cache: undefined,
+  });
+  replay(transcript, { type: 'clear' });
+
+  replay(transcript, {
+    type: 'assistant_end',
+    stopReason: 'stop',
+    contextWindow: 200000,
+    usage: usage(0, 10000, 0, 50000),
+  });
+  assert.deepEqual(transcript.usageStats, {
+    context: { tokens: 60000, window: 200000 },
+    cache: 0,
+  });
+
+  replay(transcript, {
+    type: 'assistant_end',
+    stopReason: 'stop',
+    contextWindow: 200000,
+    usage: usage(1000, 24000, 99000, 0),
+  });
+  assert.deepEqual(transcript.usageStats, {
+    context: { tokens: 124000, window: 200000 },
+    cache: 0.66,
+  });
+
+  const before = transcript.usageStats;
+  replay(
+    transcript,
+    {
+      type: 'assistant_end',
+      stopReason: 'error',
+      contextWindow: 200000,
+      usage: usage(0, 500, 0, 0),
+    },
+    {
+      type: 'assistant_end',
+      stopReason: 'aborted',
+      contextWindow: 200000,
+      usage: usage(0, 0, 0, 0),
+    },
+  );
+  assert.deepEqual(transcript.usageStats, before);
+
+  replay(transcript, { type: 'clear' });
+  assert.deepEqual(transcript.usageStats, { context: undefined, cache: undefined });
+  replay(transcript, { type: 'assistant_end', stopReason: 'stop' });
+  assert.deepEqual(transcript.usageStats, { context: undefined, cache: undefined });
 });
 
 test('missing tool names and errors use the same defaults as plain attach', () => {

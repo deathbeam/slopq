@@ -20,6 +20,7 @@ export async function createAgent(
   session: SessionConfig | Session,
   runtime: Runtime,
   onEvent?: Parameters<Agent['subscribe']>[0],
+  onContextWindow?: (contextWindow: number) => void,
 ): Promise<Agent> {
   if (runtime.errors[0]) throw runtime.errors[0];
   if (!session.model)
@@ -61,11 +62,13 @@ export async function createAgent(
   const compaction = createCompaction(registry, sessionId, dir, retry);
   const agent = new Agent({
     sessionId,
-    streamFn: (model, context, options) =>
-      compaction.streamFn(model, context, {
+    streamFn: (model, context, options) => {
+      onContextWindow?.(model.contextWindow);
+      return compaction.streamFn(model, context, {
         ...options,
         ...(session.cacheRetention === undefined ? {} : { cacheRetention: session.cacheRetention }),
-      }),
+      });
+    },
     initialState: {
       systemPrompt: session.systemPrompt,
       model,

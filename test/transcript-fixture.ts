@@ -3,6 +3,7 @@ import type {
   JsonObject,
   ToolCall,
   ToolResultMessage,
+  Usage,
 } from '@earendil-works/pi-ai';
 
 import type { SessionEvent, SessionMessage } from '../src/session.ts';
@@ -11,6 +12,17 @@ export type EventFixture = Partial<SessionEvent> & { type: SessionEvent['type'];
 
 export function lines(...items: (EventFixture | Partial<SessionMessage>)[]) {
   return items.map((item) => `${JSON.stringify(item)}\n`).join('');
+}
+
+export function usage(input: number, output: number, cacheRead: number, cacheWrite: number): Usage {
+  return {
+    input,
+    output,
+    cacheRead,
+    cacheWrite,
+    totalTokens: input + output + cacheRead + cacheWrite,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  };
 }
 
 export function start(id: string) {

@@ -17,6 +17,7 @@ import test, { type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { stripVTControlCharacters as plain } from 'node:util';
 
+import { visibleWidth } from '@earendil-works/pi-tui';
 import { Command } from 'commander';
 import { slopq } from 'slopq';
 
@@ -28,7 +29,8 @@ import {
   type SessionMessage,
   type SessionState,
 } from '../src/session.ts';
-import { tokenize } from '../src/tui/attach.ts';
+import { renderFooter, tokenize } from '../src/tui/attach.ts';
+import { Transcript } from '../src/tui/transcript.ts';
 import { authPath, readAuth } from './auth-fixture.ts';
 import {
   bin,
@@ -41,7 +43,7 @@ import {
   writeSkill,
 } from './home.ts';
 import { emptyPlan, writePlan } from './plan-fixture.ts';
-import { assistant, call, end, lines, result, start } from './transcript-fixture.ts';
+import { assistant, call, end, lines, result, start, usage } from './transcript-fixture.ts';
 
 const fullRedraw = '\x1b[2J\x1b[H\x1b[3J';
 
@@ -314,6 +316,145 @@ async function waitFooter(
   const footer = `${state} · default · faux/faux-1`;
   await until(() => screen.text().slice(before).includes(footer), 5000);
 }
+
+test('footer percentage colours use the rounded value at every threshold', () => {
+  const theme = new Transcript().theme;
+  const cases = [
+    ['context', 69, 69, 2],
+    ['context', 70, 70, 2],
+    ['context', 70.49, 70, 2],
+    ['context', 70.5, 71, 3],
+    ['context', 71, 71, 3],
+    ['context', 90, 90, 3],
+    ['context', 90.49, 90, 3],
+    ['context', 90.5, 91, 1],
+    ['context', 91, 91, 1],
+    ['cache', 74, 74, 1],
+    ['cache', 74.49, 74, 1],
+    ['cache', 74.5, 75, 3],
+    ['cache', 75, 75, 3],
+    ['cache', 89, 89, 3],
+    ['cache', 89.49, 89, 3],
+    ['cache', 89.5, 90, 2],
+    ['cache', 90, 90, 2],
+    ['cache', 91, 91, 2],
+  ] as const;
+  for (const [kind, raw, label, color] of cases) {
+    const line = renderFooter({
+      width: 500,
+      state: 'idle',
+      agent: 'orchestrator',
+      model: 'combo/strong:high',
+      cwd: '/tmp',
+      usage: {
+        context: kind === 'context' ? { tokens: raw, window: 100 } : undefined,
+        cache: kind === 'cache' ? raw / 100 : undefined,
+      },
+      theme,
+    });
+    const prefix = kind === 'context' ? `ctx ${raw}/100 ` : 'cache ';
+    const percent = `\x1b[38;5;${color}m${label}%\x1b[39m`;
+    assert.ok(line.includes(`${prefix}${percent}`), `${kind} ${raw}: ${JSON.stringify(line)}`);
+    assert.ok(plain(line).includes(`${prefix}${label}%`));
+  }
+});
+
+test('footer sanitizes before colouring and resets colours truncated inside percentages', () => {
+  const options = {
+    state: 'idle' as const,
+    agent: 'orchestrator\x1b[38;5;1m',
+    model: 'combo/strong:high\n\x1b[3J',
+    cwd: '/tmp\x1b]52;c;secret\x07',
+    usage: { context: { tokens: 70, window: 100 }, cache: 0.9 },
+    theme: new Transcript().theme,
+  };
+  const full = renderFooter({ ...options, width: 500 });
+  const text = plain(full);
+  assert.ok(text.includes('orchestrator'));
+  assert.ok(text.includes('combo/strong:high'));
+  assert.ok(text.includes('ctx 70/100 70%'));
+  assert.ok(text.includes('cache 90%'));
+  assert.doesNotMatch(text, /secret/);
+  assert.doesNotMatch(full, /\x1b\[38;5;1m|\x1b\[3J|\x1b\]/);
+  assert.ok(full.includes('\x1b[38;5;2m70%\x1b[39m'));
+  assert.ok(full.includes('\x1b[38;5;2m90%\x1b[39m'));
+
+  for (const label of ['70%', '90%']) {
+    const width = text.indexOf(label) + 4;
+    const line = renderFooter({ ...options, width });
+    assert.ok(plain(line).endsWith(`${label[0]}...`), JSON.stringify(plain(line)));
+    assert.ok(line.includes('\x1b[38;5;2m'));
+    assert.ok(line.endsWith('\x1b[0m'), JSON.stringify(line));
+    assert.ok(visibleWidth(line) <= width);
+  }
+});
+
+test('PTY footer replays and follows context and the summed session cache rate', async (t) => {
+  const h = localHome(t);
+  const { env, path } = h;
+  const session = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const log = path(session.id, 'events.jsonl');
+  appendFileSync(
+    log,
+    lines(
+      { type: 'assistant_end', stopReason: 'stop' },
+      {
+        type: 'assistant_end',
+        stopReason: 'stop',
+        contextWindow: 200000,
+        usage: usage(0, 10000, 0, 50000),
+      },
+    ),
+  );
+  const screen = tty(t, env, session.id);
+  await until(() => plain(screen.text()).includes('ctx 60k/200k 30% · cache 0%'));
+
+  appendFileSync(
+    log,
+    lines({
+      type: 'assistant_end',
+      stopReason: 'stop',
+      contextWindow: 200000,
+      usage: usage(1000, 24000, 99000, 0),
+    }),
+  );
+  const stats = 'ctx 124k/200k 62% · cache 66%';
+  await until(() => plain(screen.text()).includes('ctx 124k/200k 62%'));
+  await screen.resize(10, 80);
+  assert.ok(screen.frame().includes(stats), screen.frame());
+  assert.ok(screen.frame().indexOf('faux/faux-1') < screen.frame().indexOf('ctx '));
+  assert.ok(screen.frame().indexOf('ctx ') < screen.frame().indexOf('cache '));
+  assert.ok(screen.frame().includes('Ctrl+C detach'), screen.frame());
+  assert.doesNotMatch(screen.frame(), /Ctrl\+O details/);
+
+  await screen.resize(10, 120);
+  assert.ok(screen.frame().includes(`${stats} · Ctrl+C detach · Ctrl+O details`));
+
+  const before = screen.text().length;
+  appendFileSync(
+    log,
+    lines(
+      {
+        type: 'assistant_end',
+        stopReason: 'error',
+        contextWindow: 200000,
+        usage: usage(0, 500, 0, 0),
+      },
+      { type: 'user', requestId: 'marker', text: 'still-here' },
+    ),
+  );
+  await until(() => plain(screen.text().slice(before)).includes('still-here'));
+  await screen.resize(10, 80);
+  assert.ok(screen.frame().includes(stats), screen.frame());
+
+  const cleared = screen.text().length;
+  appendFileSync(log, lines({ type: 'clear' }));
+  await until(() => plain(screen.text().slice(cleared)).includes('[cleared]'));
+  await screen.resize(10, 120);
+  assert.doesNotMatch(screen.frame(), /ctx |cache /);
+  screen.type('\x03');
+  await screen.done();
+});
 
 test('PTY footer follows direct and nested workers and returns to idle', async (t) => {
   const h = localHome(t);
@@ -1103,7 +1244,7 @@ test('PTY commands reuse CLI operations and preserve literal slash prompts', asy
   function text() {
     return plain(screen.text());
   }
-  await until(() => text().includes('Ctrl+C detach'));
+  await until(() => text().includes('idle · default · faux/faux-1'));
   let before = text().length;
   screen.type('/models mistral --refresh\r');
   await until(() => text().slice(before).includes('HTTP 401'));

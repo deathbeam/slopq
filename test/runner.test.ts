@@ -310,8 +310,63 @@ test('concurrent sends commit each ID once, including identical text; deltas are
       .join(''),
     text.repeat(ids.length),
   );
-  assert.doesNotMatch(JSON.stringify(events), /private|partial|usage/);
+  const answers = messages.filter((message) => message.role === 'assistant');
+  const endings = events.filter((event) => event.type === 'assistant_end');
+  assert.equal(endings.length, answers.length);
+  for (const [index, ending] of endings.entries()) {
+    assert.equal(ending.contextWindow, 128000);
+    assert.deepEqual(ending.usage, answers[index].usage);
+  }
+  assert.doesNotMatch(JSON.stringify(events), /private|partial/);
 });
+test('assistant_end uses the stream model window after a prepareRequest switch', async (t) => {
+  const s = session(t);
+  s.extension(
+    'switch-model.mjs',
+    `export default api => api.on('prepareRequest', (_, ctx) => {
+      const model = ctx.registry.getModel('faux', 'faux-2');
+      model.contextWindow = 64000;
+      return { model };
+    });`,
+  );
+  s.send('question');
+  await s.idle();
+  const answer = s.messages().at(-1);
+  assert.ok(answer?.role === 'assistant');
+  assert.equal(answer.model, 'faux-2');
+  const ending = s.events().findLast((event) => event.type === 'assistant_end');
+  assert.ok(ending && ending.type === 'assistant_end');
+  assert.equal(ending.contextWindow, 64000);
+});
+
+test('assistant_end omits non-finite combo context windows', async (t) => {
+  const h = home(t);
+  h.env.NODE_OPTIONS = `--import=${new URL('./runner-fixture.ts', import.meta.url).href}`;
+  h.settings({ combos: { empty: ['missing/a'] } });
+  const id = h.ok(['new', '--model', 'combo/empty']).trim();
+  h.ok(['send', id, 'goal']);
+  await h.idle(id);
+  const ending = h.events(id).findLast((event) => event.type === 'assistant_end');
+  assert.ok(ending && ending.type === 'assistant_end');
+  assert.equal('contextWindow' in ending, false);
+  assert.doesNotMatch(readFileSync(h.path(id, 'events.jsonl'), 'utf8'), /"contextWindow":null/);
+});
+
+test('assistant_end does not reuse a window for an error created without a request', async (t) => {
+  const s = session(t);
+  s.extension(
+    'bigint.mjs',
+    `export default api => api.on('afterToolCall', () => ({ details: 1n }));`,
+  );
+  s.send('tool');
+  await s.idle();
+  const endings = s.events().filter((event) => event.type === 'assistant_end');
+  assert.equal(endings.length, 2);
+  assert.equal(endings[0].contextWindow, 128000);
+  assert.equal(endings[1].stopReason, 'error');
+  assert.equal('contextWindow' in endings[1], false);
+});
+
 test('live thinking is replaceable, temporary and absent from events', async (t) => {
   const s = session(t);
   for (const name of ['hold-thinking_delta-0', 'hold-thinking_delta-1', 'hold-text_start-2'])

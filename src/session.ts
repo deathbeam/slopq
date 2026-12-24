@@ -10,6 +10,7 @@ import type {
   StopReason,
   TextContent,
   ToolResultMessage,
+  Usage,
   UserMessage,
 } from '@earendil-works/pi-ai';
 import { MODEL_THINKING_LEVELS } from '@earendil-works/pi-ai/providers/model-schema';
@@ -84,7 +85,12 @@ export type SessionMessage =
 export type EventInput =
   | { type: 'user'; requestId: string; text: string }
   | { type: 'text_delta'; delta: string }
-  | { type: 'assistant_end'; stopReason: StopReason }
+  | {
+      type: 'assistant_end';
+      stopReason: StopReason;
+      usage?: Usage;
+      contextWindow?: number;
+    }
   | { type: 'tool_execution_start'; toolName: string; toolCallId: string }
   | {
       type: 'tool_execution_end';

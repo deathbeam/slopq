@@ -26,6 +26,8 @@ Model choices use `provider/model[:thinking]`; an omitted suffix means `off`. Re
 Agent frontmatter accepts `cacheRetention` as `none`, `short`, or `long`. Each session stores its own agent's value at creation and uses it on normal requests. An explicit value overrides `PI_CACHE_RETENTION`. Omission preserves the environment and library defaults. Compaction summaries always use `none`.
 The bundled orchestrator uses `long` because it often waits more than five minutes for workers between turns. In recorded sessions, 53 of 56 orchestrator gaps of 5 to 60 minutes missed the five-minute cache. If all of those gaps became hits, orchestrator input cost would fall by an estimated 44%. Using `long` for workers would raise their input cost by an estimated 40%, so retention is set per agent.
 
+`assistant_end` events include response token usage and the context window of the model passed to the stream function. For combos, this is the combo window rather than a member window. Non-finite windows are omitted. The attach footer aggregates these events instead of rereading `messages.jsonl`. Older events without usage remain valid.
+
 The output limit is 50 KiB of kept text plus the marker. Core allows 2 KiB of headroom before cutting
 executed tool results and tool-thrown errors, preserves text/image block order, and saves joined text to
 mode 0600 files in `os.tmpdir()`. Worker reports use `capText`; bash uses `createOutputCollector({ save: true })`

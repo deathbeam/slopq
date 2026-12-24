@@ -44,6 +44,16 @@ import { sanitizeText, sessionSubject } from '../text.ts';
 import { createTerminalInteraction } from './auth-prompt.ts';
 import { dim, Transcript } from './transcript.ts';
 
+type FooterOptions = {
+  width: number;
+  state: SessionState;
+  agent: string;
+  model: string;
+  cwd: string;
+  usage: Transcript['usageStats'];
+  theme: Transcript['theme'];
+};
+
 function commandItem(command: Command): AutocompleteItem {
   return {
     value: command.name(),
@@ -72,6 +82,14 @@ function quoteWord(value: string) {
   if (value.includes('"')) return `'${value}'`;
   if (value.includes("'") || /\s/.test(value)) return `"${value}"`;
   return value;
+}
+
+function formatTokens(count: number) {
+  if (count < 1000) return String(count);
+  if (count < 10000) return `${(count / 1000).toFixed(1)}k`;
+  if (count < 1000000) return `${Math.round(count / 1000)}k`;
+  if (count < 10000000) return `${(count / 1000000).toFixed(1)}M`;
+  return `${Math.round(count / 1000000)}M`;
 }
 
 function readLiveThinking(dir: string, { runId, pid }: { runId: string; pid: number }) {
@@ -119,34 +137,6 @@ function parseWords(command: Command, words: string[]) {
     else given = true;
   }
   return { command: current, given, valueOption, hasValue, optionsEnded };
-}
-
-class ThinkingIndicator {
-  private text = '';
-  private width?: number;
-  private lines: readonly string[] = [];
-
-  update(text: string) {
-    const next = sanitizeText(text);
-    if (next === this.text) return false;
-    this.text = next;
-    this.invalidate();
-    return true;
-  }
-
-  invalidate() {
-    this.width = undefined;
-  }
-
-  render(width: number) {
-    if (this.width === width) return this.lines;
-    this.width = width;
-    this.lines =
-      width > 2 && this.text.trim()
-        ? wrapTextWithAnsi(this.text.trimEnd(), width - 2).map((line) => dim(` ${line}`))
-        : [];
-    return this.lines;
-  }
 }
 
 function completion(
@@ -255,6 +245,73 @@ function completion(
   };
 }
 
+class ThinkingIndicator {
+  private text = '';
+  private width?: number;
+  private lines: readonly string[] = [];
+
+  update(text: string) {
+    const next = sanitizeText(text);
+    if (next === this.text) return false;
+    this.text = next;
+    this.invalidate();
+    return true;
+  }
+
+  invalidate() {
+    this.width = undefined;
+  }
+
+  render(width: number) {
+    if (this.width === width) return this.lines;
+    this.width = width;
+    this.lines =
+      width > 2 && this.text.trim()
+        ? wrapTextWithAnsi(this.text.trimEnd(), width - 2).map((line) => dim(` ${line}`))
+        : [];
+    return this.lines;
+  }
+}
+
+export function renderFooter({ width, state, agent, model, cwd, usage, theme }: FooterOptions) {
+  const { failure, tool, user, warning, markdown } = theme;
+  const stateColor = {
+    idle: tool.fg,
+    running: markdown.code,
+    pending: markdown.code,
+    waiting: markdown.code,
+    error: failure.fg,
+  }[state];
+  function clean(text: string) {
+    return sanitizeText(text).replace(/\s/g, ' ');
+  }
+  const { context, cache } = usage;
+  let contextField: string | undefined;
+  if (context) {
+    const percent = Math.round((context.tokens / context.window) * 100);
+    const color = percent > 90 ? failure.fg : percent > 70 ? warning.fg : tool.fg;
+    contextField = `ctx ${formatTokens(context.tokens)}/${formatTokens(context.window)} ${color(`${percent}%`)}`;
+  }
+  let cacheField: string | undefined;
+  if (cache !== undefined) {
+    const percent = Math.round(cache * 100);
+    const color = percent >= 90 ? tool.fg : percent >= 75 ? warning.fg : failure.fg;
+    cacheField = `cache ${color(`${percent}%`)}`;
+  }
+  const fields: (string | undefined)[] = [
+    state && stateColor(clean(state)),
+    agent && clean(agent),
+    model && user.fg(clean(model)),
+    contextField,
+    cacheField,
+    dim('Ctrl+C detach'),
+    dim('Ctrl+O details'),
+    clean(cwd),
+  ];
+  const footer = fields.flatMap((text) => (text ? [text] : [])).join(dim(' · '));
+  return truncateToWidth(footer, width);
+}
+
 class CompletionEditor extends Editor {
   completionApplied = false;
 
@@ -330,26 +387,17 @@ export async function attach(
   tui.addChild({
     render(width) {
       if (!state) return [''];
-      const { failure, tool, user, markdown } = transcript.theme;
-      const stateColor = {
-        idle: tool.fg,
-        running: markdown.code,
-        pending: markdown.code,
-        waiting: markdown.code,
-        error: failure.fg,
-      }[state];
-      const fields: [string | undefined, (text: string) => string][] = [
-        [state, stateColor],
-        [agent, (text) => text],
-        [displayModel, user.fg],
-        ['Ctrl+O details', dim],
-        ['Ctrl+C detach', dim],
-        [cwd, (text) => text],
+      return [
+        renderFooter({
+          width,
+          state,
+          agent,
+          model: displayModel,
+          cwd,
+          usage: transcript.usageStats,
+          theme: transcript.theme,
+        }),
       ];
-      const footer = fields
-        .flatMap(([text, color]) => (text ? color(sanitizeText(text).replace(/\s/g, ' ')) : []))
-        .join(dim(' · '));
-      return [truncateToWidth(footer, width)];
     },
     invalidate() {},
   });
