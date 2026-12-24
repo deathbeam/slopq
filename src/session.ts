@@ -5,6 +5,7 @@ import { join } from 'node:path';
 
 import type {
   AssistantMessage,
+  CacheRetention,
   ModelThinkingLevel,
   StopReason,
   TextContent,
@@ -31,6 +32,7 @@ export interface SessionConfig {
   agent: string;
   model: string;
   thinking: ModelThinkingLevel;
+  cacheRetention?: CacheRetention;
   tools: string[];
   systemPrompt: string;
   cwd: string;
@@ -142,7 +144,12 @@ export function parseModel(value: unknown) {
 export function sessionConfig(options: SessionOptions = {}, parent?: SessionConfig): SessionConfig {
   const { cwd: requestedCwd = parent?.cwd ?? '.', agent = 'default' } = options;
   const cwd = requireDirectory(requestedCwd);
-  const { model: agentModel, tools, systemPrompt: agentPrompt } = readAgent(agent, cwd);
+  const {
+    model: agentModel,
+    cacheRetention,
+    tools,
+    systemPrompt: agentPrompt,
+  } = readAgent(agent, cwd);
   const reference = options.model === undefined ? agentModel : options.model;
   const selected =
     reference === undefined
@@ -156,6 +163,7 @@ export function sessionConfig(options: SessionOptions = {}, parent?: SessionConf
     agent,
     model,
     thinking,
+    ...(cacheRetention === undefined ? {} : { cacheRetention }),
     tools,
     systemPrompt: [addInstructions(agentPrompt, cwd), describeAgentsAndSkills(agent, tools, cwd)]
       .filter(Boolean)

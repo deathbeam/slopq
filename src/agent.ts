@@ -61,7 +61,11 @@ export async function createAgent(
   const compaction = createCompaction(registry, sessionId, dir, retry);
   const agent = new Agent({
     sessionId,
-    streamFn: compaction.streamFn,
+    streamFn: (model, context, options) =>
+      compaction.streamFn(model, context, {
+        ...options,
+        ...(session.cacheRetention === undefined ? {} : { cacheRetention: session.cacheRetention }),
+      }),
     initialState: {
       systemPrompt: session.systemPrompt,
       model,

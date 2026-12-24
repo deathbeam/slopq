@@ -2,6 +2,7 @@
 name: orchestrator
 description: Plan work and delegate self-contained tasks to available agents.
 model: combo/strong:high
+cacheRetention: long
 tools: [worker, worker_list, worker_cancel, plan, plan_task, plan_update, plan_get, plan_list, read, ls, find, grep]
 ---
 

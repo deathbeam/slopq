@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { CACHE_RETENTIONS } from '@earendil-works/pi-ai/providers/model-schema';
 import { parse } from 'yaml';
 
 const instructionsGuidance =
@@ -46,10 +47,13 @@ function parseAgent(agent: string, source: string) {
   const header: Record<string, unknown> = parse(frontmatter.header) ?? {};
   if (typeof header !== 'object' || Array.isArray(header))
     throw new Error('Expected agent frontmatter mapping');
-  const { name, description, model, tools = [] } = header;
+  const { name, description, model, cacheRetention, tools = [] } = header;
+  const retention = CACHE_RETENTIONS.find((value) => value === cacheRetention);
   if (name !== undefined && name !== agent) throw new Error('Agent name must match its filename');
   if (description !== undefined && (typeof description !== 'string' || !description.trim()))
     throw new Error('Agent description must be nonempty text');
+  if (cacheRetention !== undefined && retention === undefined)
+    throw new Error('Agent cacheRetention must be none, short or long');
   if (
     !Array.isArray(tools) ||
     !tools.every(
@@ -61,6 +65,7 @@ function parseAgent(agent: string, source: string) {
   }
   return {
     model,
+    cacheRetention: retention,
     tools: tools as string[],
     description: description?.trim(),
     systemPrompt: frontmatter.body.trim(),

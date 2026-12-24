@@ -13,7 +13,9 @@ import {
 } from '@earendil-works/pi-ai';
 import { parseModel, slopq } from 'slopq';
 
-import { createSession, loadSession, type SessionMeta } from '../src/session.ts';
+import { run } from '../src/agent.ts';
+import { createRuntime } from '../src/extensions.ts';
+import { createSession, loadSession, type SessionMeta, sessionConfig } from '../src/session.ts';
 import { freshAgent } from './agent.ts';
 import { faux } from './faux.ts';
 import { gitProject, home, localHome, writeAgent } from './home.ts';
@@ -113,6 +115,41 @@ test('model suffixes set precedence and missing suffixes default to off', async 
       thinking === 'off' ? undefined : thinking,
     ]);
   }
+});
+
+test('agent cache retention validates, persists and stays with its own agent', async (t) => {
+  const { env, agentDir, json } = localHome(t);
+  const agentFile = join(agentDir, 'cached.md');
+  const options = { agent: 'cached', cwd: env.HOME, model: 'faux/faux-1' };
+  for (const cacheRetention of ['none', 'short', 'long'] as const) {
+    writeFileSync(agentFile, `---\ncacheRetention: ${cacheRetention}\n---\nCached.`);
+    assert.equal(sessionConfig(options).cacheRetention, cacheRetention);
+  }
+
+  writeFileSync(agentFile, '---\nmodel: faux/faux-1\ncacheRetention: long\n---\nCached.');
+  const parent = createSession({ agent: 'cached', cwd: env.HOME });
+  assert.equal(parent.cacheRetention, 'long');
+  assert.equal(json(parent.id, 'meta').cacheRetention, 'long');
+  const child = createSession({}, parent);
+  assert.ok(!Object.hasOwn(child, 'cacheRetention'));
+  assert.ok(!Object.hasOwn(json(child.id, 'meta'), 'cacheRetention'));
+
+  writeFileSync(agentFile, '---\nmodel: faux/faux-2\ncacheRetention: short\n---\nChanged.');
+  env.PI_CACHE_RETENTION = 'long';
+  const calls = script(faux, () => fauxAssistantMessage('answer'));
+  await (await freshAgent(loadSession(parent.id))).prompt('saved');
+  await (await freshAgent(loadSession(child.id))).prompt('child');
+  assert.equal(
+    await run(sessionConfig({ agent: 'cached', cwd: env.HOME }), 'one-off', await createRuntime()),
+    'answer',
+  );
+  assert.deepEqual(
+    calls.map((call) => call.cacheRetention),
+    ['long', undefined, 'short'],
+  );
+
+  writeFileSync(agentFile, '---\ncacheRetention: 1h\n---\nInvalid.');
+  assert.throws(() => sessionConfig(options), /Agent cacheRetention must be none, short or long/);
 });
 
 test('--cwd selects local agents and child sessions inherit the parent cwd but default to default agent', (t) => {

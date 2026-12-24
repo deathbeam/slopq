@@ -186,6 +186,7 @@ function mockBackoff(t: TestContext, hang = false) {
 
 test('compacts content, preserves raw logs, and reuses then extends the private cache after restart', async (t) => {
   const { h, faux, config } = environment(t);
+  config.cacheRetention = 'long';
   const calls = script(faux, (call) => {
     if (isSummary(call)) return fauxAssistantMessage(`summary ${summaryCalls(calls).length}`);
     return fauxAssistantMessage(mainCalls(calls).length === 2 ? 'y'.repeat(760) : 'answer');
@@ -216,6 +217,7 @@ test('compacts content, preserves raw logs, and reuses then extends the private 
   assert.equal(mainCalls(calls)[0].sessionId, session.id);
   assert.equal(summaryCalls(calls)[0].disableContinuation, true);
   assert.equal(summaryCalls(calls)[0].cacheRetention, 'none');
+  assert.equal(mainCalls(calls)[0].cacheRetention, 'long');
   assert.deepEqual(
     summaryCalls(calls)[0].context.messages.map((message) => message.role),
     ['user'],
@@ -238,6 +240,7 @@ test('compacts content, preserves raw logs, and reuses then extends the private 
   assert.equal(summaryCalls(calls).length, 1, 'large old usage must not cause another summary');
   assert.equal(mainCalls(calls).length, 2);
   assert.equal(mainCalls(calls)[1].sessionId, session.id);
+  assert.equal(mainCalls(calls)[1].cacheRetention, 'long');
   const restarted = mainCalls(calls)[1].context;
   const estimate = estimateContextTokens(restarted);
   const retained = restarted.messages.find(
