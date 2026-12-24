@@ -22,6 +22,7 @@ import { lastRecord } from '../src/log.ts';
 import { listSessions } from '../src/runner.ts';
 import { createSession, loadSession } from '../src/session.ts';
 import { bin, holdRunnerLock, home, localHome, scriptSync } from './home.ts';
+import { assistantUsage, lines } from './transcript-fixture.ts';
 
 test('ls orders status and event activity, shows one line of the first committed prompt and resets on clear', (t) => {
   const { env, ok, path } = home(t);
@@ -470,4 +471,188 @@ test('ls renders a terminal tree ordered by newest subtree activity and keeps pi
   assert.ok(!parentFlat.some((line) => /[├└│─]/.test(line)));
   const workers = tty('ls --parent "$P"', { P });
   assert.deepEqual(shape(workers), ['P', '├─ C1', '└─ C2']);
+});
+
+test('ls date filters use whole-tree activity before cwd and parent filters', async (t) => {
+  const { env, ok, path } = localHome(t);
+  const dir = join(env.HOME, 'dir');
+  const other = join(env.HOME, 'other');
+  mkdirSync(dir);
+  mkdirSync(other);
+  const root = createSession({ cwd: dir, model: 'faux/faux-1' });
+  const worker = createSession({ cwd: other }, loadSession(root.id));
+  const old = createSession({ cwd: dir, model: 'faux/faux-1' });
+  const now = Date.now();
+  const cutoff = now - 5000;
+  for (const [id, time] of [
+    [root.id, now - 10000],
+    [worker.id, now - 1000],
+    [old.id, now - 10000],
+  ] as const) {
+    for (const name of ['status.json', 'events.jsonl'])
+      utimesSync(path(id, name), time / 1000, time / 1000);
+  }
+
+  assert.deepEqual(
+    (await slopq.ls({ after: cutoff })).map(({ id }) => id),
+    [worker.id, root.id],
+  );
+  assert.deepEqual(
+    (await slopq.ls({ before: cutoff })).map(({ id }) => id),
+    [old.id],
+  );
+  assert.deepEqual(
+    (await slopq.ls({ after: now - 20000, before: cutoff })).map(({ id }) => id),
+    [old.id],
+  );
+  assert.deepEqual(
+    (await slopq.ls({ after: cutoff, cwd: dir })).map(({ id }) => id),
+    [root.id],
+  );
+  assert.equal(
+    ok(['ls', '--after', new Date(cutoff).toISOString(), '--cwd', dir]).split('\t')[0],
+    root.id,
+  );
+});
+
+test('ls date filters keep active trees and honor inclusive after and exclusive before', async (t) => {
+  const { env, ok, path } = localHome(t);
+  const active = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const worker = createSession({}, loadSession(active.id));
+  const idle = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const now = Date.now();
+  const old = now - 10000;
+  const cutoff = now - 5000;
+  for (const id of [active.id, worker.id, idle.id]) {
+    for (const name of ['status.json', 'events.jsonl'])
+      utimesSync(path(id, name), old / 1000, old / 1000);
+  }
+  writeFileSync(path(worker.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
+  utimesSync(path(worker.id, 'inbox'), old / 1000, old / 1000);
+
+  assert.deepEqual(
+    (await slopq.ls({ after: cutoff })).map(({ id }) => id).sort(),
+    [active.id, worker.id].sort(),
+  );
+  assert.deepEqual(
+    (await slopq.ls({ before: cutoff })).map(({ id }) => id),
+    [idle.id],
+  );
+  assert.deepEqual(
+    (await slopq.ls({ after: cutoff, state: ['idle'] })).map(({ id }) => id),
+    [active.id],
+  );
+  assert.match(
+    ok(['ls', '--after', new Date(cutoff).toISOString(), '--active']),
+    new RegExp(worker.id),
+  );
+
+  const boundary = Math.floor(now / 1000) * 1000 - 20000;
+  for (const name of ['status.json', 'events.jsonl'])
+    utimesSync(path(idle.id, name), boundary / 1000, boundary / 1000);
+  assert.deepEqual(
+    (await slopq.ls({ after: boundary, before: boundary + 1 })).map(({ id }) => id),
+    [idle.id],
+  );
+  assert.deepEqual(await slopq.ls({ before: boundary }), []);
+  assert.match(ok(['ls', '--after', new Date(boundary).toISOString()]), new RegExp(idle.id));
+  assert.equal(ok(['ls', '--before', new Date(boundary).toISOString()]), '');
+});
+
+test('pending input protects error and stale-running trees in date filters', async (t) => {
+  const { path } = localHome(t);
+  const roots = [createSession({ model: 'faux/faux-1' }), createSession({ model: 'faux/faux-1' })];
+  const old = Date.now() / 1000 - 10000;
+  const cutoff = Date.now() - 5000;
+  for (const [index, root] of roots.entries()) {
+    writeFileSync(
+      path(root.id, 'status.json'),
+      JSON.stringify(
+        index === 0
+          ? { state: 'error', message: 'failed' }
+          : { state: 'running', runId: 'stale', pid: 999999 },
+      ),
+    );
+    writeFileSync(path(root.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
+    for (const name of ['status.json', 'events.jsonl', 'inbox'])
+      utimesSync(path(root.id, name), old, old);
+    assert.equal((await slopq.ls({ before: cutoff, parent: root.id })).length, 0);
+    assert.equal((await slopq.ls({ after: cutoff, parent: root.id })).length, 1);
+    assert.equal((await slopq.ls({ parent: root.id }))[0].state, 'error');
+  }
+});
+
+test('ls and usage reject ambiguous numeric dates and timezones without times', (t) => {
+  const { cli, ok, path } = home(t);
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  for (const [command, flag] of [
+    ['ls', '--before'],
+    ['usage', '--after'],
+  ]) {
+    for (const input of ['2026-13-01', '12/01/2026', '1.12.2026', '2026-12-20 UTC']) {
+      const result = cli([command, flag, input]);
+      assert.equal(result.status, 1, `${command} ${input}`);
+      assert.equal(result.stdout, '', `${command} ${input}`);
+    }
+  }
+  assert.ok(existsSync(path(id)));
+});
+
+test('ls and usage keep the elapsed meaning of attached ago', (t) => {
+  const { cli, ok, path } = home(t);
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const exact = Date.now() - 14 * 86_400_000;
+  const midnight = new Date(exact);
+  midnight.setHours(0, 0, 0, 0);
+  const timestamp = midnight.getTime() + Math.floor((exact - midnight.getTime()) / 2);
+  for (const name of ['status.json', 'events.jsonl'])
+    utimesSync(path(id, name), timestamp / 1000, timestamp / 1000);
+  writeFileSync(
+    path(id, 'messages.jsonl'),
+    lines(assistantUsage(timestamp, { cost: 1, input: 1 })),
+  );
+
+  for (const input of ['2weeksago', '2 weeksago']) {
+    for (const command of ['ls', 'usage']) {
+      const result = cli([command, '--after', input]);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout, '', `${command} ${input}`);
+    }
+  }
+});
+
+test('ls date filters keep orphans with a shared missing parent separate', async (t) => {
+  const { path, json } = localHome(t);
+  const missing = '00000000-0000-0000-0000-000000000000';
+  const oldRoot = createSession({ model: 'faux/faux-1' });
+  const oldChild = createSession({}, loadSession(oldRoot.id));
+  const recent = createSession({ model: 'faux/faux-1' });
+  for (const [session, parentId] of [
+    [oldRoot, missing],
+    [oldChild, oldRoot.id],
+    [recent, missing],
+  ] as const) {
+    writeFileSync(
+      path(session.id, 'meta.json'),
+      JSON.stringify({ ...json(session.id, 'meta'), parentId }),
+    );
+  }
+  const now = Date.now();
+  const cutoff = now - 5000;
+  for (const [id, time] of [
+    [oldRoot.id, now - 10000],
+    [oldChild.id, now - 10000],
+    [recent.id, now - 1000],
+  ] as const) {
+    for (const name of ['status.json', 'events.jsonl'])
+      utimesSync(path(id, name), time / 1000, time / 1000);
+  }
+  assert.deepEqual(
+    (await slopq.ls({ after: cutoff })).map(({ id }) => id),
+    [recent.id],
+  );
+  assert.deepEqual(
+    (await slopq.ls({ before: cutoff })).map(({ id }) => id).sort(),
+    [oldRoot.id, oldChild.id].sort(),
+  );
 });

@@ -34,7 +34,7 @@ async function setup(t: TestContext) {
   const spill = join(h.env.HOME, 'tmp');
   mkdirSync(spill);
   h.env.TMPDIR = spill;
-  t.mock.method(os, 'tmpdir', () => spill);
+  const mockedTemp = t.mock.method(os, 'tmpdir', () => spill);
   syncBuiltinESMExports();
   t.after(() => {
     t.mock.restoreAll();
@@ -52,6 +52,7 @@ async function setup(t: TestContext) {
   return {
     ...h,
     spill,
+    mockedTemp,
     tools,
     bash: (command: string, signal?: AbortSignal) => runTool(tools, 'bash', { command }, signal),
     bashImages: (command: string, images: string[], signal?: AbortSignal) =>
@@ -67,22 +68,35 @@ function savedPath(text: string) {
   return match[1].replace(/; only the first 10 MiB were saved$/, '');
 }
 
+function keptTail(text: string) {
+  const match = /\[output truncated[^\n]*\]\n/.exec(text);
+  assert.ok(match, text.slice(0, 300));
+  return text.slice(match.index + match[0].length);
+}
+
 test('bash saves the complete stream from its first byte', async (t) => {
   const { bash, spill } = await setup(t);
   const text = await bash("printf 'begin\\n'; printf '%60000s' x; printf '\\nend\\n'");
   const path = savedPath(text);
   assert.equal(readFileSync(path, 'utf8'), `begin\n${' '.repeat(59999)}x\nend\n`);
   assert.equal(statSync(path).mode & 0o777, 0o600);
+  assert.ok(text.startsWith('[output truncated; full output: '));
+  assert.ok(text.endsWith('\nend\n'));
+  assert.ok(Buffer.byteLength(keptTail(text)) <= cap);
   assert.ok(Buffer.byteLength(text) <= cap + 2048);
   assert.equal(readdirSync(spill).length, 1);
 });
 
 test('bash bounds its streaming file at 10 MiB', async (t) => {
   const { bash } = await setup(t);
-  const text = await bash("for i in {1..11}; do printf '%1048576s' x; done");
+  const text = await bash(
+    "for i in {1..11}; do printf '%1048576s' x; done; printf '\\nlatest summary\\n'",
+  );
   const path = savedPath(text);
   assert.match(text, /only the first 10 MiB were saved/);
   assert.equal(statSync(path).size, 10 * 1024 * 1024);
+  assert.ok(text.endsWith('\nlatest summary\n'));
+  assert.ok(Buffer.byteLength(keptTail(text)) <= cap);
   assert.ok(Buffer.byteLength(text) <= cap + 2048);
 });
 
@@ -92,19 +106,38 @@ test('bash reports a file limit only past 10 MiB', async (t) => {
   const exact = await bash(command);
   assert.equal(statSync(savedPath(exact)).size, 10 * 1024 * 1024);
   assert.doesNotMatch(exact, /only the first/);
-  assert.match(await bash(`${command}; printf y`), /only the first 10 MiB were saved/);
+  const limited = await bash(`${command}; printf y`);
+  assert.match(limited, /only the first 10 MiB were saved/);
+  assert.ok(limited.endsWith('y'));
 });
 
-test('bash nonzero exit keeps its status and one saved file', async (t) => {
+test('bash nonzero exit keeps its status, last-line error and one saved file', async (t) => {
   const { bash, spill } = await setup(t);
-  await assert.rejects(bash("printf '%60000s' x; exit 23"), (error: unknown) => {
+  const command = "printf '%60000s' x; printf '\\nfinal failure\\n' >&2; exit 23";
+  await assert.rejects(bash(command), (error: unknown) => {
     assert.ok(error instanceof Error);
-    assert.match(error.message, /^Bash exited with 23\n/);
+    assert.match(error.message, /^Bash exited with 23\n\[output truncated; full output: /);
+    assert.ok(error.message.endsWith('\nfinal failure\n'));
+    assert.ok(Buffer.byteLength(keptTail(error.message)) <= cap);
     const path = savedPath(error.message);
-    assert.equal(readFileSync(path, 'utf8'), `${' '.repeat(59999)}x`);
+    assert.equal(readFileSync(path, 'utf8'), `${' '.repeat(59999)}x\nfinal failure\n`);
     assert.equal(readdirSync(spill).length, 1);
     return true;
   });
+});
+
+test('bash follows the newest output when saving fails', async (t) => {
+  const { bash, env, mockedTemp, spill } = await setup(t);
+  const notDirectory = join(env.HOME, 'not-directory');
+  writeFileSync(notDirectory, 'x');
+  mockedTemp.mock.mockImplementation(() => notDirectory);
+  syncBuiltinESMExports();
+  const text = await bash("printf '%60000s' x; printf '\\nlatest summary\\n'");
+  assert.match(text, /^\[output truncated; could not save full output: /);
+  assert.match(text, /ENOTDIR|not a directory/i);
+  assert.ok(text.endsWith('\nlatest summary\n'));
+  assert.ok(Buffer.byteLength(keptTail(text)) <= cap);
+  assert.deepEqual(readdirSync(spill), []);
 });
 
 test('bash cancellation kills the group, keeps the file and closes its descriptor', async (t) => {

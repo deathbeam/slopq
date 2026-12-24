@@ -41,7 +41,7 @@ import {
   type SessionSummary,
   sessionDir,
 } from '../session.ts';
-import { sanitizeText, sessionSubject } from '../text.ts';
+import { formatTokens, sanitizeText, sessionSubject } from '../text.ts';
 import { createTerminalInteraction } from './auth-prompt.ts';
 import { dim, Transcript } from './transcript.ts';
 
@@ -85,14 +85,6 @@ function quoteWord(value: string) {
   if (value.includes('"')) return `'${value}'`;
   if (value.includes("'") || /\s/.test(value)) return `"${value}"`;
   return value;
-}
-
-function formatTokens(count: number) {
-  if (count < 1000) return String(count);
-  if (count < 10000) return `${(count / 1000).toFixed(1)}k`;
-  if (count < 1000000) return `${Math.round(count / 1000)}k`;
-  if (count < 10000000) return `${(count / 1000000).toFixed(1)}M`;
-  return `${Math.round(count / 1000000)}M`;
 }
 
 function readLiveThinking(dir: string, { runId, pid }: { runId: string; pid: number }) {

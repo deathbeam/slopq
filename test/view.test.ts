@@ -125,7 +125,7 @@ test('event and non-TTY attach followers drain events and exit after session del
   const attached = viewer(t, env, 'attach', id);
   await until(() => raw.text() === first && attached.text() === '> first\n');
   appendFileSync(log, last);
-  ok(['rm', id]);
+  rmSync(path(id), { recursive: true, force: true });
   await raw.done();
   await attached.done();
   assert.equal(raw.text(), first + last);

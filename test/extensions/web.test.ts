@@ -403,12 +403,17 @@ test('web_fetch trusts the server cap and never spills', async (t) => {
   assert.deepEqual(readdirSync(dir), []);
 });
 
-test('web_fetch saves over-cap core text', async (t) => {
+test('web_fetch saves over-cap core text once when the page was already shortened', async (t) => {
   const content = 'a'.repeat(60000);
   const { dir, fetchPage } = await setup(t, () =>
-    Response.json({ results: [{ url: 'u', content }] }),
+    Response.json({
+      results: [{ url: 'u', content, truncated: true, total_chars: 70000 }],
+    }),
   );
   const result = await fetchPage({ url: 'u' });
+  const original = result.content[0];
+  assert.ok(original?.type === 'text');
+  assert.equal(original.text, `# u\nu\n\n${content}${suffix}`);
   const capped = capToolResult(result) ?? result;
   const part = capped.content[0];
   assert.ok(part.type === 'text');
@@ -418,7 +423,7 @@ test('web_fetch saves over-cap core text', async (t) => {
   assert.equal(part.text.split('[output truncated').length - 1, 1);
   const head = part.text.slice(0, part.text.lastIndexOf('\n[output truncated;'));
   assert.equal(Buffer.byteLength(head), cap);
-  assert.equal(readFileSync(path, 'utf8'), `# u\nu\n\n${content}`);
+  assert.equal(readFileSync(path, 'utf8'), `# u\nu\n\n${content}${suffix}`);
   assert.equal(statSync(path).mode & 0o777, 0o600);
   assert.equal(readdirSync(dir).length, 1);
 });

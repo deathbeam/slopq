@@ -11,7 +11,7 @@ import {
   truncateSync,
   unlinkSync,
 } from 'node:fs';
-import { open, readdir, readFile, rm as remove, rename, stat } from 'node:fs/promises';
+import { open, readdir, readFile, stat } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -23,7 +23,6 @@ import { type DirLockOptions, type Lock, withDirLock } from './lock.ts';
 import { createEventWriter, firstRecord, lastMessage } from './log.ts';
 import {
   clearProviderData,
-  forgetProviderData,
   type InboxRequest,
   idPattern,
   loadSession,
@@ -144,10 +143,6 @@ async function readState(dir: string, options: DirLockOptions): Promise<StateRea
     },
     options,
   );
-}
-
-function disappeared(error: unknown, id: string) {
-  return isMissing(error) || (error instanceof Error && error.message === `Unknown session: ${id}`);
 }
 
 async function loadSessions(root?: Session, signal?: AbortSignal): Promise<Session[]> {
@@ -486,6 +481,10 @@ async function drain(session: Session, dir: string) {
   writeJsonAtomic(dir, 'status.json', { state: 'idle' });
 }
 
+export function disappeared(error: unknown, id: string) {
+  return isMissing(error) || (error instanceof Error && error.message === `Unknown session: ${id}`);
+}
+
 export async function runAsOwner(
   session: Session,
   operation: 'run' | 'clear' | 'wake',
@@ -624,29 +623,82 @@ export async function listSessions(
     cwd: cwdFilter,
     state: stateFilter,
     parent: parentFilter,
+    after,
+    before,
     signal,
-  }: { cwd?: string; state?: readonly SessionState[]; parent?: string; signal?: AbortSignal } = {},
+  }: {
+    cwd?: string;
+    state?: readonly SessionState[];
+    parent?: string;
+    after?: number;
+    before?: number;
+    signal?: AbortSignal;
+  } = {},
 ): Promise<SessionSummary[]> {
+  const rows = await readSessionStates(undefined, { signal });
+  const ids = new Set(rows.map((row) => row.session.id));
+  const dateFiltered = after !== undefined || before !== undefined;
+  const now = Date.now();
+  const activities = new Map<string, number>();
+  const newest = new Map<string, number>();
   const summaries: SessionSummary[] = [];
-  for (const { session, state, pending } of await readSessionStates(undefined, { signal })) {
-    const { id, agent, cwd } = session;
-    if (
+
+  function matches({ session, state }: StateRow) {
+    const { id, cwd } = session;
+    return !(
       (parentId && session.parentId !== parentId) ||
-      (parentFilter !== undefined &&
-        session.id !== parentFilter &&
-        session.parentId !== parentFilter) ||
+      (parentFilter !== undefined && id !== parentFilter && session.parentId !== parentFilter) ||
       (cwdFilter !== undefined && cwd !== cwdFilter) ||
       (stateFilter !== undefined && !stateFilter.includes(state))
-    )
-      continue;
+    );
+  }
+
+  for (const row of rows) {
+    const { session, state, pending } = row;
+    const { id } = session;
+    if (!dateFiltered && !matches(row)) continue;
     const dir = sessionDir(id);
+    let activity: number;
     try {
       signal?.throwIfAborted();
-      const activity = Math.max(
+      activity = Math.max(
         (await stat(join(dir, 'status.json'))).mtimeMs,
         (await stat(join(dir, 'events.jsonl'))).mtimeMs,
         pending ? (await stat(join(dir, 'inbox'))).mtimeMs : 0,
       );
+    } catch (error) {
+      if (!disappeared(error, id)) throw error;
+      continue;
+    }
+    activities.set(id, activity);
+    const value = Math.max(
+      newest.get(id) ?? 0,
+      pending || (state !== 'idle' && state !== 'error') ? now : activity,
+    );
+    newest.set(id, value);
+    if (session.parentId !== undefined && ids.has(session.parentId))
+      newest.set(session.parentId, Math.max(newest.get(session.parentId) ?? 0, value));
+  }
+
+  const ordered = dateFiltered ? rows.toReversed() : rows;
+  for (const row of ordered) {
+    const { session, state } = row;
+    const { id, agent, cwd } = session;
+    if (dateFiltered) {
+      if (session.parentId !== undefined && ids.has(session.parentId)) {
+        const inherited = newest.get(session.parentId);
+        if (inherited !== undefined) newest.set(id, inherited);
+      }
+      const activity = newest.get(id) ?? 0;
+      if ((after !== undefined && activity < after) || (before !== undefined && activity >= before))
+        continue;
+    }
+    if (!matches(row)) continue;
+    const activity = activities.get(id);
+    if (activity === undefined) continue;
+    const dir = sessionDir(id);
+    try {
+      signal?.throwIfAborted();
       // The agent omits system messages, so each conversation starts with the user.
       const first = await firstRecord(join(dir, 'messages.jsonl'), signal);
       const prompt = first?.role === 'user' ? contentText(first.content) : '';
@@ -669,36 +721,6 @@ export async function listSessions(
       b.activity - a.activity ||
       a.id.localeCompare(b.id),
   );
-}
-
-export async function rm(id: string, parentId?: string, signal?: AbortSignal): Promise<void> {
-  const ordered = await loadSessions(await readSession(id, parentId, signal), signal);
-  // Workers already deleted stay deleted if a later session turns out to be busy.
-  for (const deleting of [false, true]) {
-    // Finish the tree once deletion starts so cancellation cannot leave it half-deleted.
-    if (deleting) signal?.throwIfAborted();
-    for (const session of ordered) {
-      const dir = sessionDir(session.id);
-      const hidden = join(sessionsDir(), `.${session.id}`);
-      await withDirLock(
-        dir,
-        async (lock) => {
-          const file = await open(join(dir, 'lock'), 'a', 0o600);
-          try {
-            if (!(await lock(file.fd, '-n'))) throw new Error(`Session is busy: ${session.id}`);
-            if (deleting) await rename(dir, hidden);
-          } finally {
-            await file.close();
-          }
-        },
-        { signal: deleting ? undefined : signal },
-      );
-      if (deleting) {
-        await remove(hidden, { recursive: true, force: true });
-        forgetProviderData(session.id);
-      }
-    }
-  }
 }
 
 export async function wait(id: string, parentId?: string) {

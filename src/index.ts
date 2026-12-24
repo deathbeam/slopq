@@ -12,9 +12,10 @@ export type {
 } from './api.ts';
 
 export type { LoginOptions } from './auth.ts';
+export { parseWhen } from './date.ts';
 export type { CompletionKind } from './commands.ts';
-export { withCompletionKind } from './commands.ts';
-export { readSettings } from './config.ts';
+export { alignedRows, withCompletionKind } from './commands.ts';
+export { isMissing, readSettings } from './config.ts';
 
 export type {
   CommandContext,
@@ -36,11 +37,15 @@ export type {
   Session,
   SessionConfig,
   SessionEvent,
+  SessionMessage,
   SessionOptions,
   SessionState,
   SessionSummary,
 } from './session.ts';
 
 export { parseModel, providerData } from './session.ts';
-export { hasContent, sessionSubject } from './text.ts';
-export { createOutputCollector } from './truncate.ts';
+export { disappeared } from './runner.ts';
+
+export { formatTokens, hasContent, oneLine, sanitizeText, sessionSubject } from './text.ts';
+
+export { appendTruncationNote, createOutputCollector } from './truncate.ts';

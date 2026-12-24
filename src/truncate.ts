@@ -7,9 +7,14 @@ import type { AgentToolResult } from '@earendil-works/pi-agent-core';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 
 const limit = 50 * 1024;
+const truncationMarker = '[output truncated]';
 
-function finish(h: string, n: string) {
-  return `${h}${h && !h.endsWith('\n') ? '\n' : ''}${n}`;
+type Keep = 'start' | 'end';
+
+function finish(text: string, note: string, keep: Keep) {
+  const first = keep === 'start' ? text : note;
+  const second = keep === 'start' ? note : text;
+  return `${first}${first && !first.endsWith('\n') ? '\n' : ''}${second}`;
 }
 
 function errorNote(error: unknown) {
@@ -24,11 +29,23 @@ function outputPath() {
   return resolve(tmpdir(), `slopq-output-${randomUUID()}.txt`);
 }
 
-function cut(text: string, budget: number) {
+function cut(text: string, budget: number, keep: Keep) {
   const data = Buffer.from(text);
-  let end = Math.min(data.length, Math.max(0, budget));
-  while (end > 0 && end < data.length && (data[end] & 0xc0) === 0x80) end--;
-  return data.subarray(0, end).toString();
+  if (keep === 'start') {
+    let end = Math.min(data.length, Math.max(0, budget));
+    while (end > 0 && end < data.length && (data[end] & 0xc0) === 0x80) end--;
+    return data.subarray(0, end).toString();
+  }
+  const size = Math.max(0, budget);
+  if (size >= data.length) return text;
+  let start = data.length - size;
+  while (start < data.length && (data[start] & 0xc0) === 0x80) start++;
+  if (start > 0 && data[start - 1] !== 0x0a) {
+    const newline = data.indexOf(0x0a, start);
+    // Keep at least half the byte budget when the only newline is near the end.
+    if (newline >= 0 && newline - start < size / 2) start = newline + 1;
+  }
+  return data.subarray(start).toString();
 }
 
 function save(text: string) {
@@ -41,15 +58,24 @@ function save(text: string) {
   return savedNote(path);
 }
 
-export function capText(text: string) {
-  return Buffer.byteLength(text) <= limit ? text : finish(cut(text, limit), save(text));
+export function appendTruncationNote(text: string) {
+  return finish(text, truncationMarker, 'start');
 }
 
-export function createOutputCollector({ save: spill = false } = {}) {
-  let head = '';
+export function capText(text: string) {
+  return Buffer.byteLength(text) <= limit
+    ? text
+    : finish(cut(text, limit, 'start'), save(text), 'start');
+}
+
+export function createOutputCollector({
+  save: spill = false,
+  keep = 'start',
+}: { save?: boolean; keep?: Keep } = {}) {
+  let buffer = '';
   let size = 0;
   let truncated = false;
-  let note = '[output truncated]';
+  let note = truncationMarker;
   let fd: number | undefined;
   let path = '';
   let saved = 0;
@@ -66,7 +92,7 @@ export function createOutputCollector({ save: spill = false } = {}) {
   }
   function writeFile(chunk: string) {
     if (fd === undefined) return;
-    const part = cut(chunk, 10 * 1024 * 1024 - saved);
+    const part = cut(chunk, 10 * 1024 * 1024 - saved, 'start');
     try {
       appendFileSync(fd, part);
       saved += Buffer.byteLength(part);
@@ -77,28 +103,39 @@ export function createOutputCollector({ save: spill = false } = {}) {
   }
   return {
     write(chunk: string) {
-      if (truncated) {
+      if (truncated && keep === 'start') {
         if (spill) writeFile(chunk);
-        return false;
+        return fd !== undefined;
       }
-      const full = head + chunk;
+      const full = buffer + chunk;
       size += Buffer.byteLength(chunk);
-      if (size <= limit) {
-        head = full;
+      if (!truncated && size <= limit) {
+        buffer = full;
         return true;
       }
-      truncated = true;
-      head = cut(full, limit);
-      if (!spill) return false;
-      try {
-        path = outputPath();
-        fd = openSync(path, 'wx', 0o600);
-        note = savedNote(path);
-        writeFile(full);
-      } catch (error) {
-        close(errorNote(error));
+      if (!truncated) {
+        truncated = true;
+        if (spill) {
+          try {
+            path = outputPath();
+            fd = openSync(path, 'wx', 0o600);
+            note = savedNote(path);
+            writeFile(full);
+          } catch (error) {
+            close(errorNote(error));
+          }
+        }
+      } else if (spill) writeFile(chunk);
+      if (keep === 'start') {
+        buffer = cut(full, limit, keep);
+      } else {
+        buffer = full;
+        if (size > 2 * limit) {
+          buffer = cut(buffer, limit, keep);
+          size = Buffer.byteLength(buffer);
+        }
       }
-      return false;
+      return keep === 'end' || fd !== undefined;
     },
     truncate() {
       truncated = true;
@@ -108,7 +145,8 @@ export function createOutputCollector({ save: spill = false } = {}) {
     },
     text() {
       close();
-      return truncated ? finish(head, note) : head;
+      if (!truncated) return buffer;
+      return finish(keep === 'end' ? cut(buffer, limit, keep) : buffer, note, keep);
     },
     close: () => close(),
   };
@@ -126,7 +164,9 @@ export function capToolResult<T>(result: AgentToolResult<T>): AgentToolResult<T>
     else if (used <= limit) {
       const size = Buffer.byteLength(b.text) + 1;
       const fits = used + size <= limit;
-      content.push(fits ? b : { ...b, text: finish(cut(b.text, limit - used - 1), note) });
+      content.push(
+        fits ? b : { ...b, text: finish(cut(b.text, limit - used - 1, 'start'), note, 'start') },
+      );
       used = fits ? used + size : limit + 1;
     }
   }

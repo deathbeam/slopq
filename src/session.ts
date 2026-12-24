@@ -271,14 +271,10 @@ export function providerData<T = string>(
   return value;
 }
 
-export function forgetProviderData(sessionId: string) {
+export function clearProviderData(sessionId: string) {
   for (const cacheKey of local.keys()) {
     if (cacheKey.startsWith(`${sessionId}:`)) local.delete(cacheKey);
   }
-}
-
-export function clearProviderData(sessionId: string) {
-  forgetProviderData(sessionId);
   const dir = sessionDir(sessionId);
   const meta = readMeta(join(dir, 'meta.json'));
   if (!meta || !('providerData' in meta)) return;

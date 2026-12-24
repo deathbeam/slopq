@@ -16,7 +16,6 @@ with each other, with humans and with existing Unix programs.”
 - Give people, programs and agents the same operations. The CLI, `attach` and extension commands
   use the JavaScript client. Hosts give built-in and extension commands the same `CommandContext`.
   In tools and hooks, session operations target direct workers.
-  Removing a worker also removes its descendants.
   A worker is an ordinary session you can inspect and steer directly.
 - Keep pipes useful. For example, run an external review tool with `exec` in a session's working
   directory and pipe its comments to `send`. The review UI belongs to that tool.
@@ -34,8 +33,10 @@ The bundled orchestrator uses `long` because it often waits more than five minut
 
 The output limit is 50 KiB of kept text plus the marker. Core allows 2 KiB of headroom before cutting
 executed tool results and tool-thrown errors, preserves text/image block order, and saves joined text to
-mode 0600 files in `os.tmpdir()`. Worker reports use `capText`; bash uses `createOutputCollector({ save: true })`
-with a 10 MiB file bound. Files are left for OS temp cleanup.
+mode 0600 files in `os.tmpdir()`. Worker reports use `capText`; bash uses
+`createOutputCollector({ save: true, keep: 'end' })` with a 10 MiB file bound. The collector's
+`keep: 'start' | 'end'` option (default `'start'`) chooses the retained side independently of `save`,
+with the marker where text is missing. Files are left for OS temp cleanup.
 Image blocks are outside the 50 KiB text cap. The read and bash tools require base64 data below 4.5 MiB per image.
 Argument-validation errors, blocked calls, and hook-thrown errors bypass `afterToolCall` and are not capped.
 Validation errors can echo full arguments.
@@ -88,7 +89,7 @@ to `runner.log`. Attach does not display it.
 `src/session.ts` owns generic provider data within session metadata. Named sessions persist it in
 `meta.json` under `providerData`, keyed by provider, instead of adding another state file. One-off
 runs, including `slopq run`, keep provider data in process memory only. `clear` removes stored and
-cached provider data before it truncates history, and `rm` removes the session and clears its cache.
+cached provider data before it truncates history.
 
 The Anthropic extension vendors the host-independent modules from `@gotgenes/pi-anthropic-auth`
 3.9.0 (MIT) into one adapter. The port intentionally omits extension config files, Pi project
@@ -96,6 +97,8 @@ trust, Pi TUI integration, and live verification. The billing header always uses
 entrypoint, and the extension uses slopq commands for login, logout, and diagnostics. Tests cover
 billing-header shaping with offline fixtures only; live OAuth and provider behavior remain
 unverified.
+
+Date-only filters use local midnight. Durations are relative to the reference time. `--after` is inclusive and `--before` is exclusive. `ls` judges each whole tree by its newest activity, counting running, pending and waiting members as active now. Pending input protects a tree even when its displayed state is error. `status.json` and `events.jsonl` are written after each call's request timestamp, so displayed activity is sufficient for the `usage --after` lower bound. `usage` reads saved assistant replies by request timestamp and groups them by provider and model. It does not count compaction calls, one-off `run` calls, discarded retries, failed combo members or cleared history, and does not separate thinking levels.
 
 ## Module order
 

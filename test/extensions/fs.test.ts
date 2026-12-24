@@ -12,6 +12,7 @@ import fs, {
   writeFileSync,
 } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
+import os from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 
@@ -23,9 +24,10 @@ import {
 } from '@earendil-works/pi-ai';
 
 import { createSession, sessionConfig } from '../../src/session.ts';
+import { capToolResult } from '../../src/truncate.ts';
 import { freshAgent } from '../agent.ts';
 import { localHome, until } from '../home.ts';
-import { directTools, runTool } from '../tool-helpers.ts';
+import { directTools, runTool, runToolResult } from '../tool-helpers.ts';
 
 const cap = 50 * 1024;
 const marker = '[output truncated]';
@@ -85,6 +87,7 @@ async function setup(t: TestContext) {
     ...h,
     cwd,
     other,
+    tools,
     read: tool('read'),
     readResult: content('read'),
     ls: tool('ls'),
@@ -367,6 +370,42 @@ test('ls, find and grep distinguish exact and exceeded count limits including th
     assert.equal(rows(overCustom).length, 2);
     assert.equal(rows(overCustom).at(-1), marker);
   }
+});
+
+test('ls leaves size capping to core and saves the full selected text', async (t) => {
+  const { env, cwd, tools } = await setup(t);
+  const spill = join(env.HOME, 'spills');
+  mkdirSync(spill);
+  t.mock.method(os, 'tmpdir', () => spill);
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  const directory = join(cwd, 'large');
+  mkdirSync(directory);
+  const names = Array.from(
+    { length: 300 },
+    (_, index) => `${String(index).padStart(3, '0')}-${'x'.repeat(200)}`,
+  );
+  for (const name of names) writeFileSync(join(directory, name), '');
+  const result = await runToolResult(tools, 'ls', { path: 'large', limit: 1000 });
+  const full = `${names.join('\n')}\n`;
+  assert.ok(Buffer.byteLength(full) > cap + 2048);
+  assert.deepEqual(result.content, [{ type: 'text', text: full }]);
+
+  const capped = capToolResult(result);
+  assert.ok(capped);
+  const block = capped.content[0];
+  assert.ok(block?.type === 'text');
+  const match = /\[output truncated; full output: ([^\n]+)\]/.exec(block.text);
+  assert.ok(match);
+  const path = match[1];
+  assert.equal(readFileSync(path, 'utf8'), full);
+  assert.equal(statSync(path).mode & 0o777, 0o600);
+  assert.equal(block.text.split('[output truncated').length - 1, 1);
+  assert.ok(Buffer.byteLength(block.text) <= cap + 2048);
+  assert.equal(readdirSync(spill).length, 1);
 });
 
 test('grep caps exact and long multibyte output without splitting UTF-8', async (t) => {

@@ -3,7 +3,7 @@ import { createReadStream } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
-import { createOutputCollector, type ExtensionAPI, loadImage } from 'slopq';
+import { appendTruncationNote, createOutputCollector, type ExtensionAPI, loadImage } from 'slopq';
 
 const defaultLimit = 100;
 
@@ -165,15 +165,11 @@ export default function register(api: ExtensionAPI) {
       const entries = await readdir(resolve(ctx.cwd, path), { withFileTypes: true });
       signal?.throwIfAborted();
       entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-      const output = createOutputCollector();
-      for (const [index, entry] of entries.entries()) {
-        if (index >= limit) {
-          output.truncate();
-          break;
-        }
-        if (!output.write(`${entry.name}${entry.isDirectory() ? '/' : ''}\n`)) break;
-      }
-      return result(output.text() || 'No entries.');
+      const text = entries
+        .slice(0, limit)
+        .map((entry) => `${entry.name}${entry.isDirectory() ? '/' : ''}\n`)
+        .join('');
+      return result(entries.length > limit ? appendTruncationNote(text) : text || 'No entries.');
     },
   });
 

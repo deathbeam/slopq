@@ -14,7 +14,7 @@ import {
   listSkills,
   type SkillInfo,
 } from './project.ts';
-import { clear, interrupt, last, listSessions, rm, send, wait } from './runner.ts';
+import { clear, interrupt, last, listSessions, send, wait } from './runner.ts';
 import {
   createSession,
   loadSession,
@@ -22,6 +22,7 @@ import {
   type SessionConfig,
   type SessionEvent,
   type SessionMeta,
+  type SessionMessage,
   type SessionOptions,
   type SessionState,
   type SessionSummary,
@@ -41,6 +42,8 @@ export interface ListSessionsOptions {
   cwd?: string;
   state?: readonly SessionState[];
   parent?: string;
+  after?: number;
+  before?: number;
   signal?: AbortSignal;
 }
 
@@ -117,11 +120,15 @@ export function createSlopq(session?: SessionConfig | Session) {
     new(options: SessionOptions = {}): string {
       return createSession(options, persistentParent()).id;
     },
-    async ls({ cwd, state, parent, signal }: ListSessionsOptions = {}): Promise<SessionSummary[]> {
+    async ls({ cwd, state, parent, after, before, signal }: ListSessionsOptions = {}): Promise<
+      SessionSummary[]
+    > {
       return listSessions(persistentParent()?.id, {
         cwd: cwd === undefined ? undefined : resolveDirectory(cwd),
         state,
         parent,
+        after,
+        before,
         signal,
       });
     },
@@ -142,8 +149,17 @@ export function createSlopq(session?: SessionConfig | Session) {
     async clear(id: string, { signal }: { signal?: AbortSignal } = {}): Promise<void> {
       return clear(id, persistentParent()?.id, signal);
     },
-    async rm(id: string, { signal }: { signal?: AbortSignal } = {}): Promise<void> {
-      return rm(id, persistentParent()?.id, signal);
+    async *messages(
+      id: string,
+      { signal }: { signal?: AbortSignal } = {},
+    ): AsyncGenerator<SessionMessage, void, void> {
+      const dir = sessionDir(loadSession(id, persistentParent()?.id).id);
+      for await (const { data } of readBatches(join(dir, 'messages.jsonl'), { signal })) {
+        for (const message of parseRecords<SessionMessage>(data)) {
+          if (signal?.aborted) return;
+          yield message;
+        }
+      }
     },
     async *events(
       id: string,

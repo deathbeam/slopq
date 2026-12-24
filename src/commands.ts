@@ -5,6 +5,7 @@ import { visibleWidth } from '@earendil-works/pi-tui';
 import { Argument, Command, Option } from 'commander';
 
 import type { LoginOptions } from './auth.ts';
+import { parseWhen } from './date.ts';
 import type { CommandContext, CommandRegistrar, RegisteredCommand, Runtime } from './extensions.ts';
 import type { ProviderStatus } from './models.ts';
 import type { SessionOptions, SessionSummary } from './session.ts';
@@ -62,19 +63,7 @@ function sessionRows(sessions: readonly SessionSummary[]) {
       walk(child, nextLead, index === kids.length - 1 ? '└─ ' : '├─ ');
   }
   for (const root of sort(children.get(undefined) ?? [])) walk(root, '', '');
-  const last = (cells[0]?.length ?? 0) - 1;
-  const widths = cells[0]?.map((_, column) =>
-    column === last ? 0 : Math.max(...cells.map((row) => visibleWidth(row[column]))),
-  );
-  if (!widths) return [];
-  return cells.map((row) =>
-    row
-      .map((cell, column) =>
-        column === last ? cell : `${cell}${' '.repeat(widths[column] - visibleWidth(cell) + 2)}`,
-      )
-      .join('')
-      .trimEnd(),
-  );
+  return alignedRows(cells);
 }
 
 function activeSessions(sessions: readonly SessionSummary[]) {
@@ -115,19 +104,7 @@ function providerRows(statuses: readonly ProviderStatus[]) {
       .map(oneLine)
       .map(sanitizeText),
   );
-  const widths = [0, 1].map((column) =>
-    Math.max(0, ...rows.map((row) => visibleWidth(row[column]))),
-  );
-  return rows.map((row) =>
-    row
-      .map((cell, column) =>
-        column === row.length - 1
-          ? cell
-          : `${cell}${' '.repeat(widths[column] - visibleWidth(cell) + 2)}`,
-      )
-      .join('')
-      .trimEnd(),
-  );
+  return alignedRows(rows);
 }
 
 function fileRows(files: readonly { id: string; path: string }[]) {
@@ -231,10 +208,15 @@ const lsCommand: CommandRegistrar = (command, context) => {
         'any-session',
       ),
     )
-    .action(async ({ active, ...options }) => {
+    .addOption(new Option('--after <when>', 'match trees active at or after this time'))
+    .addOption(new Option('--before <when>', 'match trees active before this time'))
+    .action(async ({ active, after, before, ...options }) => {
+      const reference = new Date();
       const sessions = await context.slopq.ls({
         parent: context.session?.id,
         ...options,
+        after: after === undefined ? undefined : await parseWhen(after, reference),
+        before: before === undefined ? undefined : await parseWhen(before, reference),
         signal: context.signal,
       });
       for (const row of sessionRows(active ? activeSessions(sessions) : sessions))
@@ -342,18 +324,22 @@ const logoutCommand: CommandRegistrar = (command, context) => {
     });
 };
 
-const rmCommand: CommandRegistrar = (command, context) => {
-  command
-    .description('Delete a session and its workers')
-    .addArgument(withCompletionKind(new Argument('<id>', 'session ID'), 'related-session'))
-    .action(async (id: string) => {
-      const attached = context.session?.id;
-      const parent = context.session?.parentId;
-      if (attached && (id === attached || id === parent))
-        throw new Error('Cannot delete the attached session or its parent');
-      await context.slopq.rm(id, { signal: context.signal });
-    });
-};
+export function alignedRows(cells: readonly (readonly string[])[]) {
+  const columns = Math.max(0, ...cells.map((row) => row.length - 1));
+  const widths = Array.from({ length: columns }, (_, column) =>
+    Math.max(0, ...cells.map((row) => visibleWidth(row[column] ?? ''))),
+  );
+  return cells.map((row) =>
+    row
+      .map((cell, column) =>
+        column === row.length - 1
+          ? cell
+          : `${cell}${' '.repeat(widths[column] - visibleWidth(cell) + 2)}`,
+      )
+      .join('')
+      .trimEnd(),
+  );
+}
 
 export function withCompletionKind<T extends Argument | Option>(value: T, kind: CompletionKind): T {
   completionKinds.set(value, kind);
@@ -411,7 +397,6 @@ export const builtinCommands: Readonly<Record<string, CommandRegistrar>> = {
   clear: clearCommand,
   login: loginCommand,
   logout: logoutCommand,
-  rm: rmCommand,
   new: newCommand,
   attach: attachCommand,
 };

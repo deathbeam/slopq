@@ -44,7 +44,16 @@ import {
   writeSkill,
 } from './home.ts';
 import { emptyPlan, writePlan } from './plan-fixture.ts';
-import { assistant, call, end, lines, result, start, usage } from './transcript-fixture.ts';
+import {
+  assistant,
+  assistantUsage,
+  call,
+  end,
+  lines,
+  result,
+  start,
+  usage,
+} from './transcript-fixture.ts';
 
 const fullRedraw = '\x1b[2J\x1b[H\x1b[3J';
 
@@ -1958,120 +1967,11 @@ test('PTY new inherits the session settings and lets options win', async (t) => 
   await screen.done();
 });
 
-test('PTY rm deletes other sessions but rejects the attached ID', async (t) => {
-  const h = home(t);
-  const { env, ok, path } = h;
-  const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  const other = ok(['new', '--model', 'faux/faux-1']).trim();
-  const screen = await attached(t, env, id);
-  screen.type(`/rm ${other}\r`);
-  await until(() => !existsSync(path(other)));
-  await sleep(100);
-  screen.type(`/rm ${id}\r`);
-  const rejected = await until(
-    () => screen.text().includes('Cannot delete the attached session or its parent'),
-    1000,
-  ).then(
-    () => true,
-    () => false,
-  );
-  if (rejected) {
-    await sleep(100);
-    await screen.shows('/help\r', '//text');
-  }
-  if (existsSync(path(id))) screen.type('\x03');
-  await screen.done();
-  assert.ok(rejected);
-  assert.ok(!existsSync(path(other)) && existsSync(path(id)));
-});
-
-test('PTY rm rejects several IDs without deleting anything', async (t) => {
-  const h = home(t);
-  const { env, ok, path } = h;
-  const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  const other = ok(['new', '--model', 'faux/faux-1']).trim();
-  const screen = await attached(t, env, id);
-  screen.type(`/rm ${other} ${id}\r`);
-  const rejected = await until(() => screen.text().includes('too many arguments'), 1000).then(
-    () => true,
-    () => false,
-  );
-  if (rejected) {
-    await sleep(100);
-    await screen.shows('/help\r', '//text');
-  }
-  if (existsSync(path(id))) screen.type('\x03');
-  await screen.done();
-  assert.ok(rejected);
-  assert.ok(existsSync(path(id)) && existsSync(path(other)));
-});
-
-test('PTY rm rejects the attached parent', async (t) => {
-  const h = home(t);
-  const { env, ok, path, json } = h;
-  const parent = ok(['new', '--model', 'faux/faux-1']).trim();
-  const worker = ok(['new', '--model', 'faux/faux-1']).trim();
-  writeFileSync(
-    path(worker, 'meta.json'),
-    JSON.stringify({ ...json(worker, 'meta'), parentId: parent }),
-  );
-  const screen = await attached(t, env, worker);
-  screen.type(`/rm ${parent}\r`);
-  const rejected = await until(
-    () => screen.text().includes('Cannot delete the attached session or its parent'),
-    1000,
-  ).then(
-    () => true,
-    () => false,
-  );
-  if (existsSync(path(worker))) screen.type('\x03');
-  await screen.done();
-  assert.ok(rejected);
-  for (const id of [parent, worker]) assert.ok(existsSync(path(id)), id);
-});
-
-test('PTY rm of an ancestor deletes the attached tree and ends attach', async (t) => {
-  const h = home(t);
-  const { env, ok, path, json } = h;
-  const parent = ok(['new', '--model', 'faux/faux-1']).trim();
-  const worker = ok(['new', '--model', 'faux/faux-1']).trim();
-  const grandchild = ok(['new', '--model', 'faux/faux-1']).trim();
-  writeFileSync(
-    path(worker, 'meta.json'),
-    JSON.stringify({ ...json(worker, 'meta'), parentId: parent }),
-  );
-  writeFileSync(
-    path(grandchild, 'meta.json'),
-    JSON.stringify({ ...json(grandchild, 'meta'), parentId: worker }),
-  );
-  h.env.RM_TEST_RENAME = path(grandchild);
-  h.preload(`import { writeFileSync } from 'node:fs';
-    import fsp from 'node:fs/promises';
-    import { syncBuiltinESMExports } from 'node:module';
-    import { setTimeout as sleep } from 'node:timers/promises';
-    const rename = fsp.rename;
-    fsp.rename = async (from, to) => {
-      const result = await rename(from, to);
-      if (from === process.env.RM_TEST_RENAME) {
-        writeFileSync(process.env.HOME + '/rm-rename-ready', '');
-        await sleep(500);
-      }
-      return result;
-    };
-    syncBuiltinESMExports();`);
-  const screen = await attached(t, env, grandchild);
-  screen.type(`/rm ${parent}\r`);
-  await until(() => existsSync(join(env.HOME, 'rm-rename-ready')));
-  await screen.done();
-  assert.ok(screen.text().includes(`Session deleted: ${grandchild}`));
-  for (const id of [parent, worker, grandchild]) assert.ok(!existsSync(path(id)), id);
-});
-
-test('PTY attach exits when a shell rm deletes the attached session', async (t) => {
+test('PTY attach exits when the attached session directory is removed', async (t) => {
   const { env, ok, path } = home(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const screen = await attached(t, env, id);
-  ok(['rm', id]);
+  rmSync(path(id), { recursive: true, force: true });
   await screen.done();
   assert.ok(screen.text().includes(`Session deleted: ${id}`));
   assert.ok(!existsSync(path(id)));
@@ -2151,7 +2051,7 @@ test('PTY completes arguments without changing what Enter runs', async (t) => {
   await until(() => cleared(id) === 2);
   assert.equal(cleared(other), 0);
 
-  for (const name of ['attach', 'rm', 'last']) {
+  for (const name of ['attach', 'last', 'clear']) {
     const before = screen.text().length;
     screen.type(`/${name} ${unrelated.slice(0, 8)}`);
     await sleep(150);
@@ -2165,7 +2065,7 @@ test('PTY completes arguments without changing what Enter runs', async (t) => {
   await screen.shows('\t', '/attach ');
   await screen.shows('\t', 'other subject');
   await erase();
-  for (const name of ['clear', 'interrupt', 'last', 'rm', 'attach']) {
+  for (const name of ['clear', 'interrupt', 'last', 'attach']) {
     await screen.shows(`/${name} ${other.slice(0, 8)}`, 'other subject');
     await screen.shows('\t', other);
     if (name !== 'attach') await erase();
@@ -2177,8 +2077,9 @@ test('PTY completes arguments without changing what Enter runs', async (t) => {
   assert.deepEqual(messages(id), []);
 
   // From the parent, both commands offer the parent first and then its worker.
-  for (const name of ['attach', 'rm']) {
-    await screen.shows(`/${name} `, 'other subject');
+  for (const name of ['attach', 'last']) {
+    const prefix = name === 'attach' ? `/${name} ` : `/${name} ${other.slice(0, 8)}`;
+    await screen.shows(prefix, 'other subject');
     await screen.shows('\t', `/${name} ${other}`);
     await erase();
     await screen.shows(`/${name} ${id.slice(0, 8)}`, id);
@@ -2336,7 +2237,7 @@ test('PTY command names are matched literally', async (t) => {
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const screen = await attached(t, env, id);
   const prompts: string[] = [];
-  for (const command of [String.raw`/r\m`, '/"rm"']) {
+  for (const command of [String.raw`/l\s`, '/"ls"']) {
     const other = ok(['new', '--model', 'faux/faux-1']).trim();
     const prompt = `${command} ${other}`;
     prompts.push(prompt);
@@ -2649,8 +2550,8 @@ test('PTY Enter submits input that is newer than the open menu', async (t) => {
   fake();
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const screen = await attached(t, env, id);
-  await screen.shows('/r', 'Delete a session');
-  await screen.shows('un\r', '/run only works in the shell');
+  await screen.shows('/l', 'List sessions');
+  await screen.shows('s\r', id);
   await screen.shows('/plan ', 'List plans');
   await screen.shows('l\r', "unknown command 'l'");
   await sleep(100);
@@ -3029,45 +2930,6 @@ test('PTY detaches while a footer directory gate is held', async (t) => {
   }
 });
 
-test('PTY Ctrl+C detaches from a locked rm without deleting or leaking flock', async (t) => {
-  const h = home(t);
-  const { env, ok, path } = h;
-  wrapFlock(
-    h,
-    'rm-detach',
-    `if test -e "$HOME/rm-detach-trigger" && test "$1" = "-x"; then
-       echo $$ > "$HOME/rm-detach-pid"
-       : > "$HOME/rm-detach-ready"
-     fi`,
-  );
-  const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  const other = ok(['new', '--model', 'faux/faux-1']).trim();
-  const screen = await attached(t, env, id);
-  const held = holdDirectoryGate(t, path(other), env.HOME);
-  const trigger = join(env.HOME, 'rm-detach-trigger');
-  const ready = join(env.HOME, 'rm-detach-ready');
-  let done: Promise<void> | undefined;
-  let detached = false;
-  try {
-    await until(() => existsSync(held.ready));
-    writeFileSync(trigger, '');
-    screen.type(`/rm ${other}\r`);
-    await until(() => existsSync(ready));
-    screen.type('\x03');
-    done = screen.done();
-    detached = await Promise.race([done.then(() => true), sleep(500).then(() => false)]);
-    if (detached) {
-      const helper = Number(readFileSync(join(env.HOME, 'rm-detach-pid'), 'utf8'));
-      assert.throws(() => process.kill(helper, 0), { code: 'ESRCH' });
-    }
-  } finally {
-    await held.release();
-    await done;
-  }
-  assert.ok(detached, 'Ctrl+C did not detach before the rm directory gate was released');
-  assert.ok(existsSync(path(other)));
-});
-
 test('PTY Ctrl+C detaches from an extension command that never settles', async (t) => {
   const h = home(t);
   const { env, ok } = h;
@@ -3250,6 +3112,30 @@ test('PTY extension commands use attach context and shared completion kinds', as
   await screen.done();
 });
 
+test('PTY usage reports the attached tree without including unrelated sessions', async (t) => {
+  const { env, ok, path } = localHome(t);
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const other = ok(['new', '--model', 'faux/faux-1']).trim();
+  const timestamp = new Date().setHours(0, 0, 0, 0);
+  const options = { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 };
+  writeFileSync(
+    path(id, 'messages.jsonl'),
+    lines(assistantUsage(timestamp, { ...options, model: 'anthropic/attached', cost: 1.25 })),
+  );
+  writeFileSync(
+    path(other, 'messages.jsonl'),
+    lines(assistantUsage(timestamp, { ...options, model: 'other/secret', cost: 99 })),
+  );
+  const screen = await attached(t, env, id);
+  const before = screen.text().length;
+  await screen.shows('/usage\r', 'anthropic/attached');
+  const output = screen.text().slice(before);
+  assert.match(output, /\$1\.25/);
+  assert.doesNotMatch(output, /other\/secret/);
+  screen.type('\x03');
+  await screen.done();
+});
+
 test('PTY help lists the attach commands', async (t) => {
   const { env, fake, ok, extension, messages } = home(t);
   fake();
@@ -3269,7 +3155,7 @@ test('PTY help lists the attach commands', async (t) => {
   assert.match(help, /\/login \[options\] <provider> +Sign in to a provider/);
   assert.match(help, /\/greet <name> +Print a greeting/);
   assert.match(help, /\/\/text +Send \/text/);
-  assert.match(help, /\/rm <id> +Delete a session and its workers/);
+  assert.match(help, /\/usage \[options\] +Show per-model usage/);
   assert.match(help, /\/help \[command\] +List commands/);
   assert.doesNotMatch(help, /only works in the shell|\/send/);
 

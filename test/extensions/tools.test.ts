@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
@@ -122,7 +122,7 @@ test('worker bash forwards the environment, disables prompts, caps output, respe
     '--model',
     'faux/faux-1',
   ]);
-  assert.match(failed, /^Bash exited with 23\n +\n\[output truncated; full output: /);
+  assert.match(failed, /^Bash exited with 23\n\[output truncated; full output: [^\n]+\]\n +x\n?$/);
   assert.equal(failed.split('[output truncated').length - 1, 1);
   assert.ok(Buffer.byteLength(failed) <= 50 * 1024 + 2048 + 1);
 });
@@ -541,7 +541,7 @@ test('worker tool resolves the worker agent from inherited session cwd and passe
 });
 
 test('worker saves long reports and the parent can read them after worker removal', async (t) => {
-  const { env, ok, idle, messages } = setup(t);
+  const { env, ok, idle, messages, path: sessionPath } = setup(t);
   const spill = join(env.HOME, 'tmp');
   mkdirSync(spill);
   env.TMPDIR = spill;
@@ -568,7 +568,7 @@ test('worker saves long reports and the parent can read them after worker remova
   assert.equal(statSync(path).mode & 0o777, 0o600);
   assert.ok(Buffer.byteLength(first) <= 50 * 1024 + 2048);
 
-  ok(['rm', worker]);
+  rmSync(sessionPath(worker), { recursive: true, force: true });
   assert.equal(readFileSync(path, 'utf8'), full);
 });
 

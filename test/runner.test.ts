@@ -20,9 +20,8 @@ import { promisify } from 'node:util';
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from '@earendil-works/pi-ai';
 
 import { createSlopq } from '../src/api.ts';
-import { clear, last, listSessions, readSessionState, rm, send, wait } from '../src/runner.ts';
+import { clear, last, listSessions, readSessionState, send, wait } from '../src/runner.ts';
 import {
-  clearProviderData,
   createSession,
   loadSession,
   providerData,
@@ -125,7 +124,6 @@ test('a held gate lets timers run and cancellation reaps each blocked flock', as
     const pending = [
       last(id, undefined, signal),
       listSessions(undefined, { signal }),
-      rm(id, undefined, signal),
       clear(id, undefined, signal),
     ];
     await until(() => helpers.mock.callCount() === pending.length);
@@ -829,27 +827,6 @@ test('clear removes provider affinity from meta before truncating history and pr
   const { providerData: affinity, ...rest } = JSON.parse(readFileSync(metaPath, 'utf8'));
   assert.deepEqual(rest, initialMeta);
   assert.deepEqual(affinity, { mistral: 'new-affinity' });
-});
-
-test('rm removes provider affinity and clears its process-local cache without recreating meta', async (t) => {
-  const h = home(t);
-  withEnv(t, h.env);
-  const created = createSession({ model: 'faux/faux-1', cwd: h.env.HOME });
-  const dir = sessionDir(created.id);
-  assert.equal(
-    providerData('opencode', created.id, () => 'old-affinity'),
-    'old-affinity',
-  );
-  await rm(created.id);
-  assert.equal(existsSync(dir), false);
-  clearProviderData(created.id);
-  assert.equal(existsSync(dir), false);
-  assert.equal(
-    providerData('opencode', created.id, () => 'new-affinity'),
-    'new-affinity',
-  );
-  assert.equal(existsSync(dir), false);
-  assert.equal(existsSync(join(dir, 'meta.json')), false);
 });
 
 test('send behind an idle waiter wakes its own runner and commits once', async (t) => {
@@ -1692,119 +1669,6 @@ test('ls keeps a live runner running, shows a SIGKILLed runner as error, and sto
   assert.ok(!existsSync(join(sessionDir(missing.id), 'lock')));
 });
 
-test('rm refuses while any session in the tree is busy and deletes nothing', async (t) => {
-  const s = session(t);
-  withEnv(t, s.env);
-  const worker = createSession({}, loadSession(s.id)).id;
-  const grandchild = createSession({}, loadSession(worker)).id;
-  const tree = [s.id, worker, grandchild];
-  s.hold('tool');
-  await send(s.id, 'tool');
-  await s.wait('tool-ready');
-  const parentBusy = s.cli(['rm', s.id]);
-  assert.equal(parentBusy.status, 1);
-  assert.equal(parentBusy.stdout, '');
-  assert.match(parentBusy.stderr, new RegExp(`Session is busy: ${s.id}`));
-  for (const id of tree) assert.ok(existsSync(sessionDir(id)));
-  s.release('tool');
-  await s.idle();
-
-  rmSync(s.file('tool-ready'), { force: true });
-  s.hold('tool');
-  await send(worker, 'tool');
-  await s.wait('tool-ready');
-  const workerBusy = s.cli(['rm', s.id]);
-  assert.equal(workerBusy.status, 1);
-  assert.match(workerBusy.stderr, new RegExp(`Session is busy: ${worker}`));
-  for (const id of tree) assert.ok(existsSync(sessionDir(id)));
-  s.release('tool');
-  await until(
-    () =>
-      !s.pending(worker).length && s.json(worker, 'status').state === 'idle' && s.unlocked(worker),
-  );
-});
-
-test('rm takes one ID and rejects several without deleting anything', (t) => {
-  const s = session(t);
-  function pathOf(id: string) {
-    return join(s.env.XDG_STATE_HOME, 'slopq', 'sessions', id);
-  }
-  const first = s.ok(['new', '--model', 'faux/faux-1']).trim();
-  const second = s.ok(['new', '--model', 'faux/faux-1']).trim();
-  const several = s.cli(['rm', first, second]);
-  assert.equal(several.status, 1);
-  assert.equal(several.stdout, '');
-  assert.match(several.stderr, /too many arguments/);
-  assert.ok(existsSync(pathOf(first)) && existsSync(pathOf(second)));
-
-  const unknown = '00000000-0000-0000-0000-000000000000';
-  const missing = s.cli(['rm', unknown]);
-  assert.equal(missing.status, 1);
-  assert.equal(missing.stdout, '');
-  assert.match(missing.stderr, new RegExp(`Unknown session: ${unknown}`));
-  const usage = s.cli(['rm']);
-  assert.equal(usage.status, 1);
-  assert.match(usage.stderr, /^error: missing required argument 'id'/);
-
-  assert.equal(s.ok(['rm', first]), '');
-  assert.ok(!existsSync(pathOf(first)) && existsSync(pathOf(second)));
-});
-
-test('rm finishes tree deletion and cache cleanup when cancelled after deletion starts', async (t) => {
-  const h = localHome(t);
-  const parent = createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
-  const child = createSession({ cwd: h.env.HOME, model: 'faux/faux-1' }, parent);
-  providerData('test', child.id, () => 'cached');
-  const controller = new AbortController();
-  const rename = fsp.rename;
-  t.mock.method(fsp, 'rename', async (from: fs.PathLike, to: fs.PathLike) => {
-    const result = await rename(from, to);
-    if (from === sessionDir(child.id)) controller.abort();
-    return result;
-  });
-  syncBuiltinESMExports();
-  try {
-    await createSlopq().rm(parent.id, { signal: controller.signal });
-  } finally {
-    t.mock.restoreAll();
-    syncBuiltinESMExports();
-  }
-  assert.ok(!existsSync(sessionDir(child.id)));
-  assert.ok(!existsSync(join(sessionsDir(), `.${child.id}`)));
-  assert.equal(
-    providerData('test', child.id, () => 'fresh'),
-    'fresh',
-  );
-  assert.ok(!existsSync(sessionDir(parent.id)));
-});
-
-test('a send racing with rm fails without restoring the deleted session', async (t) => {
-  const s = session(t);
-  withEnv(t, s.env);
-  s.hold('rm-rename');
-  let removing: Promise<string> | undefined;
-  let sending: Promise<string> | undefined;
-  try {
-    removing = s.start('rm', s.id);
-    await s.wait('rm-rename-ready');
-    s.hold('contend');
-    sending = s.start('send', s.id, 'race');
-    await s.wait('send-blocked');
-  } finally {
-    rmSync(s.file('rm-rename'), { force: true });
-  }
-  assert.ok(removing);
-  assert.ok(sending);
-  await assert.rejects(sending, { code: 1, stdout: '', stderr: /ENOENT|Unknown session/ });
-  assert.equal(await removing, '');
-  assert.ok(!existsSync(sessionDir(s.id)));
-  assert.ok(
-    !fs
-      .readdirSync(join(s.env.XDG_STATE_HOME, 'slopq', 'sessions'))
-      .some((name) => name.endsWith(s.id)),
-  );
-});
-
 test('ls skips a session that disappears while it is being read', async (t) => {
   const s = session(t);
   withEnv(t, s.env);
@@ -1844,43 +1708,7 @@ test('wait reports Unknown session when its session disappears', async (t) => {
   });
 });
 
-test('rm closes the lock before the gate when rename fails', async (t) => {
-  const s = session(t);
-  withEnv(t, s.env);
-  const victim = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
-  const dir = sessionDir(victim.id);
-  const lockPath = join(dir, 'lock');
-  const order: string[] = [];
-  let failing = false;
-  const { open, rename } = fsp;
-  t.mock.method(fsp, 'open', async (...args: Parameters<typeof open>) => {
-    const file = await open(...args);
-    const close = file.close.bind(file);
-    file.close = async () => {
-      await close();
-      if (failing) order.push(args[0] === lockPath ? 'lock' : args[0] === dir ? 'gate' : 'other');
-    };
-    return file;
-  });
-  t.mock.method(fsp, 'rename', async (from: fs.PathLike, to: fs.PathLike) => {
-    if (from === dir) {
-      failing = true;
-      throw Object.assign(new Error('rename failed'), { code: 'EACCES' });
-    }
-    return rename(from, to);
-  });
-  syncBuiltinESMExports();
-  try {
-    await assert.rejects(rm(victim.id), /rename failed/);
-  } finally {
-    t.mock.restoreAll();
-    syncBuiltinESMExports();
-  }
-  assert.deepEqual(order, ['lock', 'gate']);
-  assert.ok(existsSync(dir));
-});
-
-test('wait and rm keep flock helper errors instead of treating sessions as gone', async (t) => {
+test('wait keeps flock helper errors instead of treating sessions as gone', async (t) => {
   const s = session(t);
   withEnv(t, s.env);
   const victim = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
@@ -1894,7 +1722,6 @@ test('wait and rm keep flock helper errors instead of treating sessions as gone'
     return true;
   }
   await assert.rejects(wait(victim.id), check);
-  await assert.rejects(rm(victim.id), check);
   assert.ok(existsSync(sessionDir(victim.id)));
 });
 

@@ -98,7 +98,7 @@ test('event followers drain committed events and end when their session is delet
   const stream = slopq.events(id, { follow: true, signal });
   assert.deepEqual((await stream.next()).value, first);
   appendFileSync(log, `${JSON.stringify(last)}\n`);
-  await slopq.rm(id);
+  fs.rmSync(path(id), { recursive: true, force: true });
   assert.deepEqual((await stream.next()).value, last);
   const ending = await stream.next();
   assert.equal(signal.aborted, false, 'follower did not end after session deletion');

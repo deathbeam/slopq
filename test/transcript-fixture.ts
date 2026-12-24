@@ -25,6 +25,39 @@ export function usage(input: number, output: number, cacheRead: number, cacheWri
   };
 }
 
+export function assistantUsage(
+  timestamp: number,
+  {
+    model = 'faux/faux-1',
+    cost = 0,
+    input = 0,
+    output = 0,
+    cacheRead = 0,
+    cacheWrite = 0,
+    stopReason = 'stop',
+  }: {
+    model?: string;
+    cost?: number;
+    input?: number;
+    output?: number;
+    cacheRead?: number;
+    cacheWrite?: number;
+    stopReason?: 'stop' | 'error' | 'aborted';
+  } = {},
+): AssistantMessage {
+  const slash = model.indexOf('/');
+  const tokens = usage(input, output, cacheRead, cacheWrite);
+  return {
+    ...assistant(),
+    api: 'faux',
+    provider: model.slice(0, slash),
+    model: model.slice(slash + 1),
+    usage: { ...tokens, cost: { ...tokens.cost, total: cost } },
+    stopReason,
+    timestamp,
+  };
+}
+
 export function start(id: string) {
   return { type: 'tool_execution_start', toolCallId: id, toolName: 'sample' } as const;
 }

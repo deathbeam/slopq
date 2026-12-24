@@ -11,7 +11,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 
-import { type ExtensionAPI, withFileLock } from 'slopq';
+import { type ExtensionAPI, isMissing, withFileLock } from 'slopq';
 
 const STATUSES = ['pending', 'in_progress', 'completed', 'cancelled', 'blocked'] as const;
 
@@ -114,10 +114,6 @@ function planPath(root: string, id: unknown): string {
     throw new Error(`Plan id "${id}" must be kebab-case, for example my-plan.`);
   if (id === 'run') throw new Error('Plan id "run" is reserved. Choose another id.');
   return join(plansDir(root), `${id}.json`);
-}
-
-function isMissing(error: unknown) {
-  return error instanceof Error && 'code' in error && error.code === 'ENOENT';
 }
 
 function readPlan(root: string, id: string): Plan {
