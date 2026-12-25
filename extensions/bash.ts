@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { constants } from 'node:fs';
-import { open, stat } from 'node:fs/promises';
+import { open } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
 import type { ImageContent, TextContent } from '@earendil-works/pi-ai';
+import { getImageDimensions } from '@earendil-works/pi-tui';
 import { createOutputCollector, type ExtensionAPI, readSettings } from 'slopq';
 
 // Nobody can answer a prompt, close an editor or quit a pager here.
@@ -32,6 +33,7 @@ const nonInteractive = {
 };
 
 const maxBase64Size = 4.5 * 1024 * 1024;
+const maxImageSide = 2000;
 const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 type MimeType = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
@@ -53,40 +55,35 @@ function detectMimeType(data: Buffer): MimeType | undefined {
   return undefined;
 }
 
-function tooLarge(path: string) {
-  return new Error(
-    `Image ${path} is too large: base64 data must be below 4.5 MiB (${maxBase64Size} bytes). Resize the image and try again.`,
-  );
+function tooLarge(path: string, reason: string) {
+  return new Error(`Image ${path} is too large: ${reason}. Resize the image and try again.`);
 }
 
-// shortcut: neither pixel dimensions nor file completeness is checked, upgrade when providers reject such images.
-async function loadImage(path: string, signal?: AbortSignal): Promise<ImageContent | undefined> {
-  signal?.throwIfAborted();
-  let handle: Awaited<ReturnType<typeof open>>;
+function notImage(path: string) {
+  return new Error(`Image ${path} is not a PNG, JPEG, GIF or WebP file.`);
+}
+
+// shortcut: file completeness is not checked and unreadable dimensions are accepted, upgrade when providers reject such images.
+async function loadImage(path: string, signal?: AbortSignal): Promise<ImageContent> {
+  const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
-    const stats = await stat(path);
-    signal?.throwIfAborted();
-    if (!stats.isFile()) return undefined;
-    handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
-  } catch {
-    signal?.throwIfAborted();
-    return undefined;
-  }
-  try {
-    signal?.throwIfAborted();
     const stats = await handle.stat();
-    signal?.throwIfAborted();
-    if (!stats.isFile()) return undefined;
+    if (!stats.isFile()) throw notImage(path);
     const header = Buffer.alloc(12);
     const { bytesRead } = await handle.read(header, 0, header.length, 0);
-    signal?.throwIfAborted();
     const mimeType = detectMimeType(header.subarray(0, bytesRead));
-    if (!mimeType) return undefined;
-    if (base64Size(stats.size) >= maxBase64Size) throw tooLarge(path);
+    if (!mimeType) throw notImage(path);
+    if (base64Size(stats.size) >= maxBase64Size)
+      throw tooLarge(path, `base64 data must be below 4.5 MiB (${maxBase64Size} bytes)`);
     const data = await handle.readFile({ signal });
-    signal?.throwIfAborted();
-    if (base64Size(data.length) >= maxBase64Size) throw tooLarge(path);
-    return { type: 'image', data: data.toString('base64'), mimeType };
+    const base64Data = data.toString('base64');
+    const dimensions = getImageDimensions(base64Data, mimeType);
+    if (dimensions && (dimensions.widthPx > maxImageSide || dimensions.heightPx > maxImageSide))
+      throw tooLarge(
+        path,
+        `${dimensions.widthPx}x${dimensions.heightPx}px exceeds the ${maxImageSide}x${maxImageSide}px limit`,
+      );
+    return { type: 'image', data: base64Data, mimeType };
   } finally {
     await handle.close();
   }
@@ -126,7 +123,7 @@ export default function register(api: ExtensionAPI) {
           items: { type: 'string', minLength: 1 },
           maxItems: 4,
           description:
-            'PNG, JPEG, GIF or WebP paths with base64 data below 4.5 MiB per image, attached after the command succeeds.',
+            'PNG, JPEG, GIF or WebP paths with base64 data below 4.5 MiB and each side at most 2000 px per image, attached after the command succeeds.',
         },
       },
       required: ['command'],
@@ -178,13 +175,6 @@ export default function register(api: ExtensionAPI) {
           const resolved = resolve(ctx.cwd, path);
           try {
             const image = await loadImage(resolved, signal);
-            if (!image) {
-              content.push({
-                type: 'text',
-                text: `Image ${path} could not be opened or is not a PNG, JPEG, GIF or WebP file.`,
-              });
-              continue;
-            }
             content.push(
               { type: 'text', text: `Read image file ${path} [${image.mimeType}]` },
               image,

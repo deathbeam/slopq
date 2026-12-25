@@ -8,6 +8,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -19,6 +20,7 @@ import { promisify } from 'node:util';
 
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 
+import { createEventWriter } from '../src/log.ts';
 import type { SessionEvent, SessionMessage, SessionMeta, SessionStatus } from '../src/session.ts';
 
 interface SessionFiles {
@@ -210,6 +212,15 @@ export function home(t: TestContext) {
   function pending(id: string) {
     return readdirSync(path(id, 'inbox')).sort();
   }
+  function markUsed(id: string) {
+    createEventWriter(path(id))({ type: 'text_delta', delta: '' });
+  }
+  function setParent(id: string, parentId: string) {
+    writeFileSync(path(id, 'meta.json'), JSON.stringify({ ...json(id, 'meta'), parentId }));
+    const workers = path(parentId, 'workers');
+    mkdirSync(workers, { recursive: true, mode: 0o700 });
+    symlinkSync(`../../${id}`, join(workers, id));
+  }
   function unlocked(id: string) {
     return (
       spawnSync('flock', ['-n', path(id), 'flock', '-n', path(id, 'lock'), 'true'], {
@@ -234,11 +245,20 @@ export function home(t: TestContext) {
     path,
     json,
     pending,
+    markUsed,
+    setParent,
     unlocked,
     idle,
     events: (id: string) => log(id, 'events'),
     messages: (id: string) => log(id, 'messages'),
   };
+}
+
+export function createdSession(h: ReturnType<typeof home>, known: Set<string>) {
+  const created = readdirSync(h.path('')).find((id) => !id.startsWith('.') && !known.has(id));
+  if (!created) return '';
+  known.add(created);
+  return created;
 }
 
 export function localHome(t: TestContext) {

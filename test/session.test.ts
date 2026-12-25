@@ -1,5 +1,14 @@
 import assert from 'node:assert/strict';
-import { readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
@@ -15,17 +24,26 @@ import { parseModel, slopq } from 'slopq';
 
 import { run } from '../src/agent.ts';
 import { createRuntime } from '../src/extensions.ts';
-import { createSession, loadSession, type SessionMeta, sessionConfig } from '../src/session.ts';
+import {
+  createSession,
+  cwdKey,
+  loadSession,
+  type SessionMeta,
+  sessionConfig,
+  sessionsDir,
+} from '../src/session.ts';
 import { freshAgent } from './agent.ts';
 import { faux } from './faux.ts';
 import { gitProject, home, localHome, withEnvironment, writeAgent } from './home.ts';
 import { script } from './stream-fixture.ts';
 
 test('new creates independent private sessions, not keyed by cwd', (t) => {
-  const { env, ok, path } = home(t);
+  const { env, ok, path, markUsed } = home(t);
   env.UNRELATED = 'do not persist';
   const first = ok(['new', '--model', 'faux/faux-1']).trim();
   const second = ok(['new', '--model', 'faux/a/b']).trim();
+  markUsed(first);
+  markUsed(second);
   assert.notEqual(first, second);
   const then = Date.now() / 1000 - 9000;
   for (const id of [first, second]) {
@@ -47,6 +65,24 @@ test('new creates independent private sessions, not keyed by cwd', (t) => {
   assert.equal(session.model, 'faux/a/b');
   assert.equal(session.agent, 'default');
   assert.ok(!('role' in session));
+});
+
+test('worker and cwd links are relative and a missing parent leaves no temporary session', (t) => {
+  const h = localHome(t);
+  const parent = createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
+  const child = createSession({}, parent);
+  const workerLink = h.path(parent.id, `workers/${child.id}`);
+  const cwdLink = join(h.env.XDG_STATE_HOME, 'slopq', 'by-cwd', cwdKey(parent.cwd), child.id);
+  assert.equal(readlinkSync(workerLink), `../../${child.id}`);
+  assert.equal(readlinkSync(cwdLink), `../../sessions/${child.id}`);
+  assert.equal(statSync(h.path(parent.id, 'workers')).mode & 0o777, 0o700);
+
+  rmSync(h.path(parent.id), { recursive: true });
+  assert.ok(existsSync(h.path(child.id)));
+  const before = readdirSync(sessionsDir()).sort();
+  assert.throws(() => createSession({}, parent), { code: 'ENOENT' });
+  assert.deepEqual(readdirSync(sessionsDir()).sort(), before);
+  assert.ok(!existsSync(h.path(parent.id)));
 });
 
 test('legacy dirs metadata loads and runs without migration', async (t) => {

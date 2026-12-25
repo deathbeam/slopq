@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
@@ -358,7 +358,7 @@ test('extensions load in basename order and override bundled files', (t) => {
 });
 
 test('XDG filenames shadow bundled tools and management warns while agents fail', (t) => {
-  const { extension, fake, cli, pending } = home(t);
+  const { extension, fake, cli, pending, path } = home(t);
   fake();
   extension(
     'bash.mjs',
@@ -377,8 +377,11 @@ test('XDG filenames shadow bundled tools and management warns while agents fail'
     return result.stdout;
   }
   const id = managed(['new', '--model', 'faux/faux-1']).trim();
+  const queued = path(id, 'inbox/queued');
+  writeFileSync(queued, JSON.stringify({ text: 'queued' }));
   assert.match(managed(['ls']), new RegExp(id));
   assert.equal(managed(['events', id]), '');
+  rmSync(queued);
   const request = managed(['send', id, 'test']).trim();
   assert.match(cli(['wait', id]).stderr, /bad.mjs.*typo/);
   assert.deepEqual(pending(id), [request]);

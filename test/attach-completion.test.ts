@@ -28,7 +28,7 @@ import {
   wrapFlock,
 } from './attach-helpers.ts';
 import { authPath } from './auth-fixture.ts';
-import { home, localHome, until, writeAgent } from './home.ts';
+import { createdSession, home, localHome, until, writeAgent } from './home.ts';
 import { lines } from './transcript-fixture.ts';
 
 type EditorInputEvent = {
@@ -279,7 +279,7 @@ test('PTY completes arguments without changing what Enter runs', async (t) => {
   );
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const other = ok(['new', '--model', 'faux/faux-1']).trim();
-  writeFileSync(path(id, 'meta.json'), JSON.stringify({ ...h.json(id, 'meta'), parentId: other }));
+  h.setParent(id, other);
   ok(['send', other, 'other subject']);
   await idle(other);
   const unrelated = ok(['new', '--model', 'faux/faux-1']).trim();
@@ -384,6 +384,7 @@ test('PTY does not treat an extension id argument as a session completion', asyn
   const h = home(t);
   const { env, ok, extension } = h;
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  h.markUsed(id);
   extension(
     'id.mjs',
     `export default api => api.registerCommand('ext', command => {
@@ -460,10 +461,9 @@ test('PTY Enter submits complete option input on the first press', async (t) => 
   fake();
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const worker = ok(['new', '--model', 'faux/faux-1']).trim();
-  writeFileSync(
-    h.path(worker, 'meta.json'),
-    JSON.stringify({ ...h.json(worker, 'meta'), parentId: id }),
-  );
+  h.setParent(worker, id);
+  h.markUsed(id);
+  h.markUsed(worker);
   const screen = await attached(t, env, id);
 
   await runs(screen, '/ls --state idle', worker);
@@ -480,6 +480,8 @@ test('PTY Enter submits a complete directory option', async (t) => {
   const cwd = join(env.HOME, 'project');
   mkdirSync(join(cwd, 'alpha'), { recursive: true });
   const id = ok(['new', '--model', 'faux/faux-1', '--cwd', cwd]).trim();
+  h.markUsed(id);
+  const known = new Set([id]);
   const screen = await attached(t, env, id);
   const before = screen.text().length;
   screen.type('/new --cwd alpha');
@@ -488,7 +490,7 @@ test('PTY Enter submits a complete directory option', async (t) => {
   screen.type('\r');
   let created = '';
   await until(() => {
-    created = listedIds(ok(['ls'])).find((value) => value !== id) ?? '';
+    created = createdSession(h, known);
     return created !== '';
   }, 5000);
   assert.equal(h.json(created, 'meta').cwd, join(cwd, 'alpha'));
@@ -540,9 +542,11 @@ test('PTY slash commands accept quoted arguments and reject unmatched quotes', a
   const spaced = join(cwd, 'dir with space');
   mkdirSync(spaced, { recursive: true });
   const id = ok(['new', '--model', 'faux/faux-1', '--cwd', cwd]).trim();
+  h.markUsed(id);
+  const known = new Set([id]);
   const screen = await attached(t, env, id);
   await screen.shows('/new --cwd "dir with space" --model faux/faux-1\r', 'Ctrl+C detach');
-  const created = listedIds(ok(['ls', '--cwd', spaced]))[0];
+  const created = createdSession(h, known);
   assert.ok(created);
   assert.equal(h.json(created, 'meta').cwd, spaced);
   assert.equal(h.json(created, 'meta').model, 'faux/faux-1');
@@ -569,13 +573,15 @@ test('PTY completes and runs a quoted directory containing spaces', async (t) =>
   const spaced = join(cwd, 'dir with space');
   mkdirSync(spaced, { recursive: true });
   const id = ok(['new', '--model', 'faux/faux-1', '--cwd', cwd]).trim();
+  h.markUsed(id);
+  const known = new Set([id]);
   const screen = await attached(t, env, id);
   await screen.shows('/new --cwd "dir with', 'dir with space/');
   await screen.shows('\t', '/new --cwd "dir with space/"');
   screen.type('\r');
   let created = '';
   await until(() => {
-    created = listedIds(ok(['ls', '--cwd', spaced]))[0] ?? '';
+    created = createdSession(h, known);
     return created !== '';
   });
   assert.equal(h.json(created, 'meta').cwd, spaced);
@@ -591,13 +597,15 @@ test('PTY quoted trailing whitespace stays in the directory argument', async (t)
   const spaced = join(cwd, 'foo ');
   mkdirSync(spaced, { recursive: true });
   const id = ok(['new', '--model', 'faux/faux-1', '--cwd', cwd]).trim();
+  h.markUsed(id);
+  const known = new Set([id]);
   const screen = await attached(t, env, id);
   await screen.shows('/new --cwd "foo "', '/new --cwd "foo "');
   await sleep(100);
   screen.type('\r');
   let created = '';
   await until(() => {
-    created = listedIds(ok(['ls', '--cwd', spaced]))[0] ?? '';
+    created = createdSession(h, known);
     return created !== '';
   }, 2000);
   assert.equal(h.json(created, 'meta').cwd, spaced);
@@ -614,6 +622,8 @@ for (const name of ['with space', 'quote"dir', "it's", 'back\\slash'])
     const directory = join(cwd, name, 'child');
     mkdirSync(directory, { recursive: true });
     const id = ok(['new', '--model', 'faux/faux-1', '--cwd', cwd]).trim();
+    h.markUsed(id);
+    const known = new Set([id]);
     const screen = await attached(t, env, id);
     await screen.shows('/new --cwd ', `${name}/`);
     screen.type('\t');
@@ -624,7 +634,7 @@ for (const name of ['with space', 'quote"dir', "it's", 'back\\slash'])
     screen.type('\r');
     let created = '';
     await until(() => {
-      created = listedIds(ok(['ls', '--cwd', directory]))[0] ?? '';
+      created = createdSession(h, known);
       return created !== '';
     }, 2000);
     assert.equal(h.json(created, 'meta').cwd, directory);
@@ -672,13 +682,15 @@ test('PTY attach expands home in path options and completed paths', async (t) =>
   const foo = join(env.HOME, 'foo');
   for (const directory of [project, nested, foo]) mkdirSync(directory, { recursive: true });
   const id = ok(['new', '--model', 'faux/faux-1', '--cwd', project]).trim();
+  h.markUsed(id);
+  const known = new Set([id]);
   const screen = await attached(t, env, id);
   await screen.shows('/ls --cwd ~/project\r', id);
 
   await screen.shows('/new --cwd ~/project\r', 'Ctrl+C detach');
   let created = '';
   await until(() => {
-    created = listedIds(ok(['ls', '--cwd', project])).find((value) => value !== id) ?? '';
+    created = createdSession(h, known);
     return created !== '';
   });
   assert.equal(h.json(created, 'meta').cwd, project);
@@ -692,7 +704,7 @@ test('PTY attach expands home in path options and completed paths', async (t) =>
   screen.type('\r');
   let completed = '';
   await until(() => {
-    completed = listedIds(ok(['ls', '--cwd', nested]))[0] ?? '';
+    completed = createdSession(h, known);
     return completed !== '';
   });
   assert.equal(h.json(completed, 'meta').cwd, nested);
@@ -700,7 +712,7 @@ test('PTY attach expands home in path options and completed paths', async (t) =>
   await screen.shows('/new --cwd ~//foo\r', 'Ctrl+C detach');
   let joined = '';
   await until(() => {
-    joined = listedIds(ok(['ls', '--cwd', foo]))[0] ?? '';
+    joined = createdSession(h, known);
     return joined !== '';
   }, 2000);
   assert.equal(h.json(joined, 'meta').cwd, foo);
@@ -709,9 +721,17 @@ test('PTY attach expands home in path options and completed paths', async (t) =>
     return listedIds(ok(['ls', '--cwd', env.HOME]));
   }
   await screen.shows('/new --cwd ~\r', 'Ctrl+C detach');
-  await until(() => homeIds().length === 1);
+  let firstHomeId = '';
+  await until(() => (firstHomeId = createdSession(h, known)) !== '');
+  assert.deepEqual(homeIds(), []);
+  h.markUsed(firstHomeId);
+  assert.equal(homeIds().length, 1);
   await screen.shows('/new --cwd "~"\r', 'Ctrl+C detach');
-  await until(() => homeIds().length === 2);
+  let secondHomeId = '';
+  await until(() => (secondHomeId = createdSession(h, known)) !== '');
+  assert.equal(homeIds().length, 1);
+  h.markUsed(secondHomeId);
+  assert.equal(homeIds().length, 2);
   for (const homeId of homeIds()) assert.equal(h.json(homeId, 'meta').cwd, env.HOME);
   screen.type('\x03');
   await screen.done();
@@ -827,7 +847,7 @@ test('PTY Enter prefers the fully typed name', async (t) => {
 });
 
 test('PTY Enter submits input that is newer than the open menu', async (t) => {
-  const { env, fake, ok, messages, events, extension } = home(t);
+  const { env, fake, ok, messages, events, extension, markUsed } = home(t);
   fake();
   extension(
     'subcommand.mjs',
@@ -837,6 +857,7 @@ test('PTY Enter submits input that is newer than the open menu', async (t) => {
      })`,
   );
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  markUsed(id);
   const screen = await attached(t, env, id);
   await screen.shows('/l', 'List sessions');
   await screen.shows('s\r', id);
@@ -905,7 +926,7 @@ test('PTY Enter submits while async option completion is pending', async (t) => 
   const parent = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
   const screen = await attached(t, env, first.id);
   await screen.shows('/ls', 'List sessions');
-  const blocked = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const blocked = createSession({}, parent);
   writeFileSync(path(blocked.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
   const held = holdDirectoryGate(t, path(blocked.id), env.HOME);
   await until(() => existsSync(held.ready));
@@ -1114,10 +1135,9 @@ test('PTY retries a failed session listing after metadata is repaired', async (t
   const { env, ok, path } = h;
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const other = ok(['new', '--model', 'faux/faux-1']).trim();
-  writeFileSync(
-    path(other, 'meta.json'),
-    JSON.stringify({ ...h.json(other, 'meta'), parentId: id }),
-  );
+  h.setParent(other, id);
+  h.markUsed(id);
+  h.markUsed(other);
   writeFileSync(
     path(other, 'messages.jsonl'),
     `${JSON.stringify({ role: 'user', content: [{ type: 'text', text: 'recovered subject' }] })}\n`,
@@ -1226,10 +1246,9 @@ test('PTY extension commands use attach context and shared completion kinds', as
   );
   const first = ok(['new', '--model', 'faux/faux-1']).trim();
   const second = ok(['new', '--model', 'faux/faux-2']).trim();
-  writeFileSync(
-    h.path(second, 'meta.json'),
-    JSON.stringify({ ...h.json(second, 'meta'), parentId: first }),
-  );
+  h.setParent(second, first);
+  h.markUsed(first);
+  h.markUsed(second);
   const screen = await attached(t, env, first);
   await screen.shows(`/jump ${second.slice(0, 8)}`, second);
   await screen.shows('\t', `/jump ${second}`);

@@ -39,6 +39,7 @@ import {
 } from './attach-helpers.ts';
 import { authPath, readAuth } from './auth-fixture.ts';
 import {
+  createdSession,
   holdRunnerLock,
   home,
   localHome,
@@ -551,12 +552,14 @@ async function lsThroughCommandContext(session: Session, args: string[] = []) {
 }
 
 test('attached ls lists the session and its direct workers by default', async (t) => {
-  const { env } = localHome(t);
+  const { env, markUsed } = localHome(t);
   const parent = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
   const worker = createSession({ cwd: env.HOME }, parent);
   const grandchild = createSession({ cwd: env.HOME }, worker);
   const otherParent = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
   const otherWorker = createSession({ cwd: env.HOME }, otherParent);
+  for (const session of [parent, worker, grandchild, otherParent, otherWorker])
+    markUsed(session.id);
 
   const direct = await lsThroughCommandContext(parent);
   assert.deepEqual(listedIds(direct), [parent.id, worker.id].sort());
@@ -1197,16 +1200,14 @@ test('PTY commands reuse CLI operations and preserve literal slash prompts', asy
   attachFixture(h);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const other = ok(['new', '--model', 'faux/faux-1']).trim();
-  writeFileSync(
-    h.path(other, 'meta.json'),
-    JSON.stringify({ ...h.json(other, 'meta'), parentId: id }),
-  );
+  h.setParent(other, id);
   ok(['send', id, 'final-answer']);
   await idle(id);
   assert.equal(ok(['attach', other], '/clear\n/login fake --api-key\n'), '');
   assert.deepEqual(messages(other), []);
   assert.deepEqual(events(other), []);
   assert.ok(!existsSync(authPath(env)));
+  writeFileSync(h.path(other, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
 
   const fetchMode = join(env.HOME, 'fetch-mode');
   const fetchLog = join(env.HOME, 'fetch-log');
@@ -1401,10 +1402,9 @@ test('PTY isolates extension callback failures to the requested command', async 
   h.fake();
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const worker = ok(['new', '--model', 'faux/faux-1']).trim();
-  writeFileSync(
-    h.path(worker, 'meta.json'),
-    JSON.stringify({ ...h.json(worker, 'meta'), parentId: id }),
-  );
+  h.setParent(worker, id);
+  h.markUsed(id);
+  h.markUsed(worker);
   h.extension(
     'a-bad.mjs',
     `export default api => api.registerCommand('bad', (command, ctx) => {
@@ -1676,7 +1676,8 @@ test('PTY switches sessions while the first keeps working and leaks no listeners
 });
 
 test('PTY new inherits the session settings and lets options win', async (t) => {
-  const { env, fake, ok, path, json, messages, idle } = home(t);
+  const h = home(t);
+  const { env, fake, ok, json, messages, idle } = h;
   fake();
   const cwd = join(env.HOME, 'project');
   mkdirSync(cwd);
@@ -1687,15 +1688,10 @@ test('PTY new inherits the session settings and lets options win', async (t) => 
   const id = ok(['new', ...options, '--cwd', cwd]).trim();
   const original = json(id, 'meta');
   const parentId = ok(['new', ...options]).trim();
-  writeFileSync(path(id, 'meta.json'), JSON.stringify({ ...original, parentId }));
+  h.setParent(id, parentId);
   const known = new Set([id, parentId]);
   function created() {
-    const [created] = ok(['ls'])
-      .split('\n')
-      .map((row) => row.split('\t')[0])
-      .filter((id) => id && !known.has(id));
-    known.add(created);
-    return created;
+    return createdSession(h, known);
   }
   const screen = await attached(t, env, id);
   await until(() => screen.text().includes('faux/faux-2:high'));
@@ -1900,7 +1896,9 @@ test('PTY resolves relative paths from the session directory', async (t) => {
   writeSkill(sub, 'tidy', '---\nname: tidy\ndescription: Tidy up\n---\nTidy.');
   const id = ok(['new', '--model', 'faux/faux-1', '--cwd', cwd]).trim();
   const parent = ok(['new', '--model', 'faux/faux-1']).trim();
-  writeFileSync(h.path(id, 'meta.json'), JSON.stringify({ ...json(id, 'meta'), parentId: parent }));
+  h.setParent(id, parent);
+  h.markUsed(id);
+  const known = new Set([id, parent]);
   const screen = await attached(t, env, id);
   await screen.shows(`/ls --parent ${parent} --cwd .\r`, id);
   await screen.shows('/agents --cwd sub\r', 'sub/.agents/agents/local.md');
@@ -1909,7 +1907,8 @@ test('PTY resolves relative paths from the session directory', async (t) => {
   await screen.shows('/new --cwd sub\r', 'Ctrl+C detach');
   screen.type('\x03');
   await screen.done();
-  const [created] = ok(['ls', '--cwd', sub]).split('\t');
+  const created = createdSession(h, known);
+  assert.ok(created);
   assert.equal(json(created, 'meta').cwd, sub);
 });
 
@@ -1948,9 +1947,11 @@ test('PTY prompt prints the saved prompt unless options request a rebuild', asyn
 });
 
 test('PTY usage reports the attached tree without including unrelated sessions', async (t) => {
-  const { env, ok, path } = localHome(t);
+  const { env, ok, path, markUsed } = localHome(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const other = ok(['new', '--model', 'faux/faux-1']).trim();
+  markUsed(id);
+  markUsed(other);
   const timestamp = new Date().setHours(0, 0, 0, 0);
   const options = { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 };
   writeFileSync(

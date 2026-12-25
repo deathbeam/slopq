@@ -5,7 +5,7 @@ import type { AuthInteraction } from '@earendil-works/pi-ai';
 
 import { type LoginOptions, login, logout } from './auth.ts';
 import { requireDirectory } from './config.ts';
-import { parseRecords, readBatches } from './log.ts';
+import { loadImages, parseRecords, readBatches } from './log.ts';
 import type { ListModelsOptions, ProviderStatus } from './models.ts';
 import {
   type AgentInfo,
@@ -164,7 +164,7 @@ export function createSlopq(session?: SessionConfig | Session) {
       for await (const { data } of readBatches(join(dir, 'messages.jsonl'), { signal })) {
         for (const message of parseRecords<SessionMessage>(data)) {
           if (signal?.aborted) return;
-          yield message;
+          yield loadImages(message);
         }
       }
     },

@@ -4,6 +4,7 @@ import fs, {
   existsSync,
   mkdirSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -18,11 +19,17 @@ import test from 'node:test';
 import { type ListSessionsOptions, slopq } from 'slopq';
 
 import { createSlopq } from '../src/api.ts';
-import { lastRecord } from '../src/log.ts';
+import { createEventWriter, lastRecord } from '../src/log.ts';
 import { listSessions } from '../src/runner.ts';
-import { createSession, loadSession } from '../src/session.ts';
+import { createSession, cwdKey, loadSession, sessionDir } from '../src/session.ts';
 import { bin, holdRunnerLock, home, localHome, scriptSync } from './home.ts';
 import { assistantUsage, lines } from './transcript-fixture.ts';
+
+function createUsedSession(...args: Parameters<typeof createSession>) {
+  const session = createSession(...args);
+  createEventWriter(sessionDir(session.id))({ type: 'clear' });
+  return session;
+}
 
 test('ls orders status and event activity, shows one line of the first committed prompt and resets on clear', (t) => {
   const { env, ok, path } = home(t);
@@ -30,6 +37,8 @@ test('ls orders status and event activity, shows one line of the first committed
   mkdirSync(cwd);
   const first = ok(['new', '--agent', 'worker', '--cwd', cwd, '--model', 'faux/faux-1']).trim();
   const second = ok(['new', '--model', 'faux/faux-1']).trim();
+  createEventWriter(path(first))({ type: 'clear' });
+  createEventWriter(path(second))({ type: 'clear' });
   const history = path(first, 'messages.jsonl');
   assert.deepEqual(lastRecord(history), { record: undefined, end: 0, torn: false });
   function user(text: string) {
@@ -59,9 +68,9 @@ test('ls orders status and event activity, shows one line of the first committed
 
 test('ls reads workers before parents at every depth and computes waiting before scoping', async (t) => {
   const { env, path } = localHome(t);
-  const parent = createSession({ model: 'faux/faux-1' });
-  const child = createSession({}, loadSession(parent.id));
-  const worker = createSession({}, loadSession(child.id));
+  const parent = createUsedSession({ model: 'faux/faux-1' });
+  const child = createUsedSession({}, loadSession(parent.id));
+  const worker = createUsedSession({}, loadSession(child.id));
   const order: string[] = [];
   const readFile = fsp.readFile;
   const readDir = fsp.readdir;
@@ -102,10 +111,10 @@ test('ls reads workers before parents at every depth and computes waiting before
 
 test('ls leaves session files unchanged and probes only running or pending sessions', async (t) => {
   const { env, ok, path } = localHome(t);
-  const idle = createSession({ model: 'faux/faux-1' });
-  const pending = createSession({ model: 'faux/faux-1' });
+  const idle = createUsedSession({ model: 'faux/faux-1' });
+  const pending = createUsedSession({ model: 'faux/faux-1' });
   writeFileSync(path(pending.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
-  const errored = createSession({ model: 'faux/faux-1' });
+  const errored = createUsedSession({ model: 'faux/faux-1' });
   writeFileSync(
     path(errored.id, 'status.json'),
     JSON.stringify({ state: 'error', message: 'failed' }),
@@ -117,6 +126,10 @@ test('ls leaves session files unchanged and probes only running or pending sessi
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         const file = join(dir, entry.name);
         const key = rel ? `${rel}/${entry.name}` : entry.name;
+        if (entry.isSymbolicLink()) {
+          result[key] = `link:${readlinkSync(file)}`;
+          continue;
+        }
         const info = statSync(file);
         result[key] = entry.isDirectory()
           ? `dir:${info.mode}:${info.mtimeMs}`
@@ -160,7 +173,7 @@ test('ls leaves session files unchanged and probes only running or pending sessi
 
 test('ls shows error for a running status with no lock and does not create the lock', async (t) => {
   const { path } = localHome(t);
-  const id = createSession({ model: 'faux/faux-1' }).id;
+  const id = createUsedSession({ model: 'faux/faux-1' }).id;
   writeFileSync(
     path(id, 'status.json'),
     JSON.stringify({ state: 'running', runId: 'stale', pid: 999999 }),
@@ -187,12 +200,12 @@ test('ls filters by cwd and state for API and CLI and validates before listing',
   mkdirSync(nested, { recursive: true });
   const link = join(root, 'work-link');
   symlinkSync(dir, link);
-  const rootIdle = createSession({ cwd: root, model: 'faux/faux-1' }).id;
-  const dirIdle = createSession({ cwd: dir, model: 'faux/faux-1' }).id;
-  const dirPending = createSession({ cwd: dir, model: 'faux/faux-1' }).id;
+  const rootIdle = createUsedSession({ cwd: root, model: 'faux/faux-1' }).id;
+  const dirIdle = createUsedSession({ cwd: dir, model: 'faux/faux-1' }).id;
+  const dirPending = createUsedSession({ cwd: dir, model: 'faux/faux-1' }).id;
   writeFileSync(path(dirPending, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
-  const dirWaiting = createSession({ cwd: dir, model: 'faux/faux-1' }).id;
-  const nestedPending = createSession({ cwd: nested }, loadSession(dirWaiting)).id;
+  const dirWaiting = createUsedSession({ cwd: dir, model: 'faux/faux-1' }).id;
+  const nestedPending = createUsedSession({ cwd: nested }, loadSession(dirWaiting)).id;
   writeFileSync(path(nestedPending, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
   holdRunnerLock(t, path(nestedPending, 'lock'));
   function sorted(...values: string[]) {
@@ -255,10 +268,70 @@ test('ls filters by cwd and state for API and CLI and validates before listing',
 
   const gone = join(root, 'gone');
   mkdirSync(gone);
-  const goneId = createSession({ cwd: gone, model: 'faux/faux-1' }).id;
+  const goneId = createUsedSession({ cwd: gone, model: 'faux/faux-1' }).id;
   rmSync(gone, { recursive: true });
   assert.deepEqual(ids(await slopq.ls({ cwd: gone })), [goneId]);
   assert.deepEqual(cliIds(ok(['ls', '--cwd', gone])), [goneId]);
+});
+
+test('cwd index matches the full scan and derives waiting through other-cwd workers', async (t) => {
+  const h = localHome(t);
+  const dir = join(h.env.HOME, 'dir');
+  const other = join(h.env.HOME, 'other');
+  mkdirSync(dir);
+  mkdirSync(other);
+  const parent = createUsedSession({ cwd: dir, model: 'faux/faux-1' });
+  const worker = createUsedSession({ cwd: other }, loadSession(parent.id));
+  createUsedSession({ cwd: dir, model: 'faux/faux-1' });
+  writeFileSync(
+    h.path(worker.id, 'status.json'),
+    JSON.stringify({ state: 'running', runId: 'held', pid: process.pid }),
+  );
+  holdRunnerLock(t, h.path(worker.id, 'lock'));
+
+  const expected = (await listSessions()).filter((row) => row.cwd === dir);
+  const actual = await listSessions(undefined, { cwd: dir });
+  assert.deepEqual(actual, expected);
+  assert.equal(actual.find((row) => row.id === parent.id)?.state, 'waiting');
+  assert.ok(!actual.some((row) => row.id === worker.id));
+});
+
+test('cwd index collisions do not leak rows between directories', async (t) => {
+  const h = localHome(t);
+  const first = join(h.env.HOME, 'a/b');
+  const second = join(h.env.HOME, 'a-b');
+  mkdirSync(first, { recursive: true });
+  mkdirSync(second);
+  assert.equal(cwdKey(first), cwdKey(second));
+  const one = createUsedSession({ cwd: first, model: 'faux/faux-1' });
+  const two = createUsedSession({ cwd: second, model: 'faux/faux-1' });
+
+  assert.deepEqual(
+    (await slopq.ls({ cwd: first })).map((row) => row.id),
+    [one.id],
+  );
+  assert.deepEqual(
+    (await slopq.ls({ cwd: second })).map((row) => row.id),
+    [two.id],
+  );
+});
+
+test('cwd index skips entries whose session is missing and does not fall back when the index is missing', async (t) => {
+  const h = localHome(t);
+  const dir = join(h.env.HOME, 'dir');
+  mkdirSync(dir);
+  const deleted = createUsedSession({ cwd: dir, model: 'faux/faux-1' });
+  rmSync(h.path(deleted.id), { recursive: true });
+  assert.deepEqual(await slopq.ls({ cwd: dir }), []);
+
+  const existing = createUsedSession({ cwd: dir, model: 'faux/faux-1' });
+  const index = join(h.env.XDG_STATE_HOME, 'slopq', 'by-cwd', cwdKey(dir));
+  rmSync(index, { recursive: true });
+  assert.deepEqual(
+    (await listSessions()).map((row) => row.id),
+    [existing.id],
+  );
+  assert.deepEqual(await slopq.ls({ cwd: dir }), []);
 });
 
 test('ls filters a parent and its direct workers and intersects with the bound scope', async (t) => {
@@ -267,11 +340,11 @@ test('ls filters a parent and its direct workers and intersects with the bound s
   const other = join(env.HOME, 'other');
   mkdirSync(dir);
   mkdirSync(other);
-  const rootA = createSession({ cwd: dir, model: 'faux/faux-1' }).id;
-  const childA = createSession({ cwd: dir }, loadSession(rootA)).id;
-  const grandA = createSession({ cwd: other }, loadSession(childA)).id;
+  const rootA = createUsedSession({ cwd: dir, model: 'faux/faux-1' }).id;
+  const childA = createUsedSession({ cwd: dir }, loadSession(rootA)).id;
+  const grandA = createUsedSession({ cwd: other }, loadSession(childA)).id;
   writeFileSync(path(grandA, 'status.json'), JSON.stringify({ state: 'error' }));
-  const rootB = createSession({ cwd: dir, model: 'faux/faux-1' }).id;
+  const rootB = createUsedSession({ cwd: dir, model: 'faux/faux-1' }).id;
   function ids(rows: readonly { id: string }[]) {
     return rows.map(({ id }) => id);
   }
@@ -293,6 +366,7 @@ test('ls filters a parent and its direct workers and intersects with the bound s
   assert.deepEqual(ids(await slopq.ls({ parent: childA, state: ['error'] })), [grandA]);
   assert.deepEqual(ids(await slopq.ls({ parent: grandA })), [grandA]);
   assert.deepEqual(ids(await slopq.ls({ parent: 'unknown' })), []);
+  assert.deepEqual(ids(await slopq.ls({ parent: '00000000-0000-0000-0000-000000000000' })), []);
   assert.deepEqual(cliIds(ok(['ls', '--parent', rootA])), [rootA, childA]);
   assert.deepEqual(cliIds(ok(['ls', '--parent', rootA, '--cwd', dir])), [rootA, childA]);
   assert.deepEqual(cliIds(ok(['ls', '--parent', rootA, '--state', 'idle'])), [rootA, childA]);
@@ -303,7 +377,19 @@ test('ls filters a parent and its direct workers and intersects with the bound s
   assert.deepEqual(ids(await bound.ls({ parent: rootB })), []);
   assert.deepEqual(ids(await bound.ls({ parent: rootA, cwd: other })), []);
   rmSync(path(rootA), { recursive: true });
-  assert.deepEqual(ids(await slopq.ls({ parent: rootA })), [childA]);
+  assert.deepEqual(ids(await slopq.ls({ parent: rootA })), []);
+  assert.ok(ids(await slopq.ls()).includes(childA));
+
+  const expected = (await listSessions())
+    .filter((row) => row.id === childA || row.parentId === childA)
+    .toSorted((a, b) => a.id.localeCompare(b.id));
+  writeFileSync(path(rootB, 'meta.json'), '{');
+  assert.deepEqual(
+    (await slopq.ls({ parent: childA })).toSorted((a, b) => a.id.localeCompare(b.id)),
+    expected,
+  );
+  await assert.rejects(listSessions(), SyntaxError);
+
   const bad = cli(['ls', '--parent']);
   assert.equal(bad.status, 1);
   assert.equal(bad.stdout, '');
@@ -313,13 +399,13 @@ test('ls filters a parent and its direct workers and intersects with the bound s
 test('ls --active includes active sessions and only the latest root by subtree activity', (t) => {
   const { env, cli, ok, path } = localHome(t);
   const options = { cwd: env.HOME, model: 'faux/faux-1' };
-  const running = createSession(options);
-  const waiting = createSession(options);
-  const pendingWorker = createSession({}, waiting);
-  const idleWorker = createSession({}, waiting);
-  const finished = createSession(options);
-  const idle = createSession(options);
-  const errored = createSession(options);
+  const running = createUsedSession(options);
+  const waiting = createUsedSession(options);
+  const pendingWorker = createUsedSession({}, waiting);
+  const idleWorker = createUsedSession({}, waiting);
+  const finished = createUsedSession(options);
+  const idle = createUsedSession(options);
+  const errored = createUsedSession(options);
   writeFileSync(
     path(running.id, 'status.json'),
     JSON.stringify({ state: 'running', runId: 'held', pid: process.pid }),
@@ -399,15 +485,15 @@ test('ls renders a terminal tree ordered by newest subtree activity and keeps pi
   const other = join(env.HOME, 'other');
   mkdirSync(dir);
   mkdirSync(other);
-  const P = createSession({ cwd: dir, model: 'faux/faux-1' }).id;
-  const C1 = createSession({ cwd: dir }, loadSession(P)).id;
-  const G1 = createSession({ cwd: dir }, loadSession(C1)).id;
-  const C2 = createSession({ cwd: dir }, loadSession(P)).id;
-  const Q = createSession({ cwd: dir, model: 'faux/faux-1' }).id;
-  const H = createSession({ cwd: other, model: 'faux/faux-1' }).id;
-  const V = createSession({ cwd: dir }, loadSession(H)).id;
-  const D = createSession({ cwd: dir, model: 'faux/faux-1' }).id;
-  const M = createSession({ cwd: dir }, loadSession(D)).id;
+  const P = createUsedSession({ cwd: dir, model: 'faux/faux-1' }).id;
+  const C1 = createUsedSession({ cwd: dir }, loadSession(P)).id;
+  const G1 = createUsedSession({ cwd: dir }, loadSession(C1)).id;
+  const C2 = createUsedSession({ cwd: dir }, loadSession(P)).id;
+  const Q = createUsedSession({ cwd: dir, model: 'faux/faux-1' }).id;
+  const H = createUsedSession({ cwd: other, model: 'faux/faux-1' }).id;
+  const V = createUsedSession({ cwd: dir }, loadSession(H)).id;
+  const D = createUsedSession({ cwd: dir, model: 'faux/faux-1' }).id;
+  const M = createUsedSession({ cwd: dir }, loadSession(D)).id;
   rmSync(path(D), { recursive: true });
   const now = Date.now() / 1000;
   function at(id: string, seconds: number) {
@@ -473,15 +559,42 @@ test('ls renders a terminal tree ordered by newest subtree activity and keeps pi
   assert.deepEqual(shape(workers), ['P', '├─ C1', '└─ C2']);
 });
 
+test('ls date filters propagate activity through unused idle sessions', async (t) => {
+  const { path } = localHome(t);
+  const root = createUsedSession({ model: 'faux/faux-1' });
+  const middle = createSession({}, loadSession(root.id));
+  const grandchild = createUsedSession({}, loadSession(middle.id));
+  const now = Date.now();
+  const cutoff = now - 5000;
+  const old = now - 10000;
+  const recent = now - 1000;
+  function at(id: string, time: number) {
+    for (const name of ['status.json', 'events.jsonl'])
+      utimesSync(path(id, name), time / 1000, time / 1000);
+  }
+  async function ids() {
+    return (await slopq.ls({ after: cutoff })).map(({ id }) => id).sort();
+  }
+
+  at(root.id, old);
+  at(middle.id, old);
+  at(grandchild.id, recent);
+  assert.deepEqual(await ids(), [root.id, grandchild.id].sort());
+
+  at(middle.id, recent);
+  at(grandchild.id, old);
+  assert.deepEqual(await ids(), [root.id, grandchild.id].sort());
+});
+
 test('ls date filters use whole-tree activity before cwd and parent filters', async (t) => {
   const { env, ok, path } = localHome(t);
   const dir = join(env.HOME, 'dir');
   const other = join(env.HOME, 'other');
   mkdirSync(dir);
   mkdirSync(other);
-  const root = createSession({ cwd: dir, model: 'faux/faux-1' });
-  const worker = createSession({ cwd: other }, loadSession(root.id));
-  const old = createSession({ cwd: dir, model: 'faux/faux-1' });
+  const root = createUsedSession({ cwd: dir, model: 'faux/faux-1' });
+  const worker = createUsedSession({ cwd: other }, loadSession(root.id));
+  const old = createUsedSession({ cwd: dir, model: 'faux/faux-1' });
   const now = Date.now();
   const cutoff = now - 5000;
   for (const [id, time] of [
@@ -517,9 +630,9 @@ test('ls date filters use whole-tree activity before cwd and parent filters', as
 
 test('ls date filters keep active trees and honor inclusive after and exclusive before', async (t) => {
   const { env, ok, path } = localHome(t);
-  const active = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
-  const worker = createSession({}, loadSession(active.id));
-  const idle = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const active = createUsedSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const worker = createUsedSession({}, loadSession(active.id));
+  const idle = createUsedSession({ cwd: env.HOME, model: 'faux/faux-1' });
   const now = Date.now();
   const old = now - 10000;
   const cutoff = now - 5000;
@@ -561,7 +674,10 @@ test('ls date filters keep active trees and honor inclusive after and exclusive 
 
 test('pending input protects error and stale-running trees in date filters', async (t) => {
   const { path } = localHome(t);
-  const roots = [createSession({ model: 'faux/faux-1' }), createSession({ model: 'faux/faux-1' })];
+  const roots = [
+    createUsedSession({ model: 'faux/faux-1' }),
+    createUsedSession({ model: 'faux/faux-1' }),
+  ];
   const old = Date.now() / 1000 - 10000;
   const cutoff = Date.now() - 5000;
   for (const [index, root] of roots.entries()) {
@@ -585,6 +701,7 @@ test('pending input protects error and stale-running trees in date filters', asy
 test('ls and usage reject ambiguous numeric dates and timezones without times', (t) => {
   const { cli, ok, path } = home(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  createEventWriter(path(id))({ type: 'clear' });
   for (const [command, flag] of [
     ['ls', '--before'],
     ['usage', '--after'],
@@ -601,6 +718,7 @@ test('ls and usage reject ambiguous numeric dates and timezones without times', 
 test('ls and usage keep the elapsed meaning of attached ago', (t) => {
   const { cli, ok, path } = home(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  createEventWriter(path(id))({ type: 'clear' });
   const exact = Date.now() - 14 * 86_400_000;
   const midnight = new Date(exact);
   midnight.setHours(0, 0, 0, 0);
@@ -624,9 +742,9 @@ test('ls and usage keep the elapsed meaning of attached ago', (t) => {
 test('ls date filters keep orphans with a shared missing parent separate', async (t) => {
   const { path, json } = localHome(t);
   const missing = '00000000-0000-0000-0000-000000000000';
-  const oldRoot = createSession({ model: 'faux/faux-1' });
-  const oldChild = createSession({}, loadSession(oldRoot.id));
-  const recent = createSession({ model: 'faux/faux-1' });
+  const oldRoot = createUsedSession({ model: 'faux/faux-1' });
+  const oldChild = createUsedSession({}, loadSession(oldRoot.id));
+  const recent = createUsedSession({ model: 'faux/faux-1' });
   for (const [session, parentId] of [
     [oldRoot, missing],
     [oldChild, oldRoot.id],

@@ -406,9 +406,10 @@ test('worker with id continues an idle or running worker and reports once per ru
 });
 
 test('worker with id rejects creation options, unknown ids and another parent', async (t) => {
-  const { ok, idle, messages, events } = setup(t);
+  const { ok, idle, messages, events, markUsed } = setup(t);
   const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
   const other = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
+  markUsed(other);
   ok(['send', parent, call('worker', { task: 'first', model: 'faux/faux-1' })]);
   await idle(parent);
   const worker = text(messages(parent).find((message) => message.role === 'toolResult'));

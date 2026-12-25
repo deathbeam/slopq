@@ -1,5 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -168,6 +175,10 @@ export function sessionConfig(options: SessionOptions = {}, parent?: SessionConf
   };
 }
 
+export function cwdKey(cwd: string) {
+  return encodeURIComponent(cwd.replaceAll('/', '-')).slice(0, 200);
+}
+
 export function sessionsDir() {
   return join(stateDir(), 'sessions');
 }
@@ -187,6 +198,15 @@ export function createSession(options?: SessionOptions, parent?: Session): Sessi
   const config: SessionMeta = sessionConfig(options, parent);
   if (parent) config.parentId = parent.id;
   const id = randomUUID();
+  if (parent) {
+    const workers = join(sessionDir(parent.id), 'workers');
+    if (!existsSync(workers)) mkdirSync(workers, { mode: 0o700 });
+    symlinkSync(`../../${id}`, join(workers, id));
+  }
+  const index = join(stateDir(), 'by-cwd', cwdKey(config.cwd));
+  mkdirSync(index, { recursive: true, mode: 0o700 });
+  symlinkSync(`../../sessions/${id}`, join(index, id));
+
   const tmp = join(sessionsDir(), `.${id}`);
   mkdirSync(tmp, { recursive: true, mode: 0o700 });
   writeFileSync(join(tmp, 'meta.json'), JSON.stringify(config), { mode: 0o600 });

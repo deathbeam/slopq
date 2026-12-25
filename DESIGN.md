@@ -20,6 +20,22 @@ with each other, with humans and with existing Unix programs.”
 - Keep pipes useful. For example, run an external review tool with `exec` in a session's working
   directory and pipe its comments to `send`. The review UI belongs to that tool.
 
+Session directories contain `workers/<child id>` relative symlinks. The state directory contains
+`by-cwd/<key>/<id>` relative symlinks for working-directory listings. Attach and parent listings
+walk worker links from their root; a missing root returns no parent-scoped rows, while orphaned
+workers remain in unfiltered listings. A cwd listing reads index candidates and their descendants.
+Date-filtered listings use a full scan for inherited activity. Discovery uses link names only and
+never resolves link targets. `meta.json` remains
+authoritative for ownership and exact cwd matches. Entries whose session is missing are skipped,
+and key collisions are filtered. Existing sessions need a one-off backfill; slopq does not migrate
+them.
+
+Saved sessions store PNG, JPEG, GIF and WebP images as files in `<stateDir>/images/`. Files are
+named by the SHA-256 hash of their decoded bytes, and all sessions share the directory. An image
+that cannot be stored as a file, or has another type, stays inline in `messages.jsonl`. Deleting a
+file is safe. Agent resume and `slopq.messages()` replace the reference with
+`[image no longer available]`.
+
 At a turn boundary, the runner delivers all waiting inputs together as separate messages. A run with delegated inputs sends one worker report to the parent, regardless of how many inputs it covered. `attach` previews inputs that have not committed yet.
 
 Model choices use `provider/model[:thinking]`; an omitted suffix means `off`. Resolved sessions store `model` and `thinking` separately so the agent loop can consume them directly.
@@ -40,6 +56,7 @@ mode 0600 files in `os.tmpdir()`. Worker reports use `capText`; bash uses `creat
 keep the end and save truncated output with a 10 MiB file bound. The marker sits where text is missing.
 Files are left for OS temp cleanup.
 Image blocks are outside the 50 KiB text cap. The bash tool's `images` option requires base64 data below 4.5 MiB per image.
+When dimensions can be read, neither image side may exceed 2000 px. slopq rejects larger images instead of resizing them.
 Argument-validation errors, blocked calls, and hook-thrown errors bypass `afterToolCall` and are not capped.
 Validation errors can echo full arguments.
 

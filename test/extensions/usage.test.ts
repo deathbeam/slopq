@@ -10,12 +10,13 @@ import { bin, home, localHome, scriptSync } from '../home.ts';
 import { assistantUsage, lines } from '../transcript-fixture.ts';
 
 test('usage CLI aggregates calls by model and applies exact boundaries', (t) => {
-  const { ok, path } = localHome(t);
+  const { ok, path, markUsed } = localHome(t);
   const parent = createSession({ model: 'faux/faux-1' });
   const child = createSession({}, loadSession(parent.id));
   const grandchild = createSession({}, loadSession(child.id));
   const other = createSession({ model: 'faux/faux-1' });
   const empty = createSession({ model: 'faux/faux-1' });
+  for (const session of [parent, child, grandchild, other, empty]) markUsed(session.id);
   const t0 = 1000;
   const t1 = 2000;
   const t2 = 3000;
@@ -80,8 +81,9 @@ test('usage CLI aggregates calls by model and applies exact boundaries', (t) => 
 });
 
 test('usage CLI defaults to local today, supports filters and keeps pipes raw', (t) => {
-  const { env, ok, path } = home(t);
+  const { env, ok, path, markUsed } = home(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  markUsed(id);
   ok(['new', '--model', 'faux/faux-1']);
   const midnight = new Date();
   midnight.setHours(0, 0, 0, 0);
@@ -137,8 +139,9 @@ test('messages reads saved records and enforces the client parent scope', async 
 });
 
 test('usage after includes a call when status and events follow its request timestamp', (t) => {
-  const { ok, path } = home(t);
+  const { ok, path, markUsed } = home(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  markUsed(id);
   const timestamp = Date.now() - 1000;
   writeFileSync(
     path(id, 'messages.jsonl'),

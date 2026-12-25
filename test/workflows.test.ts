@@ -11,7 +11,7 @@ import { bin, until, withEnv } from './home.ts';
 import { call, toolHome } from './tool-helpers.ts';
 
 test('shell and JS clients steer a worker and collect its report without attach', async (t) => {
-  const { env, ok, idle, json, messages } = toolHome(t);
+  const { env, ok, idle, json, messages, markUsed } = toolHome(t);
   withEnv(t, env);
   execFileSync('git', ['init', '-q'], { cwd: env.HOME, env });
   const cwd = join(env.HOME, 'project');
@@ -19,6 +19,8 @@ test('shell and JS clients steer a worker and collect its report without attach'
   const options = ['--cwd', cwd, '--model', 'faux/faux-1'];
   const parent = ok(['new', '--agent', 'orchestrator', ...options]).trim();
   const other = ok(['new', ...options]).trim();
+  markUsed(parent);
+  markUsed(other);
   assert.deepEqual(
     (await slopq.ls({ cwd })).map((session) => session.id).sort(),
     [parent, other].sort(),

@@ -29,7 +29,6 @@ import {
   type SessionStatus,
   sessionConfig,
   sessionDir,
-  sessionsDir,
 } from '../src/session.ts';
 import { Transcript } from '../src/tui/transcript.ts';
 import { freshAgent } from './agent.ts';
@@ -915,6 +914,51 @@ test('an idle parent waiter stays for a future worker report', async (t) => {
   await s.idle();
 });
 
+test('readSessionState follows worker links, skips dangling links and honors parentId', async (t) => {
+  const h = localHome(t);
+  const root = createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
+  function state() {
+    return readSessionState(root, { nonblocking: true });
+  }
+
+  assert.equal(await state(), 'idle');
+
+  const worker = createSession({}, loadSession(root.id));
+  writeFileSync(
+    join(sessionDir(worker.id), 'status.json'),
+    JSON.stringify({ state: 'running', runId: 'worker', pid: process.pid }),
+  );
+  const release = holdRunnerLock(t, join(sessionDir(worker.id), 'lock'));
+  assert.equal(await state(), 'waiting');
+  release();
+  writeFileSync(join(sessionDir(worker.id), 'status.json'), JSON.stringify({ state: 'idle' }));
+
+  const nested = createSession({}, loadSession(worker.id));
+  writeFileSync(
+    join(sessionDir(nested.id), 'status.json'),
+    JSON.stringify({ state: 'running', runId: 'nested', pid: process.pid }),
+  );
+  holdRunnerLock(t, join(sessionDir(nested.id), 'lock'));
+  assert.equal(await state(), 'waiting');
+
+  rmSync(sessionDir(nested.id), { recursive: true });
+  writeFileSync(join(sessionDir(worker.id), 'workers', 'invalid'), '');
+  assert.equal(await state(), 'idle');
+
+  const other = createSession({ model: 'faux/faux-1' });
+  const misplaced = createSession({}, loadSession(other.id));
+  fs.symlinkSync(`../../${misplaced.id}`, join(sessionDir(root.id), 'workers', misplaced.id));
+  writeFileSync(
+    join(sessionDir(misplaced.id), 'status.json'),
+    JSON.stringify({ state: 'running', runId: 'misplaced', pid: process.pid }),
+  );
+  holdRunnerLock(t, join(sessionDir(misplaced.id), 'lock'));
+  assert.equal(await state(), 'idle');
+
+  rmSync(sessionDir(worker.id), { recursive: true });
+  assert.equal(await state(), 'idle');
+});
+
 test('wait includes active workers for CLI and client until the parent handles the report', async (t) => {
   const s = session(t, 'orchestrator');
   withEnv(t, s.env);
@@ -993,6 +1037,7 @@ test('wait ignores worker failures and crashes but preserves the parent error', 
   withEnv(t, s.env);
   const parent = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
   const worker = createSession({}, loadSession(parent.id));
+  s.markUsed(parent.id);
   const client = createSlopq();
   writeFileSync(
     join(sessionDir(parent.id), 'messages.jsonl'),
@@ -1035,6 +1080,7 @@ test('wait ignores an orphaned worker inbox but the worker itself still fails', 
   withEnv(t, s.env);
   const parent = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
   const worker = createSession({}, loadSession(parent.id));
+  s.markUsed(parent.id);
   const client = createSlopq();
   writeFileSync(
     join(sessionDir(parent.id), 'messages.jsonl'),
@@ -1054,6 +1100,8 @@ test('wait carries a live grandchild through an orphaned pending worker', async 
   const parent = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
   const worker = createSession({}, loadSession(parent.id));
   const grandchild = createSession({}, loadSession(worker.id));
+  s.markUsed(parent.id);
+  s.markUsed(grandchild.id);
   const client = createSlopq();
   writeFileSync(
     join(sessionDir(parent.id), 'messages.jsonl'),
@@ -1108,7 +1156,7 @@ test('wait rechecks a new grandchild before returning', async (t) => {
   const readDir = fsp.readdir;
   let sessionReads = 0;
   t.mock.method(fsp, 'readdir', (async (dir: string) => {
-    if (dir === sessionsDir() && ++sessionReads === 1) return [parent.id, worker.id];
+    if (dir === join(sessionDir(worker.id), 'workers') && ++sessionReads === 1) return [];
     return readDir(dir);
   }) as typeof fsp.readdir);
   syncBuiltinESMExports();
@@ -1144,7 +1192,7 @@ test('wait compares session IDs for a new worker before its first message', asyn
   const readDir = fsp.readdir;
   let sessionReads = 0;
   t.mock.method(fsp, 'readdir', (async (dir: string) => {
-    if (dir === sessionsDir() && ++sessionReads === 1) return [parent.id];
+    if (dir === join(sessionDir(parent.id), 'workers') && ++sessionReads === 1) return [];
     return readDir(dir);
   }) as typeof fsp.readdir);
   syncBuiltinESMExports();
@@ -1169,7 +1217,8 @@ test('wait does not reuse a snapshot across clear', async (t) => {
   const readDir = fsp.readdir;
   let sessionReads = 0;
   t.mock.method(fsp, 'readdir', (async (dir: string) => {
-    if (dir === sessionsDir() && ++sessionReads === 2) await clear(parent.id);
+    if (dir === join(sessionDir(parent.id), 'workers') && ++sessionReads === 2)
+      await clear(parent.id);
     return readDir(dir);
   }) as typeof fsp.readdir);
   syncBuiltinESMExports();
@@ -1606,6 +1655,8 @@ test('ls reports waiting, then pending and running after a worker report arrives
   withEnv(t, s.env);
   const parent = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
   const worker = createSession({}, loadSession(parent.id));
+  s.markUsed(parent.id);
+  s.markUsed(worker.id);
   async function stateOf(id: string) {
     return (await listSessions()).find((row) => row.id === id)?.state;
   }
@@ -1708,6 +1759,8 @@ test('ls keeps a live runner running, shows a SIGKILLed runner as error, and sto
   withEnv(t, s.env);
   const parent = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
   const worker = createSession({}, loadSession(parent.id));
+  s.markUsed(parent.id);
+  s.markUsed(worker.id);
   async function stateOf(id: string) {
     return (await listSessions()).find((row) => row.id === id)?.state;
   }
@@ -1737,6 +1790,9 @@ test('ls skips a session that disappears while it is being read', async (t) => {
   withEnv(t, s.env);
   const alive = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
   const victim = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
+  s.markUsed(s.id);
+  s.markUsed(alive.id);
+  s.markUsed(victim.id);
   const victimStatus = join(sessionDir(victim.id), 'status.json');
   const readFile = fsp.readFile;
   t.mock.method(fsp, 'readFile', ((file: unknown, options?: unknown) => {

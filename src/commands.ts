@@ -146,7 +146,7 @@ const attachCommand: CommandRegistrar = (command, context) => {
   }
   command
     .description(
-      'Attach to a session, defaulting to the newest top-level session in this directory',
+      'Attach to a session, defaulting to the newest used top-level session in this directory',
     )
     .addArgument(withCompletionKind(new Argument('[id]', 'session ID'), 'related-session'))
     .action(async (id: string | undefined) => {

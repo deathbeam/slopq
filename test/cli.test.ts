@@ -128,6 +128,37 @@ test('attach without an ID selects the newest top-level session in the current d
   assert.equal(ok(['attach', older.id]), 'older\n');
 });
 
+test('ls hides unused sessions until prompted and bare attach skips them', async (t) => {
+  const { env, fake, ok, path, idle, events } = home(t);
+  fake();
+  const options = ['--cwd', env.HOME, '--model', 'faux/faux-1'];
+  const session = ok(['new', ...options]).trim();
+  function ids() {
+    return ok(['ls'])
+      .split('\n')
+      .filter(Boolean)
+      .map((row) => row.split('\t')[0])
+      .sort();
+  }
+
+  assert.equal(ok(['ls']), '');
+  ok(['send', session, 'first prompt']);
+  await idle(session);
+  assert.deepEqual(ids(), [session]);
+  ok(['clear', session]);
+  assert.equal(events(session).at(-1)?.type, 'clear');
+  assert.deepEqual(ids(), [session]);
+
+  const unused = ok(['new', ...options]).trim();
+  assert.match(ok(['attach']), /\[cleared\]/);
+  assert.equal(ok(['attach', unused]), '');
+
+  const queued = ok(['new', ...options]).trim();
+  writeFileSync(path(queued, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
+  assert.deepEqual(ids(), [session, queued].sort());
+  assert.match(ok(['ls']), new RegExp(`${queued}\tdefault\tpending\t`));
+});
+
 test('attach without an ID fails when the current directory has no top-level session', (t) => {
   const { env, fail } = localHome(t);
   const elsewhere = join(env.HOME, 'elsewhere');
@@ -325,7 +356,7 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
 });
 
 test('only human-facing terminal output strips control characters', (t) => {
-  const { env, fake, ok, cli, path } = home(t);
+  const { env, fake, ok, cli, path, markUsed } = home(t);
   function tty(command: string, status = 0, extra: NodeJS.ProcessEnv = {}) {
     const child = scriptSync(
       `exec "$NODE" "$BIN" ${command}`,
@@ -341,6 +372,7 @@ test('only human-facing terminal output strips control characters', (t) => {
   const cwd = join(env.HOME, raw);
   mkdirSync(cwd);
   const id = ok(['new', '--cwd', cwd, '--model', 'faux/faux-1']).trim();
+  markUsed(id);
   assert.equal(ok(['ls']).replace(/\t\d+s\t/, '\t'), `${id}\tdefault\tidle\t${cwd}\t\n`);
   assert.equal(
     tty('ls').replace(/ {2}\d+s {2}/, '  AGE  '),

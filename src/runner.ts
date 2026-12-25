@@ -18,11 +18,12 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { AgentEvent, AgentMessage, AgentToolResult } from '@earendil-works/pi-agent-core';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 
-import { isMissing } from './config.ts';
+import { isMissing, stateDir } from './config.ts';
 import { type DirLockOptions, type Lock, withDirLock } from './lock.ts';
 import { createEventWriter, firstRecord, lastMessage } from './log.ts';
 import {
   clearProviderData,
+  cwdKey,
   type InboxRequest,
   idPattern,
   loadSession,
@@ -45,6 +46,7 @@ const ownerGates = new Map<string, Promise<void>>();
 type StateReading = { state: SessionState; pending: boolean; owned: boolean };
 
 type StateRow = { session: Session; state: SessionState; pending: boolean };
+type SessionScope = { root?: string; cwd?: string };
 
 function removeThinking(dir: string) {
   try {
@@ -145,28 +147,39 @@ async function readState(dir: string, options: DirLockOptions): Promise<StateRea
   );
 }
 
-async function loadSessions(root?: Session, signal?: AbortSignal): Promise<Session[]> {
-  signal?.throwIfAborted();
-  let names: string[];
+async function readNames(path: string) {
   try {
-    names = await readdir(sessionsDir());
+    return await readdir(path);
   } catch (error) {
     if (isMissing(error)) return [];
     throw error;
   }
-  const sessions: Session[] = [];
+}
+
+async function loadSessions({ root, cwd }: SessionScope, signal?: AbortSignal): Promise<Session[]> {
+  signal?.throwIfAborted();
+  const fullScan = root === undefined && cwd === undefined;
+  const names =
+    root !== undefined
+      ? [root]
+      : await readNames(
+          cwd === undefined ? sessionsDir() : join(stateDir(), 'by-cwd', cwdKey(cwd)),
+        );
+  const sessions = new Map<string, Session>();
   for (const id of names) {
-    if (!idPattern.test(id)) continue;
+    if (!idPattern.test(id) || sessions.has(id)) continue;
     try {
-      sessions.push(await readSession(id, undefined, signal));
+      const session = await readSession(id, undefined, signal);
+      sessions.set(id, session);
+      if (!fullScan) names.push(...(await readNames(join(sessionDir(id), 'workers'))));
     } catch (error) {
       if (!disappeared(error, id)) throw error;
     }
   }
-  const ids = new Set(sessions.map((session) => session.id));
   const children = new Map<string | undefined, Session[]>();
-  for (const session of sessions) {
-    const parent = session.parentId && ids.has(session.parentId) ? session.parentId : undefined;
+  for (const session of sessions.values()) {
+    const parent =
+      session.parentId && sessions.has(session.parentId) ? session.parentId : undefined;
     const siblings = children.get(parent) ?? [];
     siblings.push(session);
     children.set(parent, siblings);
@@ -178,22 +191,25 @@ async function loadSessions(root?: Session, signal?: AbortSignal): Promise<Sessi
     for (const child of children.get(session.id) ?? []) visit(child);
     ordered.push(session);
   }
-  for (const session of root ? [root] : (children.get(undefined) ?? [])) visit(session);
+  for (const session of children.get(undefined) ?? []) visit(session);
   return ordered;
 }
 
 function readSessionStates(
-  root?: Session,
+  scope: SessionScope,
   options?: { signal?: AbortSignal; nonblocking?: false },
 ): Promise<StateRow[]>;
-function readSessionStates(root: Session, options: DirLockOptions): Promise<StateRow[] | undefined>;
+function readSessionStates(
+  scope: SessionScope,
+  options: DirLockOptions,
+): Promise<StateRow[] | undefined>;
 async function readSessionStates(
-  root?: Session,
+  scope: SessionScope,
   options: DirLockOptions = {},
 ): Promise<StateRow[] | undefined> {
   const rows: StateRow[] = [];
   const activeWorkers = new Set<string>();
-  for (const session of await loadSessions(root, options.signal)) {
+  for (const session of await loadSessions(scope, options.signal)) {
     try {
       const reading = await readState(sessionDir(session.id), options);
       if (!reading) return undefined;
@@ -211,7 +227,7 @@ async function readSessionStates(
 
 async function snapshot(root: Session) {
   try {
-    const rows = await readSessionStates(root);
+    const rows = await readSessionStates({ root: root.id });
     const byId = new Map(rows.map((row) => [row.session.id, row]));
     const markers = [];
     workers: for (const row of rows) {
@@ -587,7 +603,7 @@ export async function readSessionState(
   if (!reading) return undefined;
   const { state } = reading;
   if (state !== 'idle') return state;
-  const rows = await readSessionStates(session, options);
+  const rows = await readSessionStates({ root: session.id }, options);
   if (!rows) return undefined;
   return rows.find((row) => row.session.id === session.id)?.state ?? state;
 }
@@ -621,9 +637,12 @@ export async function listSessions(
     signal?: AbortSignal;
   } = {},
 ): Promise<SessionSummary[]> {
-  const rows = await readSessionStates(undefined, { signal });
-  const ids = new Set(rows.map((row) => row.session.id));
   const dateFiltered = after !== undefined || before !== undefined;
+  const rows = await readSessionStates(
+    dateFiltered ? {} : { root: parentId || parentFilter, cwd: cwdFilter },
+    { signal },
+  );
+  const ids = new Set(rows.map((row) => row.session.id));
   const now = Date.now();
   const activities = new Map<string, number>();
   const newest = new Map<string, number>();
@@ -647,16 +666,18 @@ export async function listSessions(
     let activity: number;
     try {
       signal?.throwIfAborted();
+      const statusStat = await stat(join(dir, 'status.json'));
+      const events = await stat(join(dir, 'events.jsonl'));
       activity = Math.max(
-        (await stat(join(dir, 'status.json'))).mtimeMs,
-        (await stat(join(dir, 'events.jsonl'))).mtimeMs,
+        statusStat.mtimeMs,
+        events.mtimeMs,
         pending ? (await stat(join(dir, 'inbox'))).mtimeMs : 0,
       );
+      if (events.size !== 0 || pending || state !== 'idle') activities.set(id, activity);
     } catch (error) {
       if (!disappeared(error, id)) throw error;
       continue;
     }
-    activities.set(id, activity);
     const value = Math.max(
       newest.get(id) ?? 0,
       pending || (state !== 'idle' && state !== 'error') ? now : activity,

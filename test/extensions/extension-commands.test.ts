@@ -147,6 +147,7 @@ test('eager CLI warns once per broken file and keeps built-ins and other command
   const h = home(t);
   h.fake();
   const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
+  h.markUsed(id);
   h.extension('a-broken.mjs', `throw new Error('broken extension');`);
   h.extension(
     'b-good.mjs',
@@ -172,6 +173,7 @@ test('eager CLI warns once per broken file and keeps built-ins and other command
   const created = h.cli(['new', '--model', 'faux/faux-1']);
   assert.equal(created.status, 0, created.stderr);
   assert.match(created.stdout, /^[0-9a-f-]{36}\n$/);
+  h.markUsed(created.stdout.trim());
   warnings(created);
   const listed = h.cli(['ls']);
   assert.equal(listed.status, 0, listed.stderr);
@@ -215,6 +217,7 @@ test('eager registration reads no settings, credentials or model catalogs and us
   );
   h.ok(['--help']);
   const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
+  h.markUsed(id);
   assert.match(h.ok(['ls']), new RegExp(id));
   assert.equal(existsSync(log), false);
 
@@ -228,6 +231,7 @@ test('eager registration reads no settings, credentials or model catalogs and us
   assert.equal(created.status, 0, created.stderr);
   warning(created);
   const next = created.stdout.trim();
+  h.markUsed(next);
   const sessions = h.cli(['ls']);
   assert.equal(sessions.status, 0, sessions.stderr);
   assert.match(sessions.stdout, new RegExp(next));

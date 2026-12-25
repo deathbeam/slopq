@@ -58,7 +58,7 @@ test('package and CLI share sessions, but only a scoped send requests a worker r
 });
 
 test('child scope checks every target before reading, executing or writing; run has no persistent scope', async (t) => {
-  const { env, path, pending } = localHome(t);
+  const { env, path, pending, markUsed } = localHome(t);
   const id = slopq.new({ cwd: env.HOME, model: 'faux/faux-2' });
   // @ts-expect-error JS callers cannot forge a child session.
   const foreign = slopq.new({ parentId: id, parent: loadSession(id), model: 'faux/faux-1' });
@@ -69,6 +69,7 @@ test('child scope checks every target before reading, executing or writing; run 
   const children = createSlopq(session);
   session.id = foreign;
   const child = children.new();
+  markUsed(child);
   assert.equal(loadSession(child).model, 'faux/faux-2');
   assert.equal(loadSession(child).cwd, env.HOME);
   assert.deepEqual(

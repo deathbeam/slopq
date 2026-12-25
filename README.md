@@ -76,7 +76,7 @@ sqn                          # start and attach
 sqn 'fix the failing tests'  # start with a prompt
 ```
 
-continue the last session in this directory:
+continue the last used session in this directory:
 
 ```sh
 slopq attach

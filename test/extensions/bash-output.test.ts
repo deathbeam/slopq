@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
@@ -18,6 +19,7 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 
 import { fauxAssistantMessage, fauxToolCall, type TranscriptContext } from '@earendil-works/pi-ai';
+import { slopq } from 'slopq';
 
 import { createSession, sessionConfig } from '../../src/session.ts';
 import { capToolResult } from '../../src/truncate.ts';
@@ -42,6 +44,54 @@ const jpeg =
 
 const webp =
   'UklGRjwAAABXRUJQVlA4IDAAAADQAQCdASoBAAEAAgA0JaACdLoB+AADsAD+8MQL/yC5YXXI1/8gP+QH/ID/+PIAAAA=';
+
+function pngHeader(width: number, height: number) {
+  const data = Buffer.from(png, 'base64').subarray(0, 24);
+  data.writeUInt32BE(width, 16);
+  data.writeUInt32BE(height, 20);
+  return data;
+}
+
+function gifHeader(width: number, height: number) {
+  const data = Buffer.from(gif, 'base64').subarray(0, 10);
+  data.writeUInt16LE(width, 6);
+  data.writeUInt16LE(height, 8);
+  return data;
+}
+
+function jpegHeader(width: number, height: number, marker = 0xc0) {
+  const data = Buffer.alloc(15);
+  data[0] = 0xff;
+  data[1] = 0xd8;
+  data[2] = 0xff;
+  data[3] = marker;
+  data.writeUInt16BE(11, 4);
+  data[6] = 8;
+  data.writeUInt16BE(height, 7);
+  data.writeUInt16BE(width, 9);
+  data[11] = 1;
+  data[12] = 1;
+  data[13] = 0x11;
+  return data;
+}
+
+function webpHeader(kind: 'VP8 ' | 'VP8L' | 'VP8X', width: number, height: number) {
+  const data = Buffer.alloc(30);
+  data.write('RIFF', 0);
+  data.write('WEBP', 8);
+  data.write(kind, 12);
+  if (kind === 'VP8 ') {
+    data.writeUInt16LE(width, 26);
+    data.writeUInt16LE(height, 28);
+  } else if (kind === 'VP8L') {
+    data[20] = 0x2f;
+    data.writeUInt32LE((((height - 1) << 14) | (width - 1)) >>> 0, 21);
+  } else {
+    data.writeUIntLE(width - 1, 24, 3);
+    data.writeUIntLE(height - 1, 27, 3);
+  }
+  return data;
+}
 
 async function setup(t: TestContext) {
   const h = localHome(t);
@@ -330,13 +380,13 @@ test('bash reports each image failure beside a good image and continues in order
   execFileSync('mkfifo', [join(env.HOME, 'fifo')]);
   writeFileSync(join(env.HOME, 'large.png'), Buffer.from(png, 'base64'));
   truncateSync(join(env.HOME, 'large.png'), (imageLimit / 4) * 3);
-  function unavailable(path: string) {
-    return `Image ${path} could not be opened or is not a PNG, JPEG, GIF or WebP file.`;
+  function notImage(path: string) {
+    return `Image ${join(env.HOME, path)} is not a PNG, JPEG, GIF or WebP file.`;
   }
   const failures = [
-    ['missing.png', unavailable('missing.png')],
-    ['unsupported.png', unavailable('unsupported.png')],
-    ['fifo', unavailable('fifo')],
+    ['missing.png', `ENOENT: no such file or directory, open '${join(env.HOME, 'missing.png')}'`],
+    ['unsupported.png', notImage('unsupported.png')],
+    ['fifo', notImage('fifo')],
     [
       'large.png',
       `Image ${join(env.HOME, 'large.png')} is too large: base64 data must be below 4.5 MiB (${imageLimit} bytes). Resize the image and try again.`,
@@ -350,6 +400,49 @@ test('bash reports each image failure beside a good image and continues in order
     assert.deepEqual(result.content.slice(2), [
       { type: 'text', text: 'Read image file good.png [image/png]' },
       { type: 'image', data: png, mimeType: 'image/png' },
+    ]);
+  }
+});
+
+test('bash rejects readable image dimensions with a side over 2000 px', async (t) => {
+  const { env, bashResult } = await setup(t);
+  const cases = [
+    ['wide.png', pngHeader(2001, 1), 2001, 1],
+    ['tall.gif', gifHeader(1, 2001), 1, 2001],
+    ['progressive.jpg', jpegHeader(2000, 2001, 0xc2), 2000, 2001],
+    ['lossy.webp', webpHeader('VP8 ', 2001, 2000), 2001, 2000],
+    ['lossless.webp', webpHeader('VP8L', 2000, 2001), 2000, 2001],
+    ['extended.webp', webpHeader('VP8X', 2001, 2001), 2001, 2001],
+  ] as const;
+  for (const [file, data, width, height] of cases) {
+    writeFileSync(join(env.HOME, file), data);
+    const result = await bashResult("printf 'ok'", [file]);
+    assert.deepEqual(
+      result.content,
+      [
+        { type: 'text', text: 'ok' },
+        {
+          type: 'text',
+          text: `Image ${join(env.HOME, file)} is too large: ${width}x${height}px exceeds the 2000x2000px limit. Resize the image and try again.`,
+        },
+      ],
+      file,
+    );
+  }
+});
+
+test('bash accepts an image at 2000x2000 and one with unreadable dimensions', async (t) => {
+  const { env, bashResult } = await setup(t);
+  for (const [file, data] of [
+    ['limit.png', pngHeader(2000, 2000)],
+    ['truncated.png', Buffer.from(png, 'base64').subarray(0, 8)],
+  ] as const) {
+    writeFileSync(join(env.HOME, file), data);
+    const result = await bashResult("printf 'ok'", [file]);
+    assert.deepEqual(result.content, [
+      { type: 'text', text: 'ok' },
+      { type: 'text', text: `Read image file ${file} [image/png]` },
+      { type: 'image', data: data.toString('base64'), mimeType: 'image/png' },
     ]);
   }
 });
@@ -395,6 +488,7 @@ test('bash validates the images schema without running the command', async (t) =
   assert.equal(schema.items.minLength, 1);
   assert.match(schema.description, /PNG, JPEG, GIF or WebP/);
   assert.match(schema.description, /4\.5 MiB/);
+  assert.match(schema.description, /2000 px/);
   assert.match(schema.description, /after the command succeeds/);
   await assert.rejects(bashImages('touch unexpected', ['']));
   await assert.rejects(bashImages('touch unexpected', ['1', '2', '3', '4', '5']));
@@ -465,7 +559,7 @@ test('bash long output keeps its cap and image note order through capToolResult'
   assert.equal(readdirSync(spill).length, 1);
 });
 
-test('the next faux request and messages.jsonl retain an image returned by bash', async (t) => {
+test('the next faux request retains a bash image while messages.jsonl stores a file', async (t) => {
   const h = localHome(t);
   const cwd = join(h.env.HOME, 'session');
   mkdirSync(cwd);
@@ -503,5 +597,15 @@ test('the next faux request and messages.jsonl retain an image returned by bash'
     .messages(session.id)
     .find((message) => message.role === 'toolResult' && message.toolName === 'bash');
   assert.ok(saved?.role === 'toolResult');
-  assert.deepEqual(saved.content, expected);
+  const name = `${createHash('sha256').update(Buffer.from(png, 'base64')).digest('hex')}.png`;
+  assert.deepEqual(saved.content, [
+    ...expected.slice(0, 2),
+    { type: 'image', data: null, mimeType: 'image/png', file: name },
+  ]);
+  assert.ok(!readFileSync(h.path(session.id, 'messages.jsonl'), 'utf8').includes(png));
+  const restored = (await Array.fromAsync(slopq.messages(session.id))).find(
+    (message) => message.role === 'toolResult' && message.toolName === 'bash',
+  );
+  assert.ok(restored?.role === 'toolResult');
+  assert.deepEqual(restored.content, expected);
 });

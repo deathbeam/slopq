@@ -9,7 +9,7 @@ import { createSlopq } from './api.ts';
 import { createCompaction } from './compaction.ts';
 import { readSettings } from './config.ts';
 import { bindTools, type ExtensionContext, type Runtime } from './extensions.ts';
-import { repairAndReadLog } from './log.ts';
+import { loadImages, repairAndReadLog, saveImages } from './log.ts';
 import { loadCachedModels } from './models.ts';
 import { readRetrySettings } from './retry.ts';
 import { type Session, type SessionConfig, type SessionMessage, sessionDir } from './session.ts';
@@ -57,7 +57,7 @@ export async function createAgent(
     ? repairAndReadLog(history)
         .split('\n')
         .filter(Boolean)
-        .map((line) => JSON.parse(line))
+        .map((line) => loadImages(JSON.parse(line)))
     : [];
   const compaction = createCompaction(registry, sessionId, dir, retry);
   const agent = new Agent({
@@ -126,7 +126,7 @@ export async function createAgent(
   if (history) {
     agent.subscribe((event) => {
       if (event.type === 'message_end' && event.message.role !== 'system') {
-        appendFileSync(history, `${JSON.stringify(event.message)}\n`);
+        appendFileSync(history, `${JSON.stringify(saveImages(event.message))}\n`);
       }
     });
   }
