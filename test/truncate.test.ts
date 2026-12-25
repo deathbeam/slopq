@@ -13,7 +13,7 @@ import { capText, capToolResult, createOutputCollector } from '../src/truncate.t
 import { freshAgent } from './agent.ts';
 import { faux } from './faux.ts';
 import { localHome } from './home.ts';
-import { cap as limit, marker, savedPath, suffix } from './tool-helpers.ts';
+import { cap as limit, savedPath } from './tool-helpers.ts';
 
 const extension = `
 import { createOutputCollector } from 'slopq';
@@ -123,7 +123,8 @@ function assertSaved(text: string, fullText: string, spill: string) {
   assert.equal(dirname(path), spill);
   assert.equal(readFileSync(path, 'utf8'), fullText);
   assert.equal(statSync(path).mode & 0o777, 0o600);
-  assert.ok(Buffer.byteLength(head(text)) <= limit);
+  const kept = text.startsWith('[output truncated') ? keptTail(text) : head(text);
+  assert.ok(Buffer.byteLength(kept) <= limit);
   return path;
 }
 
@@ -136,110 +137,71 @@ function tempHome(t: TestContext) {
   return { ...h, spill };
 }
 
-test('collector keeps limit text and appends the plain marker', () => {
+test('collector keeps exact-limit text without a file and saves longer text', (t) => {
+  const { spill } = tempHome(t);
   const exact = createOutputCollector();
-  assert.equal(exact.write('x'.repeat(limit)), true);
-  assert.equal(exact.truncated, false);
+  exact.write('x'.repeat(limit));
   assert.equal(exact.text(), 'x'.repeat(limit));
+  assert.deepEqual(readdirSync(spill), []);
 
-  const over = createOutputCollector();
-  assert.equal(over.write('x'.repeat(limit + 1)), false);
-  assert.equal(over.truncated, true);
-  assert.equal(over.write('discarded'), false);
-  assert.equal(over.text(), `${'x'.repeat(limit)}${suffix}`);
-  assert.equal(Buffer.byteLength(over.text()), limit + Buffer.byteLength(suffix));
-
-  const limited = createOutputCollector();
-  limited.write('one\ntwo\n');
-  limited.truncate();
-  assert.equal(limited.text(), `one\ntwo\n${marker}`);
-  limited.close();
+  const source = 'x'.repeat(limit + 1);
+  const output = createOutputCollector();
+  output.write(source);
+  const text = output.text();
+  assertSaved(text, source, spill);
+  assert.equal(keptTail(text), 'x'.repeat(limit));
 });
 
-test('collector cuts multibyte text without splitting a code point', () => {
+test('collector bounds its saved file at 10 MiB', (t) => {
+  const { spill } = tempHome(t);
+  const output = createOutputCollector();
+  output.write('x'.repeat(10 * 1024 * 1024));
+  output.write('y');
+  const text = output.text();
+  assert.match(text, /only the first 10 MiB were saved/);
+  assert.equal(statSync(savedPath(text)).size, 10 * 1024 * 1024);
+  assert.equal(readdirSync(spill).length, 1);
+  assert.ok(text.endsWith('y'));
+});
+
+test('collector keeps the last bytes of one huge line', (t) => {
+  tempHome(t);
+  const output = createOutputCollector();
+  output.write('x'.repeat(limit + 100));
+  assert.equal(keptTail(output.text()), 'x'.repeat(limit));
+});
+
+test('collector cuts multibyte text without splitting a code point', (t) => {
+  const { spill } = tempHome(t);
   const source = '😀€abcd'.repeat(10000);
   const output = createOutputCollector();
   output.write(source);
   const text = output.text();
-  const kept = head(text);
-  assert.ok(text.endsWith(suffix));
-  assert.ok(source.startsWith(kept));
-  assert.ok(Buffer.byteLength(kept) <= limit);
-  assert.ok(Buffer.byteLength(kept) > limit - Buffer.byteLength('😀€abcd'));
-  assert.ok(!text.includes('\uFFFD'));
-});
-
-test('collector keep and save modes compose and report whether writes may stop', (t) => {
-  const { spill } = tempHome(t);
-  for (const keep of ['start', 'end'] as const) {
-    for (const save of [false, true]) {
-      const label = `keep=${keep} save=${save}`;
-      const exact = createOutputCollector({ save, keep });
-      assert.equal(exact.write('short'), true, label);
-      assert.equal(exact.text(), 'short', label);
-
-      const files = readdirSync(spill).length;
-      const output = createOutputCollector({ save, keep });
-      const source = `${'x'.repeat(limit + 1)}\nend\n`;
-      const full = `${source}newest\n`;
-      assert.equal(output.write(source), keep === 'end' || save, label);
-      assert.equal(output.write('newest\n'), keep === 'end' || save, label);
-      const text = output.text();
-      assert.equal(text.split('[output truncated').length - 1, 1, label);
-      if (keep === 'start') {
-        assert.equal(head(text), 'x'.repeat(limit), label);
-        assert.ok(text.indexOf('[output truncated') > 0, label);
-      } else {
-        assert.ok(text.startsWith('[output truncated'), label);
-        const kept = keptTail(text);
-        assert.ok(full.endsWith(kept), label);
-        assert.ok(kept.endsWith('newest\n'), label);
-        assert.ok(Buffer.byteLength(kept) <= limit, label);
-      }
-      if (save) assert.equal(readFileSync(savedPath(text), 'utf8'), full, label);
-      assert.equal(readdirSync(spill).length, files + (save ? 1 : 0), label);
-    }
-  }
-
-  const limited = createOutputCollector({ save: true });
-  assert.equal(limited.write('x'.repeat(10 * 1024 * 1024)), true);
-  assert.equal(limited.write('y'), false);
-  assert.match(limited.text(), /only the first 10 MiB were saved/);
-});
-
-test('end collector keeps the last bytes of one huge line', () => {
-  const output = createOutputCollector({ keep: 'end' });
-  assert.equal(output.write('x'.repeat(limit + 100)), true);
-  assert.equal(keptTail(output.text()), 'x'.repeat(limit));
-});
-
-test('end collector cuts multibyte text without splitting a code point', () => {
-  const source = '😀€abcd'.repeat(10000);
-  const output = createOutputCollector({ keep: 'end' });
-  output.write(source);
-  const text = output.text();
   const kept = keptTail(text);
+  assertSaved(text, source, spill);
   assert.ok(source.endsWith(kept));
   assert.ok(Buffer.byteLength(kept) <= limit);
   assert.ok(Buffer.byteLength(kept) > limit - Buffer.byteLength('😀€abcd'));
   assert.ok(!text.includes('\uFFFD'));
 });
 
-test('end collector cuts at a line start without sacrificing a useful tail', () => {
-  const aligned = createOutputCollector({ keep: 'end' });
+test('collector cuts at a line start without sacrificing a useful tail', (t) => {
+  tempHome(t);
+  const aligned = createOutputCollector();
   aligned.write(`${'z'.repeat(200)}\n${'y'.repeat(limit - 100)}`);
   assert.equal(keptTail(aligned.text()), 'y'.repeat(limit - 100));
 
-  const nearEnd = createOutputCollector({ keep: 'end' });
+  const nearEnd = createOutputCollector();
   nearEnd.write(`${'x'.repeat(limit)}\nend`);
   assert.equal(keptTail(nearEnd.text()), `${'x'.repeat(limit - 4)}\nend`);
 });
 
-test('end collector follows the newest output across many tiny writes', () => {
-  const output = createOutputCollector({ keep: 'end' });
+test('collector follows the newest output across many tiny writes', (t) => {
+  tempHome(t);
+  const output = createOutputCollector();
   const source = `${'x'.repeat(2 * limit + 100)}\nlatest\n`;
   for (let index = 0; index < source.length; index += 31) {
-    assert.equal(output.write(source.slice(index, index + 31)), true);
+    output.write(source.slice(index, index + 31));
   }
   const kept = keptTail(output.text());
   assert.ok(source.endsWith(kept));
@@ -284,17 +246,16 @@ test('core leaves text inside the headroom untouched', (t) => {
 });
 
 test('collector output with a short prefix is not cut or saved twice', async (t) => {
-  const { end, spill } = await runOutput(t, {
-    mode: 'collectorPrefix',
-    text: 'z'.repeat(limit + 100),
-  });
+  const source = 'z'.repeat(limit + 100);
+  const { end, spill } = await runOutput(t, { mode: 'collectorPrefix', text: source });
   const text = resultText(end.result);
   assert.ok(text.startsWith('Bash exited with 1\n'));
-  assert.ok(text.endsWith(suffix));
-  assert.equal(text.split(marker).length - 1, 1);
+  assert.ok(text.endsWith('z'.repeat(limit)));
+  assert.equal(text.split('[output truncated').length - 1, 1);
   assert.ok(Buffer.byteLength(text) <= limit + 2048);
   assert.equal(capToolResult(end.result), undefined);
-  assert.deepEqual(readdirSync(spill), []);
+  assertSaved(text, source, spill);
+  assert.equal(readdirSync(spill).length, 1);
 });
 
 test('text, image, text through a hook keeps order and saves joined text', async (t) => {
@@ -337,9 +298,11 @@ test('a write failure returns a failure note without throwing', (t) => {
   writeFileSync(notDirectory, 'x');
   const restore = mockTemp(t, notDirectory);
   try {
-    const output = createOutputCollector({ save: true });
-    assert.equal(output.write('x'.repeat(limit + 1)), false);
-    assert.match(output.text(), /\[output truncated; could not save full output: /);
+    const output = createOutputCollector();
+    output.write('x'.repeat(limit + 1));
+    const collected = output.text();
+    assert.match(collected, /\[output truncated; could not save full output: /);
+    assert.ok(Buffer.byteLength(keptTail(collected)) <= limit);
 
     const capped = capToolResult({
       content: [{ type: 'text', text: 'x'.repeat(limit + 2049) }],

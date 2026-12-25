@@ -35,10 +35,9 @@ The bundled orchestrator uses `long` because it often waits more than five minut
 
 The output limit is 50 KiB of kept text plus the marker. Core allows 2 KiB of headroom before cutting
 executed tool results and tool-thrown errors, preserves text/image block order, and saves joined text to
-mode 0600 files in `os.tmpdir()`. Worker reports use `capText`; bash uses
-`createOutputCollector({ save: true, keep: 'end' })` with a 10 MiB file bound. The collector's
-`keep: 'start' | 'end'` option (default `'start'`) chooses the retained side independently of `save`,
-with the marker where text is missing. Files are left for OS temp cleanup.
+mode 0600 files in `os.tmpdir()`. Worker reports use `capText`; bash uses `createOutputCollector()` to
+keep the end and save truncated output with a 10 MiB file bound. The marker sits where text is missing.
+Files are left for OS temp cleanup.
 Image blocks are outside the 50 KiB text cap. The bash tool's `images` option requires base64 data below 4.5 MiB per image.
 Argument-validation errors, blocked calls, and hook-thrown errors bypass `afterToolCall` and are not capped.
 Validation errors can echo full arguments.

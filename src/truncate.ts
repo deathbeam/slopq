@@ -68,10 +68,7 @@ export function capText(text: string) {
     : finish(cut(text, limit, 'start'), save(text), 'start');
 }
 
-export function createOutputCollector({
-  save: spill = false,
-  keep = 'start',
-}: { save?: boolean; keep?: Keep } = {}) {
+export function createOutputCollector() {
   let buffer = '';
   let size = 0;
   let truncated = false;
@@ -103,50 +100,35 @@ export function createOutputCollector({
   }
   return {
     write(chunk: string) {
-      if (truncated && keep === 'start') {
-        if (spill) writeFile(chunk);
-        return fd !== undefined;
-      }
       const full = buffer + chunk;
       size += Buffer.byteLength(chunk);
       if (!truncated && size <= limit) {
         buffer = full;
-        return true;
+        return;
       }
       if (!truncated) {
         truncated = true;
-        if (spill) {
-          try {
-            path = outputPath();
-            fd = openSync(path, 'wx', 0o600);
-            note = savedNote(path);
-            writeFile(full);
-          } catch (error) {
-            close(errorNote(error));
-          }
+        try {
+          path = outputPath();
+          fd = openSync(path, 'wx', 0o600);
+          note = savedNote(path);
+          writeFile(full);
+        } catch (error) {
+          close(errorNote(error));
         }
-      } else if (spill) writeFile(chunk);
-      if (keep === 'start') {
-        buffer = cut(full, limit, keep);
       } else {
-        buffer = full;
-        if (size > 2 * limit) {
-          buffer = cut(buffer, limit, keep);
-          size = Buffer.byteLength(buffer);
-        }
+        writeFile(chunk);
       }
-      return keep === 'end' || fd !== undefined;
-    },
-    truncate() {
-      truncated = true;
-    },
-    get truncated() {
-      return truncated;
+      buffer = full;
+      if (size > 2 * limit) {
+        buffer = cut(buffer, limit, 'end');
+        size = Buffer.byteLength(buffer);
+      }
     },
     text() {
       close();
       if (!truncated) return buffer;
-      return finish(keep === 'end' ? cut(buffer, limit, keep) : buffer, note, keep);
+      return finish(cut(buffer, limit, 'end'), note, 'end');
     },
     close: () => close(),
   };

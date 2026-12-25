@@ -141,7 +141,7 @@ export default function register(api: ExtensionAPI) {
         detached: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
-      const output = createOutputCollector({ save: true, keep: 'end' });
+      const output = createOutputCollector();
       function collect(chunk: string) {
         output.write(chunk);
       }
