@@ -1284,7 +1284,7 @@ test('PTY commands reuse CLI operations and preserve literal slash prompts', asy
   await screen.done();
 });
 
-test('PTY plan commands survive a broken extension', async (t) => {
+test('PTY plans command survives a broken extension', async (t) => {
   const h = home(t);
   const { env, ok, messages } = h;
   h.fake();
@@ -1302,8 +1302,14 @@ test('PTY plan commands survive a broken extension', async (t) => {
       text().includes('pty broken'),
   );
   const before = text().length;
-  screen.type('/plan ls\r');
+  screen.type('/plans\r');
   await until(() => text().slice(before).includes('demo Demo plan 0/0'));
+  const documentBefore = text().length;
+  screen.type('/plans demo\r');
+  await until(() => {
+    const output = text().slice(documentBefore);
+    return output.includes('# Plan demo: Demo plan (0/0 closed)') && output.includes('## Goal');
+  });
   assert.deepEqual(userTexts(messages(id)), []);
   screen.type('\x03');
   await screen.done();
@@ -1314,15 +1320,21 @@ test('PTY attach survives subcommand help and argument errors', async (t) => {
   const { env, ok, messages } = h;
   h.fake();
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  h.extension(
+    'subcommand.mjs',
+    `export default api => api.registerCommand('ext', command => {
+       command.command('get').argument('<id>').action(() => {});
+     })`,
+  );
   const screen = tty(t, env, id);
   function text() {
     return plain(screen.text());
   }
   await until(() => text().includes('Ctrl+C detach'));
   for (const [input, output] of [
-    ['/plan get', "missing required argument 'id'"],
-    ['/plan get --help', 'Usage: slopq plan get'],
-    ['/plan nope', "unknown command 'nope'"],
+    ['/ext get', "missing required argument 'id'"],
+    ['/ext get --help', 'Usage: slopq ext get'],
+    ['/ext nope', "unknown command 'nope'"],
   ]) {
     const before = text().length;
     screen.type(`${input}\r`);
@@ -1899,6 +1911,40 @@ test('PTY resolves relative paths from the session directory', async (t) => {
   await screen.done();
   const [created] = ok(['ls', '--cwd', sub]).split('\t');
   assert.equal(json(created, 'meta').cwd, sub);
+});
+
+test('PTY prompt prints the saved prompt unless options request a rebuild', async (t) => {
+  const { env, ok } = home(t);
+  const cwd = join(env.HOME, 'project');
+  const sub = join(cwd, 'sub');
+  mkdirSync(sub, { recursive: true });
+  const original = writeAgent(
+    env.HOME,
+    'original',
+    '---\nmodel: faux/faux-1\ntools: []\n---\nSaved prompt',
+  );
+  writeAgent(cwd, 'other', '---\ntools: []\n---\nOther prompt');
+  const id = ok(['new', '--agent', 'original', '--cwd', cwd, '--model', 'faux/faux-1']).trim();
+  writeFileSync(original, '---\nmodel: faux/faux-1\ntools: []\n---\nChanged prompt');
+  writeAgents(sub, 'Subdirectory rules');
+
+  const screen = await attached(t, env, id);
+  let before = screen.text().length;
+  await screen.shows('/prompt\r', 'Saved prompt');
+  assert.ok(!screen.text().slice(before).includes('Changed prompt'));
+
+  before = screen.text().length;
+  await screen.shows('/prompt --agent other\r', 'Other prompt');
+  assert.ok(!screen.text().slice(before).includes('Saved prompt'));
+
+  before = screen.text().length;
+  screen.type('/prompt --cwd sub\r');
+  await until(() => {
+    const output = screen.text().slice(before);
+    return output.includes('Changed prompt') && output.includes('Subdirectory rules');
+  });
+  screen.type('\x03');
+  await screen.done();
 });
 
 test('PTY usage reports the attached tree without including unrelated sessions', async (t) => {

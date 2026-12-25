@@ -157,7 +157,7 @@ test('worker returns before completion; only the short worker result wakes the i
   const { env, agentDir, ok, idle, messages, events, json } = setup(t);
   writeFileSync(
     join(agentDir, 'worker.md'),
-    '---\nmodel: faux/faux-2:xhigh\ntools: [bash]\n---\nWork.',
+    '---\nmodel: faux/faux-2:xhigh\ntools: [bash, worker]\n---\nWork.',
   );
   const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1:xhigh']).trim();
   ok(['send', parent, 'parent private']);
@@ -173,7 +173,7 @@ test('worker returns before completion; only the short worker result wakes the i
   assert.deepEqual(meta, {
     parentId: parent,
     agent: 'worker',
-    tools: ['bash'],
+    tools: ['bash', 'worker'],
     cwd: env.HOME,
     model: 'faux/faux-2',
     thinking: 'xhigh',
@@ -297,7 +297,7 @@ test('worker starts a selected described agent and receives its report', async (
   const { env, agentDir, ok, idle, messages, json } = setup(t);
   writeFileSync(
     join(agentDir, 'reviewer.md'),
-    '---\nname: reviewer\ndescription: Reviews code changes\nmodel: faux/faux-2\ntools: [bash]\n---\nReview.',
+    '---\nname: reviewer\ndescription: Reviews code changes\nmodel: faux/faux-2\ntools: [bash, worker]\n---\nReview.',
   );
   const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
   ok(['send', parent, worker('assigned task', 'reviewer')]);
@@ -308,7 +308,7 @@ test('worker starts a selected described agent and receives its report', async (
   const prompt = json(id, 'meta').systemPrompt;
   assert.ok(prompt.startsWith('Review.\n\n'));
   assert.match(prompt, /<available_agents>/);
-  assert.deepEqual(json(id, 'meta').tools, ['bash']);
+  assert.deepEqual(json(id, 'meta').tools, ['bash', 'worker']);
   await until(() => existsSync(join(env.HOME, 'ready')));
   assert.equal(json(id, 'status').state, 'running');
   writeFileSync(join(env.HOME, 'release'), '');
@@ -458,12 +458,12 @@ test('worker tool resolves the worker agent from inherited session cwd and passe
   const { nested } = gitProject(env.HOME);
   writeFileSync(
     join(agentDir, 'worker.md'),
-    '---\nname: worker\ndescription: Global worker\ntools: [bash]\n---\nGlobal work.',
+    '---\nname: worker\ndescription: Global worker\ntools: [bash, worker]\n---\nGlobal work.',
   );
   writeAgent(
     nested,
     'worker',
-    '---\nname: worker\ndescription: Local worker\nmodel: faux/faux-2\ntools: [bash]\n---\nLocal work.',
+    '---\nname: worker\ndescription: Local worker\nmodel: faux/faux-2\ntools: [bash, worker]\n---\nLocal work.',
   );
   const parent = ok([
     'new',

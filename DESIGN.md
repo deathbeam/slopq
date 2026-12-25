@@ -28,6 +28,7 @@ Agent frontmatter accepts `cacheRetention` as `none`, `short`, or `long`. Each s
 The bundled orchestrator uses `long` because it often waits more than five minutes for workers between turns. In recorded sessions, 53 of 56 orchestrator gaps of 5 to 60 minutes missed the five-minute cache. If all of those gaps became hits, orchestrator input cost would fall by an estimated 44%. Using `long` for workers would raise their input cost by an estimated 40%, so retention is set per agent.
 
 `sessionConfig` saves an `<environment>` block with the prompt at session creation, containing the session `cwd`, `process.platform` with `process.arch`, and the local calendar date. The prompt never changes during a session, so the cached prefix stays valid.
+Prompt catalogs are gated by the core tool names `bash` for skills and `worker` for agents. A custom file-reading or worker-starting tool does not open either catalog.
 
 `assistant_end` events include response token usage and the context window of the model passed to the stream function. For a combo model, this is the combo window rather than a member window. Non-finite windows are omitted. The attach footer aggregates these events instead of rereading `messages.jsonl`. Older events without usage remain valid.
 

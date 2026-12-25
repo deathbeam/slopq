@@ -53,12 +53,13 @@ function localProvider(t: TestContext) {
   return { h, log, interaction: scriptedInteraction(['fake-key']).interaction };
 }
 
-test('plan commands reuse plan tool text and Commander handles help and bad arguments', (t) => {
+test('plans command renders every form and Commander handles help and bad arguments', (t) => {
   const h = home(t);
   writePlan(h.env.HOME, {
     ...emptyPlan,
     goal: 'Goal text',
     detail: 'Detail text',
+    notes: ['Plan note'],
     tasks: [
       {
         id: 't1',
@@ -69,21 +70,38 @@ test('plan commands reuse plan tool text and Commander handles help and bad argu
         status: 'pending',
         notes: [],
       },
+      {
+        id: 't2',
+        title: 'Second task',
+        goal: 'Do second',
+        detail: 'Where: two:2',
+        dependsOn: ['t1'],
+        status: 'pending',
+        notes: ['Second note'],
+      },
     ],
   });
-  assert.equal(h.ok(['plan', 'ls']), 'demo Demo plan 0/1\n');
-  const header = '# Plan demo: Demo plan (0/1 closed)';
+  assert.equal(h.ok(['plans']), 'demo Demo plan 0/2\n');
+  const header = '# Plan demo: Demo plan (0/2 closed)';
   assert.equal(
-    h.ok(['plan', 'get', 'demo']),
+    h.ok(['plans', 'demo']),
     [
       header,
       '## Goal\nGoal text',
       '## Detail\nDetail text',
-      '## Tasks\nt1 [pending] First task\n',
+      '## Notes\n- Plan note',
+      '## Tasks\nt1 [pending] First task\nt2 [pending] Second task — dependsOn t1',
+      '## Task t1 [pending]: First task',
+      '### Goal\nDo first',
+      '### Detail\nWhere: one:1',
+      '## Task t2 [pending]: Second task\nDepends on: t1',
+      '### Goal\nDo second',
+      '### Detail\nWhere: two:2',
+      '### Notes\n- Second note\n',
     ].join('\n\n'),
   );
   assert.equal(
-    h.ok(['plan', 'get', 'demo', 't1']),
+    h.ok(['plans', 'demo', 't1']),
     [
       header,
       '## Task t1 [pending]: First task',
@@ -91,20 +109,35 @@ test('plan commands reuse plan tool text and Commander handles help and bad argu
       '### Detail\nWhere: one:1\n',
     ].join('\n\n'),
   );
+
+  writePlan(h.env.HOME, {
+    ...emptyPlan,
+    id: 'empty',
+    title: 'Empty plan',
+    goal: 'Empty goal',
+    detail: 'Empty detail',
+  });
+  assert.equal(
+    h.ok(['plans', 'empty']),
+    '# Plan empty: Empty plan (0/0 closed)\n\n## Goal\nEmpty goal\n\n## Detail\nEmpty detail\n',
+  );
+
   for (const [args, message] of [
-    [['plan', 'get', 'missing'], /^slopq: No plan missing /],
-    [['plan', 'get'], /missing required argument 'id'/],
-    [['plan', 'get', 'demo', 't1', 'extra'], /too many arguments/],
-    [['plan', 'ls', 'extra'], /too many arguments/],
-    [['plan', 'ls', '--bad'], /unknown option '--bad'/],
+    [['plans', 'missing'], /^slopq: No plan missing /],
+    [['plans', 'demo', 'missing'], /Plan demo has no task missing\./],
+    [['plans', 'demo', 't1', 'extra'], /too many arguments/],
+    [['plans', '--bad'], /unknown option '--bad'/],
   ] as const) {
     assert.match(h.fail(args), message, args.join(' '));
   }
-  const help = h.ok(['plan', '--help']);
-  assert.match(help, /Usage: slopq plan/);
-  assert.match(help, /ls\s+List plans/);
-  assert.match(help, /get <id> \[task\]/);
-  assert.match(h.ok(['--help']), /^\s+plan\s+List and read plans$/m);
+  const help = h.ok(['plans', '--help']);
+  assert.match(help, /Usage: slopq plans/);
+  assert.match(help, /\[id\] \[task\]/);
+  assert.doesNotMatch(help, /^\s+(ls|get)\s/m);
+  assert.match(h.ok(['--help']), /^\s+plans \[id\] \[task\]\s+List and read plans$/m);
+  const old = h.cli(['plan', 'get', 'demo', 't1']);
+  assert.equal(old.status, 1);
+  assert.match(old.stderr, /unknown command 'plan'/);
   const unknown = h.cli(['missing']);
   assert.equal(unknown.status, 1);
   assert.match(unknown.stderr, /unknown command 'missing'/);

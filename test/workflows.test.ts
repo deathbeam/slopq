@@ -71,7 +71,7 @@ test('shell and JS clients steer a worker and collect its report without attach'
   }
   await until(() => !existsSync(`/proc/${pid}`));
 
-  const task = ok(['plan', 'get', plan, 't1']);
+  const task = ok(['plans', plan, 't1']);
   assert.match(task, /Check tags/);
   assert.equal(ok(['last', worker]), task);
   const report = `[worker ${worker} stop] ${task.trimEnd()}`;

@@ -15,11 +15,11 @@ import { faux } from './faux.ts';
 import { gitProject, localHome, until, withEnvironment, writeAgents, writeSkill } from './home.ts';
 import { toolHome } from './tool-helpers.ts';
 
-const guidance =
-  'The agent prompt defines the task and constraints. AGENTS.md instructions supplement it without overriding it. Among AGENTS.md files, nearer project instructions take precedence over more general project files and global instructions.';
+const guidance = 'Project-specific instructions and guidelines:';
 
-const catalogGuidance =
-  "Use these only if the available tools make it possible. A skill's file at its location must be read before following it.";
+const agentsGuidance = 'Agents the worker tool can start:';
+
+const skillsGuidance = 'Skills to read when a task matches their description:';
 
 function skillAt(root: string, folder: string, id: string, description = id) {
   const dir = join(root, '.agents', 'skills', folder);
@@ -338,7 +338,7 @@ test('children from the worker tool snapshot current AGENTS.md while the parent 
   await idle(parent);
 });
 
-test('appends sorted agent and skill catalogs with raw descriptions only for agents with tools', (t) => {
+test('appends sorted agent and skill catalogs with raw descriptions for gated tools', (t) => {
   const { env, agentDir } = localHome(t);
   t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 0, 2, 12).getTime() });
   const project = join(env.HOME, 'proj&<>');
@@ -346,7 +346,7 @@ test('appends sorted agent and skill catalogs with raw descriptions only for age
   writeAgents(project, 'Project rules');
   writeFileSync(
     join(agentDir, 'caller.md'),
-    '---\nname: caller\ndescription: Caller agent\ntools: [my_custom_tool]\n---\nCaller prompt',
+    '---\nname: caller\ndescription: Caller agent\ntools: [bash, worker]\n---\nCaller prompt',
   );
   writeFileSync(
     join(agentDir, 'B.md'),
@@ -386,13 +386,13 @@ test('appends sorted agent and skill catalogs with raw descriptions only for age
     agent: 'caller',
     cwd: project,
   }).systemPrompt;
-  const catalogStart = prompt.indexOf(catalogGuidance);
+  const catalogStart = prompt.indexOf(agentsGuidance);
   assert.ok(prompt.startsWith(`Caller prompt\n\n${guidance}\n\n<instructions source=`));
   assert.ok(catalogStart > prompt.indexOf('</instructions>'));
   assert.equal(
     prompt.slice(catalogStart),
     [
-      catalogGuidance,
+      agentsGuidance,
       '',
       '<available_agents>',
       '<agent>',
@@ -429,6 +429,8 @@ test('appends sorted agent and skill catalogs with raw descriptions only for age
       '</agent>',
       '</available_agents>',
       '',
+      skillsGuidance,
+      '',
       '<available_skills>',
       '<skill>',
       '<name>B</name>',
@@ -462,14 +464,61 @@ test('appends sorted agent and skill catalogs with raw descriptions only for age
     cwd: project,
   }).systemPrompt;
   assert.ok(noTools.includes('<instructions source='));
-  assert.ok(!noTools.includes(catalogGuidance));
+  assert.ok(!noTools.includes(agentsGuidance));
+  assert.ok(!noTools.includes(skillsGuidance));
   assert.ok(!noTools.includes('<available_agents>'));
   assert.ok(!noTools.includes('<available_skills>'));
 });
 
+test('catalogs are independent and gated by bash and worker', (t) => {
+  const { env, agentDir } = localHome(t);
+  const cwd = join(env.HOME, 'project');
+  mkdirSync(cwd);
+  writeFileSync(
+    join(agentDir, 'listed.md'),
+    '---\nname: listed\ndescription: Listed agent\ntools: []\n---\nListed',
+  );
+  writeSkill(
+    cwd,
+    'listed-skill',
+    '---\nname: listed-skill\ndescription: Listed skill\n---\nSecret',
+  );
+  for (const [agent, tools] of [
+    ['bash-only', 'bash'],
+    ['worker-only', 'worker'],
+    ['both', 'bash, worker'],
+    ['neither', 'custom'],
+  ]) {
+    writeFileSync(
+      join(agentDir, `${agent}.md`),
+      `---\nname: ${agent}\ntools: [${tools}]\n---\n${agent} prompt`,
+    );
+  }
+  function prompt(agent: string) {
+    return sessionConfig({ model: 'faux/faux-1', agent, cwd }).systemPrompt;
+  }
+
+  const bashOnly = prompt('bash-only');
+  assert.ok(bashOnly.includes(skillsGuidance));
+  assert.ok(bashOnly.includes('<available_skills>'));
+  assert.ok(!bashOnly.includes(agentsGuidance));
+  assert.ok(!bashOnly.includes('<available_agents>'));
+
+  const workerOnly = prompt('worker-only');
+  assert.ok(workerOnly.includes(agentsGuidance));
+  assert.ok(workerOnly.includes('<available_agents>'));
+  assert.ok(!workerOnly.includes(skillsGuidance));
+  assert.ok(!workerOnly.includes('<available_skills>'));
+
+  const both = prompt('both');
+  assert.ok(both.includes(agentsGuidance) && both.includes(skillsGuidance));
+  assert.ok(both.indexOf(agentsGuidance) < both.indexOf(skillsGuidance));
+  assert.equal(prompt('neither'), withEnvironment('neither prompt', cwd));
+});
+
 test('omits catalog guidance when both catalogs are empty', (t) => {
   const { env, agentDir } = localHome(t);
-  writeFileSync(join(agentDir, 'solo.md'), '---\nname: solo\ntools: [bash]\n---\nSolo');
+  writeFileSync(join(agentDir, 'solo.md'), '---\nname: solo\ntools: [bash, worker]\n---\nSolo');
   writeFileSync(join(agentDir, 'worker.md'), '---\nname: worker\ntools: []\n---\nWorker');
   writeFileSync(join(agentDir, 'explorer.md'), '---\nname: explorer\ntools: []\n---\nExplorer');
   writeFileSync(
@@ -709,7 +758,7 @@ test('nested skills and agents are listed, cataloged and usable for new sessions
   mkdirSync(project);
   writeFileSync(
     join(agentDir, 'caller.md'),
-    '---\nname: caller\ndescription: Caller\ntools: [bash]\n---\nCaller',
+    '---\nname: caller\ndescription: Caller\ntools: [bash, worker]\n---\nCaller',
   );
   const skillPath = skillAt(project, 'writing/unslop', 'unslop', 'Nested skill');
   const agentPath = agentAt(project, 'team/reviewer', 'nested-reviewer', 'Nested reviewer');

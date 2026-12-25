@@ -6,6 +6,7 @@ export type {
   EventsOptions,
   InventoryOptions,
   ListSessionsOptions,
+  PromptOptions,
   RunOptions,
   Slopq,
   SlopqContext,

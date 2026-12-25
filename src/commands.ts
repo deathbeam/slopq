@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import { visibleWidth } from '@earendil-works/pi-tui';
 import { Argument, Command, Option } from 'commander';
 
+import type { PromptOptions } from './api.ts';
 import type { LoginOptions } from './auth.ts';
 import { parseWhen } from './date.ts';
 import type { CommandContext, CommandRegistrar, RegisteredCommand, Runtime } from './extensions.ts';
@@ -266,6 +267,29 @@ const instructionsCommand: CommandRegistrar = (command, context) => {
     });
 };
 
+const promptCommand: CommandRegistrar = (command, context) => {
+  command
+    .description('Print the fully built system prompt')
+    .addOption(withCompletionKind(new Option('--agent <name>', 'agent to use'), 'agent'))
+    .addOption(
+      withCompletionKind(
+        new Option('--cwd <path>', 'working directory').argParser(pathFrom(context)),
+        'directory',
+      ),
+    )
+    .action(({ agent, cwd }: PromptOptions) => {
+      const { session } = context;
+      if (session && agent === undefined && cwd === undefined)
+        return context.print(session.systemPrompt);
+      context.print(
+        context.slopq.prompt({
+          agent: agent ?? session?.agent,
+          cwd: cwd ?? session?.cwd ?? context.cwd,
+        }),
+      );
+    });
+};
+
 const modelsCommand: CommandRegistrar = (command, context) => {
   command
     .description('List models and optionally refresh catalogs')
@@ -390,6 +414,7 @@ export const builtinCommands: Readonly<Record<string, CommandRegistrar>> = {
   agents: agentsCommand,
   skills: skillsCommand,
   instructions: instructionsCommand,
+  prompt: promptCommand,
   models: modelsCommand,
   providers: providersCommand,
   last: lastCommand,

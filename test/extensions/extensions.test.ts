@@ -441,9 +441,9 @@ test('user config providers subdirectory loads and overrides bundled files by ba
       m.role === 'user' ? { ...m, content: [{ type: 'text', text: m.content[0].text + '-providers' }] } : m));`,
   );
   assert.equal(h.ok(['run', 'test', '--model', 'faux/faux-1']), 'test-providers\n');
-  const plan = h.cli(['plan', 'ls']);
+  const plan = h.cli(['plans']);
   assert.equal(plan.status, 1);
-  assert.match(plan.stderr, /unknown command 'plan'/);
+  assert.match(plan.stderr, /unknown command 'plans'/);
 });
 
 test('a user extension cannot borrow other packages from slopq', (t) => {

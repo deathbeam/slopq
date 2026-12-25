@@ -167,7 +167,7 @@ test('inventory agrees with composed prompts for agents, skills and instructions
   const global = writeAgents(join(env.HOME, '.agents'), 'Global rules');
   const root = writeAgents(project, 'Root rules');
   const leaf = writeAgents(nested, 'Nested rules');
-  describedAgent(nested, 'caller', 'Caller agent', ['bash']);
+  describedAgent(nested, 'caller', 'Caller agent', ['bash', 'worker']);
   describedAgent(nested, 'helper', 'Helper agent', []);
   writeAgent(nested, 'plain', '---\ntools: []\n---\nPlain');
   describedAgent(env.HOME, 'global-agent', 'Global agent', []);
@@ -178,6 +178,7 @@ test('inventory agrees with composed prompts for agents, skills and instructions
   const config = sessionConfig({ model: 'faux/faux-1', agent: 'caller', cwd: nested });
   const scope = createSlopq(config);
   const prompt = config.systemPrompt;
+  assert.equal(scope.prompt({ agent: 'caller' }), prompt);
   const instructions = scope.instructions();
   assert.deepEqual(instructions, [global, root, leaf]);
   assert.deepEqual(
@@ -415,6 +416,10 @@ test('CLI inventory rejects unknown options and extra arguments', (t) => {
     ['instructions', 'extra'],
     ['instructions', '--bad'],
     ['instructions', '--cwd'],
+    ['prompt', 'extra'],
+    ['prompt', '--bad'],
+    ['prompt', '--cwd'],
+    ['prompt', '--agent'],
   ]) {
     assert.match(fail(args), /^error: /);
   }

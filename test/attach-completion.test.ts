@@ -249,8 +249,8 @@ test('PTY lists project files, completes commands and keeps // literal', async (
   await shows('/skills\r', 'tidy/SKILL.md');
   await shows('/instructions\r', 'project/AGENTS.md');
   await shows('/pla', 'List and read plans');
-  await shows('\t', '/plan ');
-  await shows('ls\r', 'No plans in');
+  await shows('\t', '/plans ');
+  await shows('\r', 'No plans in');
   await shows('/instr', 'List AGENTS.md files');
   await shows('\r', 'project/AGENTS.md');
   assert.deepEqual(userTexts(messages(id)), []);
@@ -270,6 +270,13 @@ test('PTY completes arguments without changing what Enter runs', async (t) => {
   const { env, ok, path, messages, events, idle } = h;
   h.fake();
   attachFixture(h);
+  h.extension(
+    'subcommand.mjs',
+    `export default api => api.registerCommand('ext', (command, ctx) => {
+       command.command('get').description('Read a thing').argument('<id>').action(() => {});
+       command.command('ls').description('List things').action(() => ctx.print('listed'));
+     })`,
+  );
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const other = ok(['new', '--model', 'faux/faux-1']).trim();
   writeFileSync(path(id, 'meta.json'), JSON.stringify({ ...h.json(id, 'meta'), parentId: other }));
@@ -303,13 +310,13 @@ test('PTY completes arguments without changing what Enter runs', async (t) => {
     await screen.shows('\t', `/${name} fake`);
     await erase();
   }
-  await screen.shows('/plan ', 'Read a plan overview');
+  await screen.shows('/ext ', 'Read a thing');
   await erase();
-  await screen.shows('/plan l', 'List plans');
+  await screen.shows('/ext l', 'List things');
   // The argument is complete, so one Enter runs it.
   screen.type('s');
   await sleep(100);
-  await screen.shows('\r', 'No plans in');
+  await screen.shows('\r', 'listed');
 
   // An optional ID stays the attached session until the user types one.
   await screen.shows('/clea', 'Clear model history');
@@ -820,13 +827,20 @@ test('PTY Enter prefers the fully typed name', async (t) => {
 });
 
 test('PTY Enter submits input that is newer than the open menu', async (t) => {
-  const { env, fake, ok, messages, events } = home(t);
+  const { env, fake, ok, messages, events, extension } = home(t);
   fake();
+  extension(
+    'subcommand.mjs',
+    `export default api => api.registerCommand('ext', command => {
+       command.command('ls').description('List things').action(() => {});
+       command.command('get').description('Read a thing').argument('<id>').action(() => {});
+     })`,
+  );
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const screen = await attached(t, env, id);
   await screen.shows('/l', 'List sessions');
   await screen.shows('s\r', id);
-  await screen.shows('/plan ', 'List plans');
+  await screen.shows('/ext ', 'List things');
   await screen.shows('l\r', "unknown command 'l'");
   await sleep(100);
   await screen.shows('/i', 'Interrupt the active run');

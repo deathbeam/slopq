@@ -25,6 +25,30 @@ test('CLI and API reject missing models even with old selection env vars and wri
   assert.ok(!existsSync(env.XDG_STATE_HOME));
 });
 
+test('prompt prints the composed prompt without a model or session', (t) => {
+  const { env, ok, fail, json } = localHome(t);
+  const cwd = join(env.HOME, 'project');
+  mkdirSync(cwd);
+  writeAgent(env.HOME, 'default', '---\ntools: []\n---\nDefault prompt');
+  writeAgent(env.HOME, 'writer', '---\ntools: []\n---\nWriter prompt');
+  writeFileSync(join(cwd, 'AGENTS.md'), 'Project rules');
+
+  const expected = sessionConfig({ model: 'faux/faux-1', agent: 'writer', cwd }).systemPrompt;
+  assert.equal(ok(['prompt', '--agent', 'writer', '--cwd', cwd]), `${expected}\n`);
+  assert.equal(
+    ok(['prompt']),
+    `${sessionConfig({ model: 'faux/faux-1', cwd: env.HOME }).systemPrompt}\n`,
+  );
+  assert.ok(!existsSync(env.XDG_STATE_HOME));
+
+  const id = ok(['new', '--agent', 'writer', '--cwd', cwd, '--model', 'faux/faux-1']).trim();
+  assert.equal(
+    ok(['prompt', '--agent', 'writer', '--cwd', cwd]),
+    `${json(id, 'meta').systemPrompt}\n`,
+  );
+  assert.match(fail(['prompt', '--agent', 'missing', '--cwd', cwd]), /Unknown agent: missing/);
+});
+
 test('invalid models and removed --thinking fail before creating state', (t) => {
   const { env, agentDir, fail } = home(t);
   writeFileSync(join(agentDir, 'bad-model.md'), '---\nmodel: missing-provider\n---\nTest');
@@ -243,6 +267,7 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
     'agents',
     'skills',
     'instructions',
+    'prompt',
     'models',
     'providers',
     'exec',
@@ -267,7 +292,7 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
     ]),
   ]) {
     const help = ok(args);
-    for (const name of ['agents', 'skills', 'instructions']) {
+    for (const name of ['agents', 'skills', 'instructions', 'prompt']) {
       if (args[0] === '--help') assert.match(help, new RegExp(`^\\s+${name}\\b`, 'm'));
       if (args[0] === name) assert.match(help, /--cwd <path>/);
     }

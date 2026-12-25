@@ -6,12 +6,6 @@ import { fileURLToPath } from 'node:url';
 import { CACHE_RETENTIONS } from '@earendil-works/pi-ai/providers/model-schema';
 import { parse } from 'yaml';
 
-const instructionsGuidance =
-  'The agent prompt defines the task and constraints. AGENTS.md instructions supplement it without overriding it. Among AGENTS.md files, nearer project instructions take precedence over more general project files and global instructions.';
-
-const catalogGuidance =
-  "Use these only if the available tools make it possible. A skill's file at its location must be read before following it.";
-
 export interface AgentInfo {
   id: string;
   description?: string;
@@ -169,46 +163,47 @@ function addInstructions(agentPrompt: string, cwd: string) {
   const rendered = blocks.map(
     ({ path, content }) => `<instructions source="${path}">\n${content}\n</instructions>`,
   );
-  return `${agentPrompt ? `${agentPrompt}\n\n` : ''}${instructionsGuidance}\n\n${rendered.join('\n\n')}`;
+  return [agentPrompt, 'Project-specific instructions and guidelines:', rendered.join('\n\n')]
+    .filter(Boolean)
+    .join('\n\n');
 }
 
-function describeAgentsAndSkills(agent: string, tools: string[], cwd: string) {
-  if (!tools.length) return '';
+function describeAgents(agent: string, cwd: string) {
   const agents = listAgents(cwd).filter((entry) => entry.id !== agent && entry.description);
+  if (!agents.length) return '';
+  return [
+    'Agents the worker tool can start:',
+    [
+      '<available_agents>',
+      ...agents.flatMap(({ id, description, tools }) => [
+        '<agent>',
+        `<name>${id}</name>`,
+        `<description>${description}</description>`,
+        ...(tools.length ? [`<tools>${tools.join(', ')}</tools>`] : []),
+        '</agent>',
+      ]),
+      '</available_agents>',
+    ].join('\n'),
+  ].join('\n\n');
+}
+
+function describeSkills(cwd: string) {
   const skills = listSkills(cwd);
-  if (!agents.length && !skills.length) return '';
-  const sections = [catalogGuidance];
-  if (agents.length) {
-    sections.push(
-      [
-        '<available_agents>',
-        ...agents.flatMap(({ id, description, tools }) => [
-          '<agent>',
-          `<name>${id}</name>`,
-          `<description>${description}</description>`,
-          ...(tools.length ? [`<tools>${tools.join(', ')}</tools>`] : []),
-          '</agent>',
-        ]),
-        '</available_agents>',
-      ].join('\n'),
-    );
-  }
-  if (skills.length) {
-    sections.push(
-      [
-        '<available_skills>',
-        ...skills.flatMap(({ id, description, path }) => [
-          '<skill>',
-          `<name>${id}</name>`,
-          `<description>${description}</description>`,
-          `<location>${path}</location>`,
-          '</skill>',
-        ]),
-        '</available_skills>',
-      ].join('\n'),
-    );
-  }
-  return sections.join('\n\n');
+  if (!skills.length) return '';
+  return [
+    'Skills to read when a task matches their description:',
+    [
+      '<available_skills>',
+      ...skills.flatMap(({ id, description, path }) => [
+        '<skill>',
+        `<name>${id}</name>`,
+        `<description>${description}</description>`,
+        `<location>${path}</location>`,
+        '</skill>',
+      ]),
+      '</available_skills>',
+    ].join('\n'),
+  ].join('\n\n');
 }
 
 function describeEnvironment(cwd: string) {
@@ -281,9 +276,18 @@ export function buildSystemPrompt(
 ) {
   return [
     addInstructions(agentPrompt, cwd),
-    describeAgentsAndSkills(agent, tools, cwd),
+    tools.includes('worker') ? describeAgents(agent, cwd) : '',
+    tools.includes('bash') ? describeSkills(cwd) : '',
     describeEnvironment(cwd),
   ]
     .filter(Boolean)
     .join('\n\n');
+}
+
+export function readAgentPrompt(agent: string, cwd: string) {
+  const parsed = readAgent(agent, cwd);
+  return {
+    ...parsed,
+    systemPrompt: buildSystemPrompt(agent, parsed.systemPrompt, parsed.tools, cwd),
+  };
 }

@@ -12,6 +12,7 @@ import {
   listAgents,
   listInstructions,
   listSkills,
+  readAgentPrompt,
   type SkillInfo,
 } from './project.ts';
 import { clear, interrupt, last, listSessions, send, wait } from './runner.ts';
@@ -36,6 +37,10 @@ export interface RunOptions extends SessionOptions {
 
 export interface InventoryOptions {
   cwd?: string;
+}
+
+export interface PromptOptions extends InventoryOptions {
+  agent?: string;
 }
 
 export interface ListSessionsOptions {
@@ -136,6 +141,8 @@ export function createSlopq(session?: SessionConfig | Session) {
     skills: (options: InventoryOptions = {}): SkillInfo[] => listSkills(resolveCwd(options)),
     instructions: (options: InventoryOptions = {}): string[] =>
       listInstructions(resolveCwd(options)),
+    prompt: ({ agent = 'default', cwd }: PromptOptions = {}): string =>
+      readAgentPrompt(agent, resolveCwd({ cwd })).systemPrompt,
     async send(id: string, text: string): Promise<string | undefined> {
       return send(id, text, persistentParent()?.id);
     },

@@ -16,7 +16,7 @@ import type {
 import { MODEL_THINKING_LEVELS } from '@earendil-works/pi-ai/providers/model-schema';
 
 import { isMissing, requireDirectory, stateDir } from './config.ts';
-import { buildSystemPrompt, readAgent } from './project.ts';
+import { readAgentPrompt } from './project.ts';
 
 const local = new Map<string, unknown>();
 
@@ -148,12 +148,7 @@ export function parseModel(value: unknown) {
 export function sessionConfig(options: SessionOptions = {}, parent?: SessionConfig): SessionConfig {
   const { cwd: requestedCwd = parent?.cwd ?? '.', agent = 'default' } = options;
   const cwd = requireDirectory(requestedCwd);
-  const {
-    model: agentModel,
-    cacheRetention,
-    tools,
-    systemPrompt: agentPrompt,
-  } = readAgent(agent, cwd);
+  const { model: agentModel, cacheRetention, tools, systemPrompt } = readAgentPrompt(agent, cwd);
   const reference = options.model === undefined ? agentModel : options.model;
   const selected =
     reference === undefined
@@ -168,7 +163,7 @@ export function sessionConfig(options: SessionOptions = {}, parent?: SessionConf
     thinking,
     ...(cacheRetention === undefined ? {} : { cacheRetention }),
     tools,
-    systemPrompt: buildSystemPrompt(agent, agentPrompt, tools, cwd),
+    systemPrompt,
     cwd,
   };
 }

@@ -197,10 +197,8 @@ function planOverview(plan: Plan): string {
   ].join('\n');
 }
 
-function taskText(plan: Plan, task: PlanTask): string {
+function taskBody(task: PlanTask): string {
   return [
-    planHeading(plan),
-    '',
     `## Task ${task.id} [${task.status}]: ${task.title}`,
     ...(task.dependsOn.length ? [`Depends on: ${task.dependsOn.join(', ')}`] : []),
     '',
@@ -211,6 +209,14 @@ function taskText(plan: Plan, task: PlanTask): string {
     task.detail,
     ...(task.notes.length ? ['', '### Notes', ...task.notes.flatMap(noteItem)] : []),
   ].join('\n');
+}
+
+function taskText(plan: Plan, task: PlanTask): string {
+  return `${planHeading(plan)}\n\n${taskBody(task)}`;
+}
+
+function planDocument(plan: Plan): string {
+  return [planOverview(plan), ...plan.tasks.map(taskBody)].join('\n\n');
 }
 
 function listText(root: string, list: PlanList): string {
@@ -387,21 +393,16 @@ function listPlan(root: string, args: PlanListArgs) {
 }
 
 export default function register(api: ExtensionAPI) {
-  api.registerCommand('plan', (command, ctx) => {
-    command.description('List and read plans');
+  api.registerCommand('plans', (command, ctx) => {
     command
-      .command('ls')
-      .description('List plans')
-      .action(() => {
-        ctx.print(listPlan(repoRoot(ctx.cwd), {}).text);
-      });
-    command
-      .command('get')
-      .description('Read a plan overview or one task')
-      .argument('<id>', 'plan ID')
+      .description('List and read plans')
+      .argument('[id]', 'plan ID')
       .argument('[task]', 'task ID')
-      .action((id: string, task: string | undefined) => {
-        ctx.print(getPlan(repoRoot(ctx.cwd), { plan: id, task }).text);
+      .action((id: string | undefined, task: string | undefined) => {
+        const root = repoRoot(ctx.cwd);
+        if (id === undefined) return ctx.print(listPlan(root, {}).text);
+        if (task !== undefined) return ctx.print(getPlan(root, { plan: id, task }).text);
+        ctx.print(planDocument(readPlan(root, id)));
       });
   });
   api.registerTool<PlanArgs>({
