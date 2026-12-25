@@ -111,7 +111,7 @@ function environment(
   const compaction = isRecord(base.compaction) ? base.compaction : {};
   const configured = useDefaultThreshold
     ? settings
-    : { ...base, compaction: { thresholdPercent: 75, ...compaction } };
+    : { ...base, compaction: { threshold: 0.75, ...compaction } };
   const h = streamHome(t, [faux.provider, ...additionalProviders], configured);
   const project = join(h.env.HOME, 'project');
   mkdirSync(project, { recursive: true });
@@ -312,19 +312,27 @@ for (const kind of ['system prompt', 'tools', 'transformed messages'] as const) 
   });
 }
 
-for (const [window, thresholdPercent, budget] of [
+for (const [window, threshold, budget] of [
   [32000, undefined, 24000],
   [128000, undefined, 111616],
   [200000, undefined, 180000],
   [1000000, undefined, 900000],
-  [200000, 50, 100000],
-  [200000, 100, 183616],
+  [200000, 0.5, 100000],
+  [200000, 1, 183616],
+  [1000000, 400000, 400000],
+  [200000, 400000, 183616],
 ] as const) {
-  test(`a ${window} window with ${thresholdPercent ? `a ${thresholdPercent}%` : 'the default'} threshold compacts above ${budget} tokens`, async (t) => {
+  const description =
+    threshold === undefined
+      ? 'the default'
+      : threshold <= 1
+        ? `a ${threshold * 100}%`
+        : `a ${threshold}-token`;
+  test(`a ${window} window with ${description} threshold compacts above ${budget} tokens`, async (t) => {
     const { faux, config } = environment(
       t,
       window,
-      thresholdPercent && { compaction: { thresholdPercent } },
+      threshold === undefined ? undefined : { compaction: { threshold } },
       [],
       true,
     );
@@ -694,14 +702,17 @@ test('settings selects the summary model and thinking', async (t) => {
 test('compaction threshold rejects invalid settings before dispatch', async (t) => {
   const { h, faux, config } = environment(t, 1000);
   script(faux, () => fauxAssistantMessage('must not run'));
-  for (const thresholdPercent of [0, 101, '90']) {
-    h.settings({ compaction: { thresholdPercent } });
+  for (const threshold of [0, -1, 1.5, '50%', '0.5', 'abc', null]) {
+    h.settings({ compaction: { threshold } });
     const agent = await freshAgent(save(config, []));
     await agent.prompt('goal');
     const last = agent.state.messages.at(-1);
     assert.ok(last?.role === 'assistant');
     assert.equal(last.stopReason, 'error');
-    assert.match(last.errorMessage ?? '', /compaction\.thresholdPercent/);
+    assert.match(
+      last.errorMessage ?? '',
+      /Invalid settings: compaction\.threshold must be a number greater than 0 and at most 1 for a fraction of the main model's context window, or an integer greater than 1 for an absolute token count/,
+    );
   }
   assert.equal(faux.state.callCount, 0);
 });

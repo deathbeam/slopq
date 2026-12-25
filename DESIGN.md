@@ -64,11 +64,14 @@ billing-header system block, and leaves prompts, messages, and API-key requests 
 `combo` registers the `combo` provider from settings, dispatching to ordered member models
 through their own providers. A member suffix pins its thinking; an unpinned member uses the combo
 request's level. `compaction.model` accepts the same suffix for summary requests.
-`compaction.thresholdPercent` controls when automatic compaction starts (default `90`; values must
-be greater than 0 and at most 100). At any percentage, compaction reserves at least 16,384 tokens or a
-quarter of the model's window for the answer, whichever is smaller. Requests reuse the saved summary
-until they exceed this budget for the current model. The size check counts the usage that providers
-report for answers given after the summary was written, and ignores older usage. High usage alone does
+`compaction.threshold` controls when automatic compaction starts. The default is `0.9`.
+A number greater than 0 and at most 1 sets a fraction of the main model's context window.
+For example, `0.5` means 50% and `1` means 100%. A number greater than 1 sets an absolute token
+count and must be an integer. Compaction reserves at least 16,384 tokens or a quarter of the
+model's window for the answer, whichever is smaller. Both forms are capped at the model's window
+minus this reserve. Requests reuse the saved summary until they exceed this budget for the current
+model. The size check counts the usage that providers report for answers given after the summary
+was written, and ignores older usage. High usage alone does
 not repeat a summary that would cover nothing new. When single turns nearly fill the window, every
 request can need a new summary. Summary errors are retried three times by default. If the summary still
 fails, slopq sends the request without a new one when that leaves at least half of the reserve free.

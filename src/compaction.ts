@@ -30,7 +30,7 @@ import { oneLine, sanitizeText } from './text.ts';
 
 const VERSION = 1;
 const SUMMARY_PREFIX = 'Summary of earlier conversation messages:\n';
-const DEFAULT_THRESHOLD_PERCENT = 90;
+const DEFAULT_THRESHOLD = 0.9;
 
 type Cache = {
   version: number;
@@ -222,31 +222,28 @@ function compactionSettings(models: Models, fallback: Model<Api>) {
     return {
       model: fallback,
       thinking: undefined,
-      thresholdPercent: DEFAULT_THRESHOLD_PERCENT,
+      threshold: DEFAULT_THRESHOLD,
     };
   if (!isRecord(compaction)) throw new Error('Invalid settings: compaction must be an object');
-  const thresholdPercent =
-    compaction.thresholdPercent === undefined
-      ? DEFAULT_THRESHOLD_PERCENT
-      : compaction.thresholdPercent;
+  const threshold = compaction.threshold === undefined ? DEFAULT_THRESHOLD : compaction.threshold;
   if (
-    typeof thresholdPercent !== 'number' ||
-    !Number.isFinite(thresholdPercent) ||
-    thresholdPercent <= 0 ||
-    thresholdPercent > 100
+    typeof threshold !== 'number' ||
+    !Number.isFinite(threshold) ||
+    threshold <= 0 ||
+    (threshold > 1 && !Number.isInteger(threshold))
   )
     throw new Error(
-      'Invalid settings: compaction.thresholdPercent must be a number greater than 0 and at most 100',
+      "Invalid settings: compaction.threshold must be a number greater than 0 and at most 1 for a fraction of the main model's context window, or an integer greater than 1 for an absolute token count",
     );
   const reference = compaction.model;
-  if (reference === undefined) return { model: fallback, thinking: undefined, thresholdPercent };
+  if (reference === undefined) return { model: fallback, thinking: undefined, threshold };
   if (typeof reference !== 'string')
     throw new Error('Invalid settings: compaction.model must be a string');
   const { model, thinking } = parseModel(reference);
   const slash = model.indexOf('/');
   const selected = models.getModel(model.slice(0, slash), model.slice(slash + 1));
   if (!selected) throw new Error(`Unknown compaction model: ${reference}`);
-  return { model: selected, thinking, thresholdPercent };
+  return { model: selected, thinking, threshold };
 }
 
 export function createCompaction(
@@ -331,14 +328,15 @@ export function createCompaction(
     model: Model<Api>,
     selected: Model<Api>,
     thinking: ModelThinkingLevel | undefined,
-    thresholdPercent: number,
+    threshold: number,
     signal: AbortSignal | undefined,
     force: boolean,
   ): Promise<Prepared> {
     const { messages } = context;
     const window = model.contextWindow;
     const reserve = Math.min(16384, Math.floor(window / 4));
-    const budget = Math.min(Math.floor(window * (thresholdPercent / 100)), window - reserve);
+    const thresholdTokens = threshold <= 1 ? Math.floor(window * threshold) : threshold;
+    const budget = Math.min(thresholdTokens, window - reserve);
     const lastUser = messages.findLastIndex((message) => message.role === 'user');
     const goal =
       lastUser >= 0 ? lastUser : messages.findLastIndex((message) => message.role !== 'system');
@@ -422,16 +420,8 @@ export function createCompaction(
     options: SimpleStreamOptions | undefined,
   ): AsyncGenerator<AssistantMessageEvent> {
     const signal = options?.signal;
-    const { model: selected, thinking, thresholdPercent } = compactionSettings(models, model);
-    let prepared = await prepare(
-      context,
-      model,
-      selected,
-      thinking,
-      thresholdPercent,
-      signal,
-      false,
-    );
+    const { model: selected, thinking, threshold } = compactionSettings(models, model);
+    let prepared = await prepare(context, model, selected, thinking, threshold, signal, false);
     yield* streamWithRetry(
       model,
       options,
@@ -439,15 +429,7 @@ export function createCompaction(
       (requestOptions) => models.streamSimple(model, prepared.context, requestOptions),
       async () => {
         if (retryUsed) return false;
-        const forced = await prepare(
-          context,
-          model,
-          selected,
-          thinking,
-          thresholdPercent,
-          signal,
-          true,
-        );
+        const forced = await prepare(context, model, selected, thinking, threshold, signal, true);
         if (forced.context === context || forced.key === prepared.key) return false;
         retryUsed = true;
         prepared = forced;
