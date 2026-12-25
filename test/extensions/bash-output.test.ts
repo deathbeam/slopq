@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -16,8 +17,11 @@ import os from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 
-import { sessionConfig } from '../../src/session.ts';
+import { fauxAssistantMessage, fauxToolCall, type TranscriptContext } from '@earendil-works/pi-ai';
+
+import { createSession, sessionConfig } from '../../src/session.ts';
 import { capToolResult } from '../../src/truncate.ts';
+import { freshAgent } from '../agent.ts';
 import { localHome, until } from '../home.ts';
 import {
   cap,
@@ -32,6 +36,12 @@ const png =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEX/AAAZ4gk3AAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==';
 
 const gif = 'R0lGODlhAQABAPAAAP8AAAAAACH5BAAAAAAALAAAAAABAAEAAAICRAEAOw==';
+
+const jpeg =
+  '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/2wBDAQMDAwQDBAgEBAgQCwkLEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBD/wAARCAABAAEDAREAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAACP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAVAQEBAAAAAAAAAAAAAAAAAAAHCf/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/ADoDFU3/2Q==';
+
+const webp =
+  'UklGRjwAAABXRUJQVlA4IDAAAADQAQCdASoBAAEAAgA0JaACdLoB+AADsAD+8MQL/yC5YXXI1/8gP+QH/ID/+PIAAAA=';
 
 async function setup(t: TestContext) {
   const h = localHome(t);
@@ -66,11 +76,97 @@ async function setup(t: TestContext) {
   };
 }
 
+function fakeWrapper(env: NodeJS.ProcessEnv & { HOME: string }) {
+  const wrapper = join(env.HOME, 'fake-wrapper');
+  const argv = join(env.HOME, 'wrapper-argv');
+  const cwd = join(env.HOME, 'wrapper-cwd');
+  const agent = join(env.HOME, 'wrapper-agent');
+  writeFileSync(
+    wrapper,
+    `#!/bin/bash
+printf '%s\\0' "$@" > "$WRAPPER_ARGV"
+printf '%s' "$PWD" > "$WRAPPER_CWD"
+printf '%s' "$SLOPQ_AGENT" > "$WRAPPER_AGENT"
+while [ "$1" = '--bind' ]; do shift 2; done
+exec "$@"
+`,
+  );
+  chmodSync(wrapper, 0o755);
+  Object.assign(env, {
+    WRAPPER_ARGV: argv,
+    WRAPPER_CWD: cwd,
+    WRAPPER_AGENT: agent,
+  });
+  return { wrapper, argv, cwd, agent };
+}
+
 function keptTail(text: string) {
   const match = /\[output truncated[^\n]*\]\n/.exec(text);
   assert.ok(match, text.slice(0, 300));
   return text.slice(match.index + match[0].length);
 }
+
+test('bash wrapper gets the exact argv, session cwd and agent before exec', async (t) => {
+  const h = await setup(t);
+  const fake = fakeWrapper(h.env);
+  const bind = join(h.env.HOME, 'bound');
+  h.env.SLOPQ_AGENT = 'inherited';
+  h.settings({ bash: { wrapper: [fake.wrapper, '--bind', bind] } });
+  const command = 'printf "wrapped:%s" "$SLOPQ_AGENT"';
+  assert.equal(await h.bash(command), 'wrapped:worker');
+  assert.deepEqual(readFileSync(fake.argv, 'utf8').split('\0').slice(0, -1), [
+    '--bind',
+    bind,
+    '/bin/bash',
+    '--noprofile',
+    '--norc',
+    '-c',
+    command,
+  ]);
+  assert.equal(readFileSync(fake.cwd, 'utf8'), h.env.HOME);
+  assert.equal(readFileSync(fake.agent, 'utf8'), 'worker');
+});
+
+test('bash rejects malformed wrapper settings without running the command', async (t) => {
+  const { env, settings, bash } = await setup(t);
+  const sideEffect = join(env.HOME, 'unexpected');
+  for (const value of [null, [], 'sandbox', 1]) {
+    settings({ bash: value });
+    await assert.rejects(bash(`touch ${sideEffect}`), /Invalid settings: bash must be an object/);
+    assert.equal(existsSync(sideEffect), false);
+  }
+  for (const wrapper of [null, [], '', [''], ['sandbox', ''], ['sandbox', 1], {}]) {
+    settings({ bash: { wrapper } });
+    await assert.rejects(
+      bash(`touch ${sideEffect}`),
+      /Invalid settings: bash.wrapper must be a non-empty array of non-empty strings/,
+    );
+    assert.equal(existsSync(sideEffect), false);
+  }
+});
+
+test('bash fails without running the command when the wrapper cannot start', async (t) => {
+  const { env, settings, bash } = await setup(t);
+  const sideEffect = join(env.HOME, 'unexpected');
+  settings({ bash: { wrapper: [join(env.HOME, 'missing-wrapper')] } });
+  await assert.rejects(bash(`touch ${sideEffect}`), /spawn .*ENOENT/);
+  assert.equal(existsSync(sideEffect), false);
+});
+
+test('bash cancellation kills a wrapped command', async (t) => {
+  const h = await setup(t);
+  const fake = fakeWrapper(h.env);
+  h.settings({ bash: { wrapper: [fake.wrapper] } });
+  const pidFile = join(h.env.HOME, 'wrapped-pid');
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const pending = h.bash(`echo $$ > ${pidFile}; exec sleep 30`, controller.signal);
+  await until(() => existsSync(pidFile) && existsSync(fake.argv));
+  controller.abort();
+  await assert.rejects(pending, /Bash cancelled/);
+  const pid = Number(readFileSync(pidFile, 'utf8'));
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+});
 
 test('bash saves the complete stream from its first byte', async (t) => {
   const { bash, spill } = await setup(t);
@@ -169,27 +265,13 @@ test('bash cancellation kills the group, keeps the file and closes its descripto
   assert.deepEqual(openFiles, []);
 });
 
-test('read and grep keep plain markers and create no files', async (t) => {
-  const { env, spill, tools, bash } = await setup(t);
-  const longFile = join(env.HOME, 'long.txt');
-  writeFileSync(longFile, 'x'.repeat(cap + 1));
-
-  for (const [name, args] of [
-    ['read', { path: longFile }],
-    ['grep', { pattern: 'x', path: longFile }],
-  ] as const) {
-    const text = await runTool(tools, name, args);
-    assert.match(text, /\[output truncated\]/, name);
-    assert.doesNotMatch(text, /full output:/, name);
-  }
-  assert.deepEqual(readdirSync(spill), []);
-
-  const saved = await bash("printf '%60000s' x");
-  const path = savedPath(saved);
-  const reread = await runTool(tools, 'read', { path });
-  assert.match(reread, /\[output truncated\]/);
-  assert.doesNotMatch(reread, /full output:/);
-  assert.deepEqual(readdirSync(spill), [path.split('/').at(-1)]);
+test('bash honours a pre-aborted signal without running the command', async (t) => {
+  const { env, bash } = await setup(t);
+  const sideEffect = join(env.HOME, 'unexpected');
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(bash(`touch ${sideEffect}`, controller.signal), { name: 'AbortError' });
+  assert.equal(existsSync(sideEffect), false);
 });
 
 test('bash prints command output before an image created by that command', async (t) => {
@@ -203,6 +285,28 @@ test('bash prints command output before an image created by that command', async
     { type: 'text', text: 'Read image file shot.png [image/png]' },
     { type: 'image', data: png, mimeType: 'image/png' },
   ]);
+});
+
+test('bash detects each image format by bytes instead of the filename', async (t) => {
+  const { env, bashResult } = await setup(t);
+  for (const [file, mimeType, data] of [
+    ['png.jpg', 'image/png', png],
+    ['jpeg.png', 'image/jpeg', jpeg],
+    ['gif.webp', 'image/gif', gif],
+    ['webp.gif', 'image/webp', webp],
+  ] as const) {
+    const bytes = Buffer.from(data, 'base64');
+    writeFileSync(join(env.HOME, file), bytes);
+    const result = await bashResult("printf 'ok'", [file]);
+    assert.deepEqual(result.content, [
+      { type: 'text', text: 'ok' },
+      { type: 'text', text: `Read image file ${file} [${mimeType}]` },
+      { type: 'image', data, mimeType },
+    ]);
+    const block = result.content[2];
+    assert.ok(block?.type === 'image');
+    assert.deepEqual(Buffer.from(block.data, 'base64'), bytes);
+  }
 });
 
 test('bash attaches several relative images in argument order', async (t) => {
@@ -222,7 +326,7 @@ test('bash attaches several relative images in argument order', async (t) => {
 test('bash reports each image failure beside a good image and continues in order', async (t) => {
   const { env, bashResult } = await setup(t);
   writeFileSync(join(env.HOME, 'good.png'), Buffer.from(png, 'base64'));
-  writeFileSync(join(env.HOME, 'unsupported.txt'), 'plain text');
+  writeFileSync(join(env.HOME, 'unsupported.png'), 'plain text');
   execFileSync('mkfifo', [join(env.HOME, 'fifo')]);
   writeFileSync(join(env.HOME, 'large.png'), Buffer.from(png, 'base64'));
   truncateSync(join(env.HOME, 'large.png'), (imageLimit / 4) * 3);
@@ -231,7 +335,7 @@ test('bash reports each image failure beside a good image and continues in order
   }
   const failures = [
     ['missing.png', unavailable('missing.png')],
-    ['unsupported.txt', unavailable('unsupported.txt')],
+    ['unsupported.png', unavailable('unsupported.png')],
     ['fifo', unavailable('fifo')],
     [
       'large.png',
@@ -359,4 +463,45 @@ test('bash long output keeps its cap and image note order through capToolResult'
     { type: 'image', data: gif, mimeType: 'image/gif' },
   ]);
   assert.equal(readdirSync(spill).length, 1);
+});
+
+test('the next faux request and messages.jsonl retain an image returned by bash', async (t) => {
+  const h = localHome(t);
+  const cwd = join(h.env.HOME, 'session');
+  mkdirSync(cwd);
+  writeFileSync(join(cwd, 'pixel.txt'), Buffer.from(png, 'base64'));
+  const session = createSession({ model: 'faux/faux-1', agent: 'worker', cwd });
+  const { faux } = await import('../faux.ts');
+  const requests: TranscriptContext[] = [];
+  faux.setResponses([
+    fauxAssistantMessage(
+      fauxToolCall('bash', {
+        command: "printf 'command output\n'",
+        images: ['pixel.txt'],
+      }),
+      { stopReason: 'toolUse' },
+    ),
+    (context) => {
+      requests.push(context);
+      return fauxAssistantMessage('done');
+    },
+  ]);
+  const agent = await freshAgent(session);
+  await agent.prompt('inspect');
+  assert.equal(requests.length, 1);
+  const requested = requests[0].messages.find(
+    (message) => message.role === 'toolResult' && message.toolName === 'bash',
+  );
+  assert.ok(requested?.role === 'toolResult');
+  const expected = [
+    { type: 'text', text: 'command output\n' },
+    { type: 'text', text: 'Read image file pixel.txt [image/png]' },
+    { type: 'image', data: png, mimeType: 'image/png' },
+  ];
+  assert.deepEqual(requested.content, expected);
+  const saved = h
+    .messages(session.id)
+    .find((message) => message.role === 'toolResult' && message.toolName === 'bash');
+  assert.ok(saved?.role === 'toolResult');
+  assert.deepEqual(saved.content, expected);
 });

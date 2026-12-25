@@ -2,7 +2,7 @@
 
 tmux for agent sessions. start a conversation from a shell, detach, and the work keeps going. come back to it later from any terminal, script or another agent.
 
-tools run as your user with your whole environment and no sandbox. use at your own risk, or bring your own sandbox.
+By default, tools run as your user with your whole environment and no sandbox. Use at your own risk.
 
 ## why
 
@@ -14,7 +14,7 @@ tools run as your user with your whole environment and no sandbox. use at your o
 
 ## install
 
-needs linux, node `^22.19.0 || >=24.3.0`, bash, flock, and ripgrep for file search.
+needs linux, node `^22.19.0 || >=24.3.0`, bash, and flock.
 
 ```sh
 npm ci && npm link
@@ -92,6 +92,16 @@ sqp() {
 }
 
 sqp
+```
+
+wrap each bash command with your own script (like [sandbox](./scripts/sandbox)):
+
+```json
+{
+  "bash": {
+    "wrapper": ["sandbox"]
+  }
+}
 ```
 
 one-off questions with pipes:

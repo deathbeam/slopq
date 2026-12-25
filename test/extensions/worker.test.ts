@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
+import { runToolCall } from '@earendil-works/pi-agent-core';
 import {
   contentText,
   fauxAssistantMessage,
@@ -95,11 +96,14 @@ test('worker uses a static description and accepts described or worker targets u
       agent: { enum?: string[] };
       id: { type?: string };
       thinking?: { type?: string };
+      cwd: { type?: string };
     };
   };
   assert.equal(parameters.properties.agent.enum, undefined);
   assert.equal(parameters.properties.id.type, 'string');
   assert.equal(parameters.properties.thinking, undefined);
+  assert.equal(parameters.properties.cwd.type, 'string');
+  assert.match(toolDescription, /cwd sets the working directory/);
   assert.match(toolDescription, /provider\/model\[:thinking\]/);
   function run(agent?: string) {
     return runTool(
@@ -138,9 +142,9 @@ test('worker uses a static description and accepts described or worker targets u
 test('the orchestrator delegates to bundled agents, but not to an override without a description', async (t) => {
   const h = await workerTools(t, {});
   for (const [agent, expected] of [
-    ['explorer', ['read', 'grep', 'find', 'ls', 'bash']],
-    ['researcher', ['read', 'web_search', 'web_fetch']],
-    ['reviewer', ['read', 'grep', 'find', 'ls', 'bash']],
+    ['explorer', ['bash']],
+    ['researcher', ['bash', 'web_search', 'web_fetch']],
+    ['reviewer', ['bash']],
   ] as const) {
     const child = loadSession(await runTool(h.tools, 'worker', { task: 'look', agent }));
     assert.equal(child.agent, agent);
@@ -169,7 +173,7 @@ test('only child sessions get the worker instructions, once per request', async 
         return fauxAssistantMessage(reply);
       };
     }
-    faux.setResponses([record(fauxToolCall('ls', {})), record('done')]);
+    faux.setResponses([record(fauxToolCall('bash', { command: 'pwd' })), record('done')]);
     await (await freshAgent(session)).prompt('look');
     assert.equal(prompts.length, 2);
     for (const prompt of prompts) {
@@ -253,6 +257,39 @@ test('worker discovery and revalidation use session cwd instead of process cwd',
   );
 });
 
+test('worker cwd resolves relatively and controls agent discovery and creation', async (t) => {
+  const h = await workerTools(t, {});
+  const cwd = join(h.env.HOME, 'elsewhere');
+  mkdirSync(cwd);
+  writeAgent(
+    cwd,
+    'local-reviewer',
+    '---\nname: local-reviewer\ndescription: Local reviewer\nmodel: faux/faux-2\ntools: [bash]\n---\nLocal review prompt',
+  );
+  const id = await runTool(h.tools, 'worker', {
+    task: 'review',
+    agent: 'local-reviewer',
+    cwd: 'elsewhere',
+  });
+  const child = loadSession(id);
+  assert.equal(child.cwd, cwd);
+  assert.equal(child.model, 'faux/faux-2');
+  assert.ok(child.systemPrompt.startsWith('Local review prompt'));
+
+  const toolCall = fauxToolCall('worker', { task: 'review', cwd: '' });
+  const outcome = await runToolCall(toolCall, {
+    tools: [...h.tools.values()],
+    assistantMessage: fauxAssistantMessage(toolCall, { stopReason: 'toolUse' }),
+    context: { messages: [] },
+  });
+  assert.equal(outcome.isError, true);
+  assert.match(
+    contentText(outcome.result.content),
+    /Validation failed for tool "worker"[\s\S]*cwd/,
+  );
+  assert.equal((await h.slopq.ls()).length, 1);
+});
+
 test('worker resolves model suffixes over agent and parent defaults', async (t) => {
   const h = await workerTools(t, {
     combo: { cheap: ['faux/faux-2'] },
@@ -325,10 +362,14 @@ test('bare model names fail and id rejects every creation option without changin
 
   const id = await runTool(h.tools, 'worker', { task: 'work', model: 'faux/faux-2' });
   const before = loadSession(id);
-  for (const options of [{ agent: 'worker' }, { model: 'faux/faux-1' }] as JsonObject[]) {
+  for (const options of [
+    { agent: 'worker' },
+    { model: 'faux/faux-1' },
+    { cwd: h.env.HOME },
+  ] as JsonObject[]) {
     await assert.rejects(
       runTool(h.tools, 'worker', { task: 'steer', id, ...options }),
-      /Cannot use agent or model with id/,
+      /Cannot use agent, model or cwd with id/,
     );
   }
   assert.deepEqual(loadSession(id), before);

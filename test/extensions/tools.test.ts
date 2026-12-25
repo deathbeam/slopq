@@ -43,10 +43,16 @@ test('XDG tools register, but project extensions and unlisted tools stay unavail
     /Tool where not found/,
   );
   assert.match(
-    ok(['run', bash('touch unexpected'), '--agent', 'orchestrator', '--model', 'faux/faux-1']),
-    /Tool bash not found/,
+    ok([
+      'run',
+      call('web_search', { query: 'x' }),
+      '--agent',
+      'orchestrator',
+      '--model',
+      'faux/faux-1',
+    ]),
+    /Tool web_search not found/,
   );
-  assert.ok(!existsSync(join(env.HOME, 'unexpected')));
   assert.match(
     ok(['run', worker('work'), '--agent', 'worker', '--model', 'faux/faux-1']),
     /Tool worker not found/,
@@ -67,34 +73,27 @@ test('XDG tools register, but project extensions and unlisted tools stay unavail
   assert.match(cli(['new', '--agent', 'tester', '--model', 'faux/faux-1']).stderr, /Agent tools/);
 });
 
-test('orchestrator selects filesystem tools while the default agent denies them', (t) => {
+test('orchestrator selects bash while the default agent denies it', (t) => {
   const { env, ok } = setup(t);
   const cwd = join(env.HOME, 'session');
   mkdirSync(cwd);
-  const file = join(cwd, 'file.txt');
-  writeFileSync(file, 'content\n');
-  for (const [name, args, expected] of [
-    ['ls', { path: '.' }, 'file.txt'],
-    ['find', { pattern: '*.txt' }, file],
-    ['grep', { pattern: 'content' }, `${file}:1:content`],
-  ] as const) {
-    const input = call(name, args);
-    const selected = ok([
-      'run',
-      input,
-      '--agent',
-      'orchestrator',
-      '--cwd',
-      cwd,
-      '--model',
-      'faux/faux-1',
-    ]);
-    assert.ok(selected.includes(expected), `${name}: ${selected}`);
-    assert.match(
-      ok(['run', input, '--agent', 'default', '--cwd', cwd, '--model', 'faux/faux-1']),
-      new RegExp(`Tool ${name} not found`),
-    );
-  }
+  writeFileSync(join(cwd, 'file.txt'), 'content\n');
+  const input = bash('cat file.txt');
+  const selected = ok([
+    'run',
+    input,
+    '--agent',
+    'orchestrator',
+    '--cwd',
+    cwd,
+    '--model',
+    'faux/faux-1',
+  ]);
+  assert.ok(selected.includes('content'), selected);
+  assert.match(
+    ok(['run', input, '--agent', 'default', '--cwd', cwd, '--model', 'faux/faux-1']),
+    /Tool bash not found/,
+  );
 });
 
 test('worker bash forwards the environment, disables prompts, caps output, respects cwd and surfaces errors', (t) => {
@@ -440,10 +439,11 @@ test('worker with id rejects creation options, unknown ids and another parent', 
   for (const options of [
     { agent: 'worker' },
     { model: 'faux/faux-2' },
+    { cwd: '.' },
   ] as ToolCall['arguments'][]) {
     assert.match(
       await attempt({ task: 'x', id: worker, ...options }),
-      /Cannot use agent or model with id/,
+      /Cannot use agent, model or cwd with id/,
     );
   }
   assert.match(

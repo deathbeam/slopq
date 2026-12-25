@@ -31,13 +31,15 @@ The bundled orchestrator uses `long` because it often waits more than five minut
 
 `assistant_end` events include response token usage and the context window of the model passed to the stream function. For a combo model, this is the combo window rather than a member window. Non-finite windows are omitted. The attach footer aggregates these events instead of rereading `messages.jsonl`. Older events without usage remain valid.
 
+`bash.wrapper` wraps each bash child rather than the runner. A runner starts from whichever process sends a message and inherits that process's environment. Wrapping the bash child gives the command the session cwd and `SLOPQ_AGENT` instead. The wrapper owns sandbox policy. Other tools and extensions stay in the slopq process.
+
 The output limit is 50 KiB of kept text plus the marker. Core allows 2 KiB of headroom before cutting
 executed tool results and tool-thrown errors, preserves text/image block order, and saves joined text to
 mode 0600 files in `os.tmpdir()`. Worker reports use `capText`; bash uses
 `createOutputCollector({ save: true, keep: 'end' })` with a 10 MiB file bound. The collector's
 `keep: 'start' | 'end'` option (default `'start'`) chooses the retained side independently of `save`,
 with the marker where text is missing. Files are left for OS temp cleanup.
-Image blocks are outside the 50 KiB text cap. The read and bash tools require base64 data below 4.5 MiB per image.
+Image blocks are outside the 50 KiB text cap. The bash tool's `images` option requires base64 data below 4.5 MiB per image.
 Argument-validation errors, blocked calls, and hook-thrown errors bypass `afterToolCall` and are not capped.
 Validation errors can echo full arguments.
 

@@ -7,7 +7,7 @@ A small runtime for agent sessions that live on disk. Read `DESIGN.md` before ad
 ```sh
 npm run check                      # types, lint and formatting
 npm run fix                        # apply formatting and safe lint fixes
-npm test                           # full suite, needs rg on PATH
+npm test                           # full suite
 node --test test/runner.test.ts    # one file
 node bin/slopq.ts --help           # run from source, no build step
 ```

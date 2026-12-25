@@ -1,3 +1,5 @@
+import { resolve } from 'node:path';
+
 import { type ExtensionAPI, sessionSubject } from 'slopq';
 
 const workerPrompt =
@@ -8,6 +10,7 @@ interface WorkerArgs {
   agent?: string;
   id?: string;
   model?: string;
+  cwd?: string;
 }
 
 export default function register(api: ExtensionAPI) {
@@ -24,7 +27,7 @@ export default function register(api: ExtensionAPI) {
     name: 'worker',
     label: 'Worker',
     description:
-      'Start a new worker for a task, or pass the id of an earlier worker to continue it or steer it while it runs. Its final report will arrive later. The agent defaults to worker. On creation, model takes provider/model[:thinking] or combo/name[:thinking]; without a suffix, thinking is off.',
+      'Start a new worker for a task, or pass the id of an earlier worker to continue it or steer it while it runs. Its final report will arrive later. The agent defaults to worker. On creation, model takes provider/model[:thinking] or combo/name[:thinking]; without a suffix, thinking is off. cwd sets the working directory, with relative paths resolved from this session.',
     parameters: {
       type: 'object',
       properties: {
@@ -32,26 +35,35 @@ export default function register(api: ExtensionAPI) {
         agent: { type: 'string' },
         id: { type: 'string' },
         model: { type: 'string' },
+        cwd: { type: 'string', minLength: 1 },
       },
       required: ['task'],
       additionalProperties: false,
     },
-    async execute(_toolCallId, { task, agent, id: workerId, model }, _signal, _onUpdate, ctx) {
+    async execute(
+      _toolCallId,
+      { task, agent, id: workerId, model, cwd: requestedCwd },
+      _signal,
+      _onUpdate,
+      ctx,
+    ) {
       if (ctx.session.parentId) throw new Error('Workers cannot delegate');
       if (workerId) {
-        if (agent || model) throw new Error('Cannot use agent or model with id');
+        if (agent || model || requestedCwd !== undefined)
+          throw new Error('Cannot use agent, model or cwd with id');
         await ctx.slopq.send(workerId, task);
         return { content: [{ type: 'text', text: workerId }] };
       }
+      const cwd = requestedCwd === undefined ? ctx.cwd : resolve(ctx.cwd, requestedCwd);
       const target = agent || 'worker';
-      const candidate = ctx.slopq.agents().find((entry) => entry.id === target);
+      const candidate = ctx.slopq.agents({ cwd }).find((entry) => entry.id === target);
       if (
         !candidate ||
         candidate.id === ctx.session.agent ||
         (!candidate.description && candidate.id !== 'worker')
       )
         throw new Error(`Agent not available for delegation: ${target}`);
-      const id = ctx.slopq.new({ agent: target, model: model || undefined });
+      const id = ctx.slopq.new({ agent: target, model: model || undefined, cwd });
       await ctx.slopq.send(id, task);
       return { content: [{ type: 'text', text: id }] };
     },

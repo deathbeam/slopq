@@ -45,13 +45,10 @@ test('bundled agents expose their tool inventories', async (t) => {
   const plans = ['plan', 'plan_task', 'plan_update', 'plan_get', 'plan_list'];
   for (const [agent, expected] of [
     ['default', []],
-    ['explorer', ['read', 'grep', 'find', 'ls', 'bash']],
-    [
-      'orchestrator',
-      ['worker', 'worker_list', 'worker_cancel', ...plans, 'read', 'ls', 'find', 'grep'],
-    ],
-    ['researcher', ['read', 'web_search', 'web_fetch']],
-    ['reviewer', ['read', 'grep', 'find', 'ls', 'bash']],
+    ['explorer', ['bash']],
+    ['orchestrator', ['bash', 'worker', 'worker_list', 'worker_cancel', ...plans]],
+    ['researcher', ['bash', 'web_search', 'web_fetch']],
+    ['reviewer', ['bash']],
     ['worker', ['bash', 'plan_get']],
   ] as const) {
     assert.deepEqual(agents.find((entry) => entry.id === agent)?.tools, expected);

@@ -1,0 +1,94 @@
+#!/bin/bash
+# Restrictive bubblewrap sandbox for running commands in the cwd.
+# Usage: sandbox [--allow DIR]... [--bind DIR]... [--protect DIR]... [command...] (default: $SHELL)
+# Without --allow, directories below or outside home are accepted except home and its parents; restrict agent-chosen cwds with --allow.
+# In agent mode, explorer/researcher/reviewer/orchestrator get read-only projects.
+
+set -euo pipefail
+HERE="$(realpath .)"
+home_dir="$(realpath "$HOME")"
+extra_dirs=()
+allowed_dirs=()
+protected_dirs=()
+
+function refuse() {
+    echo "sandbox: refusing path: $1" >&2;
+    exit 1;
+}
+
+function add_extra() {
+    local dir
+    dir="$(realpath "$1")"
+    [[ $dir != "$HERE" ]] || return 0
+    extra_dirs+=("$dir")
+}
+
+function is_below() {
+    local dir=$1 parent=$2 prefix="${2%/}/"
+    [[ $dir != "$parent" && $dir == "$prefix"* ]]
+}
+
+function check_dir() {
+    local dir=$1 allow
+    case "$dir" in
+        */.git|*/.git/*) refuse "$dir" ;;
+    esac
+    if [[ $dir == "$home_dir" ]] || is_below "$home_dir" "$dir"; then
+        refuse "$dir"
+    fi
+    if (( ${#allowed_dirs[@]} )); then
+        for allow in "${allowed_dirs[@]}"; do
+            is_below "$dir" "$allow" && return 0
+        done
+        refuse "$dir"
+    fi
+    return 0
+}
+
+function mount_project() {
+    bwrap_args+=(--bind "$1" "$1" --ro-bind-try "$1/.git" "$1/.git")
+}
+
+while [[ ${1:-} == --bind || ${1:-} == --allow || ${1:-} == --protect ]]; do
+    case $1 in
+        --bind) add_extra "$2" ;;
+        --allow) allowed_dirs+=("$(realpath "$2")") ;;
+        --protect) protected_dirs+=("$(realpath "$2")") ;;
+    esac
+    shift 2
+done
+
+mkdir -p -m 700 "/tmp/tmux-$UID"
+bwrap_args=(
+    --ro-bind /usr /usr --ro-bind /etc /etc
+    --symlink usr/bin /bin --symlink usr/bin /sbin
+    --symlink usr/lib /lib --symlink usr/lib64 /lib64
+    --overlay-src "$HOME" --tmp-overlay "$HOME"
+    --bind /tmp /tmp
+    --tmpfs "$HOME/.ssh"
+    --tmpfs "$HOME/.gnupg"
+    --tmpfs "/tmp/tmux-$UID"
+)
+
+read_only=0
+case ${SLOPQ_AGENT:-} in explorer|researcher|reviewer|orchestrator) read_only=1 ;; esac
+for dir in "$HERE" "${extra_dirs[@]}"; do
+    check_dir "$dir"
+    if (( read_only )); then
+        bwrap_args+=(--ro-bind "$dir" "$dir")
+    else
+        mount_project "$dir"
+    fi
+done
+
+for dir in "${protected_dirs[@]}"; do
+    bwrap_args+=(--ro-bind "$dir" "$dir")
+done
+
+bwrap_args+=(
+    --proc /proc --dev /dev --dev-bind /dev/null /dev/console
+    --unshare-all --unshare-user --share-net --disable-userns
+    --hostname sandbox --die-with-parent --setenv PS1 "sandbox$ "
+)
+
+exec bwrap "${bwrap_args[@]}" "${@:-${SHELL:-/bin/bash}}"
