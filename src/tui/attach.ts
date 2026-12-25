@@ -94,7 +94,7 @@ export class PendingInputs extends Container {
     if (changed) {
       this.clear();
       for (const text of rows)
-        this.children.push(new Panel(theme.pending, 'Queued:', text), new Spacer());
+        this.children.push(new Panel(theme.pending, '…', text), new Spacer());
     }
     return changed;
   }

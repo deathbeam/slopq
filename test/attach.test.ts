@@ -173,22 +173,18 @@ test('queued previews follow IDs through handoff, crash recovery and clear', asy
   request('c', unsafe);
   assert.equal(await refresh(), true);
   const spaced = pending.render(120).map((line) => plain(line).trim());
-  assert.deepEqual(spaced.slice(0, 4), ['', 'Queued: same text', '', '']);
+  assert.deepEqual(spaced.slice(0, 4), ['', '… same text', '', '']);
   assert.equal(spaced.length, 12);
-  assert.deepEqual(rows(), [
-    'Queued: same text',
-    'Queued: same text',
-    `Queued: ${sessionSubject(unsafe)}`,
-  ]);
+  assert.deepEqual(rows(), ['… same text', '… same text', `… ${sessionSubject(unsafe)}`]);
   assert.ok(
     pending
       .render(120)
-      .some((line) => line.includes('\x1b[38;5;3m') && plain(line).includes('Queued:')),
+      .some((line) => line.includes('\x1b[38;5;3m') && plain(line).includes('… same text')),
   );
   assert.equal(await refresh(), false);
   request('a', 'changed in place');
   assert.equal(await refresh(), false);
-  assert.deepEqual(rows().slice(0, 2), ['Queued: same text', 'Queued: same text']);
+  assert.deepEqual(rows().slice(0, 2), ['… same text', '… same text']);
   for (const width of [4, 9, 24])
     assert.ok(pending.render(width).every((line) => visibleWidth(line) <= width));
   assert.doesNotMatch(rows().join(''), /secret|\u202e|\x1b\]52/);
@@ -196,7 +192,7 @@ test('queued previews follow IDs through handoff, crash recovery and clear', asy
   commit('a', 'same text');
   assert.equal(await refresh(), true);
   assert.ok(existsSync(h.path(session.id, 'inbox/a')));
-  assert.equal(rows().filter((row) => row === 'Queued: same text').length, 1);
+  assert.equal(rows().filter((row) => row === '… same text').length, 1);
   rmSync(h.path(session.id, 'inbox/a'));
   appendFileSync(
     h.path(session.id, 'events.jsonl'),
@@ -210,7 +206,7 @@ test('queued previews follow IDs through handoff, crash recovery and clear', asy
   transcript = new Transcript();
   pending = new PendingInputs();
   await refresh();
-  assert.deepEqual(rows(), ['Queued: same text', `Queued: ${sessionSubject(unsafe)}`]);
+  assert.deepEqual(rows(), ['… same text', `… ${sessionSubject(unsafe)}`]);
   assert.equal(plain(transcript.render(200).join('\n')).match(/> same text/g)?.length, 1);
 
   for (const id of h.pending(session.id)) rmSync(h.path(session.id, `inbox/${id}`));
@@ -228,11 +224,11 @@ test('queued previews follow IDs through handoff, crash recovery and clear', asy
   symlinkSync('missing-target', h.path(session.id, 'inbox/gone'));
   mkdirSync(h.path(session.id, 'inbox/z-directory'));
   await refresh();
-  assert.deepEqual(rows(), ['Queued: after clear']);
+  assert.deepEqual(rows(), ['… after clear']);
   assert.equal(await refresh(), false);
   request('malformed', 'now valid');
   await refresh();
-  assert.deepEqual(rows(), ['Queued: after clear', 'Queued: now valid']);
+  assert.deepEqual(rows(), ['… after clear', '… now valid']);
   rmSync(h.path(session.id, 'inbox/malformed'));
   rmSync(h.path(session.id, 'inbox/d'));
   await refresh();
@@ -407,26 +403,26 @@ test('PTY batches sorted sanitized previews into separate transcript entries', a
   await until(() => {
     const text = plain(screen.text());
     return (
-      text.includes('Queued: own queued') &&
-      text.includes('Queued: [worker 1234-5678 stop] report') &&
-      text.includes('Queued: final marker')
+      text.includes('… own queued') &&
+      text.includes('… [worker 1234-5678 stop] report') &&
+      text.includes('… final marker')
     );
   });
   function expected() {
     return h.pending(id).map((requestId) => {
       const { text } = JSON.parse(readFileSync(path(id, `inbox/${requestId}`), 'utf8'));
-      return `Queued: ${sessionSubject(text)}`;
+      return `… ${sessionSubject(text)}`;
     });
   }
   function previews(frame: string) {
     return frame
       .split('\n')
       .map((line) => line.trim())
-      .filter((line) => line.startsWith('Queued:'));
+      .filter((line) => line.startsWith('… '));
   }
   await screen.resize(12, 120);
   assert.deepEqual(previews(screen.frame()), expected());
-  assert.equal(previews(screen.frame()).filter((line) => line === 'Queued: same text').length, 2);
+  assert.equal(previews(screen.frame()).filter((line) => line === '… same text').length, 2);
   assert.doesNotMatch(screen.rawFrame(), /secret|\u202e|\x1b\]52/);
   await screen.resize(10, 24);
   assert.ok(
@@ -446,7 +442,7 @@ test('PTY batches sorted sanitized previews into separate transcript entries', a
   screen.type('\x03');
   await screen.done();
   const reattached = tty(t, env, id);
-  await until(() => plain(reattached.text()).includes('Queued: own queued'));
+  await until(() => plain(reattached.text()).includes('… own queued'));
   await reattached.resize(12, 120);
   assert.deepEqual(previews(reattached.frame()), expected());
 
@@ -963,12 +959,16 @@ for (const [scheme, background, foreground, high, low, reportInk] of [
     function hasColoredLine(output: string, text: string, color: string) {
       return output.split('\n').some((line) => plain(line).includes(text) && line.includes(color));
     }
+    function exactLine(output: string, text: string) {
+      return output.split('\n').find((line) => plain(line).trim() === text);
+    }
     assert.ok(plain(fallback).includes(' > question'));
     assert.match(fallback, /\x1b\]11;\?\x07/);
     assert.match(fallback, /\x1b\]4;15;\?\x07/);
-    assert.ok(hasColoredLine(fallback, 'sample done', '\x1b[38;5;2m'));
-    assert.ok(hasColoredLine(fallback, 'running …', '\x1b[38;5;3m'));
-    assert.match(fallback, /\x1b\[38;5;3m.*Queued:/);
+    assert.ok(exactLine(fallback, 'sample')?.includes('\x1b[38;5;2m'));
+    assert.ok(exactLine(fallback, 'running …')?.includes('\x1b[38;5;3m'));
+    assert.ok(exactLine(fallback, 'sample failed')?.includes('\x1b[38;5;1m'));
+    assert.ok(hasColoredLine(fallback, '… queued', '\x1b[38;5;3m'));
     assert.match(fallback, /\x1b\[38;5;1m.*Error:/);
     assert.match(fallback, /\x1b\[38;5;3minline/);
     assert.doesNotMatch(fallback, /\x1b\[48;|\x1b\[38;2;/);
@@ -992,13 +992,16 @@ for (const [scheme, background, foreground, high, low, reportInk] of [
     }
     assert.ok(hasColoredLine(redraw, '> question', tint(low, low, high)));
     for (const [text, color] of [
+      ['sample', tint(low, high, low)],
+      ['running …', tint(high, high, low)],
+      ['sample failed', tint(high, low, low)],
+    ] as const)
+      assert.ok(exactLine(redraw, text)?.includes(color), text);
+    for (const [text, color] of [
       ['question', tint(low, low, high)],
       ['worker', tint(high, low, high)],
-      ['sample done', tint(low, high, low)],
-      ['running', tint(high, high, low)],
-      ['Queued:', tint(high, high, low)],
+      ['… queued', tint(high, high, low)],
       ['command-output', tint(high, low, high)],
-      ['sample failed', tint(high, low, low)],
       ['oops', tint(high, low, low)],
     ])
       assert.ok(hasColoredLine(redraw, text, color), text);
@@ -1533,9 +1536,7 @@ test('PTY login discards command typeahead without leaking it into the editor', 
   );
   writeFileSync(path(id, 'inbox/queued'), JSON.stringify({ text: 'pinned-queued' }));
   const release = holdRunnerLock(t, path(id, 'lock'));
-  await until(
-    () => text().includes('pinned-reasoning') && text().includes('Queued: pinned-queued'),
-  );
+  await until(() => text().includes('pinned-reasoning') && text().includes('… pinned-queued'));
 
   const typeahead = 'PTY-FAKE-SECRET';
   const visible = 'VISIBLE-FAKE-SECRET';
@@ -1557,8 +1558,8 @@ test('PTY login discards command typeahead without leaking it into the editor', 
   assert.doesNotMatch(screen.text(), /PTY-FAKE-SECRET|VISIBLE-FAKE-SECRET/);
   await screen.resize(20, 71);
   const frame = screen.frame();
-  assert.ok(frame.indexOf('pinned-reasoning') < frame.indexOf('Queued: pinned-queued'));
-  assert.ok(frame.indexOf('Queued: pinned-queued') < frame.indexOf('Logged in to fake'));
+  assert.ok(frame.indexOf('pinned-reasoning') < frame.indexOf('… pinned-queued'));
+  assert.ok(frame.indexOf('… pinned-queued') < frame.indexOf('Logged in to fake'));
   assert.match(frame, /Ctrl\+C detach/);
   release();
   writeFileSync(path(id, 'status.json'), JSON.stringify({ state: 'idle' }));

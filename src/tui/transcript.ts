@@ -145,7 +145,6 @@ class Detail extends Text {
   name = '';
   output = '';
   expanded = false;
-  worker = false;
   running = false;
   failed = false;
   args?: JsonObject;
@@ -167,8 +166,7 @@ class Detail extends Text {
       function clip(line: string) {
         return sanitizeText(truncateToWidth(line, width - 2, '…'));
       }
-      let state = this.failed ? ' failed' : this.running ? ' …' : '';
-      if (!state && !this.worker && !this.result) state = ' done';
+      const state = this.failed ? ' failed' : this.running ? ' …' : '';
       function preview(text: string) {
         return sanitizeText(text.replace(/[\n-\r\x85\u2028\u2029].*/s, '…').replaceAll('\t', ' '));
       }
@@ -296,7 +294,6 @@ export class Transcript extends Container {
         if (!report) return this.add(new Panel(this.theme.input, '>', text));
         const block = new Detail();
         block.update({
-          worker: true,
           tone: this.theme.report,
           name: report[0],
           output: text.slice(report[0].length).trim(),

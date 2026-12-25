@@ -301,7 +301,7 @@ test('incremental replay pairs parallel calls, late results and reused IDs acros
   );
 });
 
-test('tool tones distinguish running, done, failed, interrupted and cleared calls', () => {
+test('tool tones distinguish running, finished, failed, interrupted and cleared calls', () => {
   const transcript = new Transcript();
   function namedStart(id: string, toolName: string) {
     return { ...start(id), toolName };
@@ -312,28 +312,28 @@ test('tool tones distinguish running, done, failed, interrupted and cleared call
   replay(
     transcript,
     namedStart('running', 'running'),
-    namedStart('done', 'done'),
-    namedEnd('done', 'done'),
+    namedStart('finished', 'finished'),
+    namedEnd('finished', 'finished'),
     namedStart('failed', 'failed'),
     { ...namedEnd('failed', 'failed'), isError: true, error: 'boom' },
     namedStart('interrupted', 'interrupted'),
     { type: 'interrupt', runId: 'held' },
     { ...namedEnd('interrupted', 'interrupted'), isError: true, error: 'cancelled' },
   );
-  function tone(name: string) {
-    const line = transcript.render(100).find((line) => plain(line).includes(name));
-    assert.ok(line, name);
+  function tone(label: string) {
+    const line = transcript.render(100).find((line) => plain(line).trim() === label);
+    assert.ok(line, label);
     return line.match(/\x1b\[38;5;(\d+)m/)?.[1];
   }
-  assert.equal(tone('running'), '3');
-  assert.equal(tone('done'), '2');
-  assert.equal(tone('failed'), '1');
-  assert.equal(tone('interrupted'), '1');
+  assert.equal(tone('running …'), '3');
+  assert.equal(tone('finished'), '2');
+  assert.equal(tone('failed failed'), '1');
+  assert.equal(tone('interrupted failed'), '1');
 
   replay(transcript, { type: 'clear' });
   assert.equal(tone('running'), '2');
   replay(transcript, namedStart('after', 'after-clear'));
-  assert.equal(tone('after-clear'), '3');
+  assert.equal(tone('after-clear …'), '3');
   replay(transcript, namedEnd('after', 'after-clear'));
   assert.equal(tone('after-clear'), '2');
 });
