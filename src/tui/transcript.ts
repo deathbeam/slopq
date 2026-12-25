@@ -182,8 +182,7 @@ class Detail extends Text {
       const args = entries
         .map(([key, value]) => {
           if (this.expanded) {
-            const text = multiline(argText(value)).replaceAll('\n', '\n        ');
-            return `${single ? '' : `${bold(preview(key))} `}${text}`;
+            return `${single ? '' : `${bold(preview(key))} `}${multiline(argText(value))}`;
           }
           const text = preview(argText(value));
           return single ? text : `${bold(preview(key))} ${text}`;

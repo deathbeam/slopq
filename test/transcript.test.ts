@@ -208,7 +208,7 @@ test('tool arguments omit empty values and expand as labeled lines', () => {
       `sample\n${command}`,
       'sample',
       'sample\n0',
-      'sample\ntext two words\nflag false\ndata {"a":[1,2]}\nw multi\n        line',
+      'sample\ntext two words\nflag false\ndata {"a":[1,2]}\nw multi\nline',
       'sample',
     ].join('\n'),
   );
