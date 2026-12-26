@@ -80,14 +80,23 @@ export interface ExtensionContext extends SlopqContext {
   readonly session: SessionMeta & { id?: string };
   readonly registry: Models;
   readonly messages: readonly AgentMessage[];
+  /**
+   * Per-session JSON store; keys are shared across extensions, so use the extension name (the filename
+   * without its suffix).
+   */
   readonly data: ExtensionData;
 }
 
+/** Next model request for the owned session. Valid only while a `SessionOperation` runs. */
 export type NextRequest = () => Promise<{
   context: TranscriptContext;
   model: Model<Api>;
 }>;
 
+/**
+ * Runs while `withSession` owns the session. `ctx` and `nextRequest` are valid only until the returned
+ * promise settles; an error from `fn` reaches the caller without failing the session.
+ */
 export type SessionOperation<T> = (
   ctx: ExtensionContext,
   nextRequest: NextRequest,
@@ -249,6 +258,13 @@ export function createSlopq(session?: SessionConfig | Session) {
     async clear(id: string, { signal }: { signal?: AbortSignal } = {}): Promise<void> {
       return clear(id, persistentParent()?.id, signal);
     },
+    /**
+     * Runs `fn` while owning the session, with the same parent scope, busy check and cancellation as other
+     * session operations. `ctx` and `nextRequest` are valid only while `fn` runs; the session lock is released
+     * when it settles. Messages that arrive meanwhile stay queued and hand off to a runner afterward. An error
+     * from `fn` reaches the caller without failing the session; if the handoff also fails, the caller receives
+     * both errors.
+     */
     async withSession<T>(
       id: string,
       fn: SessionOperation<T>,

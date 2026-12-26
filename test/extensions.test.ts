@@ -23,7 +23,7 @@ function execute(runtime: Runtime, text: string, options: SessionOptions) {
   return run(sessionConfig(options), text, runtime);
 }
 
-test('async global providers and hook-only files compose in filename order for each agent', async (t) => {
+test('async global providers and hook-only files compose in extension name order for each agent', async (t) => {
   const { extension, ok, idle, messages } = home(t);
   extension(
     'b.mjs',

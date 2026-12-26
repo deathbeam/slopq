@@ -48,6 +48,7 @@ export type RetrySettings = {
 
 type TerminalEvent = Extract<AssistantMessageEvent, { type: 'done' } | { type: 'error' }>;
 
+/** Terminal event of one attempt, whether it produced output, and its failure kind. */
 export type AttemptEnd = {
   event: TerminalEvent;
   output: boolean;
@@ -132,10 +133,12 @@ export function readRetrySettings(
   return result;
 }
 
-// Yields one attempt's events, holding empty ones until real output arrives.
-// A terminal done/error is classified and passed to onEnd; returning true
-// discards the held events and drops the attempt, leaving the terminal out.
-// Returns true only when the attempt was dropped.
+/**
+ * Yields one attempt's events, holding events without output until real output arrives. `contextWindow`
+ * and `signal` classify the terminal `done` or `error` event, which is passed to `onEnd`. Returning true
+ * from `onEnd` drops the attempt: the held events are discarded and the terminal event is not yielded.
+ * Returns true only when the attempt was dropped.
+ */
 export async function* attemptStream(
   stream: AsyncIterable<AssistantMessageEvent>,
   contextWindow: number,
@@ -172,6 +175,13 @@ export async function* attemptStream(
   return false;
 }
 
+/**
+ * Streams a request with retries. Retries a retryable error up to `settings.maxRetries` times with
+ * exponential backoff, stopping when an attempt produced output or was aborted. On a pre-output context
+ * overflow it calls `onOverflow` with the error message; returning true drops the attempt and re-requests.
+ * `request` receives options with `maxRetries: 0`. `settings` defaults to the `retry` settings. Each retry
+ * of a retryable error prints one sanitized line to stderr.
+ */
 export function streamWithRetry(
   model: Model<Api>,
   options: SimpleStreamOptions | undefined,

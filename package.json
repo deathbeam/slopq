@@ -2,7 +2,20 @@
   "name": "slopq",
   "version": "0.1.0",
   "private": true,
+  "description": "tmux for agent sessions: start from a shell, detach, and come back later from any terminal, script or another agent",
+  "keywords": [
+    "agent",
+    "ai",
+    "cli",
+    "llm",
+    "sessions",
+    "tmux"
+  ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/deathbeam/slopq.git"
+  },
   "bin": {
     "slopq": "bin/slopq.ts"
   },

@@ -21,6 +21,11 @@ export interface CommandRouter {
   commands: ReadonlyMap<string, RegisteredCommand>;
 }
 
+/**
+ * Autocomplete kind for an argument or option in attach's completion menu. `related-session` completes
+ * the attached session, its parent, and the direct children of either; `any-session` completes every
+ * saved session.
+ */
 export type CompletionKind = 'related-session' | 'any-session' | 'agent' | 'provider' | 'directory';
 
 function age(activity: number) {
@@ -362,6 +367,7 @@ export function alignedRows(cells: readonly (readonly string[])[]) {
   );
 }
 
+/** Tags an argument or option with the completion kind attach uses for it. */
 export function withCompletionKind<T extends Argument | Option>(value: T, kind: CompletionKind): T {
   completionKinds.set(value, kind);
   return value;
@@ -376,8 +382,10 @@ export function installCommand(
   name: string,
   registrar: CommandRegistrar,
   context: CommandContext,
+  source = '',
 ) {
   const command = new Command(name).copyInheritedSettings(parser);
+  if (source) command.helpGroup('Extensions:');
   registrar(command, context);
   parser.addCommand(command);
   return command;

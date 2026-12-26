@@ -151,11 +151,16 @@ test('eager CLI warns once per broken file and keeps built-ins and other command
   h.extension('a-broken.mjs', `throw new Error('broken extension');`);
   h.extension(
     'b-good.mjs',
-    `export default api => api.registerCommand('hello', (command, ctx) => {
-      command.description('Print a greeting').argument('<name>').action(name => {
-        ctx.print('hello ' + name + ' ' + ctx.cwd);
+    `export default api => {
+      api.registerCommand('hello', (command, ctx) => {
+        command.description('Print a greeting').argument('<name>').action(name => {
+          ctx.print('hello ' + name + ' ' + ctx.cwd);
+        });
       });
-    });`,
+      api.registerCommand('bye', command => {
+        command.helpGroup('Custom:').description('Say goodbye');
+      });
+    };`,
   );
   h.extension('c-clash.mjs', `export default api => api.registerCommand('ls', () => {});`);
   h.extension('d-duplicate.mjs', `export default api => api.registerCommand('hello', () => {});`);
@@ -183,6 +188,17 @@ test('eager CLI warns once per broken file and keeps built-ins and other command
   assert.equal(help.status, 0, help.stderr);
   assert.match(help.stdout, /hello <name>\s+Print a greeting/);
   assert.match(help.stdout, /ls \[options\]\s+List sessions/);
+  const extensionsAt = help.stdout.indexOf('\nExtensions:\n');
+  const customAt = help.stdout.indexOf('\nCustom:\n');
+  assert.ok(extensionsAt > help.stdout.indexOf('\nCommands:\n'));
+  assert.ok(customAt > extensionsAt, help.stdout);
+  const builtins = help.stdout.slice(0, extensionsAt);
+  assert.match(builtins, /^\s+ls \[options\]\s+List sessions$/m);
+  assert.doesNotMatch(builtins, /^\s+(hello|bye)\b/m);
+  const extensions = help.stdout.slice(extensionsAt, customAt);
+  assert.match(extensions, /^\s+hello <name>\s+Print a greeting$/m);
+  assert.doesNotMatch(extensions, /^\s+bye\b/m);
+  assert.match(help.stdout.slice(customAt), /^\s+bye\s+Say goodbye$/m);
   warnings(help);
   const hello = h.cli(['hello', 'Ada']);
   assert.equal(hello.status, 0, hello.stderr);
@@ -190,6 +206,16 @@ test('eager CLI warns once per broken file and keeps built-ins and other command
   warnings(hello);
   assert.match(hello.stderr, /d-duplicate.mjs: cannot add command 'hello'/);
   assert.match(listed.stderr, /c-clash.mjs: cannot add command 'ls'/);
+});
+
+test('CLI help omits the Extensions heading when no extension command registers', (t) => {
+  const h = home(t);
+  h.fake();
+  for (const name of ['compaction.mjs', 'plan.mjs', 'usage.mjs'])
+    h.extension(name, 'export default () => {};');
+  const help = h.ok(['--help']);
+  assert.match(help, /^Commands:$/m);
+  assert.doesNotMatch(help, /^Extensions:$/m);
 });
 
 test('eager registration reads no settings, credentials or model catalogs and uses no network', (t) => {

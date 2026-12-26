@@ -1,6 +1,6 @@
 # slopq
 
-A small runtime for agent sessions that live on disk. Read `DESIGN.md` before adding a feature, moving code between modules or touching a provider extension.
+A small runtime for agent sessions that live on disk.
 
 ## Commands
 
@@ -17,9 +17,19 @@ A change is done when `npm run check` and `npm test` both pass. Do not format or
 ## Where code goes
 
 - `src/` is the runtime: sessions, runner, agent loop, client. `extensions/` holds every tool and provider, `agents/` the bundled agent prompts. Put new tools in an extension.
-- Every operation works without a terminal first. `attach` is only a view over a session.
+- If it changes how an agent works, start with a Markdown agent definition or an extension. A planner or orchestrator is an agent with instructions and tools, not a special kind of session.
+- Every operation works without a terminal first. `attach` is only a view over a session: if nobody ever runs it, a shell script or another agent must still be able to do the work and collect the result.
+- Give people, programs and agents the same operations. The CLI, `attach` and extension commands use the JavaScript client, and hosts give built-in and extension commands the same `CommandContext`.
+- A worker is an ordinary session you can inspect and steer directly. In tools and hooks, session operations target direct workers.
+- Sessions are addressed by ID, not by directory: a directory can hold several conversations and one task can span directories. `run` is for a one-off answer. Inbox, messages and events stay on disk, so a viewer can follow a session without owning the runner and an idle session needs no process.
+- Keep pipes useful. `exec` runs in the session directory, `send` and `run` read stdin, and external tools own their UI.
 - Extensions import from `slopq`, the public surface in `src/index.ts`.
 - Agents get only the tools their frontmatter lists, so a new tool also needs adding to the agents that should have it.
+- Core knows nothing about specific providers or compaction. Provider wire behavior lives in `extensions/providers/`; compaction lives in `extensions/compaction.ts` and has no core hook.
+- Bundled and user extensions share one extension name namespace. A user extension in the extensions directory replaces the bundled extension with the same name.
+- Extension capabilities stay generic: model-call hooks, per-session data and owning a session with `withSession`.
+- Importing `slopq` must not install Node resolver hooks. The client and detached runner load extensions on demand.
+- Only `src/view.ts` and `bin/slopq.ts` load `src/tui/`, for interactive attach and login.
 
 ## Rules
 
@@ -27,8 +37,17 @@ A change is done when `npm run check` and `npm test` both pass. Do not format or
 - Static imports stay acyclic, including type imports.
 - Place top-level constants by hand above types and functions, except where load-time dependencies or side-effect order require otherwise.
 - Session files are shared between processes. Change them under the existing locks in `src/lock.ts` and `src/session.ts`.
-- Core caps long tool results at about 50 KiB (`DESIGN.md` lists the exceptions). Tools that stream use `createOutputCollector` for the same limit.
+- `meta.json` is authoritative for session ownership and cwd. Listings discover child and cwd entries from symlink names only and never resolve link targets.
+- Core caps executed tool results and tool-thrown errors at 50 KiB plus a marker, with 2 KiB of headroom before cutting. Image blocks, argument-validation errors, blocked calls and hook-thrown errors bypass the cap. Argument-validation errors can echo the full arguments. Tools that stream use `createOutputCollector`: it keeps the end and bounds the spill file at 10 MiB.
+- `bash.wrapper` wraps each bash child, not the runner, so the child gets the session cwd and `SLOPQ_AGENT`. The wrapper owns sandbox policy, and other tools and extensions stay in the slopq process.
+- The session system prompt is built once at creation, including its `<environment>` block, and never changes, so the cached prefix stays valid.
+- Skills open only with the core tool name `bash`, and the agent catalog only with `worker`. A custom replacement tool does not open either catalog.
+- The orchestrator uses `cacheRetention: long` because it waits more than five minutes for workers between turns. Workers keep the default because a long cache would raise their input cost. Compaction summaries use `none`.
+- Overflow detection, event buffering and retry limits stay in `src/retry.ts`; stream wrappers supply only the overflow callback.
+- `beforeModelCall` handlers run in extension name order (filename without suffix), so a handler whose name sorts after `compaction` can grow the request again.
+- Extensions share one `ctx.data` key namespace, so use the extension name (filename without suffix) as the key.
 - Prefer deleting code, Node built-ins and installed dependencies over new abstractions or packages.
+- Publish the npm package only from `dist/` in `.github/workflows/release.yml`; root `package.json` stays `private: true`.
 - Model inputs use `provider/model[:thinking]`; an omitted suffix means `off`.
 - Comment only a reason the code cannot show, in one line.
 
@@ -41,5 +60,5 @@ A change is done when `npm run check` and `npm test` both pass. Do not format or
 
 ## Docs
 
-- `README.md` is a short user introduction plus common recipes: what it is, why, install and usage. Command details belong in `--help`.
-- Design decisions and internals go in `DESIGN.md`.
+- `README.md` is the short user introduction and recipes: what it is, why, install, settings and usage. Command details belong in `--help`.
+- Extension authors read contracts from doc comments on exported types. Keep those contracts accurate.

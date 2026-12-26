@@ -22,12 +22,26 @@ if (existsSync('dist') && readdirSync('dist').length) {
 rmSync('dist', { recursive: true, force: true });
 execFileSync('tsc', ['-p', 'tsconfig.build.json'], { stdio: 'inherit' });
 
-const { name, version, license, type, engines, os, dependencies } = pkg;
+const {
+  name,
+  version,
+  description,
+  license,
+  repository,
+  keywords,
+  type,
+  engines,
+  os,
+  dependencies,
+} = pkg;
 
 const manifest = {
   name,
   version,
+  description,
   license,
+  repository,
+  keywords,
   type,
   exports: pkg.exports.replace(/\.ts$/, '.js'),
   types: pkg.exports.replace(/\.ts$/, '.d.ts'),

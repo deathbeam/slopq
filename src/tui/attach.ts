@@ -281,7 +281,9 @@ export async function attach(
   const menu: Command[] = [];
   for (const command of commands) {
     try {
-      menu.push(installCommand(definitions, command.name, command.registrar, context));
+      menu.push(
+        installCommand(definitions, command.name, command.registrar, context, command.source),
+      );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       transcript.error(command.source ? `${command.source}: ${message}` : message);
@@ -318,12 +320,18 @@ export async function attach(
         if (!helpTarget) return;
         showOutput(text, '', `Unknown command '${target}'`);
       } else if (name === 'help' && !helpTarget) {
-        const rows = menu.map((command) => [
-          command.createHelp().subcommandTerm(command),
-          command.description(),
-        ]);
-        rows.push(['/text', 'Send /text to the model']);
-        showOutput(text, rows.map(([term, text]) => `/${term.padEnd(28)} ${text}`).join('\n'));
+        const groups = new Map<string, [string, string][]>();
+        for (const command of menu) {
+          const heading = command.helpGroup() || 'Commands:';
+          const rows = groups.get(heading) ?? [];
+          rows.push([command.createHelp().subcommandTerm(command), command.description()]);
+          groups.set(heading, rows);
+        }
+        groups.get('Commands:')?.push(['/text', 'Send /text to the model']);
+        const lines = [...groups].map(([heading, rows]) =>
+          [heading, ...rows.map(([term, text]) => `/${term.padEnd(28)} ${text}`)].join('\n'),
+        );
+        showOutput(text, lines.join('\n\n'));
       } else showOutput(text, '', `/${target} only works in the shell`);
       return Promise.resolve();
     }
@@ -349,7 +357,13 @@ export async function attach(
     // Let a command that settles at once replace the pending panel before it renders.
     queueMicrotask(() => showPending(text));
     const task = (async () => {
-      installCommand(parser, target, registered.registrar, { ...context, print });
+      installCommand(
+        parser,
+        target,
+        registered.registrar,
+        { ...context, print },
+        registered.source,
+      );
       return parser.parseAsync(helpTarget ? [target, '--help'] : args, { from: 'user' });
     })()
       .catch((error: unknown) => {

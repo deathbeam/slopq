@@ -334,6 +334,7 @@ async function summarize({
   return summary;
 }
 
+// shortcut: when single turns nearly fill the window, every request can need a new summary; upgrade if repeated summaries dominate cost.
 async function prepare(
   ctx: ExtensionContext,
   { context, model, sessionId: requestedSessionId, signal, force }: PrepareOptions,

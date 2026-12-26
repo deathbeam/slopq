@@ -2080,23 +2080,48 @@ test('PTY help lists the attach commands', async (t) => {
   fake();
   extension(
     'greet.mjs',
-    `export default api => api.registerCommand('greet', (command) => {
-       command.description('Print a greeting').argument('<name>').action(() => {});
-     });`,
+    `export default api => {
+       api.registerCommand('greet', (command) => {
+         command.description('Print a greeting').argument('<name>').action(() => {});
+       });
+       api.registerCommand('custom', (command) => {
+         command.description('Print a custom line').helpGroup('Custom:').action(() => {});
+       });
+     };`,
   );
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const screen = await attached(t, env, id);
   await screen.shows('/hel', 'List commands');
   const before = screen.text().length;
-  await screen.shows('\r', '//text');
+  await screen.shows('\r', 'estimates from saved replies');
   const help = screen.text().slice(before);
-  assert.match(help, /\/attach <id> +Attach to a session/);
-  assert.match(help, /\/login \[options\] <provider> +Sign in to a provider/);
-  assert.match(help, /\/greet <name> +Print a greeting/);
-  assert.match(help, /\/\/text +Send \/text/);
-  assert.match(help, /\/usage \[options\] +Show per-model usage/);
-  assert.match(help, /\/help \[command\] +List commands/);
+  const commandsAt = help.indexOf('Commands:');
+  const extensionsAt = help.indexOf('Extensions:');
+  const customAt = help.indexOf('Custom:');
+  assert.ok(commandsAt >= 0 && extensionsAt > commandsAt, help);
+  assert.ok(customAt > extensionsAt, help);
+  const builtins = help.slice(commandsAt, extensionsAt);
+  const extensions = help.slice(extensionsAt, customAt);
+  const custom = help.slice(customAt);
+  assert.match(builtins, /\/attach <id> +Attach to a session/);
+  assert.match(builtins, /\/login \[options\] <provider> +Sign in to a provider/);
+  assert.match(builtins, /\/new \[options\] +Create a session/);
+  assert.match(builtins, /\/\/text +Send \/text/);
+  assert.match(builtins, /\/help \[command\] +List commands/);
+  assert.doesNotMatch(builtins, /\/greet|\/usage|\/compact|\/plans/);
+  assert.match(extensions, /\/greet <name> +Print a greeting/);
+  assert.match(extensions, /\/usage \[options\] +Show per-model usage/);
+  assert.doesNotMatch(extensions, /\/custom|\/help \[command\]|\/\/text/);
+  assert.match(custom, /\/custom +Print a custom line/);
   assert.doesNotMatch(help, /only works in the shell|\/send/);
+  const lines = help.split('\n');
+  const textRow = lines.findIndex((line) => line.includes('//text'));
+  const extensionsRow = lines.findIndex((line) => line.includes('Extensions:'));
+  assert.ok(textRow >= 0 && extensionsRow > textRow, help);
+  assert.deepEqual(
+    lines.slice(textRow + 1, extensionsRow).map((line) => line.trim()),
+    [''],
+  );
 
   for (const [command, usage, description] of [
     ['new', 'Usage: slopq new [options]', 'Create a session'],

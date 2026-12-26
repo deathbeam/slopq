@@ -52,6 +52,12 @@ export interface SessionMeta extends SessionConfig {
   parentId?: string;
 }
 
+/**
+ * Per-session JSON store, exposed as `ctx.data`. Keys match `^[\w-]+$` and share one namespace across
+ * extensions, so use the extension name (the filename without its suffix) as the key. `set` is atomic per
+ * key, but get-then-set is not, so code outside the session's owner can overwrite a concurrent write.
+ * Missing data and malformed JSON count as missing.
+ */
 export interface ExtensionData {
   get<T = unknown>(key: string): T | undefined;
   set(key: string, value: unknown): void;
@@ -192,8 +198,12 @@ export function writeJsonAtomic(dir: string, name: string, value: unknown) {
   renameSync(tmp, join(dir, name));
 }
 
+/**
+ * Returns the JSON store for a session ID. A saved session keeps one file per key under
+ * `<session>/extension-data/<key>.json`, written atomically. One-off runs, non-UUID IDs and IDs without a
+ * saved session directory keep values in process memory per ID and never touch disk. `clear` removes the store.
+ */
 export function sessionData(sessionId?: string): ExtensionData {
-  // Unnamed, external and one-off session IDs stay in process memory without touching disk.
   const directory =
     sessionId !== undefined && idPattern.test(sessionId) && existsSync(sessionDir(sessionId))
       ? join(sessionDir(sessionId), dataDir)

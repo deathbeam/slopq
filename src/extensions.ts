@@ -52,6 +52,7 @@ export interface RegisteredCommand {
   registrar: CommandRegistrar;
 }
 
+/** Input to a `beforeModelCall` handler. `overflow` is true only on the one retry after a pre-output context overflow. */
 export interface BeforeModelCallContext {
   model: Model<Api>;
   context: TranscriptContext;
@@ -79,6 +80,13 @@ type Hook<Input, Output = void> = (
 ) => Output | void | Promise<Output | undefined> | Promise<void>;
 
 export interface ExtensionHooks {
+  /**
+   * Runs before every conversational model call, after `prepareRequest`, `transformContext` and conversion
+   * to `TranscriptContext`. Handlers run in extension name order (filename without suffix), each sees the
+   * previous handler's context and may return a replacement. A thrown error ends the turn. On a pre-output
+   * context overflow the handlers run again with `overflow: true` and the original context. The request is
+   * retried at most once per agent run, and only when the returned context differs from the one sent.
+   */
   beforeModelCall: Hook<BeforeModelCallContext, TranscriptContext>;
   prepareRequest: Hook<PrepareRequestContext, AgentRequestUpdate>;
   transformContext: Hook<AgentMessage[], AgentMessage[]>;

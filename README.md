@@ -17,17 +17,21 @@ By default, tools run as your user with your whole environment and no sandbox. U
 needs linux, node `^22.19.0 || >=24.3.0`, bash, and flock.
 
 ```sh
-npm ci && npm link
+npm install -g slopq
 ```
 
+to run from a clone instead: `npm ci && npm link`
 
 ## configure
 
 - `~/.config/slopq/settings.json` - configuration
 - `~/.config/slopq/extensions` - extensions
-- `~/.agents/AGENTS.md`, `$PWD/AGENTS.md` - instructions 
+- `~/.agents/AGENTS.md`, `$PWD/AGENTS.md` - instructions
 - `~/.agents/agents`, `$PWD/.agents/agents` - agent definitions
 - `~/.agents/skills`, `$PWD/.agents/skills` - skill definitions
+- `~/.local/state/slopq` - sessions, images and saved credentials
+
+`XDG_CONFIG_HOME` and `XDG_STATE_HOME` are respected.
 
 ```json
 {
@@ -49,6 +53,15 @@ npm ci && npm link
 ```
 
 put that to `settings.json` and then `slopq login anthropic`
+
+every field is optional:
+
+- `bash.wrapper` - command that wraps every bash call
+- `combo` - named model lists, used as `combo/<name>`; if a model fails before answering, the next one is tried
+- `compaction.model` - model that writes summaries, defaults to the session's model
+- `compaction.threshold` - when to compact automatically, as a fraction of the context window (default `0.9`) or a token count
+- `retry.maxRetries` - default `3`, `0` turns retries off
+- `retry.baseDelayMs`, `retry.maxDelayMs` - first and longest delay between retries, default `2000` and `60000`
 
 ## use
 
@@ -123,3 +136,10 @@ else
 fi
 ```
 
+## extend
+
+an agent or extension with the same name as a bundled one replaces it. see [agents](./agents) and [extensions](./extensions) for examples.
+
+- agents are markdown files with a prompt and a `tools` list, and a project's own agents win over the ones in your home
+- extensions are `.ts` or `.mjs` files that add tools, commands, hooks and providers
+- to use a new tool, add it to an agent's `tools` list

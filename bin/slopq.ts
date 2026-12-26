@@ -122,7 +122,7 @@ async function main() {
 
   for (const command of runtime.commands) {
     try {
-      installCommand(program, command.name, command.registrar, commandContext);
+      installCommand(program, command.name, command.registrar, commandContext, command.source);
       installed.set(command.name, command);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

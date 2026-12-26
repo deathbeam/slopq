@@ -350,6 +350,18 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
     assert.match(help, /--model <provider\/model\[:thinking\]>/);
     assert.doesNotMatch(help, /--thinking/);
   }
+  const help = ok(['--help']);
+  const sections = help.split('\n\nExtensions:\n');
+  assert.equal(sections.length, 2, help);
+  const [builtins, extensions] = sections;
+  assert.match(builtins, /^Commands:$/m);
+  assert.match(builtins, /^\s+ls \[options\]\s+List sessions$/m);
+  assert.match(builtins, /^\s+new \[options\]\s+Create a session$/m);
+  assert.match(builtins, /^\s+help \[command\]\s+display help for command$/m);
+  assert.doesNotMatch(builtins, /^\s+(compact|plans|usage)\b/m);
+  assert.match(extensions, /^\s+compact <id>\s+Compact session history$/m);
+  assert.match(extensions, /^\s+plans \[id\] \[task\]\s+List and read plans$/m);
+  assert.match(extensions, /^\s+usage \[options\]\s+Show per-model usage/m);
   const noArgs = fail([]);
   assert.match(noArgs, /^Usage: slopq /);
   assert.match(noArgs, /Commands:/);

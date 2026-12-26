@@ -11,6 +11,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -665,7 +666,7 @@ test('credential directories, files and lock files have private permissions', as
   assert.equal(await store.read('linked'), undefined);
   assert.equal(lstatSync(stateDir()).isSymbolicLink(), true);
 
-  rmSync(stateDir(), { force: true });
+  unlinkSync(stateDir());
   writeFileSync(stateDir(), 'not a directory');
   for (const operation of [
     () => store.read('linked'),

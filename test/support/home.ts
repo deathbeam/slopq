@@ -143,6 +143,7 @@ export function home(t: TestContext) {
     XDG_CACHE_HOME: string;
   } = {
     PATH: process.env.PATH,
+    ...(process.env.TZ === undefined ? {} : { TZ: process.env.TZ }),
     HOME: root,
     XDG_CONFIG_HOME: join(root, 'config'),
     XDG_STATE_HOME: join(root, 'state'),
