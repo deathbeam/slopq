@@ -20,7 +20,7 @@ import {
   fauxToolCall,
   type ThinkingLevel,
 } from '@earendil-works/pi-ai';
-import { parseModel, slopq } from 'slopq';
+import { isMissing, parseModel, slopq } from 'slopq';
 
 import { run } from '../src/agent.ts';
 import { createRuntime } from '../src/extensions.ts';
@@ -28,6 +28,7 @@ import {
   createSession,
   cwdKey,
   loadSession,
+  readSession,
   type SessionMeta,
   sessionConfig,
   sessionsDir,
@@ -299,5 +300,18 @@ test('thinking text and signatures replay on the next turn and after restart', a
     );
     assert.ok(previous && previous.role === 'assistant');
     assert.deepEqual(previous.content[0], thought);
+  }
+});
+
+test('a missing session error keeps its message and isMissing recognises its code', async (t) => {
+  localHome(t);
+  const id = '00000000-0000-0000-0000-000000000000';
+  for (const load of [async () => loadSession(id), () => readSession(id)]) {
+    await assert.rejects(load, (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal(error.message, `Unknown session: ${id}`);
+      assert.equal(isMissing(error), true);
+      return true;
+    });
   }
 });

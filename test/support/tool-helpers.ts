@@ -62,7 +62,8 @@ export async function runToolResult(
 ) {
   const tool = tools.get(name);
   assert.ok(tool, name);
-  const call = fauxToolCall(name, args);
+  const prepared = (tool.prepareArguments?.(args) ?? args) as JsonObject;
+  const call = fauxToolCall(name, prepared);
   return tool.execute(call.id, validateToolArguments(tool, call), signal, undefined);
 }
 

@@ -65,34 +65,13 @@ function invalidResponse(detail: string): never {
   throw new Error(`Keenable: invalid response: ${detail}`);
 }
 
-// Strict models can send null, "null" or ["null"] for an omitted optional.
-function dropNullOptionals(params: object, keys: string[]) {
-  const target = params as Record<string, unknown>;
-  for (const key of keys) {
-    const value = target[key];
-    if (
-      value === null ||
-      value === 'null' ||
-      (Array.isArray(value) && value.length === 1 && value[0] === 'null')
-    ) {
-      delete target[key];
-    }
-  }
-}
-
-function prepareArgs(
-  args: unknown,
-  required: 'query' | 'url',
-  textKeys: string[],
-  otherKeys: string[],
-) {
+function prepareArgs(args: unknown, required: 'query' | 'url', textKeys: string[]) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return args;
   const params = { ...(args as Record<string, unknown>) };
   const requiredValue = params[required];
   if (requiredValue === null || (typeof requiredValue === 'string' && !requiredValue.trim())) {
     throw new Error(`${required} must be a non-blank string`);
   }
-  dropNullOptionals(params, [...textKeys, ...otherKeys]);
   for (const key of textKeys) {
     const value = params[key];
     if (typeof value !== 'string') continue;
@@ -104,16 +83,11 @@ function prepareArgs(
 }
 
 function prepareSearchArgs(args: unknown) {
-  return prepareArgs(
-    args,
-    'query',
-    ['site', 'published_after', 'published_before'],
-    ['max_results'],
-  ) as SearchArgs;
+  return prepareArgs(args, 'query', ['site', 'published_after', 'published_before']) as SearchArgs;
 }
 
 function prepareFetchArgs(args: unknown) {
-  return prepareArgs(args, 'url', ['prompt'], ['max_chars', 'live']) as FetchArgs;
+  return prepareArgs(args, 'url', ['prompt']) as FetchArgs;
 }
 
 function parseSearchResults(value: unknown): SearchResult[] {

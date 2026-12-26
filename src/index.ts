@@ -36,7 +36,8 @@ export { withFileLock } from './lock.ts';
 export type { ListModelsOptions } from './models.ts';
 export type { AgentInfo, SkillInfo } from './project.ts';
 
-export { emptyEvent, hasOutput, isAborted, isRetryableError, streamWithRetry } from './retry.ts';
+export type { AttemptEnd } from './retry.ts';
+export { attemptStream, streamWithRetry } from './retry.ts';
 
 export { withSignal } from './signal.ts';
 
@@ -51,7 +52,6 @@ export type {
 } from './session.ts';
 
 export { parseModel, sessionData } from './session.ts';
-export { disappeared } from './runner.ts';
 
 export { formatTokens, oneLine, sanitizeText, sessionSubject } from './text.ts';
 

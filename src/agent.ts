@@ -202,22 +202,7 @@ async function buildAgent(
   return { agent, ctx };
 }
 
-export async function createAgent(
-  session: SessionConfig | Session,
-  runtime: Runtime,
-  onEvent?: Parameters<Agent['subscribe']>[0],
-  onContextWindow?: (contextWindow: number) => void,
-  signal?: AbortSignal,
-): Promise<Agent> {
-  return (await buildAgent(session, runtime, onEvent, onContextWindow, signal)).agent;
-}
-
-export async function createAgentContext(session: Session, runtime: Runtime, signal?: AbortSignal) {
-  const { agent, ctx } = await buildAgent(session, runtime, undefined, undefined, signal);
-  return { ctx, nextRequest: () => nextRequest(agent, signal) };
-}
-
-export async function nextRequest(agent: Agent, signal?: AbortSignal) {
+async function nextRequest(agent: Agent, signal?: AbortSignal) {
   signal?.throwIfAborted();
   let request: PrepareRequestContext = {
     context: {
@@ -241,6 +226,21 @@ export async function nextRequest(agent: Agent, signal?: AbortSignal) {
   // normalizeContext does not add tools; the system message in messages carries the prompt and tools.
   const context = normalizeContext({ messages: await agent.convertToLlm(messages) });
   return { context, model: request.model };
+}
+
+export async function createAgent(
+  session: SessionConfig | Session,
+  runtime: Runtime,
+  onEvent?: Parameters<Agent['subscribe']>[0],
+  onContextWindow?: (contextWindow: number) => void,
+  signal?: AbortSignal,
+): Promise<Agent> {
+  return (await buildAgent(session, runtime, onEvent, onContextWindow, signal)).agent;
+}
+
+export async function createAgentContext(session: Session, runtime: Runtime, signal?: AbortSignal) {
+  const { agent, ctx } = await buildAgent(session, runtime, undefined, undefined, signal);
+  return { ctx, nextRequest: () => nextRequest(agent, signal) };
 }
 
 export async function run(

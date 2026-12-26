@@ -8,6 +8,7 @@ import {
   type Api,
   type AssistantMessage,
   type AssistantMessageEvent,
+  type AssistantMessageEventStream,
   contentText,
   fauxAssistantMessage,
   fauxProvider,
@@ -20,7 +21,12 @@ import {
 
 import { configDir, readSettings } from '../src/config.ts';
 import { builtins } from '../src/models.ts';
-import { type RetrySettings, readRetrySettings, streamWithRetry } from '../src/retry.ts';
+import {
+  attemptStream,
+  type RetrySettings,
+  readRetrySettings,
+  streamWithRetry,
+} from '../src/retry.ts';
 import { createSession } from '../src/session.ts';
 import { freshAgent } from './support/agent.ts';
 import { localHome, until, writeAgent } from './support/home.ts';
@@ -503,4 +509,58 @@ test('retry settings have defaults, accept custom values and zero, and reject in
   ] as const) {
     assert.throws(() => readRetrySettings({ retry }), pattern);
   }
+});
+
+test('held empty events flush when a stream ends without a terminal event', async () => {
+  const model = fauxProvider({ models: [{ id: 'main', contextWindow: 1000 }] }).models[0];
+  const partial = fauxAssistantMessage([]);
+  partial.stopReason = 'pending';
+  const start = { type: 'start', partial } as AssistantMessageEvent;
+  let calls = 0;
+  const stream = streamWithRetry(
+    model,
+    undefined,
+    () => {
+      calls++;
+      return {
+        async *[Symbol.asyncIterator]() {
+          yield start;
+        },
+      } as unknown as AssistantMessageEventStream;
+    },
+    undefined,
+    noWait,
+  );
+  const events: AssistantMessageEvent[] = [];
+  for await (const event of stream) events.push(event);
+  assert.equal(calls, 1);
+  assert.deepEqual(events, [start]);
+});
+
+test('stopping attemptStream early closes the source and drops held events', async () => {
+  const partial = fauxAssistantMessage([]);
+  partial.stopReason = 'pending';
+  const start = { type: 'start', partial } as AssistantMessageEvent;
+  const delta = {
+    type: 'text_delta',
+    contentIndex: 0,
+    delta: 'x',
+    partial,
+  } as AssistantMessageEvent;
+  let closed = false;
+  const source = (async function* () {
+    try {
+      yield start;
+      yield delta;
+    } finally {
+      closed = true;
+    }
+  })();
+  const events: AssistantMessageEvent[] = [];
+  for await (const event of attemptStream(source, 1000, undefined, () => false)) {
+    events.push(event);
+    if (events.length === 1) break;
+  }
+  assert.equal(closed, true);
+  assert.deepEqual(events, [start]);
 });

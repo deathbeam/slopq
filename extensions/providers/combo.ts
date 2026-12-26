@@ -3,7 +3,6 @@ import {
   type AssistantMessageEvent,
   clampThinkingLevel,
   getSupportedThinkingLevels,
-  isContextOverflow,
   lazyStream,
   type Model,
   type ModelThinkingLevel,
@@ -12,15 +11,7 @@ import {
 } from '@earendil-works/pi-ai';
 import { isRecord } from '@earendil-works/pi-ai/api/json-request';
 import { MODEL_THINKING_LEVELS } from '@earendil-works/pi-ai/providers/model-schema';
-import {
-  type ExtensionAPI,
-  emptyEvent,
-  hasOutput,
-  isAborted,
-  isRetryableError,
-  parseModel,
-  readSettings,
-} from 'slopq';
+import { attemptStream, type ExtensionAPI, parseModel, readSettings } from 'slopq';
 
 const COOLDOWN_MS = 60_000;
 const cooldowns = new Map<string, number>();
@@ -136,45 +127,36 @@ export default function register(api: ExtensionAPI) {
       const signal = options.signal
         ? AbortSignal.any([options.signal, attempt.signal])
         : attempt.signal;
-      const pending: AssistantMessageEvent[] = [];
-      let answering = false;
-      let failed = false;
       // Pi reports every failure, including missing credentials, as an error event.
-      for await (const event of api.registry.streamSimple(requestModel, context, {
-        ...shared,
-        model: requestModel,
-        signal,
-        reasoning: level === 'off' ? undefined : level,
-      } as object)) {
-        if (event.type === 'error') {
-          answering ||= hasOutput(event.error);
-          const final =
-            isAborted(event.error, options.signal, event.reason) ||
-            isContextOverflow(event.error, requestModel.contextWindow);
-          attempt.abort();
-          if (!final) cooldowns.set(key, Date.now() + COOLDOWN_MS);
-          if (!final && !answering) {
-            failures.push({
-              key,
-              message: event.error.errorMessage || event.reason,
-              retryable: isRetryableError(event.error, requestModel.contextWindow, options.signal),
-            });
-            last = event;
-            failed = true;
-            break;
+      const dropped = yield* attemptStream(
+        api.registry.streamSimple(requestModel, context, {
+          ...shared,
+          model: requestModel,
+          signal,
+          reasoning: level === 'off' ? undefined : level,
+        } as object),
+        requestModel.contextWindow,
+        options.signal,
+        (end) => {
+          const { event } = end;
+          if (event.type === 'done') {
+            cooldowns.delete(key);
+            return false;
           }
-        } else if (event.type === 'done') {
-          cooldowns.delete(key);
-        }
-        if (!answering && emptyEvent(event)) {
-          pending.push(event);
-          continue;
-        }
-        answering = true;
-        yield* pending.splice(0);
-        yield event;
-      }
-      if (!failed) return;
+          attempt.abort();
+          const final = end.failure === 'aborted' || end.failure === 'overflow';
+          if (!final) cooldowns.set(key, Date.now() + COOLDOWN_MS);
+          if (final || end.output) return false;
+          failures.push({
+            key,
+            message: event.error.errorMessage || event.reason,
+            retryable: end.failure === 'retryable',
+          });
+          last = event;
+          return true;
+        },
+      );
+      if (!dropped) return;
     }
     if (last) {
       const retryable = failures.filter((failure) => failure.retryable);

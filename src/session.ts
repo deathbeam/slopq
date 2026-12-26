@@ -126,8 +126,12 @@ function parseSession(data: string, id: string, parentId?: string): Session {
 }
 
 function sessionError(error: unknown, id: string): never {
-  if (isMissing(error)) throw new Error(`Unknown session: ${id}`);
+  if (isMissing(error)) throw unknownSession(id);
   throw error;
+}
+
+export function unknownSession(id: string) {
+  return Object.assign(new Error(`Unknown session: ${id}`), { code: 'ENOENT' });
 }
 
 export function parseModel(value: unknown) {

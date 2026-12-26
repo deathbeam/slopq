@@ -505,13 +505,15 @@ test('compact CLI prints results and preserves state when a summary fails', (t) 
   const history = [
     { role: 'user', content: [{ type: 'text', text: 'old goal' }], timestamp: 1 },
     fauxAssistantMessage('old answer', { timestamp: 2 }),
+    { role: 'user', content: [{ type: 'text', text: 'latest question' }], timestamp: 3 },
+    fauxAssistantMessage('latest answer', { timestamp: 4 }),
   ];
   writeFileSync(
     path(id, 'messages.jsonl'),
     history.map((message) => `${JSON.stringify(message)}\n`).join(''),
   );
   fake([fauxAssistantMessage('cli summary')]);
-  assert.equal(ok(['compact', id]), `Compacted ${id}: ~39 to ~52 tokens\n`);
+  assert.equal(ok(['compact', id]), `Compacted ${id}: ~48 to ~58 tokens\n`);
   const cachePath = path(id, 'extension-data/compaction.json');
   assert.equal(JSON.parse(readFileSync(cachePath, 'utf8')).summary, 'cli summary');
   assert.equal(ok(['compact', id]), `Nothing to compact in ${id}\n`);
@@ -548,7 +550,14 @@ test('compact CLI cancels on SIGINT and hands off a queued message', async (t) =
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   writeFileSync(
     path(id, 'messages.jsonl'),
-    `${JSON.stringify({ role: 'user', content: [{ type: 'text', text: 'old goal' }], timestamp: 1 })}\n${JSON.stringify(fauxAssistantMessage('old answer', { timestamp: 2 }))}\n`,
+    [
+      { role: 'user', content: [{ type: 'text', text: 'old goal' }], timestamp: 1 },
+      fauxAssistantMessage('old answer', { timestamp: 2 }),
+      { role: 'user', content: [{ type: 'text', text: 'latest question' }], timestamp: 3 },
+      fauxAssistantMessage('latest answer', { timestamp: 4 }),
+    ]
+      .map((message) => `${JSON.stringify(message)}\n`)
+      .join(''),
   );
   h.fake();
   const started = join(env.HOME, 'summary-started');

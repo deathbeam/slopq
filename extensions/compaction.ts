@@ -41,8 +41,7 @@ type Cache = {
   indices: number[];
   hash: string;
   summary: string;
-  // When the summary was written. Older files lack it.
-  time?: number;
+  time: number;
 };
 
 type Prepared = {
@@ -98,18 +97,28 @@ function readCache(ctx: ExtensionContext) {
     cache.indices.every(Number.isInteger) &&
     typeof cache.hash === 'string' &&
     typeof cache.summary === 'string' &&
-    ['undefined', 'number'].includes(typeof cache.time)
+    typeof cache.time === 'number'
   )
     return cache;
 }
 
-function makeGroups(messages: readonly Message[], goal: number) {
+function coverage(messages: readonly Message[]) {
+  const last = messages.findLastIndex((message) => message.role !== 'system');
+  const lastUser = messages.findLastIndex((message) => message.role === 'user');
+  const goal = lastUser >= 0 ? lastUser : last;
+  const final = last >= 0 ? messages[last] : undefined;
+  const answer =
+    final?.role === 'assistant' && (final.stopReason === 'stop' || final.stopReason === 'length');
   const groups: number[][] = [];
   const mandatory = new Set<number>();
   let group: number[] | undefined;
   let active: number[] | undefined;
   for (const [index, message] of messages.entries()) {
-    if (message.role === 'system' || index === goal) {
+    if (
+      message.role === 'system' ||
+      index === goal ||
+      (message.role === 'assistant' && index === last)
+    ) {
       mandatory.add(index);
       if (index === goal) group = undefined;
       continue;
@@ -122,16 +131,9 @@ function makeGroups(messages: readonly Message[], goal: number) {
     group.push(index);
     if (index > goal && message.role === 'toolResult') active = group;
   }
+  if (answer) return { goal, groups, mandatory };
   for (const index of active ?? []) mandatory.add(index);
-  return { groups: groups.filter((group) => group !== active), mandatory };
-}
-
-function coverage(messages: readonly Message[]) {
-  const lastUser = messages.findLastIndex((message) => message.role === 'user');
-  const goal =
-    lastUser >= 0 ? lastUser : messages.findLastIndex((message) => message.role !== 'system');
-  const { groups, mandatory } = makeGroups(messages, goal);
-  return { goal, groups, mandatory };
+  return { goal, groups: groups.filter((group) => group !== active), mandatory };
 }
 
 function chooseCovered(
@@ -146,7 +148,7 @@ function chooseCovered(
   const covered = new Set(previous?.indices);
   const batch = new Set<number>();
   let batchTokens = 0;
-  // The unanswered batch gets first claim without making saved summaries invalid.
+  // The user batch gets first claim without making saved summaries invalid.
   for (let index = goal - 1; index >= 0 && messages[index].role === 'user'; index--) {
     if (covered.has(index)) continue;
     const cost = tokens([messages[index]]);
@@ -447,32 +449,28 @@ export default function register(api: ExtensionAPI) {
   });
   api.registerCommand('compact', (command, context) => {
     const current = context.session?.id;
+    function run(sessionId: string) {
+      async function compactSession(signal: AbortSignal | undefined) {
+        const compacted = await context.slopq.withSession(
+          sessionId,
+          (ctx, nextRequest) => compact(ctx, nextRequest, signal),
+          { signal },
+        );
+        context.print(
+          compacted
+            ? `Compacted ${sessionId}: ~${formatTokens(compacted.before)} to ~${formatTokens(compacted.after)} tokens`
+            : `Nothing to compact in ${sessionId}`,
+        );
+      }
+      if (context.signal) return compactSession(context.signal);
+      // Graceful cancellation hands off messages queued during the summary instead of stranding them.
+      return withSignal(compactSession);
+    }
+    const argument = command.createArgument(current === undefined ? '<id>' : '[id]', 'session ID');
+    if (current !== undefined) argument.default(current, 'attached session');
     command
       .description('Compact session history')
-      .addArgument(
-        withCompletionKind(
-          command.createArgument(current === undefined ? '<id>' : '[id]', 'session ID'),
-          'related-session',
-        ),
-      )
-      .action(async (id?: string) => {
-        const sessionId = id ?? current;
-        async function run(signal: AbortSignal | undefined) {
-          if (sessionId === undefined) return;
-          const compacted = await context.slopq.withSession(
-            sessionId,
-            (ctx, nextRequest) => compact(ctx, nextRequest, signal),
-            { signal },
-          );
-          context.print(
-            compacted
-              ? `Compacted ${sessionId}: ~${formatTokens(compacted.before)} to ~${formatTokens(compacted.after)} tokens`
-              : `Nothing to compact in ${sessionId}`,
-          );
-        }
-        if (context.signal) return run(context.signal);
-        // Graceful cancellation hands off messages queued during the summary instead of stranding them.
-        return withSignal(run);
-      });
+      .addArgument(withCompletionKind(argument, 'related-session'))
+      .action((id: string) => run(id));
   });
 }

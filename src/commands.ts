@@ -124,16 +124,13 @@ function sessionCommand(
   context: CommandContext,
   operation: (id: string) => void | Promise<void>,
 ) {
-  command.description(description);
   const id = context.session?.id;
-  if (id === undefined)
-    command
-      .addArgument(withCompletionKind(new Argument('<id>', 'session ID'), 'related-session'))
-      .action(operation);
-  else
-    command
-      .addArgument(withCompletionKind(new Argument('[id]', 'session ID'), 'related-session'))
-      .action((target: string | undefined) => operation(target ?? id));
+  const argument = new Argument(id === undefined ? '<id>' : '[id]', 'session ID');
+  if (id !== undefined) argument.default(id, 'attached session');
+  command
+    .description(description)
+    .addArgument(withCompletionKind(argument, 'related-session'))
+    .action((target: string) => operation(target));
 }
 
 const attachCommand: CommandRegistrar = (command, context) => {

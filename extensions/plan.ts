@@ -76,20 +76,6 @@ type PlanList = {
   unreadable: string[];
 };
 
-function dropNullOptionals<T extends object>(params: T, keys: readonly string[]): T {
-  const target = { ...params } as Record<string, unknown>;
-  for (const key of keys) {
-    const value = target[key];
-    if (
-      value === null ||
-      value === 'null' ||
-      (Array.isArray(value) && value.length === 1 && value[0] === 'null')
-    )
-      delete target[key];
-  }
-  return target as T;
-}
-
 /** The git toplevel; outside git, the session cwd. */
 function repoRoot(cwd: string): string {
   try {
@@ -482,8 +468,7 @@ export default function register(api: ExtensionAPI) {
     },
     executionMode: 'sequential',
     async execute(_toolCallId, raw, signal, _onUpdate, ctx) {
-      const args = dropNullOptionals(raw, ['dependsOn', 'status', 'notes']);
-      const { plan, task } = await addTask(repoRoot(ctx.cwd), args, signal);
+      const { plan, task } = await addTask(repoRoot(ctx.cwd), raw, signal);
       return {
         content: [{ type: 'text', text: `${taskLine(task)}\n${plan.id} ${planCount(plan)}` }],
         details: { plan, id: task.id },
@@ -526,16 +511,7 @@ export default function register(api: ExtensionAPI) {
     },
     executionMode: 'sequential',
     async execute(_toolCallId, raw, signal, _onUpdate, ctx) {
-      const args = dropNullOptionals(raw, [
-        'task',
-        'status',
-        'note',
-        'title',
-        'goal',
-        'detail',
-        'dependsOn',
-      ]);
-      if (args.status === '') delete args.status;
+      const args = raw.status === '' ? { ...raw, status: undefined } : raw;
       const result = await updatePlan(repoRoot(ctx.cwd), args, signal);
       const text = result.task
         ? `${taskLine(result.task)}\n${result.plan.id} ${planCount(result.plan)}`
@@ -570,8 +546,7 @@ export default function register(api: ExtensionAPI) {
     },
     executionMode: 'sequential',
     async execute(_toolCallId, raw, _signal, _onUpdate, ctx) {
-      const args = dropNullOptionals(raw, ['task']);
-      const { text } = getPlan(repoRoot(ctx.cwd), args);
+      const { text } = getPlan(repoRoot(ctx.cwd), raw);
       return { content: [{ type: 'text', text }] };
     },
   });
@@ -593,8 +568,7 @@ export default function register(api: ExtensionAPI) {
     },
     executionMode: 'sequential',
     async execute(_toolCallId, raw, _signal, _onUpdate, ctx) {
-      const args = dropNullOptionals(raw, ['plan']);
-      const { text, details } = listPlan(repoRoot(ctx.cwd), args);
+      const { text, details } = listPlan(repoRoot(ctx.cwd), raw);
       return { content: [{ type: 'text', text }], details };
     },
   });

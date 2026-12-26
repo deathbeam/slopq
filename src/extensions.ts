@@ -25,6 +25,7 @@ import type {
   SimpleStreamOptions,
   TranscriptContext,
 } from '@earendil-works/pi-ai';
+import { isRecord } from '@earendil-works/pi-ai/api/json-request';
 import type { Command } from 'commander';
 
 import type { ExtensionContext, SlopqContext } from './api.ts';
@@ -101,13 +102,49 @@ type HookBoard = { [K in keyof ExtensionHooks]: ExtensionHooks[K][] };
 
 export type Runtime = Awaited<ReturnType<typeof createRuntime>>;
 
+function acceptsNull(schema: unknown): boolean {
+  if (!isRecord(schema)) return true;
+  // shortcut: tool schemas use type, type arrays and anyOf; extend if other null forms appear.
+  if (schema.type === 'null' || (Array.isArray(schema.type) && schema.type.includes('null')))
+    return true;
+  if (Array.isArray(schema.anyOf) && schema.anyOf.some(acceptsNull)) return true;
+  return schema.type === undefined && schema.anyOf === undefined;
+}
+
+// Strict models can send null, "null" or ["null"] for an omitted optional.
+function dropNullOptionals(args: unknown, parameters: object): unknown {
+  if (!isRecord(args) || !isRecord(parameters)) return args;
+  const { properties, required } = parameters;
+  if (!isRecord(properties)) return args;
+  const requiredKeys = new Set(Array.isArray(required) ? required : []);
+  let cleaned: Record<string, unknown> | undefined;
+  for (const [key, schema] of Object.entries(properties)) {
+    if (requiredKeys.has(key) || acceptsNull(schema)) continue;
+    const value = args[key];
+    if (
+      value === null ||
+      value === 'null' ||
+      (Array.isArray(value) && value.length === 1 && value[0] === 'null')
+    ) {
+      cleaned ??= { ...args };
+      delete cleaned[key];
+    }
+  }
+  return cleaned ?? args;
+}
+
 export function bindTools(tools: ReadonlyMap<string, RegisteredTool>, ctx: ExtensionContext) {
   const bound = new Map<string, AgentTool<object, unknown>>();
   for (const [name, tool] of tools) {
     const execute = tool.execute.bind(tool);
+    const prepare = tool.prepareArguments?.bind(tool);
     bound.set(name, {
       ...tool,
       label: tool.label ?? name,
+      prepareArguments(args) {
+        const cleaned = dropNullOptionals(args, tool.parameters);
+        return prepare ? prepare(cleaned) : cleaned;
+      },
       async execute(toolCallId, args, signal, onUpdate) {
         const result = await execute(toolCallId, args as object, signal, onUpdate, ctx);
         // Pi's runtime accepts results without details; its type requires the field.

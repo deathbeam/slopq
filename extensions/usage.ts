@@ -2,8 +2,8 @@ import { Option } from 'commander';
 import {
   alignedRows,
   type CommandContext,
-  disappeared,
   type ExtensionAPI,
+  isMissing,
   formatTokens,
   oneLine,
   parseWhen,
@@ -57,7 +57,7 @@ async function collectUsage(ctx: CommandContext, after?: number, before?: number
         rows.set(model, row);
       }
     } catch (error) {
-      if (!disappeared(error, id)) throw error;
+      if (!isMissing(error)) throw error;
     }
   }
   return [...rows.values()]

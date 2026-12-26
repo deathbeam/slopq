@@ -46,6 +46,65 @@ export type RetrySettings = {
   maxDelayMs: number;
 };
 
+type TerminalEvent = Extract<AssistantMessageEvent, { type: 'done' } | { type: 'error' }>;
+
+export type AttemptEnd = {
+  event: TerminalEvent;
+  output: boolean;
+  failure?: 'aborted' | 'overflow' | 'retryable' | 'permanent';
+};
+
+function isAborted(message: AssistantMessage, signal?: AbortSignal, reason?: string) {
+  return (
+    signal?.aborted === true ||
+    reason === 'aborted' ||
+    message.stopReason === 'aborted' ||
+    ABORTED.test(message.errorMessage ?? '')
+  );
+}
+
+function isRetryableError(message: AssistantMessage, contextWindow: number, signal?: AbortSignal) {
+  if (isAborted(message, signal) || message.stopReason !== 'error') return false;
+  const errorMessage = message.errorMessage ?? '';
+  if (isContextOverflow(message, contextWindow)) return false;
+  if (PERMANENT.some((pattern) => pattern.test(errorMessage))) return false;
+  return isRetryableAssistantError({
+    ...message,
+    errorMessage: `provider returned error: ${errorMessage}`,
+  });
+}
+
+function hasOutput(message: AssistantMessage) {
+  return message.usage.output > 0 || message.content.some(hasContent);
+}
+
+function emptyEvent(event: AssistantMessageEvent) {
+  return (
+    'partial' in event &&
+    !hasOutput(event.partial) &&
+    !event.type.startsWith('toolcall') &&
+    !('delta' in event && event.delta) &&
+    !('content' in event && event.content)
+  );
+}
+
+function failureOf(
+  event: TerminalEvent,
+  message: AssistantMessage,
+  contextWindow: number,
+  signal?: AbortSignal,
+): AttemptEnd['failure'] {
+  if (isAborted(message, signal, event.reason)) return 'aborted';
+  if (
+    (event.type === 'error' || event.reason === 'length') &&
+    isContextOverflow(message, contextWindow)
+  )
+    return 'overflow';
+  if (event.type === 'error' && isRetryableError(message, contextWindow, signal))
+    return 'retryable';
+  return event.type === 'error' ? 'permanent' : undefined;
+}
+
 export function readRetrySettings(
   settings: Record<string, unknown> = readSettings(),
 ): RetrySettings {
@@ -73,42 +132,44 @@ export function readRetrySettings(
   return result;
 }
 
-export function isAborted(message: AssistantMessage, signal?: AbortSignal, reason?: string) {
-  return (
-    signal?.aborted === true ||
-    reason === 'aborted' ||
-    message.stopReason === 'aborted' ||
-    ABORTED.test(message.errorMessage ?? '')
-  );
-}
-
-export function isRetryableError(
-  message: AssistantMessage,
+// Yields one attempt's events, holding empty ones until real output arrives.
+// A terminal done/error is classified and passed to onEnd; returning true
+// discards the held events and drops the attempt, leaving the terminal out.
+// Returns true only when the attempt was dropped.
+export async function* attemptStream(
+  stream: AsyncIterable<AssistantMessageEvent>,
   contextWindow: number,
-  signal?: AbortSignal,
-) {
-  if (isAborted(message, signal) || message.stopReason !== 'error') return false;
-  const errorMessage = message.errorMessage ?? '';
-  if (isContextOverflow(message, contextWindow)) return false;
-  if (PERMANENT.some((pattern) => pattern.test(errorMessage))) return false;
-  return isRetryableAssistantError({
-    ...message,
-    errorMessage: `provider returned error: ${errorMessage}`,
-  });
-}
-
-export function hasOutput(message: AssistantMessage) {
-  return message.usage.output > 0 || message.content.some(hasContent);
-}
-
-export function emptyEvent(event: AssistantMessageEvent) {
-  return (
-    'partial' in event &&
-    !hasOutput(event.partial) &&
-    !event.type.startsWith('toolcall') &&
-    !('delta' in event && event.delta) &&
-    !('content' in event && event.content)
-  );
+  signal: AbortSignal | undefined,
+  onEnd: (end: AttemptEnd) => boolean | Promise<boolean>,
+): AsyncGenerator<AssistantMessageEvent, boolean> {
+  const pending: AssistantMessageEvent[] = [];
+  let output = false;
+  for await (const event of stream) {
+    if (event.type === 'done' || event.type === 'error') {
+      const message = event.type === 'done' ? event.message : event.error;
+      const end: AttemptEnd = {
+        event,
+        output: output || hasOutput(message),
+        failure: failureOf(event, message, contextWindow, signal),
+      };
+      if (await onEnd(end)) return true;
+      if (!output) {
+        output = true;
+        yield* pending.splice(0);
+      }
+      yield event;
+      return false;
+    }
+    if (!output && emptyEvent(event)) {
+      pending.push(event);
+      continue;
+    }
+    output = true;
+    yield* pending.splice(0);
+    yield event;
+  }
+  yield* pending;
+  return false;
 }
 
 export function streamWithRetry(
@@ -124,66 +185,32 @@ export function streamWithRetry(
     let delayMs = Math.min(settings.baseDelayMs, settings.maxDelayMs);
     for (;;) {
       signal?.throwIfAborted();
-      const pending: AssistantMessageEvent[] = [];
-      let output = false;
-      let retry = false;
       const stream = lazyStream(
         model,
         async () => request({ ...options, maxRetries: 0 }),
         undefined,
         signal,
       );
-      for await (const event of stream) {
-        const terminal = event.type === 'done' || event.type === 'error';
-        const message =
-          event.type === 'done' ? event.message : event.type === 'error' ? event.error : undefined;
-        if (
-          terminal &&
-          message &&
-          !output &&
-          !hasOutput(message) &&
-          !isAborted(message, signal, event.reason)
-        ) {
-          const overflow =
-            (event.type === 'error' || event.reason === 'length') &&
-            isContextOverflow(message, model.contextWindow);
-          if (overflow && (await onOverflow?.(message))) {
-            retry = true;
-            break;
-          }
-          if (
-            event.type === 'error' &&
-            attempt < settings.maxRetries &&
-            isRetryableError(message, model.contextWindow, signal)
-          ) {
-            attempt++;
-            const currentDelay = delayMs;
-            delayMs = Math.min(delayMs * 2, settings.maxDelayMs);
-            const detail = sanitizeText(oneLine(message.errorMessage || 'Unknown error'));
-            console.error(
-              `slopq: retry attempt ${attempt}/${settings.maxRetries} in ${currentDelay}ms:`,
-              detail,
-            );
-            await sleep(currentDelay, signal ?? new AbortController().signal);
-            retry = true;
-            break;
-          }
+      const dropped = yield* attemptStream(stream, model.contextWindow, signal, async (end) => {
+        const { event } = end;
+        const message = event.type === 'done' ? event.message : event.error;
+        if (end.output || end.failure === 'aborted') return false;
+        if (end.failure === 'overflow' && (await onOverflow?.(message))) return true;
+        if (end.failure === 'retryable' && attempt < settings.maxRetries) {
+          attempt++;
+          const currentDelay = delayMs;
+          delayMs = Math.min(delayMs * 2, settings.maxDelayMs);
+          const detail = sanitizeText(oneLine(message.errorMessage || 'Unknown error'));
+          console.error(
+            `slopq: retry attempt ${attempt}/${settings.maxRetries} in ${currentDelay}ms:`,
+            detail,
+          );
+          await sleep(currentDelay, signal ?? new AbortController().signal);
+          return true;
         }
-
-        if (!output && emptyEvent(event)) {
-          pending.push(event);
-          continue;
-        }
-        if (!output) {
-          output = true;
-          yield* pending.splice(0);
-        }
-        yield event;
-        if (terminal) return;
-      }
-      if (retry) continue;
-      yield* pending;
-      return;
+        return false;
+      });
+      if (!dropped) return;
     }
   }
   return lazyStream(model, async () => generate(), undefined, signal);

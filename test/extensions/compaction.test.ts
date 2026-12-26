@@ -201,6 +201,15 @@ function largeHistory(): SessionMessage[] {
   ];
 }
 
+function manualHistory(): SessionMessage[] {
+  return [
+    user('old goal'),
+    fauxAssistantMessage('old answer', { timestamp: 2 }),
+    user('latest question', 3),
+    fauxAssistantMessage('latest answer', { timestamp: 4 }),
+  ];
+}
+
 function captureWarnings(t: TestContext) {
   const lines: string[] = [];
   t.mock.method(console, 'error', (...parts: unknown[]) => lines.push(parts.join(' ')));
@@ -504,25 +513,6 @@ test('each new summary ignores usage reported before it', async (t) => {
   assert.equal(mainCalls(calls).length, 4);
 });
 
-test('a cache without a time is reused and all usage is ignored', async (t) => {
-  const { faux, config } = environment(t);
-  const calls = script(faux, (call) =>
-    fauxAssistantMessage(isSummary(call) ? 'summary' : 'a'.repeat(500)),
-  );
-  const session = save(config, largeHistory());
-  await (await freshAgent(session)).prompt('first');
-  const cachePath = join(sessionDir(session.id), 'extension-data/compaction.json');
-  const { time, ...old } = JSON.parse(readFileSync(cachePath, 'utf8'));
-  assert.equal(typeof time, 'number');
-  writeFileSync(cachePath, JSON.stringify(old));
-  const messages = readMessages(session.id);
-  setUsage(messages, 290);
-  writeMessages(session.id, messages);
-  await (await freshAgent(loadSession(session.id))).prompt('second');
-  assert.equal(summaryCalls(calls).length, 1);
-  assert.match(requestText(mainCalls(calls)[1]), /summary\nfirst\na{500}\nsecond/);
-});
-
 test('a malformed cache does not block a request that fits', async (t) => {
   const { faux, config } = environment(t);
   const calls = script(faux, () => fauxAssistantMessage('answer'));
@@ -547,6 +537,7 @@ for (const [name, patch] of [
   ['a non-string hash', { hash: 1 }],
   ['a non-string summary', { summary: 1 }],
   ['a non-number time', { time: 'now' }],
+  ['a missing time', { time: undefined }],
 ] as const) {
   test(`a cache with ${name} is treated as absent`, async (t) => {
     const { faux, config } = environment(t);
@@ -2083,6 +2074,430 @@ test('batch compaction keeps the newest inputs that fit', async (t) => {
   assert.match(retry, /THIRD/, 'the goal is retained');
 });
 
+test('manual compaction keeps the final answer and summarizes its tool exchanges', async (t) => {
+  const { faux, config } = environment(t, 500);
+  const calls = script(faux, (call) =>
+    fauxAssistantMessage(isSummary(call) ? 'kept-turn summary' : 'must not run'),
+  );
+  const session = save(config, [
+    user('old question'),
+    fauxAssistantMessage('old answer', { timestamp: 2 }),
+    user('latest question', 3),
+    toolExchange('first', 4),
+    result('first', 'first result', 5),
+    toolExchange('second', 6),
+    result('second', 'second result', 7),
+    fauxAssistantMessage('final answer', { timestamp: 8 }),
+  ]);
+  assert.ok(await compactSession(session.id, undefined, undefined, await createRuntime()));
+  assert.equal(summaryCalls(calls).length, 1);
+  assert.equal(mainCalls(calls).length, 0);
+  const prompt = requestText(summaryCalls(calls)[0]);
+  for (const text of [
+    'old question',
+    'old answer',
+    'Tool call first',
+    'first result',
+    'Tool call second',
+    'second result',
+  ])
+    assert.ok(prompt.includes(text), text);
+  for (const text of ['latest question', 'final answer']) assert.ok(!prompt.includes(text), text);
+
+  assert.equal(
+    await compactSession(session.id, undefined, undefined, await createRuntime()),
+    undefined,
+  );
+  assert.equal(summaryCalls(calls).length, 1);
+
+  await (await freshAgent(loadSession(session.id))).prompt('next');
+  assert.equal(summaryCalls(calls).length, 1);
+  assert.equal(mainCalls(calls).length, 1);
+  const messages = mainCalls(calls)[0].context.messages.filter(
+    (message) => message.role !== 'system',
+  );
+  assert.deepEqual(
+    messages.map((message) => [message.role, contentText(message.content)]),
+    [
+      ['user', 'Summary of earlier conversation messages:\nkept-turn summary'],
+      ['user', 'latest question'],
+      ['assistant', 'final answer'],
+      ['user', 'next'],
+    ],
+  );
+});
+
+test('manual compaction places the summary chronologically when only tool work after the question was covered', async (t) => {
+  const { faux, config } = environment(t, 500);
+  const calls = script(faux, (call) =>
+    fauxAssistantMessage(isSummary(call) ? 'tool summary' : 'must not run'),
+  );
+  const session = save(config, [
+    user('latest question', 1),
+    toolExchange('first', 2),
+    result('first', 'first result', 3),
+    fauxAssistantMessage('final answer', { timestamp: 4 }),
+  ]);
+  assert.ok(await compactSession(session.id, undefined, undefined, await createRuntime()));
+  assert.equal(summaryCalls(calls).length, 1);
+  const prompt = requestText(summaryCalls(calls)[0]);
+  assert.match(prompt, /Tool call first/);
+  assert.match(prompt, /first result/);
+  assert.doesNotMatch(prompt, /latest question|final answer/);
+
+  await (await freshAgent(loadSession(session.id))).prompt('next');
+  assert.equal(summaryCalls(calls).length, 1);
+  const messages = mainCalls(calls)[0].context.messages.filter(
+    (message) => message.role !== 'system',
+  );
+  assert.deepEqual(
+    messages.map((message) => [message.role, contentText(message.content)]),
+    [
+      ['user', 'latest question'],
+      ['user', 'Summary of earlier conversation messages:\ntool summary'],
+      ['assistant', 'final answer'],
+      ['user', 'next'],
+    ],
+  );
+});
+
+test('manual compaction keeps parallel tool calls and results together when summarized or kept', async (t) => {
+  const { faux, config } = environment(t, 500);
+  const calls = script(faux, (call) =>
+    fauxAssistantMessage(isSummary(call) ? 'parallel summary' : 'must not run'),
+  );
+  function parallel(timestamp: number) {
+    return fauxAssistantMessage(
+      [
+        fauxToolCall('echo', { text: 'a' }, { id: 'a' }),
+        fauxToolCall('echo', { text: 'b' }, { id: 'b' }),
+      ],
+      { stopReason: 'toolUse', timestamp },
+    );
+  }
+
+  const summarized = save(config, [
+    user('old question'),
+    fauxAssistantMessage('old answer', { timestamp: 2 }),
+    user('latest question', 3),
+    parallel(4),
+    result('a', 'a result', 5),
+    result('b', 'b result', 6),
+    fauxAssistantMessage('final answer', { timestamp: 7 }),
+  ]);
+  assert.ok(await compactSession(summarized.id, undefined, undefined, await createRuntime()));
+  assert.equal(summaryCalls(calls).length, 1);
+  const prompt = requestText(summaryCalls(calls)[0]);
+  assert.match(
+    prompt,
+    /Tool call a echo[\s\S]*Tool call b echo[\s\S]*Tool result echo \(a\):\na result[\s\S]*Tool result echo \(b\):\nb result/,
+  );
+  assert.doesNotMatch(prompt, /latest question|final answer/);
+  await (await freshAgent(loadSession(summarized.id))).prompt('next');
+  const summarizedMessages = mainCalls(calls)[0].context.messages.filter(
+    (message) => message.role !== 'system',
+  );
+  assert.deepEqual(
+    summarizedMessages.map((message) => [message.role, contentText(message.content)]),
+    [
+      ['user', 'Summary of earlier conversation messages:\nparallel summary'],
+      ['user', 'latest question'],
+      ['assistant', 'final answer'],
+      ['user', 'next'],
+    ],
+  );
+
+  const kept = save(config, [
+    user('old question'),
+    fauxAssistantMessage('old answer', { timestamp: 2 }),
+    user('kept question', 3),
+    parallel(4),
+    result('a', 'a result', 5),
+    result('b', 'b result', 6),
+    fauxAssistantMessage('partial failed answer', {
+      stopReason: 'error',
+      errorMessage: 'failed',
+      timestamp: 7,
+    }),
+  ]);
+  assert.ok(await compactSession(kept.id, undefined, undefined, await createRuntime()));
+  assert.equal(summaryCalls(calls).length, 2);
+  const keptPrompt = requestText(summaryCalls(calls)[1]);
+  assert.match(keptPrompt, /old question/);
+  assert.doesNotMatch(keptPrompt, /Tool call|kept question|partial failed/);
+  await (await freshAgent(loadSession(kept.id))).prompt('next');
+  assert.equal(summaryCalls(calls).length, 2);
+  const keptMessages = mainCalls(calls)[1].context.messages.filter(
+    (message) => message.role !== 'system',
+  );
+  assert.deepEqual(
+    keptMessages.map((message) => message.role),
+    ['user', 'user', 'assistant', 'toolResult', 'toolResult', 'assistant', 'user'],
+  );
+  const call = keptMessages[2];
+  assert.ok(call.role === 'assistant');
+  assert.deepEqual(
+    call.content.flatMap((block) => (block.type === 'toolCall' ? [block.id] : [])),
+    ['a', 'b'],
+  );
+  const results = keptMessages.slice(3, 5);
+  assert.deepEqual(
+    results.map((message) => (message.role === 'toolResult' ? message.toolCallId : undefined)),
+    ['a', 'b'],
+  );
+  assert.deepEqual(
+    results.map((message) => contentText(message.content)),
+    ['a result', 'b result'],
+  );
+});
+
+test('manual compaction keeps the last question and answer of a finished turn without tools', async (t) => {
+  const { faux, config } = environment(t, 500);
+  const calls = script(faux, (call) =>
+    fauxAssistantMessage(isSummary(call) ? 'no-tools summary' : 'must not run'),
+  );
+  const session = save(config, [
+    user('old question'),
+    fauxAssistantMessage('old answer', { timestamp: 2 }),
+    user('latest question', 3),
+    fauxAssistantMessage('final answer', { timestamp: 4 }),
+  ]);
+  assert.ok(await compactSession(session.id, undefined, undefined, await createRuntime()));
+  assert.equal(summaryCalls(calls).length, 1);
+  const prompt = requestText(summaryCalls(calls)[0]);
+  assert.match(prompt, /old question/);
+  assert.match(prompt, /old answer/);
+  assert.doesNotMatch(prompt, /latest question|final answer/);
+
+  await (await freshAgent(loadSession(session.id))).prompt('next');
+  assert.equal(summaryCalls(calls).length, 1);
+  const messages = mainCalls(calls)[0].context.messages.filter(
+    (message) => message.role !== 'system',
+  );
+  assert.deepEqual(
+    messages.map((message) => [message.role, contentText(message.content)]),
+    [
+      ['user', 'Summary of earlier conversation messages:\nno-tools summary'],
+      ['user', 'latest question'],
+      ['assistant', 'final answer'],
+      ['user', 'next'],
+    ],
+  );
+});
+
+test('manual compaction is a no-op for one question and one answer', async (t) => {
+  const { faux, config } = environment(t);
+  const calls = script(faux, () => fauxAssistantMessage('must not run'));
+  const session = save(config, [
+    user('only question'),
+    fauxAssistantMessage('only answer', { timestamp: 2 }),
+  ]);
+  assert.equal(
+    await compactSession(session.id, undefined, undefined, await createRuntime()),
+    undefined,
+  );
+  assert.equal(calls.length, 0);
+  assert.equal(existsSync(join(sessionDir(session.id), 'extension-data/compaction.json')), false);
+});
+
+for (const stopReason of ['error', 'aborted'] as const) {
+  test(`manual compaction keeps a failed ${stopReason} answer and the unanswered input`, async (t) => {
+    const { faux, config } = environment(t, 500);
+    const calls = script(faux, (call) =>
+      fauxAssistantMessage(isSummary(call) ? 'failed-turn summary' : 'must not run'),
+    );
+    const failed = fauxAssistantMessage('partial failed answer', {
+      stopReason,
+      ...(stopReason === 'error' ? { errorMessage: 'failed turn' } : {}),
+      timestamp: 6,
+    });
+    const session = save(config, [
+      user('old question'),
+      fauxAssistantMessage('old answer', { timestamp: 2 }),
+      user('latest question', 3),
+      toolExchange('last', 4),
+      result('last', 'last result', 5),
+      failed,
+    ]);
+    assert.ok(await compactSession(session.id, undefined, undefined, await createRuntime()));
+    assert.equal(summaryCalls(calls).length, 1);
+    const prompt = requestText(summaryCalls(calls)[0]);
+    assert.match(prompt, /old question/);
+    assert.match(prompt, /old answer/);
+    assert.doesNotMatch(prompt, /latest question|Tool call|last result|failed turn|partial failed/);
+
+    await (await freshAgent(loadSession(session.id))).prompt('next');
+    assert.equal(summaryCalls(calls).length, 1);
+    const messages = mainCalls(calls)[0].context.messages.filter(
+      (message) => message.role !== 'system',
+    );
+    assert.deepEqual(
+      messages.map((message) => message.role),
+      ['user', 'user', 'assistant', 'toolResult', 'assistant', 'user'],
+    );
+    assert.match(contentText(messages[0].content), /failed-turn summary/);
+    assert.equal(contentText(messages[1].content), 'latest question');
+    const call = messages[2];
+    assert.ok(call.role === 'assistant');
+    assert.ok(call.content.some((block) => block.type === 'toolCall' && block.id === 'last'));
+    const toolResult = messages[3];
+    assert.ok(toolResult.role === 'toolResult');
+    assert.equal(toolResult.toolCallId, 'last');
+    assert.equal(contentText(toolResult.content), 'last result');
+    const keptFailed = messages[4];
+    assert.ok(keptFailed.role === 'assistant');
+    assert.equal(keptFailed.stopReason, stopReason);
+    assert.equal(keptFailed.errorMessage, stopReason === 'error' ? 'failed turn' : undefined);
+    assert.equal(contentText(messages[5].content), 'next');
+
+    const only = save(config, [
+      user('only question', 3),
+      toolExchange('last', 4),
+      result('last', 'last result', 5),
+      failed,
+    ]);
+    assert.equal(
+      await compactSession(only.id, undefined, undefined, await createRuntime()),
+      undefined,
+    );
+    assert.equal(summaryCalls(calls).length, 1);
+  });
+}
+
+test('manual compaction of an answered batch keeps the whole batch', async (t) => {
+  const { faux, config } = environment(t, 500);
+  const calls = script(faux, (call) =>
+    fauxAssistantMessage(isSummary(call) ? 'batch summary' : 'must not run'),
+  );
+  const session = save(config, [
+    user('old question', 1),
+    fauxAssistantMessage('old answer', { timestamp: 2 }),
+    user('batch one', 3),
+    user('batch two', 4),
+    user('last question', 5),
+    fauxAssistantMessage('batch answer', { timestamp: 6 }),
+  ]);
+  assert.ok(await compactSession(session.id, undefined, undefined, await createRuntime()));
+  assert.equal(summaryCalls(calls).length, 1);
+  const prompt = requestText(summaryCalls(calls)[0]);
+  assert.match(prompt, /old question/);
+  assert.match(prompt, /old answer/);
+  assert.doesNotMatch(prompt, /batch one|batch two|last question|batch answer/);
+
+  await (await freshAgent(loadSession(session.id))).prompt('next');
+  assert.equal(summaryCalls(calls).length, 1);
+  const messages = mainCalls(calls)[0].context.messages.filter(
+    (message) => message.role !== 'system',
+  );
+  assert.deepEqual(
+    messages.map((message) => [message.role, contentText(message.content)]),
+    [
+      ['user', 'Summary of earlier conversation messages:\nbatch summary'],
+      ['user', 'batch one'],
+      ['user', 'batch two'],
+      ['user', 'last question'],
+      ['assistant', 'batch answer'],
+      ['user', 'next'],
+    ],
+  );
+
+  const only = save(config, [
+    user('batch one', 1),
+    user('batch two', 2),
+    user('last question', 3),
+    fauxAssistantMessage('batch answer', { timestamp: 4 }),
+  ]);
+  assert.equal(
+    await compactSession(only.id, undefined, undefined, await createRuntime()),
+    undefined,
+  );
+  assert.equal(summaryCalls(calls).length, 1);
+});
+
+for (const [part, text] of [
+  ['question', 'q'.repeat(1200)],
+  ['answer', 'a'.repeat(1200)],
+] as const) {
+  test(`manual compaction reports a large kept ${part} against the budget`, async (t) => {
+    const { faux, config } = environment(t);
+    const calls = script(faux, () => fauxAssistantMessage('must not run'));
+    const session = save(config, [
+      user('old question'),
+      fauxAssistantMessage('old answer', { timestamp: 2 }),
+      user(part === 'question' ? text : 'latest question', 3),
+      fauxAssistantMessage(part === 'answer' ? text : 'final answer', { timestamp: 4 }),
+    ]);
+    await assert.rejects(
+      compactSession(session.id, undefined, undefined, await createRuntime()),
+      /Latest input cannot fit/,
+    );
+    assert.equal(calls.length, 0);
+  });
+}
+
+test('a summary saved under the old rule is still usable after a new user message', async (t) => {
+  const { faux, config } = environment(t, 500);
+  const calls = script(faux, (call) =>
+    fauxAssistantMessage(isSummary(call) ? 'must not run' : 'answer'),
+  );
+  const session = save(config, [
+    user('old question'),
+    fauxAssistantMessage('old answer', { timestamp: 2 }),
+    user('latest question', 3),
+    fauxAssistantMessage('final answer', { timestamp: 4 }),
+  ]);
+  let indices: number[] = [];
+  let hash = '';
+  await ownSession(
+    session.id,
+    undefined,
+    async (_ctx, nextRequest) => {
+      const { context } = await nextRequest();
+      function find(role: string, text: string) {
+        return context.messages.findIndex(
+          (message) => message.role === role && contentText(message.content) === text,
+        );
+      }
+      indices = [
+        find('user', 'old question'),
+        find('assistant', 'old answer'),
+        find('assistant', 'final answer'),
+      ].sort((a, b) => a - b);
+      assert.ok(indices.every((index) => index > 0));
+      hash = createHash('sha256')
+        .update(JSON.stringify(indices.map((index) => [index, context.messages[index]])))
+        .digest('hex');
+    },
+    undefined,
+    await createRuntime(),
+  );
+  const dir = join(sessionDir(session.id), 'extension-data');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, 'compaction.json'),
+    JSON.stringify({
+      version: 1,
+      indices,
+      hash,
+      summary: 'old rule summary',
+      time: Date.now(),
+    }),
+  );
+
+  await (await freshAgent(loadSession(session.id))).prompt('next');
+  assert.equal(summaryCalls(calls).length, 0);
+  assert.equal(calls.length, 1);
+  const messages = calls[0].context.messages.filter((message) => message.role !== 'system');
+  assert.deepEqual(
+    messages.map((message) => [message.role, contentText(message.content)]),
+    [
+      ['user', 'Summary of earlier conversation messages:\nold rule summary'],
+      ['user', 'latest question'],
+      ['user', 'next'],
+    ],
+  );
+});
+
 test('manual compaction saves only the sidecar and the next request reuses it', async (t) => {
   const { h, faux, config } = environment(t, 300, {
     retry: { maxRetries: 0 },
@@ -2091,7 +2506,7 @@ test('manual compaction saves only the sidecar and the next request reuses it', 
   const calls = script(faux, (call) =>
     fauxAssistantMessage(isSummary(call) ? 'manual summary' : 'answer'),
   );
-  const session = save(config, largeHistory());
+  const session = save(config, manualHistory());
   const messagesPath = join(sessionDir(session.id), 'messages.jsonl');
   const eventsPath = join(sessionDir(session.id), 'events.jsonl');
   const messages = readFileSync(messagesPath);
@@ -2159,11 +2574,9 @@ test('a failed manual summary preserves history, cache, events and status', asyn
     if (!isSummary(call)) return fauxAssistantMessage('must not run');
     return fail ? earlyError('summary broken') : fauxAssistantMessage('saved summary');
   });
-  const session = save(config, largeHistory());
+  const session = save(config, manualHistory());
   assert.ok(await compactSession(session.id, undefined, undefined, await createRuntime()));
-  const extra = largeHistory();
-  extra[0].timestamp = 3;
-  extra[1].timestamp = 4;
+  const extra = [user('later question', 5), fauxAssistantMessage('later answer', { timestamp: 6 })];
   appendFileSync(
     join(sessionDir(session.id), 'messages.jsonl'),
     extra.map((message) => `${JSON.stringify(message)}\n`).join(''),
@@ -2208,11 +2621,9 @@ test('an aborted manual summary preserves history, cache, events and status', as
       else signal.addEventListener('abort', cancel, { once: true });
     });
   });
-  const session = save(config, largeHistory());
+  const session = save(config, manualHistory());
   assert.ok(await compactSession(session.id, undefined, undefined, await createRuntime()));
-  const extra = largeHistory();
-  extra[0].timestamp = 3;
-  extra[1].timestamp = 4;
+  const extra = [user('later question', 5), fauxAssistantMessage('later answer', { timestamp: 6 })];
   appendFileSync(
     join(sessionDir(session.id), 'messages.jsonl'),
     extra.map((message) => `${JSON.stringify(message)}\n`).join(''),
@@ -2247,7 +2658,7 @@ test('an aborted manual summary preserves history, cache, events and status', as
 test('manual compaction rejects queued and owned sessions and unknown IDs without writes', async (t) => {
   const { faux, config } = environment(t);
   const calls = script(faux, () => fauxAssistantMessage('must not run'));
-  const session = save(config, largeHistory());
+  const session = save(config, manualHistory());
   const queued = join(sessionDir(session.id), 'inbox/queued');
   writeFileSync(queued, JSON.stringify({ text: 'queued' }));
   await assert.rejects(compactSession(session.id), /Session is busy/);
@@ -2279,7 +2690,7 @@ test('manual compaction ignores stale running status and hands off arriving send
       fail ? earlyError('summary broken') : fauxAssistantMessage('manual summary'),
     );
   });
-  const session = save(config, largeHistory());
+  const session = save(config, manualHistory());
   writeFileSync(
     join(sessionDir(session.id), 'status.json'),
     JSON.stringify({ state: 'running', runId: 'crashed', pid: 999999 }),
@@ -2342,7 +2753,7 @@ for (const summaryFails of [false, true]) {
         summaryFails ? earlyError('summary broken') : fauxAssistantMessage('new summary'),
       );
     });
-    const session = save(config, largeHistory());
+    const session = save(config, manualHistory());
     const originalSpawn = cp.spawn;
     function spawn(command: string, ...args: unknown[]) {
       const argv = args[0];
@@ -2425,7 +2836,7 @@ export default api => {
   const otherCalls = script(other, (call) =>
     fauxAssistantMessage(isSummary(call) ? 'other summary' : 'other answer'),
   );
-  const history = largeHistory();
+  const history = manualHistory();
   const first = history[0];
   assert.ok(first.role === 'user' && typeof first.content !== 'string');
   first.content.push({

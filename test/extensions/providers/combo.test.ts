@@ -826,6 +826,30 @@ test('5. cooling members go last, are not skipped, and success resets cooldown',
   ]);
 });
 
+test('5. an error after output cools the member without falling back', async (t) => {
+  const first = fauxProvider({ provider: 'cool-after-a', models: [{ id: 'one' }] });
+  const second = fauxProvider({ provider: 'cool-after-b', models: [{ id: 'two' }] });
+  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  first.setResponses([
+    fauxAssistantMessage([fauxText('partial')], {
+      stopReason: 'error',
+      errorMessage: 'after output',
+    }),
+  ]);
+  second.setResponses([fauxAssistantMessage('second')]);
+  const { models } = await setup(t, settings('cool-after-a/one', 'cool-after-b/two'), [
+    first.provider,
+    second.provider,
+  ]);
+  const { message } = await request(models);
+  assert.equal(message.stopReason, 'error');
+  assert.equal(message.errorMessage, 'after output');
+  assert.equal(message.provider, first.provider.id);
+  const next = await request(models);
+  assert.equal(next.message.provider, second.provider.id);
+  assert.equal(first.state.callCount, 1, 'the cooled member goes last');
+});
+
 test('5. each failure cools the member for exactly 60 seconds', async (t) => {
   const first = fauxProvider({ provider: 'backoff-a', models: [{ id: 'one' }] });
   const second = fauxProvider({ provider: 'backoff-b', models: [{ id: 'two' }] });

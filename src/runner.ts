@@ -34,6 +34,7 @@ import {
   type SessionSummary,
   sessionDir,
   sessionsDir,
+  unknownSession,
   writeJsonAtomic,
 } from './session.ts';
 import { capText } from './truncate.ts';
@@ -164,7 +165,7 @@ async function loadSessions({ root, cwd }: SessionScope, signal?: AbortSignal): 
       sessions.set(id, session);
       if (!fullScan) names.push(...(await readNames(join(sessionDir(id), 'workers'))));
     } catch (error) {
-      if (!disappeared(error, id)) throw error;
+      if (!isMissing(error)) throw error;
     }
   }
   const children = new Map<string | undefined, Session[]>();
@@ -210,7 +211,7 @@ async function readSessionStates(
       rows.push({ session, state, pending });
       if (session.parentId && active) activeWorkers.add(session.parentId);
     } catch (error) {
-      if (!disappeared(error, session.id)) throw error;
+      if (!isMissing(error)) throw error;
     }
   }
   return rows;
@@ -477,10 +478,6 @@ export function removeThinking(dir: string) {
   }
 }
 
-export function disappeared(error: unknown, id: string) {
-  return isMissing(error) || (error instanceof Error && error.message === `Unknown session: ${id}`);
-}
-
 export async function runAsOwner(
   session: Session,
   operation: OwnerOperation,
@@ -664,7 +661,7 @@ export async function listSessions(
       );
       if (events.size !== 0 || pending || state !== 'idle') activities.set(id, activity);
     } catch (error) {
-      if (!disappeared(error, id)) throw error;
+      if (!isMissing(error)) throw error;
       continue;
     }
     const value = Math.max(
@@ -708,7 +705,7 @@ export async function listSessions(
         prompt,
       });
     } catch (error) {
-      if (!disappeared(error, id)) throw error;
+      if (!isMissing(error)) throw error;
     }
   }
   return summaries.sort(
@@ -737,7 +734,7 @@ export async function wait(id: string, parentId?: string) {
       await sleep(quiet ? 50 : 500);
     }
   } catch (error) {
-    if (isMissing(error)) throw new Error(`Unknown session: ${id}`);
+    if (isMissing(error)) throw unknownSession(id);
     throw error;
   }
 }

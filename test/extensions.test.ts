@@ -15,7 +15,7 @@ import { createRuntime, type Runtime } from '../src/extensions.ts';
 import { builtins } from '../src/models.ts';
 import { type SessionOptions, sessionConfig } from '../src/session.ts';
 import { bin, home, localHome, noFetch, scriptSync } from './support/home.ts';
-import { call, toolHome } from './support/tool-helpers.ts';
+import { call, directTools, runTool, toolHome } from './support/tool-helpers.ts';
 
 const pi = import.meta.resolve('@earendil-works/pi-ai');
 
@@ -200,6 +200,61 @@ test('multi-tool registration enforces the saved selection and composes native c
   assert.equal(contentText(result.content), 'hello12');
   assert.deepEqual(result.details, { first: true });
   assert.equal(result.isError, false);
+});
+
+test('core drops null optionals before validation using the tool schema and keeps nullable values', async (t) => {
+  const h = localHome(t);
+  h.extension(
+    'nulls.mjs',
+    `export default api => api.registerTool({
+      name: 'nulls', label: 'Nulls', description: 'Nulls',
+      parameters: {
+        type: 'object',
+        properties: {
+          required: { type: 'string' },
+          optional: { type: 'string' },
+          nullable: { type: ['string', 'null'] },
+          anyNullable: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+          untyped: {},
+        },
+        required: ['required'],
+        additionalProperties: false,
+      },
+      async execute(_id, args) {
+        return { content: [{ type: 'text', text: JSON.stringify(args) }] };
+      },
+    });`,
+  );
+  const tools = await directTools(sessionConfig({ model: 'faux/faux-1', cwd: h.env.HOME }));
+  for (const value of [null, 'null', ['null']]) {
+    const args = {
+      required: 'null',
+      optional: value,
+      nullable: 'null',
+      anyNullable: 'null',
+      untyped: 'null',
+    };
+    const before = structuredClone(args);
+    assert.deepEqual(JSON.parse(await runTool(tools, 'nulls', args)), {
+      required: 'null',
+      nullable: 'null',
+      anyNullable: 'null',
+      untyped: 'null',
+    });
+    assert.deepEqual(args, before);
+    assert.deepEqual(
+      JSON.parse(
+        await runTool(tools, 'nulls', {
+          required: 'kept',
+          optional: value,
+          nullable: null,
+          anyNullable: null,
+          untyped: 'null',
+        }),
+      ),
+      { required: 'kept', nullable: null, anyNullable: null, untyped: 'null' },
+    );
+  }
 });
 
 test('tool results preserve object and getter-based content and isError', async (t) => {

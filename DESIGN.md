@@ -83,9 +83,11 @@ from a handler ends the turn.
 When a provider reports a context overflow before any output, slopq runs the handlers again with
 `overflow: true` and the original context. Slopq retries the request at most once per agent run,
 and only when the returned context differs from the context it sent. Overflow detection, event
-buffering and retry limits stay in `streamWithRetry`. The stream wrapper supplies only the overflow
-callback. A handler from an extension whose filename sorts after `compaction` can grow the request
-again after compaction has shortened it.
+buffering and retry limits stay in `src/retry.ts`: `streamWithRetry` drives retries and
+`attemptStream` holds empty events until output, classifies each terminal event and drops the
+buffered events of a failed attempt. The stream wrapper supplies only the overflow callback. A
+handler from an extension whose filename sorts after `compaction` can grow the request again after
+compaction has shortened it.
 
 `ctx.data` is the session's JSON store, also available as the standalone `sessionData(sessionId)`
 export from `slopq` for code that only has a session ID, such as providers. It has `get(key)` and
@@ -106,6 +108,10 @@ settles. An error from `fn` reaches the caller without marking the session as fa
 handoff fails too, the caller receives both errors. The return value of `fn` reaches the caller.
 `ctx` and `nextRequest` are valid only while `fn` runs. Do not use them after `fn` settles,
 because the session lock is released then.
+
+Before schema validation, core drops `null`, `"null"` and `["null"]` from top-level optional tool
+arguments whose schema does not accept `null`, without changing the caller's object, and passes
+the cleaned object to the tool's own `prepareArguments`.
 
 ## Compaction extension
 
@@ -139,7 +145,9 @@ Cancelling ends the turn without a fallback.
 `slopq compact <id>` and `/compact [id]` run the same forced preparation and summary request on
 demand. Attach defaults `/compact` to the attached session. The summary call adds no chat message
 or assistant event. The next request reuses the saved summary when its hash and context budget
-allow.
+allow. Manual compaction keeps the last question (with user messages directly before it, as far
+as they fit) and a trailing assistant message. The last tool batch is kept only while the turn has
+no finished answer; everything else is summarized.
 
 Manual compaction holds the session lock and rejects a running session or queued inbox messages
 with `Session is busy`. Sends that arrive during the summary stay queued and transfer to a runner
@@ -150,13 +158,17 @@ normal runner error path. If both fail, the caller receives both errors.
 
 ## Provider extensions
 
-Bundled provider extensions live in `extensions/providers/` and replace or wrap registered providers, so
+Bundled provider extensions live in `extensions/providers/` and register, replace or wrap providers, so
 provider-specific wire behavior stays out of the agent loop. `mistral` re-registers the built-in
 provider to add Vibe headers, metadata, and its `/v1/models` catalog. `opencode` keeps paid
 traffic on the built-in provider and routes only its zero-cost `openai-completions` free lane
 through the OpenCode header and gate-tool shaping, with a dynamic catalog for unknown Zen models.
 `anthropic` wraps Anthropic OAuth traffic at the transport seam, prepends the Claude Code
 billing-header system block, and leaves prompts, messages, and API-key requests untouched.
+`inferhub` registers the InferHub provider, fetches its model catalog from
+`https://api.inferhub.dev/v1/models`, and maps aliases, context and output limits, pricing,
+image input and thinking levels while choosing the Anthropic Messages, OpenAI Responses or OpenAI
+Completions API from each model name.
 `combo` registers the `combo` provider from settings, dispatching to ordered member models
 through their own providers. A member suffix pins its thinking; an unpinned member uses the combo
 request's level.
@@ -170,8 +182,10 @@ billing limits, and permanent errors are not retried. Retries and combo fallback
 `usage.output` is positive or text, thinking, signatures, redacted content, tool-call events, or
 nonempty deltas arrive. Buffered events from failed attempts are discarded unless output makes the
 terminal event final, which preserves that evidence. Combo members still run in order before the
-combo itself retries. Each retry prints one sanitized stderr line. Detached runners write that line
-to `runner.log`. Attach does not display it.
+combo itself retries. Combo uses `attemptStream` from `slopq` for the per-member loop and keeps its
+own member order, cooldowns, thinking levels and combined error message. Each retry prints one
+sanitized stderr line. Detached runners write that line to `runner.log`. Attach does not display
+it.
 
 `src/session.ts` owns the per-session store exposed as `ctx.data` and the standalone
 `sessionData(sessionId)` export. Saved sessions persist values under `<session>/extension-data/`;
