@@ -40,8 +40,6 @@ const PERMANENT = [
   /claude_code_version_too_old/i,
 ];
 
-const comboRetries = new WeakSet<AssistantMessage>();
-
 export type RetrySettings = {
   maxRetries: number;
   baseDelayMs: number;
@@ -75,10 +73,6 @@ export function readRetrySettings(
   return result;
 }
 
-export function markComboRetryable(message: AssistantMessage) {
-  comboRetries.add(message);
-}
-
 export function isAborted(message: AssistantMessage, signal?: AbortSignal, reason?: string) {
   return (
     signal?.aborted === true ||
@@ -96,7 +90,6 @@ export function isRetryableError(
   if (isAborted(message, signal) || message.stopReason !== 'error') return false;
   const errorMessage = message.errorMessage ?? '';
   if (isContextOverflow(message, contextWindow)) return false;
-  if (comboRetries.has(message)) return true;
   if (PERMANENT.some((pattern) => pattern.test(errorMessage))) return false;
   return isRetryableAssistantError({
     ...message,
@@ -121,9 +114,9 @@ export function emptyEvent(event: AssistantMessageEvent) {
 export function streamWithRetry(
   model: Model<Api>,
   options: SimpleStreamOptions | undefined,
-  settings: RetrySettings,
   request: (options: SimpleStreamOptions) => AssistantMessageEventStream,
   onOverflow?: (message: AssistantMessage) => Promise<boolean>,
+  settings: RetrySettings = readRetrySettings(),
 ) {
   const signal = options?.signal;
   async function* generate(): AsyncGenerator<AssistantMessageEvent> {

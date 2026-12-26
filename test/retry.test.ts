@@ -68,7 +68,6 @@ async function customRetry(
   const stream = streamWithRetry(
     model,
     options,
-    settings,
     (requestOptions) => {
       const events = attempts[Math.min(calls, attempts.length - 1)];
       assert.ok(events);
@@ -78,6 +77,7 @@ async function customRetry(
       });
     },
     onOverflow,
+    settings,
   );
   const events: AssistantMessageEvent[] = [];
   for await (const event of stream) events.push(event);

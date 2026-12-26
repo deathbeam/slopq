@@ -357,6 +357,18 @@ test('extensions load in basename order and override bundled files', (t) => {
   );
 });
 
+test('a user file replaces the bundled compaction extension by basename', (t) => {
+  const h = home(t);
+  h.extension(
+    'compaction.mjs',
+    `export default api => api.registerCommand('compact', (command, ctx) => {
+       command.description('Replacement command').action(() => ctx.print('replacement'));
+     });`,
+  );
+  assert.equal(h.ok(['compact']), 'replacement\n');
+  assert.match(h.ok(['compact', '--help']), /Replacement command/);
+});
+
 test('XDG filenames shadow bundled tools and management warns while agents fail', (t) => {
   const { extension, fake, cli, pending, path } = home(t);
   fake();

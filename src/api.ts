@@ -2,11 +2,11 @@ import { type SpawnSyncOptions, type SpawnSyncReturns, spawnSync } from 'node:ch
 import { truncateSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
-import type { AuthInteraction } from '@earendil-works/pi-ai';
+import type { AgentMessage } from '@earendil-works/pi-agent-core';
+import type { Api, AuthInteraction, Model, Models, TranscriptContext } from '@earendil-works/pi-ai';
 
 import { type LoginOptions, login, logout } from './auth.ts';
-import { createCompaction, removeCompaction } from './compaction.ts';
-import { readSettings, requireDirectory } from './config.ts';
+import { requireDirectory } from './config.ts';
 import { createEventWriter, loadImages, parseRecords, readBatches } from './log.ts';
 import type { ListModelsOptions, ProviderStatus } from './models.ts';
 import {
@@ -17,11 +17,11 @@ import {
   readAgentPrompt,
   type SkillInfo,
 } from './project.ts';
-import { readRetrySettings } from './retry.ts';
 import { interrupt, last, listSessions, removeThinking, runAsOwner, send, wait } from './runner.ts';
 import {
-  clearProviderData,
+  clearExtensionData,
   createSession,
+  type ExtensionData,
   loadSession,
   type Session,
   type SessionConfig,
@@ -35,6 +35,8 @@ import {
   sessionDir,
   writeJsonAtomic,
 } from './session.ts';
+
+export type { ExtensionData };
 
 export interface RunOptions extends SessionOptions {
   signal?: AbortSignal;
@@ -74,6 +76,23 @@ export interface SlopqContext {
   readonly session?: SessionMeta & { id?: string };
 }
 
+export interface ExtensionContext extends SlopqContext {
+  readonly session: SessionMeta & { id?: string };
+  readonly registry: Models;
+  readonly messages: readonly AgentMessage[];
+  readonly data: ExtensionData;
+}
+
+export type NextRequest = () => Promise<{
+  context: TranscriptContext;
+  model: Model<Api>;
+}>;
+
+export type SessionOperation<T> = (
+  ctx: ExtensionContext,
+  nextRequest: NextRequest,
+) => T | Promise<T>;
+
 // Importing slopq must not load extensions.
 async function loadRuntime() {
   const { getRuntime } = await import('./extensions.ts');
@@ -94,51 +113,24 @@ function resolveDirectory(path: string) {
   }
 }
 
-export async function clear(id: string, parentId?: string, signal?: AbortSignal): Promise<void> {
-  signal?.throwIfAborted();
-  const session = loadSession(id, parentId);
-  const dir = sessionDir(session.id);
-  await runAsOwner(
-    session,
-    async () => {
-      clearProviderData(session.id);
-      const emit = createEventWriter(dir);
-      truncateSync(join(dir, 'messages.jsonl'));
-      removeCompaction(dir);
-      removeThinking(dir);
-      emit({ type: 'clear' });
-      writeJsonAtomic(dir, 'status.json', { state: 'idle' });
-    },
-    undefined,
-    signal,
-  );
-}
-
-export async function compact(
-  id: string,
-  parentId?: string,
+async function ownSession<T>(
+  session: Session,
+  fn: SessionOperation<T>,
   signal?: AbortSignal,
   runtime?: Awaited<ReturnType<typeof loadRuntime>>,
-): Promise<boolean> {
+): Promise<T> {
   signal?.throwIfAborted();
-  const session = loadSession(id, parentId);
   const failures: unknown[] = [];
-  let compacted = false;
+  let result!: T;
   try {
     await runAsOwner(
       session,
       async () => {
         try {
           const loaded = runtime ?? (await loadRuntime());
-          const { createAgent, nextRequest } = await import('./agent.ts');
-          const agent = await createAgent(session, loaded, undefined, undefined, signal);
-          const request = await nextRequest(agent, signal);
-          compacted = await createCompaction(
-            loaded.registry,
-            session.id,
-            sessionDir(session.id),
-            readRetrySettings(readSettings()),
-          ).compact(request.context, request.model, signal);
+          const { createAgentContext } = await import('./agent.ts');
+          const { ctx, nextRequest } = await createAgentContext(session, loaded, signal);
+          result = await fn(ctx, nextRequest);
         } catch (error) {
           failures.push(error);
         }
@@ -156,7 +148,38 @@ export async function compact(
     throw new AggregateError(failures, message);
   }
   if (failures.length) throw failures[0];
-  return compacted;
+  return result;
+}
+
+/** Do not use ctx or nextRequest after fn settles; the session lock is released then. */
+export async function withSession<T>(
+  id: string,
+  parentId: string | undefined,
+  fn: SessionOperation<T>,
+  signal?: AbortSignal,
+  runtime?: Awaited<ReturnType<typeof loadRuntime>>,
+): Promise<T> {
+  signal?.throwIfAborted();
+  return ownSession(loadSession(id, parentId), fn, signal, runtime);
+}
+
+export async function clear(id: string, parentId?: string, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  const session = loadSession(id, parentId);
+  const dir = sessionDir(session.id);
+  await runAsOwner(
+    session,
+    async () => {
+      clearExtensionData(session.id);
+      const emit = createEventWriter(dir);
+      truncateSync(join(dir, 'messages.jsonl'));
+      removeThinking(dir);
+      emit({ type: 'clear' });
+      writeJsonAtomic(dir, 'status.json', { state: 'idle' });
+    },
+    undefined,
+    signal,
+  );
 }
 
 export function createSlopq(session?: SessionConfig | Session) {
@@ -226,8 +249,13 @@ export function createSlopq(session?: SessionConfig | Session) {
     async clear(id: string, { signal }: { signal?: AbortSignal } = {}): Promise<void> {
       return clear(id, persistentParent()?.id, signal);
     },
-    async compact(id: string, { signal }: { signal?: AbortSignal } = {}): Promise<boolean> {
-      return compact(id, persistentParent()?.id, signal);
+    async withSession<T>(
+      id: string,
+      fn: SessionOperation<T>,
+      { signal }: { signal?: AbortSignal } = {},
+    ): Promise<T> {
+      signal?.throwIfAborted();
+      return withSession(id, persistentParent()?.id, fn, signal);
     },
     async *messages(
       id: string,

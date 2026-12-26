@@ -17,14 +17,21 @@ import type {
   BeforeToolCallResult,
   PrepareRequestContext,
 } from '@earendil-works/pi-agent-core';
-import type { Models, Provider } from '@earendil-works/pi-ai';
+import type {
+  Api,
+  Model,
+  Models,
+  Provider,
+  SimpleStreamOptions,
+  TranscriptContext,
+} from '@earendil-works/pi-ai';
 import type { Command } from 'commander';
 
-import type { SlopqContext } from './api.ts';
+import type { ExtensionContext, SlopqContext } from './api.ts';
 import type { LoginOptions } from './auth.ts';
 import { configDir, isMissing } from './config.ts';
 import { createRegistry } from './models.ts';
-import type { Session, SessionMeta } from './session.ts';
+import type { Session } from './session.ts';
 
 const registration = new AsyncLocalStorage<{ active: boolean }>();
 let cached: Promise<Runtime> | undefined;
@@ -44,10 +51,11 @@ export interface RegisteredCommand {
   registrar: CommandRegistrar;
 }
 
-export interface ExtensionContext extends SlopqContext {
-  readonly session: SessionMeta & { id?: string };
-  readonly registry: Models;
-  readonly messages: readonly AgentMessage[];
+export interface BeforeModelCallContext {
+  model: Model<Api>;
+  context: TranscriptContext;
+  options: SimpleStreamOptions | undefined;
+  overflow: boolean;
 }
 
 export interface ExtensionTool<
@@ -70,6 +78,7 @@ type Hook<Input, Output = void> = (
 ) => Output | void | Promise<Output | undefined> | Promise<void>;
 
 export interface ExtensionHooks {
+  beforeModelCall: Hook<BeforeModelCallContext, TranscriptContext>;
   prepareRequest: Hook<PrepareRequestContext, AgentRequestUpdate>;
   transformContext: Hook<AgentMessage[], AgentMessage[]>;
   beforeToolCall: Hook<BeforeToolCallContext, BeforeToolCallResult>;
@@ -154,6 +163,7 @@ export async function createRuntime(
   const registry = createRegistry();
   const tools = new Map<string, RegisteredTool>();
   const hooks: HookBoard = {
+    beforeModelCall: [],
     beforeToolCall: [],
     afterToolCall: [],
     transformContext: [],

@@ -3,6 +3,7 @@ import cp from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   appendFileSync,
+  chmodSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -35,26 +36,42 @@ import {
 import { isRecord } from '@earendil-works/pi-ai/api/json-request';
 import { estimateContextTokens } from '@earendil-works/pi-ai/utils/estimate';
 
-import { run } from '../src/agent.ts';
-import { clear, compact as compactSession } from '../src/api.ts';
-import { createRuntime } from '../src/extensions.ts';
-import { send } from '../src/runner.ts';
+import { compact } from '../../extensions/compaction.ts';
+import { run } from '../../src/agent.ts';
+import { clear, withSession as ownSession } from '../../src/api.ts';
+import { createRuntime, type Runtime } from '../../src/extensions.ts';
+import { send } from '../../src/runner.ts';
 import {
   createSession,
   loadSession,
   type SessionConfig,
   type SessionMessage,
   sessionDir,
-} from '../src/session.ts';
-import { freshAgent } from './support/agent.ts';
-import { holdRunnerLock, until } from './support/home.ts';
+} from '../../src/session.ts';
+import { freshAgent } from '../support/agent.ts';
+import { holdRunnerLock, until } from '../support/home.ts';
 import {
   type Call,
   earlyError,
   generatedStream,
   script,
   streamHome,
-} from './support/stream-fixture.ts';
+} from '../support/stream-fixture.ts';
+
+async function compactSession(
+  id: string,
+  parentId?: string,
+  signal?: AbortSignal,
+  runtime?: Runtime,
+) {
+  return ownSession(
+    id,
+    parentId,
+    (ctx, nextRequest) => compact(ctx, nextRequest, signal),
+    signal,
+    runtime,
+  );
+}
 
 function user(text: string, timestamp = 1): SessionMessage {
   return {
@@ -246,10 +263,12 @@ test('compacts content, preserves raw logs, and reuses then extends the private 
   assert.ok(readFileSync(eventsPath).equals(originalEvents));
   assert.doesNotMatch(readFileSync(messagesPath, 'utf8'), /Summary of earlier conversation/);
 
-  const cachePath = join(sessionDir(session.id), 'compaction.json');
+  const cachePath = join(sessionDir(session.id), 'extension-data/compaction.json');
   assert.equal(statSync(cachePath).mode & 0o777, 0o600);
   assert.deepEqual(
-    readdirSync(sessionDir(session.id)).filter((name) => name.endsWith('.tmp')),
+    readdirSync(sessionDir(session.id), { recursive: true })
+      .map(String)
+      .filter((name) => name.endsWith('.tmp')),
     [],
   );
   const firstCache = JSON.parse(readFileSync(cachePath, 'utf8'));
@@ -288,6 +307,33 @@ test('compacts content, preserves raw logs, and reuses then extends the private 
   );
   assert.ok(readFileSync(eventsPath).equals(originalEvents));
   assert.equal(h.messages(session.id).filter((message) => message.role === 'user').length, 5);
+});
+
+test('a legacy sidecar is ignored and the next summary uses extension data', async (t) => {
+  const { faux, config } = environment(t);
+  const calls = script(faux, (call) =>
+    fauxAssistantMessage(isSummary(call) ? 'new summary' : 'answer'),
+  );
+  const history = largeHistory();
+  const session = save(config, history);
+  const indices = [0, 1];
+  const hash = createHash('sha256')
+    .update(JSON.stringify(indices.map((index) => [index, history[index]])))
+    .digest('hex');
+  const legacy = join(sessionDir(session.id), 'compaction.json');
+  writeFileSync(
+    legacy,
+    JSON.stringify({ version: 1, indices, hash, summary: 'old sidecar', time: Date.now() }),
+  );
+
+  await (await freshAgent(session)).prompt('goal');
+
+  assert.equal(summaryCalls(calls).length, 1);
+  assert.match(requestText(mainCalls(calls)[0]), /new summary/);
+  assert.doesNotMatch(requestText(mainCalls(calls)[0]), /old sidecar/);
+  assert.equal(JSON.parse(readFileSync(legacy, 'utf8')).summary, 'old sidecar');
+  const current = join(sessionDir(session.id), 'extension-data/compaction.json');
+  assert.equal(JSON.parse(readFileSync(current, 'utf8')).summary, 'new summary');
 });
 
 for (const kind of ['system prompt', 'tools', 'transformed messages'] as const) {
@@ -465,7 +511,7 @@ test('a cache without a time is reused and all usage is ignored', async (t) => {
   );
   const session = save(config, largeHistory());
   await (await freshAgent(session)).prompt('first');
-  const cachePath = join(sessionDir(session.id), 'compaction.json');
+  const cachePath = join(sessionDir(session.id), 'extension-data/compaction.json');
   const { time, ...old } = JSON.parse(readFileSync(cachePath, 'utf8'));
   assert.equal(typeof time, 'number');
   writeFileSync(cachePath, JSON.stringify(old));
@@ -481,8 +527,9 @@ test('a malformed cache does not block a request that fits', async (t) => {
   const { faux, config } = environment(t);
   const calls = script(faux, () => fauxAssistantMessage('answer'));
   const session = save(config, [user('small history')]);
+  mkdirSync(join(sessionDir(session.id), 'extension-data'), { recursive: true });
   writeFileSync(
-    join(sessionDir(session.id), 'compaction.json'),
+    join(sessionDir(session.id), 'extension-data/compaction.json'),
     '{"version":1,"indices":null,"hash":"bad","summary":"bad"}',
   );
   const agent = await freshAgent(session);
@@ -508,7 +555,7 @@ for (const [name, patch] of [
     );
     const session = save(config, largeHistory());
     await (await freshAgent(session)).prompt('first');
-    const cachePath = join(sessionDir(session.id), 'compaction.json');
+    const cachePath = join(sessionDir(session.id), 'extension-data/compaction.json');
     const cache = JSON.parse(readFileSync(cachePath, 'utf8'));
     writeFileSync(cachePath, JSON.stringify({ ...cache, ...patch }));
     await (await freshAgent(loadSession(session.id))).prompt('second');
@@ -547,7 +594,7 @@ test('high usage with nothing new to cover does not repeat the summary', async (
   const session = save(config, largeHistory());
   const agent = await freshAgent(session);
   await agent.prompt('first');
-  const cachePath = join(sessionDir(session.id), 'compaction.json');
+  const cachePath = join(sessionDir(session.id), 'extension-data/compaction.json');
   const before = readFileSync(cachePath);
   for (const text of ['second', 'third', 'fourth']) {
     setUsage(agent.state.messages, 290);
@@ -596,7 +643,7 @@ test('covered-message edits invalidate the cache and clear removes it', async (t
   );
   const session = save(config, largeHistory());
   await (await freshAgent(session)).prompt('first');
-  const cachePath = join(sessionDir(session.id), 'compaction.json');
+  const cachePath = join(sessionDir(session.id), 'extension-data/compaction.json');
   const first = JSON.parse(readFileSync(cachePath, 'utf8'));
   const messagesPath = join(sessionDir(session.id), 'messages.jsonl');
   const messages = readFileSync(messagesPath, 'utf8')
@@ -779,7 +826,7 @@ test('a large window reuses one summary until the request is over budget', async
     user('u'.repeat(140000)),
     fauxAssistantMessage([], { timestamp: 3 }),
   ]);
-  const cachePath = join(sessionDir(session.id), 'compaction.json');
+  const cachePath = join(sessionDir(session.id), 'extension-data/compaction.json');
   await (await freshAgent(session)).prompt('turn 1');
   assert.equal(summaryCalls(calls).length, 1);
   const first = readFileSync(cachePath);
@@ -821,7 +868,7 @@ test('a forced overflow retry extends a valid cache that fits', async (t) => {
   });
   const session = save(config, largeHistory());
   await (await freshAgent(session)).prompt('first');
-  const cachePath = join(sessionDir(session.id), 'compaction.json');
+  const cachePath = join(sessionDir(session.id), 'extension-data/compaction.json');
   const first = JSON.parse(readFileSync(cachePath, 'utf8'));
   await (await freshAgent(loadSession(session.id))).prompt('second');
   assert.equal(summaryCalls(calls).length, 2);
@@ -848,7 +895,7 @@ test('a temporary summary error succeeds on retry', async (t) => {
   assert.equal(summaryCalls(calls).length, 2);
   assert.equal(mainCalls(calls).length, 1);
   assert.match(requestText(mainCalls(calls)[0]), /Summary of earlier conversation/);
-  assert.ok(existsSync(join(sessionDir(session.id), 'compaction.json')));
+  assert.ok(existsSync(join(sessionDir(session.id), 'extension-data/compaction.json')));
 });
 
 for (const [error, expected] of [
@@ -876,7 +923,7 @@ for (const [error, expected] of [
       warnings.filter((line) => line.startsWith('slopq: retry')).length,
       expected.length,
     );
-    assert.equal(existsSync(join(sessionDir(session.id), 'compaction.json')), false);
+    assert.equal(existsSync(join(sessionDir(session.id), 'extension-data/compaction.json')), false);
 
     await agent.prompt('next');
     assert.equal(summaryCalls(calls).length, 2 * (expected.length + 1), 'the summary is retried');
@@ -899,7 +946,7 @@ for (const [size, fits] of [
     });
     const session = save(config, largeHistory());
     await (await freshAgent(session)).prompt('first');
-    const cachePath = join(sessionDir(session.id), 'compaction.json');
+    const cachePath = join(sessionDir(session.id), 'extension-data/compaction.json');
     const saved = readFileSync(cachePath);
     const agent = await freshAgent(loadSession(session.id));
     await agent.prompt('second');
@@ -947,7 +994,7 @@ test('summary retries an unknown error with the configured backoff', async (t) =
   const last = agent.state.messages.at(-1);
   assert.ok(last?.role === 'assistant');
   assert.equal(last.stopReason, 'stop');
-  assert.ok(existsSync(join(sessionDir(session.id), 'compaction.json')));
+  assert.ok(existsSync(join(sessionDir(session.id), 'extension-data/compaction.json')));
 });
 
 test('an empty summary for a request that still fits sends the raw history', async (t) => {
@@ -961,7 +1008,7 @@ test('an empty summary for a request that still fits sends the raw history', asy
   assert.match(requestText(mainCalls(calls)[0]), /old goal u{400}\nold answer a{400}\ngoal/);
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /the model returned an empty summary/);
-  assert.equal(existsSync(join(sessionDir(session.id), 'compaction.json')), false);
+  assert.equal(existsSync(join(sessionDir(session.id), 'extension-data/compaction.json')), false);
 });
 
 test('a failed summary in a forced overflow retry ends with the summary error', async (t) => {
@@ -983,19 +1030,27 @@ test('a failed summary in a forced overflow retry ends with the summary error', 
 });
 
 test('a failed cache write ends the turn instead of falling back', async (t) => {
+  if (process.getuid?.() === 0) return;
   const { faux, config } = environment(t);
   const warnings = captureWarnings(t);
   const calls = script(faux, () => fauxAssistantMessage('summary'));
   const session = save(config, largeHistory());
   const agent = await freshAgent(session);
-  mkdirSync(join(sessionDir(session.id), 'compaction.json'));
-  await agent.prompt('goal');
-  const last = agent.state.messages.at(-1);
-  assert.ok(last?.role === 'assistant');
-  assert.equal(last.stopReason, 'error');
-  assert.equal(summaryCalls(calls).length, 1);
-  assert.equal(mainCalls(calls).length, 0);
-  assert.deepEqual(warnings, []);
+  const dir = join(sessionDir(session.id), 'extension-data');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'compaction.json'), '{broken');
+  chmodSync(dir, 0o500);
+  try {
+    await agent.prompt('goal');
+    const last = agent.state.messages.at(-1);
+    assert.ok(last?.role === 'assistant');
+    assert.equal(last.stopReason, 'error');
+    assert.equal(summaryCalls(calls).length, 1);
+    assert.equal(mainCalls(calls).length, 0);
+    assert.deepEqual(warnings, []);
+  } finally {
+    chmodSync(dir, 0o700);
+  }
 });
 
 test('abort during the summary backoff ends the run as aborted', async (t) => {
@@ -1447,7 +1502,7 @@ test('a combo with no members and an infinite window keeps its own error', async
   assert.match(last.errorMessage ?? '', /Combo cheap has no available members/);
   assert.match(last.errorMessage ?? '', /missing\/a/);
   assert.equal(calls.length, 0);
-  assert.equal(existsSync(join(sessionDir(session.id), 'compaction.json')), false);
+  assert.equal(existsSync(join(sessionDir(session.id), 'extension-data/compaction.json')), false);
 });
 
 function imageHistory(text = 'old goal'): SessionMessage[] {
@@ -1650,7 +1705,7 @@ for (const [kind, response, expected] of [
     });
     const session = save(config, largeHistory());
     await (await freshAgent(session)).prompt('first');
-    const cachePath = join(sessionDir(session.id), 'compaction.json');
+    const cachePath = join(sessionDir(session.id), 'extension-data/compaction.json');
     const valid = readFileSync(cachePath);
 
     const second = await freshAgent(loadSession(session.id));
@@ -1691,7 +1746,7 @@ for (const coverage of ['unchanged', 'extended']) {
         : fauxAssistantMessage('short');
     });
     await (await freshAgent(session)).prompt('first');
-    const path = join(sessionDir(session.id), 'compaction.json');
+    const path = join(sessionDir(session.id), 'extension-data/compaction.json');
     const original = readFileSync(path, 'utf8');
     const smaller = { ...session, model: 'faux/summary' };
     await (await freshAgent(smaller)).prompt('second');
@@ -1751,7 +1806,7 @@ export default api => api.on('prepareRequest', (_, ctx) => {
   const messagesPath = join(sessionDir(session.id), 'messages.jsonl');
   const raw = readFileSync(messagesPath);
   await (await freshAgent(session)).prompt('first');
-  const cachePath = join(sessionDir(session.id), 'compaction.json');
+  const cachePath = join(sessionDir(session.id), 'extension-data/compaction.json');
   const valid = readFileSync(cachePath);
 
   writeFileSync(switchPath, 'other/other');
@@ -1942,7 +1997,7 @@ test('batch compaction keeps a whole initial batch and reuses its summary', asyn
   assert.ok(initial.includes(second), 'SECOND is retained verbatim');
   assert.match(initial, /GOAL/);
 
-  const cachePath = join(sessionDir(session.id), 'compaction.json');
+  const cachePath = join(sessionDir(session.id), 'extension-data/compaction.json');
   const saved = readFileSync(cachePath);
   for (const text of ['next 1', 'next 2', 'next 3']) {
     await (await freshAgent(loadSession(session.id))).prompt(text);
@@ -2042,7 +2097,7 @@ test('manual compaction saves only the sidecar and the next request reuses it', 
   const messages = readFileSync(messagesPath);
   const events = readFileSync(eventsPath);
 
-  assert.equal(await compactSession(session.id, undefined, undefined, await createRuntime()), true);
+  assert.ok(await compactSession(session.id, undefined, undefined, await createRuntime()));
   assert.equal(summaryCalls(calls).length, 1);
   assert.equal(mainCalls(calls).length, 0);
   assert.equal(summaryCalls(calls)[0].model, 'summary');
@@ -2050,13 +2105,13 @@ test('manual compaction saves only the sidecar and the next request reuses it', 
   assert.equal(summaryCalls(calls)[0].cacheRetention, 'none');
   assert.ok(readFileSync(messagesPath).equals(messages));
   assert.ok(readFileSync(eventsPath).equals(events));
-  const cachePath = join(sessionDir(session.id), 'compaction.json');
+  const cachePath = join(sessionDir(session.id), 'extension-data/compaction.json');
   const cache = readFileSync(cachePath);
   assert.equal(JSON.parse(cache.toString()).summary, 'manual summary');
 
   assert.equal(
     await compactSession(session.id, undefined, undefined, await createRuntime()),
-    false,
+    undefined,
   );
   assert.equal(summaryCalls(calls).length, 1);
   assert.ok(readFileSync(cachePath).equals(cache));
@@ -2076,9 +2131,9 @@ test('manual compaction is a no-op when no messages can be covered', async (t) =
     const session = save(config, history);
     assert.equal(
       await compactSession(session.id, undefined, undefined, await createRuntime()),
-      false,
+      undefined,
     );
-    assert.equal(existsSync(join(sessionDir(session.id), 'compaction.json')), false);
+    assert.equal(existsSync(join(sessionDir(session.id), 'extension-data/compaction.json')), false);
   }
   assert.equal(calls.length, 0);
 });
@@ -2091,10 +2146,10 @@ test('manual no-op needs no budget when the system and latest input have nothing
 
   assert.equal(
     await compactSession(session.id, undefined, undefined, await createRuntime()),
-    false,
+    undefined,
   );
   assert.equal(calls.length, 0);
-  assert.equal(existsSync(join(sessionDir(session.id), 'compaction.json')), false);
+  assert.equal(existsSync(join(sessionDir(session.id), 'extension-data/compaction.json')), false);
 });
 
 test('a failed manual summary preserves history, cache, events and status', async (t) => {
@@ -2105,7 +2160,7 @@ test('a failed manual summary preserves history, cache, events and status', asyn
     return fail ? earlyError('summary broken') : fauxAssistantMessage('saved summary');
   });
   const session = save(config, largeHistory());
-  assert.equal(await compactSession(session.id, undefined, undefined, await createRuntime()), true);
+  assert.ok(await compactSession(session.id, undefined, undefined, await createRuntime()));
   const extra = largeHistory();
   extra[0].timestamp = 3;
   extra[1].timestamp = 4;
@@ -2114,9 +2169,12 @@ test('a failed manual summary preserves history, cache, events and status', asyn
     extra.map((message) => `${JSON.stringify(message)}\n`).join(''),
   );
   fail = true;
-  const paths = ['messages.jsonl', 'compaction.json', 'events.jsonl', 'status.json'].map((name) =>
-    join(sessionDir(session.id), name),
-  );
+  const paths = [
+    'messages.jsonl',
+    'extension-data/compaction.json',
+    'events.jsonl',
+    'status.json',
+  ].map((name) => join(sessionDir(session.id), name));
   const before = paths.map((path) => readFileSync(path));
 
   await assert.rejects(
@@ -2151,7 +2209,7 @@ test('an aborted manual summary preserves history, cache, events and status', as
     });
   });
   const session = save(config, largeHistory());
-  assert.equal(await compactSession(session.id, undefined, undefined, await createRuntime()), true);
+  assert.ok(await compactSession(session.id, undefined, undefined, await createRuntime()));
   const extra = largeHistory();
   extra[0].timestamp = 3;
   extra[1].timestamp = 4;
@@ -2160,9 +2218,12 @@ test('an aborted manual summary preserves history, cache, events and status', as
     extra.map((message) => `${JSON.stringify(message)}\n`).join(''),
   );
   started = true;
-  const paths = ['messages.jsonl', 'compaction.json', 'events.jsonl', 'status.json'].map((name) =>
-    join(sessionDir(session.id), name),
-  );
+  const paths = [
+    'messages.jsonl',
+    'extension-data/compaction.json',
+    'events.jsonl',
+    'status.json',
+  ].map((name) => join(sessionDir(session.id), name));
   const before = paths.map((path) => readFileSync(path));
 
   const compacting = compactSession(
@@ -2197,7 +2258,7 @@ test('manual compaction rejects queued and owned sessions and unknown IDs withou
   await assert.rejects(compactSession(session.id), /Session is busy/);
   release();
   assert.equal(calls.length, 0);
-  assert.equal(existsSync(join(sessionDir(session.id), 'compaction.json')), false);
+  assert.equal(existsSync(join(sessionDir(session.id), 'extension-data/compaction.json')), false);
 
   const missing = '00000000-0000-0000-0000-000000000000';
   await assert.rejects(compactSession(missing), /Unknown session/);
@@ -2229,7 +2290,7 @@ test('manual compaction ignores stale running status and hands off arriving send
   assert.ok(request);
   assert.deepEqual(h.pending(session.id), [request]);
   gate.resolve();
-  assert.equal(await compacting, true);
+  assert.ok(await compacting);
   await h.idle(session.id);
   assert.deepEqual(h.pending(session.id), []);
   assert.ok(
@@ -2239,7 +2300,7 @@ test('manual compaction ignores stale running status and hands off arriving send
   );
   assert.equal(h.events(session.id).filter((event) => event.type === 'assistant_end').length, 1);
 
-  const cachePath = join(sessionDir(session.id), 'compaction.json');
+  const cachePath = join(sessionDir(session.id), 'extension-data/compaction.json');
   const cache = readFileSync(cachePath);
   fail = true;
   gate = Promise.withResolvers<void>();
@@ -2321,7 +2382,7 @@ for (const summaryFails of [false, true]) {
       assert.match(status.message ?? '', /launch broken/);
       assert.deepEqual(h.pending(session.id), [request]);
       assert.equal(h.events(session.id).at(-1)?.type, 'error');
-      const cachePath = join(sessionDir(session.id), 'compaction.json');
+      const cachePath = join(sessionDir(session.id), 'extension-data/compaction.json');
       if (summaryFails) assert.equal(existsSync(cachePath), false);
       else assert.equal(JSON.parse(readFileSync(cachePath, 'utf8')).summary, 'new summary');
     } finally {
@@ -2375,10 +2436,7 @@ export default api => {
   const session = save(config, history);
   const controller = new AbortController();
 
-  assert.equal(
-    await compactSession(session.id, undefined, controller.signal, await createRuntime()),
-    true,
-  );
+  assert.ok(await compactSession(session.id, undefined, controller.signal, await createRuntime()));
   assert.equal(fauxCalls.length, 0);
   assert.equal(summaryCalls(otherCalls).length, 1);
   assert.equal(otherCalls[0].model, 'other');

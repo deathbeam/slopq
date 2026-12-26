@@ -24,7 +24,7 @@ import { last, listSessions, readSessionState, send, wait } from '../src/runner.
 import {
   createSession,
   loadSession,
-  providerData,
+  sessionData,
   type SessionMessage,
   type SessionStatus,
   sessionConfig,
@@ -638,140 +638,119 @@ test('last excludes clear; clear hands late work to a runner before wait can see
   assert.equal(messages[0].requestId, next);
 });
 
-test('named provider affinity persists in meta.json across processes and preserves meta fields', async (t) => {
+test('saved session data persists per key across processes and preserves meta fields', async (t) => {
   const h = home(t);
   withEnv(t, h.env);
   const created = createSession({ model: 'faux/faux-1', cwd: h.env.HOME });
   const dir = sessionDir(created.id);
   const metaPath = join(dir, 'meta.json');
+  const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
+  meta.providerData = { mistral: 'legacy-affinity' };
+  writeFileSync(metaPath, JSON.stringify(meta));
   const initialMeta = JSON.parse(readFileSync(metaPath, 'utf8'));
-  assert.equal(
-    providerData('mistral', created.id, () => 'mistral-affinity'),
-    'mistral-affinity',
-  );
-  assert.equal(
-    providerData('mistral', created.id, () => {
-      throw new Error('cached affinity was not reused');
-    }),
-    'mistral-affinity',
-  );
-  assert.equal(
-    providerData('opencode', created.id, () => 'opencode-affinity'),
-    'opencode-affinity',
-  );
+  const data = sessionData(created.id);
+  assert.equal(data.get('mistral'), undefined);
+  data.set('mistral', 'mistral-affinity');
+  assert.equal(data.get('mistral'), 'mistral-affinity');
+  data.set('opencode', 'opencode-affinity');
   const structured = { token: 'abc', flags: [1, true] };
-  assert.deepEqual(
-    providerData('structured', created.id, () => structured),
-    structured,
-  );
-  assert.deepEqual(
-    providerData('structured', created.id, () => {
-      throw new Error('cached provider data was not reused');
-    }),
-    structured,
-  );
-  assert.equal(
-    providerData('custom-provider', created.id, () => 'custom-affinity'),
-    'custom-affinity',
-  );
-  assert.equal(fs.statSync(metaPath).mode & 0o777, 0o600);
-  assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
-  assert.equal(existsSync(join(dir, 'provider-data.json')), false);
+  data.set('structured', structured);
+  assert.deepEqual(sessionData(created.id).get('structured'), structured);
+  assert.equal(sessionData(created.id).get('opencode'), 'opencode-affinity');
+  const dataDir = join(dir, 'extension-data');
+  assert.equal(fs.statSync(dataDir).mode & 0o777, 0o700);
+  assert.equal(fs.statSync(join(dataDir, 'mistral.json')).mode & 0o777, 0o600);
+  assert.deepEqual(fs.readdirSync(dataDir).sort(), [
+    'mistral.json',
+    'opencode.json',
+    'structured.json',
+  ]);
   assert.deepEqual(
     fs.readdirSync(dir).filter((name) => name.startsWith('.')),
     [],
   );
-  const { providerData: affinity, ...rest } = JSON.parse(readFileSync(metaPath, 'utf8'));
-  assert.deepEqual(rest, initialMeta);
-  assert.deepEqual(affinity, {
-    mistral: 'mistral-affinity',
-    opencode: 'opencode-affinity',
-    structured,
-    'custom-provider': 'custom-affinity',
-  });
+  assert.deepEqual(JSON.parse(readFileSync(metaPath, 'utf8')), initialMeta);
   const source = new URL('../src/session.ts', import.meta.url).href;
   const output = await runChild(
     h.env,
-    `import { providerData } from ${JSON.stringify(source)};
-     console.log(providerData('mistral', ${JSON.stringify(created.id)}, () => {
-       throw new Error('persisted provider data was not reused');
-     }), JSON.stringify(providerData('structured', ${JSON.stringify(created.id)}, () => {
-       throw new Error('persisted provider data was not reused');
-     })));`,
+    `import { sessionData } from ${JSON.stringify(source)};
+     const data = sessionData(${JSON.stringify(created.id)});
+     console.log(data.get('mistral'), JSON.stringify(data.get('structured')));`,
   );
   assert.equal(output.trim(), `mistral-affinity ${JSON.stringify(structured)}`);
 });
 
-test('one-off provider affinity is process-local and never persisted', async (t) => {
+test('one-off session data is process-local and never persisted', async (t) => {
   const h = home(t);
   withEnv(t, h.env);
-  assert.equal(
-    providerData('mistral', undefined, () => 'local-one'),
-    'local-one',
-  );
-  assert.equal(
-    providerData('mistral', undefined, () => 'different'),
-    'local-one',
-  );
-  assert.equal(
-    providerData('opencode', undefined, () => 'local-two'),
-    'local-two',
-  );
+  sessionData(undefined).set('mistral', 'local-one');
+  assert.equal(sessionData(undefined).get('mistral'), 'local-one');
+  sessionData(undefined).set('opencode', 'local-two');
+  assert.equal(sessionData(undefined).get('opencode'), 'local-two');
+  assert.equal(sessionData('external-session').get('mistral'), undefined);
   assert.equal(existsSync(h.env.XDG_STATE_HOME), false);
   const source = new URL('../src/session.ts', import.meta.url).href;
   const output = await runChild(
     h.env,
-    `import { providerData } from ${JSON.stringify(source)};
-     console.log(providerData('mistral', undefined, () => 'fresh-process'));`,
+    `import { sessionData } from ${JSON.stringify(source)};
+     console.log(sessionData(undefined).get('mistral') ?? 'fresh-process');`,
   );
   assert.equal(output.trim(), 'fresh-process');
   assert.equal(existsSync(h.env.XDG_STATE_HOME), false);
 });
 
-test('non-UUID session IDs keep provider affinity process-local without touching state', async (t) => {
+test('session IDs without a saved directory stay process-local without touching state', async (t) => {
   const h = home(t);
   withEnv(t, h.env);
-  assert.equal(
-    providerData('mistral', 'external-session', () => 'external-affinity'),
-    'external-affinity',
-  );
-  assert.equal(
-    providerData('mistral', 'external-session', () => {
-      throw new Error('cached external affinity was not reused');
-    }),
-    'external-affinity',
-  );
-  assert.equal(
-    providerData('opencode', 'external-session', () => 'external-opencode'),
-    'external-opencode',
-  );
+  const missing = '00000000-0000-0000-0000-000000000000';
+  const other = '11111111-1111-4111-8111-111111111111';
+  const opened = [sessionData('external-session'), sessionData('external-session')];
+  assert.equal(opened[0].get('opened'), undefined);
+  opened[0].set('opened', 'shared');
+  assert.equal(opened[1].get('opened'), 'shared');
+  for (const id of ['external-session', missing]) {
+    sessionData(id).set('mistral', `${id}-affinity`);
+    assert.equal(sessionData(id).get('mistral'), `${id}-affinity`);
+  }
+  assert.equal(sessionData(other).get('mistral'), undefined);
+  assert.equal(sessionData('other-external').get('mistral'), undefined);
   assert.equal(existsSync(h.env.XDG_STATE_HOME), false);
   const source = new URL('../src/session.ts', import.meta.url).href;
-  const output = await runChild(
-    h.env,
-    `import { providerData } from ${JSON.stringify(source)};
-     console.log(providerData('mistral', 'external-session', () => 'fresh-external-affinity'));
-    `,
-  );
-  assert.equal(output.trim(), 'fresh-external-affinity');
+  for (const id of ['external-session', missing]) {
+    const output = await runChild(
+      h.env,
+      `import { sessionData } from ${JSON.stringify(source)};
+       console.log(sessionData(${JSON.stringify(id)}).get('mistral') ?? 'fresh');`,
+    );
+    assert.equal(output.trim(), 'fresh');
+  }
   assert.equal(existsSync(h.env.XDG_STATE_HOME), false);
 });
 
-test('one-off agent provider affinity stays process-local while named sessions use meta.json', async (t) => {
+test('ctx.data and providers share one store while one-off runs stay separate', async (t) => {
   const h = home(t);
   withEnv(t, h.env);
   const pi = import.meta.resolve('@earendil-works/pi-ai');
   h.extension(
     'affinity.mjs',
     `import { fauxAssistantMessage, fauxProvider } from ${JSON.stringify(pi)};
-     import { providerData } from 'slopq';
+     import { sessionData } from 'slopq';
      export default (api) => {
        const faux = fauxProvider({ provider: 'local', models: [{ id: 'one' }] });
        faux.setResponses([fauxAssistantMessage('ok')]);
        const wrap = (stream) => (model, context, options) => {
-         providerData('local', options?.sessionId, () => 'generated-affinity');
+         const data = sessionData(options?.sessionId);
+         if (data.get('seen') !== 'hook') throw Error('ctx.data and provider data differ');
+         data.set('local', 'generated-affinity');
          return stream(model, context, options);
        };
+       api.on('beforeModelCall', ({ context }, ctx) => {
+         ctx.data.set('seen', 'hook');
+         const runs = (ctx.data.get('runs') ?? 0) + 1;
+         if (runs !== 1) throw Error('one-off runs shared session data');
+         ctx.data.set('runs', runs);
+         return context;
+       });
        api.registerProvider({
          ...faux.provider,
          stream: wrap(faux.provider.stream),
@@ -780,33 +759,38 @@ test('one-off agent provider affinity stays process-local while named sessions u
      };`,
   );
   await (await freshAgent(sessionConfig({ model: 'local/one', cwd: h.env.HOME }))).prompt('hello');
+  await (await freshAgent(sessionConfig({ model: 'local/one', cwd: h.env.HOME }))).prompt('hello');
   assert.equal(existsSync(h.env.XDG_STATE_HOME), false);
 
   const created = createSession({ model: 'local/one', cwd: h.env.HOME });
   await (await freshAgent(loadSession(created.id))).prompt('hello');
   const dir = sessionDir(created.id);
-  const meta = JSON.parse(readFileSync(join(dir, 'meta.json'), 'utf8'));
-  assert.deepEqual(meta.providerData, { local: 'generated-affinity' });
+  const dataDir = join(dir, 'extension-data');
+  assert.equal(JSON.parse(readFileSync(join(dataDir, 'local.json'), 'utf8')), 'generated-affinity');
+  assert.equal(JSON.parse(readFileSync(join(dataDir, 'seen.json'), 'utf8')), 'hook');
+  assert.deepEqual(
+    JSON.parse(readFileSync(join(dir, 'meta.json'), 'utf8')).providerData,
+    undefined,
+  );
   assert.equal(existsSync(join(dir, 'provider-data.json')), false);
 });
 
-test('clear removes provider affinity from meta before truncating history and preserves meta', async (t) => {
+test('clear removes session data before truncating history and keeps meta unchanged', async (t) => {
   const h = home(t);
   withEnv(t, h.env);
   const created = createSession({ model: 'faux/faux-1', cwd: h.env.HOME });
   const dir = sessionDir(created.id);
   const metaPath = join(dir, 'meta.json');
   const messagesPath = join(dir, 'messages.jsonl');
+  const dataDir = join(dir, 'extension-data');
   const initialMeta = JSON.parse(readFileSync(metaPath, 'utf8'));
   writeFileSync(messagesPath, `${JSON.stringify(fauxAssistantMessage('old'))}\n`);
-  assert.equal(
-    providerData('mistral', created.id, () => 'old-affinity'),
-    'old-affinity',
-  );
+  const data = sessionData(created.id);
+  data.set('mistral', 'old-affinity');
   const truncate = fs.truncateSync;
-  let metaAtTruncate: Record<string, unknown> | undefined;
+  let dataAtTruncate: boolean | undefined;
   t.mock.method(fs, 'truncateSync', ((...args: unknown[]) => {
-    metaAtTruncate = JSON.parse(readFileSync(metaPath, 'utf8'));
+    dataAtTruncate = existsSync(dataDir);
     return (truncate as (...value: unknown[]) => void)(...args);
   }) as typeof fs.truncateSync);
   syncBuiltinESMExports();
@@ -816,17 +800,21 @@ test('clear removes provider affinity from meta before truncating history and pr
     t.mock.restoreAll();
     syncBuiltinESMExports();
   }
-  assert.equal(metaAtTruncate?.providerData, undefined);
-  assert.deepEqual(metaAtTruncate, initialMeta);
+  assert.equal(dataAtTruncate, false);
   assert.equal(readFileSync(messagesPath, 'utf8'), '');
   assert.deepEqual(JSON.parse(readFileSync(metaPath, 'utf8')), initialMeta);
-  assert.equal(
-    providerData('mistral', created.id, () => 'new-affinity'),
-    'new-affinity',
+  assert.equal(data.get('mistral'), undefined);
+  assert.equal(sessionData(created.id).get('mistral'), undefined);
+  data.set('mistral', 'new-affinity');
+  assert.equal(sessionData(created.id).get('mistral'), 'new-affinity');
+  const source = new URL('../src/session.ts', import.meta.url).href;
+  await runChild(
+    h.env,
+    `import { clearExtensionData } from ${JSON.stringify(source)};
+     clearExtensionData(${JSON.stringify(created.id)});`,
   );
-  const { providerData: affinity, ...rest } = JSON.parse(readFileSync(metaPath, 'utf8'));
-  assert.deepEqual(rest, initialMeta);
-  assert.deepEqual(affinity, { mistral: 'new-affinity' });
+  assert.equal(data.get('mistral'), undefined);
+  assert.equal(sessionData(created.id).get('mistral'), undefined);
 });
 
 test('send behind an idle waiter wakes its own runner and commits once', async (t) => {

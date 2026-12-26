@@ -379,10 +379,15 @@ test('OpenCode free requests send CLI headers, stable sessions and rotating requ
   assert.equal(sessionHeader, second.request.headers['x-opencode-session']);
   assert.notEqual(sessionHeader, other.request.headers['x-opencode-session']);
   assert.notEqual(headers['x-opencode-request'], second.request.headers['x-opencode-request']);
-  const persisted = JSON.parse(
+  const stored = readFileSync(
+    join(h.env.XDG_STATE_HOME, `slopq/sessions/${firstSessionId}/extension-data/opencode.json`),
+    'utf8',
+  );
+  assert.equal(JSON.parse(stored), sessionHeader);
+  const meta = JSON.parse(
     readFileSync(join(h.env.XDG_STATE_HOME, `slopq/sessions/${firstSessionId}/meta.json`), 'utf8'),
-  ) as { providerData?: { opencode?: string } };
-  assert.equal(persisted.providerData?.opencode, sessionHeader);
+  ) as { providerData?: unknown };
+  assert.equal(meta.providerData, undefined);
   assert.equal(
     existsSync(join(h.env.XDG_STATE_HOME, `slopq/sessions/${firstSessionId}/provider-data.json`)),
     false,

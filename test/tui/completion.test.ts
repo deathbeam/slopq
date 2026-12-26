@@ -333,7 +333,7 @@ test('PTY completes arguments without changing what Enter runs', async (t) => {
   assert.equal(cleared(other), 0);
   await idle(id);
   await screen.shows('/compact\r', `Nothing to compact in ${id}`);
-  assert.equal(existsSync(path(other, 'compaction.json')), false);
+  assert.equal(existsSync(path(other, 'extension-data/compaction.json')), false);
 
   for (const name of ['attach', 'last', 'clear', 'compact']) {
     const before = screen.text().length;

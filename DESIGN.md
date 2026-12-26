@@ -69,6 +69,85 @@ with different instructions and tools, not a special kind of session.
 Use this check: **if nobody ever runs `attach`, can a shell script or another agent still do the
 work and collect the result?**
 
+## Extension capabilities
+
+Extensions get three generic capabilities from `slopq` to change model requests, keep per-session
+state and operate on a session while owning it.
+
+`beforeModelCall` runs before every conversational model call, after `prepareRequest`,
+`transformContext` and conversion to `TranscriptContext`. Each handler receives
+`{ model, context, options, overflow }` and may return a replacement context. Handlers run in
+extension filename order, and each handler sees the context returned by the previous one. An error
+from a handler ends the turn.
+
+When a provider reports a context overflow before any output, slopq runs the handlers again with
+`overflow: true` and the original context. Slopq retries the request at most once per agent run,
+and only when the returned context differs from the context it sent. Overflow detection, event
+buffering and retry limits stay in `streamWithRetry`. The stream wrapper supplies only the overflow
+callback. A handler from an extension whose filename sorts after `compaction` can grow the request
+again after compaction has shortened it.
+
+`ctx.data` is the session's JSON store, also available as the standalone `sessionData(sessionId)`
+export from `slopq` for code that only has a session ID, such as providers. It has `get(key)` and
+`set(key, value)`. Keys may contain letters, digits, underscores and hyphens. Extensions share one
+key namespace, so use the extension's filename as the key, as `compaction`, `mistral` and `opencode`
+do. Each `set` is atomic, but get-then-set is not, so code outside the session's owner can overwrite
+a concurrent write. Saved sessions keep one file per key in
+`<session>/extension-data/<key>.json`, written atomically. Session IDs without a saved session
+directory, including one-off runs and non-UUID IDs, keep the store in process memory per ID and never
+touch disk. Missing data returns `undefined`, and malformed JSON counts as missing. `clear` removes
+the whole store before truncating history.
+
+`slopq.withSession(id, fn, { signal })` owns a session for the duration of `fn`. It passes `fn` the
+session's `ExtensionContext` and a `nextRequest()` function that returns the prepared request
+context and model. It uses the same parent scope, busy check and cancellation as other session
+operations. Messages that arrive while `fn` runs stay queued and pass to a runner after `fn`
+settles. An error from `fn` reaches the caller without marking the session as failed. If the
+handoff fails too, the caller receives both errors. The return value of `fn` reaches the caller.
+`ctx` and `nextRequest` are valid only while `fn` runs. Do not use them after `fn` settles,
+because the session lock is released then.
+
+## Compaction extension
+
+Bundled `extensions/compaction.ts` owns automatic and manual compaction. It registers one
+`beforeModelCall` handler and the `compact` command. It keeps its saved summary in `ctx.data` under
+the `compaction` key and uses `slopq.withSession` for the manual command. Core contains no
+compaction code.
+
+To replace compaction, put a file named `compaction.ts` or `compaction.mjs` in the slopq extensions
+directory, `~/.config/slopq/extensions/` by default. Bundled and user extensions share one basename
+namespace, so the user file replaces the bundled extension. There is no separate compaction hook.
+An existing `<session>/compaction.json` file is ignored. The next compaction writes
+`extension-data/compaction.json`.
+
+`compaction.model` accepts a thinking suffix, as combo member models do. `compaction.threshold`
+controls when automatic compaction starts. The default is `0.9`. A number greater than 0 and at
+most 1 sets a fraction of the main model's context window. For example, `0.5` means 50% and `1`
+means 100%. A number greater than 1 sets an absolute token count and must be an integer. Compaction
+reserves at least 16,384 tokens or a quarter of the model's window for the answer, whichever is
+smaller. Both forms are capped at the model's window minus this reserve. Requests reuse the saved
+summary until they exceed this budget for the current model. The size check counts the usage that
+providers report for answers given after the summary was written, and ignores older usage. High
+usage alone does not repeat a summary that would cover nothing new. When single turns nearly fill
+the window, every request can need a new summary. Summary errors are retried three times by
+default. If the summary still fails, slopq sends the request without a new one when that leaves at
+least half of the reserve free. Otherwise the turn ends with the summary error. A retry after a
+context overflow does not reuse the saved summary as is and has no such fallback. If it can cover
+nothing new and the text already fits, slopq makes no summary and the provider's error stands.
+Cancelling ends the turn without a fallback.
+
+`slopq compact <id>` and `/compact [id]` run the same forced preparation and summary request on
+demand. Attach defaults `/compact` to the attached session. The summary call adds no chat message
+or assistant event. The next request reuses the saved summary when its hash and context budget
+allow.
+
+Manual compaction holds the session lock and rejects a running session or queued inbox messages
+with `Session is busy`. Sends that arrive during the summary stay queued and transfer to a runner
+afterward. When no messages can be covered, the command succeeds without writing the summary.
+Summary errors and aborts reach the caller without the automatic fallback or an error status or
+event. They preserve the repaired history and previous summary. A failed handoff launch uses the
+normal runner error path. If both fail, the caller receives both errors.
+
 ## Provider extensions
 
 Bundled provider extensions live in `extensions/providers/` and replace or wrap registered providers, so
@@ -80,37 +159,7 @@ through the OpenCode header and gate-tool shaping, with a dynamic catalog for un
 billing-header system block, and leaves prompts, messages, and API-key requests untouched.
 `combo` registers the `combo` provider from settings, dispatching to ordered member models
 through their own providers. A member suffix pins its thinking; an unpinned member uses the combo
-request's level. `compaction.model` accepts the same suffix for summary requests.
-`compaction.threshold` controls when automatic compaction starts. The default is `0.9`.
-A number greater than 0 and at most 1 sets a fraction of the main model's context window.
-For example, `0.5` means 50% and `1` means 100%. A number greater than 1 sets an absolute token
-count and must be an integer. Compaction reserves at least 16,384 tokens or a quarter of the
-model's window for the answer, whichever is smaller. Both forms are capped at the model's window
-minus this reserve. Requests reuse the saved summary until they exceed this budget for the current
-model. The size check counts the usage that providers report for answers given after the summary
-was written, and ignores older usage. High usage alone does
-not repeat a summary that would cover nothing new. When single turns nearly fill the window, every
-request can need a new summary. Summary errors are retried three times by default. If the summary still
-fails, slopq sends the request without a new one when that leaves at least half of the reserve free.
-Otherwise the turn ends with the summary error. A retry after a context overflow does not reuse the
-saved summary as is and has no such fallback. If it can cover nothing new and the text already fits,
-slopq makes no summary and the provider's error stands. Cancelling ends the turn without a fallback.
-
-`slopq compact <id>` and `/compact [id]` run the same forced preparation and summary request on demand.
-Attach defaults `/compact` to the attached session. The summary call adds no chat message or assistant
-event. The next request reuses the sidecar when its hash and context budget allow.
-
-Manual compaction holds the session lock and rejects a running session or queued inbox messages with
-`Session is busy`. Sends that arrive during the summary stay queued and transfer to a runner afterward.
-When no messages can be covered, the command succeeds without writing the sidecar. Summary errors and
-aborts reach the caller without the automatic fallback or an error status or event. They preserve the
-repaired history and previous sidecar. A failed handoff launch uses the normal runner error path. If
-both fail, the caller receives both errors.
-
-Compaction stays in core because it must retry after a context overflow, run after all request hooks,
-and write its sidecar while the session is owned. Extensions cannot do those things today.
-`src/agent.ts` prepares requests, `src/compaction.ts` owns summaries and sidecars, and `src/runner.ts`
-owns sessions. `src/api.ts` composes those seams for manual compaction.
+request's level.
 
 Top-level `retry` settings apply to normal answers, summaries, and a fully failed combo.
 `retry.maxRetries` defaults to 3, `retry.baseDelayMs` to 2000, and `retry.maxDelayMs` to 60000.
@@ -124,10 +173,13 @@ terminal event final, which preserves that evidence. Combo members still run in 
 combo itself retries. Each retry prints one sanitized stderr line. Detached runners write that line
 to `runner.log`. Attach does not display it.
 
-`src/session.ts` owns generic provider data within session metadata. Named sessions persist it in
-`meta.json` under `providerData`, keyed by provider, instead of adding another state file. One-off
-runs, including `slopq run`, keep provider data in process memory only. `clear` removes stored and
-cached provider data before it truncates history.
+`src/session.ts` owns the per-session store exposed as `ctx.data` and the standalone
+`sessionData(sessionId)` export. Saved sessions persist values under `<session>/extension-data/`;
+one-off runs, including `slopq run`, keep values in process memory for the run, and IDs without a
+saved session directory keep values in process memory keyed by session ID. Provider extensions such
+as `mistral` and `opencode` store their affinity IDs in this store under their provider name. `clear`
+removes the store before it truncates history. Older `meta.json` files with a `providerData` field
+are ignored.
 
 The Anthropic extension vendors the host-independent modules from `@gotgenes/pi-anthropic-auth`
 3.9.0 (MIT) into one adapter. The port intentionally omits extension config files, Pi project
@@ -143,10 +195,17 @@ Date-only filters use local midnight. Durations are relative to the reference ti
 See `AGENTS.md` for manual constant placement and load-time exceptions.
 
 `src/config.ts` reads settings and resolves paths. `src/extensions.ts` owns registration and the
-command types that extensions use. The CLI loads it at startup. The JavaScript client and detached
-runner load it on demand so importing `slopq` installs no Node resolver hooks.
+hook types. `src/api.ts` defines the extension context and session operation types. The CLI loads
+extensions at startup. The JavaScript client and detached runner load extensions on demand so
+importing `slopq` installs no Node resolver hooks.
 
 `src/commands.ts` defines shared commands, their output and completion kinds. Extensions use
-`withCompletionKind` from `slopq` to share slash-command completion metadata. `src/session.ts` stores
-provider data in session metadata or process memory. Only `src/view.ts` and
-`bin/slopq.ts` load `src/tui/`, for interactive attach and login.
+`withCompletionKind` from `slopq` to mark slash-command completion metadata. `src/session.ts` owns
+the per-session store: one file per key
+under `extension-data/` for a saved session, or process memory keyed by session ID otherwise. Only
+`src/view.ts` and `bin/slopq.ts` load `src/tui/`, for interactive attach and login.
+
+`src/agent.ts` builds the extension context, runs `beforeModelCall`, and passes the overflow
+callback to `src/retry.ts`. `src/api.ts` composes those seams for `slopq.withSession`.
+`src/runner.ts` owns sessions. `extensions/compaction.ts` imports only from `slopq`,
+`@earendil-works/pi-ai` and Node built-ins.

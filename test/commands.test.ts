@@ -511,8 +511,8 @@ test('compact CLI prints results and preserves state when a summary fails', (t) 
     history.map((message) => `${JSON.stringify(message)}\n`).join(''),
   );
   fake([fauxAssistantMessage('cli summary')]);
-  assert.equal(ok(['compact', id]), `Compacted ${id}\n`);
-  const cachePath = path(id, 'compaction.json');
+  assert.equal(ok(['compact', id]), `Compacted ${id}: ~39 to ~52 tokens\n`);
+  const cachePath = path(id, 'extension-data/compaction.json');
   assert.equal(JSON.parse(readFileSync(cachePath, 'utf8')).summary, 'cli summary');
   assert.equal(ok(['compact', id]), `Nothing to compact in ${id}\n`);
 
@@ -524,9 +524,12 @@ test('compact CLI prints results and preserves state when a summary fails', (t) 
     path(id, 'messages.jsonl'),
     `${JSON.stringify(fauxAssistantMessage('new answer', { timestamp: 4 }))}\n`,
   );
-  const paths = ['messages.jsonl', 'compaction.json', 'events.jsonl', 'status.json'].map((name) =>
-    path(id, name),
-  );
+  const paths = [
+    'messages.jsonl',
+    'extension-data/compaction.json',
+    'events.jsonl',
+    'status.json',
+  ].map((name) => path(id, name));
   const before = paths.map((file) => readFileSync(file));
   fake([fauxAssistantMessage([], { stopReason: 'error', errorMessage: 'cli summary broken' })]);
   assert.match(fail(['compact', id]), /Compaction summary failed.*cli summary broken/);
@@ -604,7 +607,7 @@ test('compact CLI cancels on SIGINT and hands off a queued message', async (t) =
     h.events(id).some((event) => event.type === 'error'),
     false,
   );
-  assert.equal(existsSync(path(id, 'compaction.json')), false);
+  assert.equal(existsSync(path(id, 'extension-data/compaction.json')), false);
   assert.deepEqual(h.json(id, 'status'), JSON.parse(before[2].toString()));
   assert.equal(h.unlocked(id), true);
 });

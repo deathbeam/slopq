@@ -1,28 +1,36 @@
 import { randomUUID } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 import { Agent, type PrepareRequestContext } from '@earendil-works/pi-agent-core';
-import { contentText, normalizeContext } from '@earendil-works/pi-ai';
+import { contentText, lazyStream, normalizeContext } from '@earendil-works/pi-ai';
 
-import { createSlopq } from './api.ts';
-import { createCompaction } from './compaction.ts';
+import { createSlopq, type ExtensionContext } from './api.ts';
 import { readSettings } from './config.ts';
-import { bindTools, type ExtensionContext, type Runtime } from './extensions.ts';
+import { bindTools, type BeforeModelCallContext, type Runtime } from './extensions.ts';
 import { loadImages, repairAndReadLog, saveImages } from './log.ts';
 import { loadCachedModels } from './models.ts';
-import { readRetrySettings } from './retry.ts';
-import { type Session, type SessionConfig, type SessionMessage, sessionDir } from './session.ts';
+import { readRetrySettings, streamWithRetry } from './retry.ts';
+import {
+  forgetSessionData,
+  type Session,
+  type SessionConfig,
+  type SessionMessage,
+  sessionData,
+  sessionDir,
+} from './session.ts';
 import { sanitizeText } from './text.ts';
 import { capToolResult } from './truncate.ts';
 
-export async function createAgent(
+async function buildAgent(
   session: SessionConfig | Session,
   runtime: Runtime,
   onEvent?: Parameters<Agent['subscribe']>[0],
   onContextWindow?: (contextWindow: number) => void,
   signal?: AbortSignal,
-): Promise<Agent> {
+  sessionId = 'id' in session ? session.id : randomUUID(),
+) {
   if (runtime.errors[0]) throw runtime.errors[0];
   if (!session.model)
     throw new Error('Select a model with --model provider/model or configure the agent');
@@ -33,6 +41,7 @@ export async function createAgent(
     cwd: session.cwd,
     slopq: createSlopq(session),
     registry,
+    data: sessionData(sessionId),
     get messages() {
       return agent.state.messages;
     },
@@ -51,7 +60,6 @@ export async function createAgent(
     if (!tool) throw new Error(`Unknown tool: ${name}`);
     return tool;
   });
-  const sessionId = 'id' in session ? session.id : randomUUID();
   const dir = 'id' in session ? sessionDir(sessionId) : undefined;
   const history = dir && join(dir, 'messages.jsonl');
   const messages: SessionMessage[] = history
@@ -60,16 +68,61 @@ export async function createAgent(
         .filter(Boolean)
         .map((line) => loadImages(JSON.parse(line)))
     : [];
-  const compaction = createCompaction(registry, sessionId, dir, retry);
+  const modelHooks = hooks.beforeModelCall;
+  async function prepareModelCall(input: BeforeModelCallContext) {
+    let context = input.context;
+    for (const handler of modelHooks) {
+      context = (await handler({ ...input, context }, ctx)) ?? context;
+    }
+    return context;
+  }
+  let overflowUsed = false;
   const agent = new Agent({
     sessionId,
     steeringMode: 'all',
     streamFn: (model, context, options) => {
       onContextWindow?.(model.contextWindow);
-      return compaction.streamFn(model, context, {
+      const streamOptions = {
         ...options,
         ...(session.cacheRetention === undefined ? {} : { cacheRetention: session.cacheRetention }),
-      });
+      };
+      return lazyStream(
+        model,
+        async () =>
+          (async function* () {
+            let requestContext = await prepareModelCall({
+              model,
+              context,
+              options: streamOptions,
+              overflow: false,
+            });
+            let sent: typeof context | undefined;
+            yield* streamWithRetry(
+              model,
+              streamOptions,
+              (requestOptions) => {
+                sent = requestContext;
+                return registry.streamSimple(model, requestContext, requestOptions);
+              },
+              async () => {
+                if (overflowUsed) return false;
+                const replacement = await prepareModelCall({
+                  model,
+                  context,
+                  options: streamOptions,
+                  overflow: true,
+                });
+                if (isDeepStrictEqual(replacement, sent)) return false;
+                overflowUsed = true;
+                requestContext = replacement;
+                return true;
+              },
+              retry,
+            );
+          })(),
+        undefined,
+        streamOptions.signal,
+      );
     },
     initialState: {
       systemPrompt: session.systemPrompt,
@@ -122,7 +175,7 @@ export async function createAgent(
     },
   });
   agent.subscribe((event) => {
-    if (event.type === 'agent_start') compaction.startRun();
+    if (event.type === 'agent_start') overflowUsed = false;
   });
   if (history) {
     agent.subscribe((event) => {
@@ -146,7 +199,22 @@ export async function createAgent(
       }
     }
   });
-  return agent;
+  return { agent, ctx };
+}
+
+export async function createAgent(
+  session: SessionConfig | Session,
+  runtime: Runtime,
+  onEvent?: Parameters<Agent['subscribe']>[0],
+  onContextWindow?: (contextWindow: number) => void,
+  signal?: AbortSignal,
+): Promise<Agent> {
+  return (await buildAgent(session, runtime, onEvent, onContextWindow, signal)).agent;
+}
+
+export async function createAgentContext(session: Session, runtime: Runtime, signal?: AbortSignal) {
+  const { agent, ctx } = await buildAgent(session, runtime, undefined, undefined, signal);
+  return { ctx, nextRequest: () => nextRequest(agent, signal) };
 }
 
 export async function nextRequest(agent: Agent, signal?: AbortSignal) {
@@ -182,21 +250,31 @@ export async function run(
   signal?: AbortSignal,
 ): Promise<string> {
   signal?.throwIfAborted();
-  const agent = await createAgent(config, runtime);
-  signal?.throwIfAborted();
-  function cancel() {
-    return agent.abort();
-  }
-  signal?.addEventListener('abort', cancel, { once: true });
+  const sessionId = randomUUID();
   try {
-    await agent.prompt(text);
+    const agent = (await buildAgent(config, runtime, undefined, undefined, undefined, sessionId))
+      .agent;
+    signal?.throwIfAborted();
+    function cancel() {
+      return agent.abort();
+    }
+    signal?.addEventListener('abort', cancel, { once: true });
+    try {
+      await agent.prompt(text);
+    } finally {
+      signal?.removeEventListener('abort', cancel);
+    }
+    signal?.throwIfAborted();
+    const last = agent.state.messages.at(-1);
+    if (
+      last?.role !== 'assistant' ||
+      last.stopReason === 'error' ||
+      last.stopReason === 'aborted'
+    ) {
+      throw new Error(agent.state.errorMessage || 'No final answer');
+    }
+    return contentText(last.content);
   } finally {
-    signal?.removeEventListener('abort', cancel);
+    forgetSessionData(sessionId);
   }
-  signal?.throwIfAborted();
-  const last = agent.state.messages.at(-1);
-  if (last?.role !== 'assistant' || last.stopReason === 'error' || last.stopReason === 'aborted') {
-    throw new Error(agent.state.errorMessage || 'No final answer');
-  }
-  return contentText(last.content);
 }

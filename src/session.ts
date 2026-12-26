@@ -4,11 +4,12 @@ import {
   mkdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import type {
   AssistantMessage,
@@ -25,7 +26,9 @@ import { MODEL_THINKING_LEVELS } from '@earendil-works/pi-ai/providers/model-sch
 import { isMissing, requireDirectory, stateDir } from './config.ts';
 import { readAgentPrompt } from './project.ts';
 
-const local = new Map<string, unknown>();
+const memory = new Map<string | undefined, Map<string, unknown>>();
+const dataKey = /^[\w-]+$/;
+const dataDir = 'extension-data';
 
 export const idPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
@@ -47,7 +50,11 @@ export interface SessionConfig {
 
 export interface SessionMeta extends SessionConfig {
   parentId?: string;
-  providerData?: Record<string, unknown>;
+}
+
+export interface ExtensionData {
+  get<T = unknown>(key: string): T | undefined;
+  set(key: string, value: unknown): void;
 }
 
 export interface Session extends SessionMeta {
@@ -123,21 +130,6 @@ function sessionError(error: unknown, id: string): never {
   throw error;
 }
 
-function providerDataKey(provider: string, sessionId?: string) {
-  return sessionId === undefined ? provider : `${sessionId}:${provider}`;
-}
-
-function readMeta(path: string) {
-  try {
-    const value: unknown = JSON.parse(readFileSync(path, 'utf8'));
-    if (value && typeof value === 'object' && !Array.isArray(value))
-      return value as Record<string, unknown>;
-  } catch (error) {
-    if (!isMissing(error) && !(error instanceof SyntaxError)) throw error;
-  }
-  return undefined;
-}
-
 export function parseModel(value: unknown) {
   if (typeof value !== 'string') throw new Error('Expected model as provider/model');
   const slash = value.indexOf('/');
@@ -188,10 +180,69 @@ export function sessionDir(id: string) {
   return join(sessionsDir(), id);
 }
 
-export function writeJsonAtomic(dir: string, name: string, value: object | true) {
+export function writeJsonAtomic(dir: string, name: string, value: unknown) {
+  const data = JSON.stringify(value);
+  if (data === undefined) throw new Error('Expected a JSON value');
   const tmp = join(dir, `.${randomUUID()}`);
-  writeFileSync(tmp, JSON.stringify(value), { mode: 0o600 });
+  writeFileSync(tmp, data, { mode: 0o600 });
   renameSync(tmp, join(dir, name));
+}
+
+export function sessionData(sessionId?: string): ExtensionData {
+  // Unnamed, external and one-off session IDs stay in process memory without touching disk.
+  const directory =
+    sessionId !== undefined && idPattern.test(sessionId) && existsSync(sessionDir(sessionId))
+      ? join(sessionDir(sessionId), dataDir)
+      : undefined;
+  function validate(key: string) {
+    if (typeof key !== 'string' || !dataKey.test(key))
+      throw new Error('Invalid extension data key');
+    return key;
+  }
+  function path(key: string) {
+    if (!directory) throw new Error('Extension data requires a saved session');
+    return join(directory, `${validate(key)}.json`);
+  }
+  return {
+    get<T = unknown>(key: string): T | undefined {
+      if (!directory) {
+        validate(key);
+        return memory.get(sessionId)?.get(key) as T | undefined;
+      }
+      try {
+        return JSON.parse(readFileSync(path(key), 'utf8')) as T;
+      } catch (error) {
+        if (!isMissing(error) && !(error instanceof SyntaxError)) throw error;
+        return undefined;
+      }
+    },
+    set(key: string, value: unknown): void {
+      validate(key);
+      const data = JSON.stringify(value);
+      if (data === undefined) throw new Error('Expected a JSON value');
+      if (!directory) {
+        let values = memory.get(sessionId);
+        if (!values) {
+          values = new Map();
+          memory.set(sessionId, values);
+        }
+        values.set(key, JSON.parse(data));
+        return;
+      }
+      const file = path(key);
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+      writeJsonAtomic(dirname(file), `${validate(key)}.json`, value);
+    },
+  };
+}
+
+export function forgetSessionData(sessionId: string) {
+  memory.delete(sessionId);
+}
+
+export function clearExtensionData(sessionId: string) {
+  forgetSessionData(sessionId);
+  rmSync(join(sessionDir(sessionId), dataDir), { recursive: true, force: true });
 }
 
 export function createSession(options?: SessionOptions, parent?: Session): Session {
@@ -241,58 +292,4 @@ export async function readSession(
 
 export function readStatus(dir: string): SessionStatus {
   return JSON.parse(readFileSync(join(dir, 'status.json'), 'utf8'));
-}
-
-export function providerData<T = string>(
-  provider: string,
-  sessionId: string | undefined,
-  create: () => T,
-): T {
-  const cacheKey = providerDataKey(provider, sessionId);
-  const cached = local.get(cacheKey);
-  if (cached !== undefined) return cached as T;
-  if (sessionId === undefined || !idPattern.test(sessionId)) {
-    const value = create();
-    local.set(cacheKey, value);
-    return value;
-  }
-  const dir = sessionDir(sessionId);
-  const meta = readMeta(join(dir, 'meta.json'));
-  if (!meta) {
-    // One-off runs pass a random session ID; keep them process-local without creating files.
-    const value = create();
-    local.set(cacheKey, value);
-    return value;
-  }
-  const stored = meta.providerData;
-  const values =
-    stored && typeof stored === 'object' && !Array.isArray(stored)
-      ? (stored as Record<string, unknown>)
-      : {};
-  if (
-    Object.hasOwn(values, provider) &&
-    values[provider] !== undefined &&
-    values[provider] !== ''
-  ) {
-    const persisted = values[provider] as T;
-    local.set(cacheKey, persisted);
-    return persisted;
-  }
-  const value = create();
-  values[provider] = value;
-  meta.providerData = values;
-  writeJsonAtomic(dir, 'meta.json', meta);
-  local.set(cacheKey, value);
-  return value;
-}
-
-export function clearProviderData(sessionId: string) {
-  for (const cacheKey of local.keys()) {
-    if (cacheKey.startsWith(`${sessionId}:`)) local.delete(cacheKey);
-  }
-  const dir = sessionDir(sessionId);
-  const meta = readMeta(join(dir, 'meta.json'));
-  if (!meta || !('providerData' in meta)) return;
-  delete meta.providerData;
-  writeJsonAtomic(dir, 'meta.json', meta);
 }

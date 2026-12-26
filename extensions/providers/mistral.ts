@@ -4,7 +4,7 @@ import { arch, platform, release } from 'node:os';
 import { type Api, createProvider, type Model, type StreamOptions } from '@earendil-works/pi-ai';
 import { isRecord } from '@earendil-works/pi-ai/api/json-request';
 import { mistralConversationsApi } from '@earendil-works/pi-ai/compat';
-import { type ExtensionAPI, providerData } from 'slopq';
+import { type ExtensionAPI, sessionData } from 'slopq';
 
 const API = 'mistral-conversations';
 const BASE_URL = 'https://api.mistral.ai';
@@ -125,6 +125,14 @@ export default function register(api: ExtensionAPI) {
   const models = builtin.getModels();
   const known = new Set(models.map((model) => model.id));
   const transport = mistralConversationsApi();
+  function affinity(options: StreamOptions | undefined) {
+    const data = sessionData(options?.sessionId);
+    const existing = data.get<string>('mistral');
+    if (existing !== undefined) return existing;
+    const created = newSessionId();
+    data.set('mistral', created);
+    return created;
+  }
   const provider = createProvider({
     id: builtin.id,
     name: builtin.name,
@@ -136,11 +144,11 @@ export default function register(api: ExtensionAPI) {
     filterAllModels: builtin.filterAllModels,
     api: {
       stream: (model, context, options) => {
-        const session = providerData('mistral', options?.sessionId, newSessionId);
+        const session = affinity(options);
         return transport.stream(model, context, { ...options, ...vibeOptions(options, session) });
       },
       streamSimple: (model, context, options) => {
-        const session = providerData('mistral', options?.sessionId, newSessionId);
+        const session = affinity(options);
         return transport.streamSimple(model, context, {
           ...options,
           ...vibeOptions(options, session),

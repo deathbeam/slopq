@@ -261,6 +261,11 @@ test('named sessions persist Mistral affinity across fresh runtimes and processe
   assert.equal(requests[0].headers['x-affinity'], requests[1].headers['x-affinity']);
   const affinity = requests[0].headers['x-affinity'];
   assert.equal(affinity, (requests[0].body.metadata as Record<string, string>).session_id);
+  const stored = readFileSync(
+    join(h.env.XDG_STATE_HOME, `slopq/sessions/${session.id}/extension-data/mistral.json`),
+    'utf8',
+  );
+  assert.equal(JSON.parse(stored), affinity);
 
   const source = import.meta.resolve('../../../src/extensions.ts');
   const script = `

@@ -646,6 +646,106 @@ test('PTY command output is replaced, survives model output, and clears when emp
   await screen.done();
 });
 
+test('PTY shows a pending command while it runs, replaces it, and clears it when empty', async (t) => {
+  const h = home(t);
+  const { env, fake, ok, extension } = h;
+  fake();
+  const gate = join(env.HOME, 'command-gate');
+  const done = join(env.HOME, 'command-done');
+  env.COMMAND_GATE = gate;
+  env.COMMAND_DONE = done;
+  extension(
+    'slow.mjs',
+    `import { existsSync, writeFileSync } from 'node:fs';
+     export default api => {
+       async function wait() {
+         while (existsSync(process.env.COMMAND_GATE))
+           await new Promise(resolve => setTimeout(resolve, 10));
+       }
+       api.registerCommand('fast', (command, ctx) => {
+         command.action(() => ctx.print('fast-output'));
+       });
+       api.registerCommand('slow', (command, ctx) => {
+         command.action(async () => {
+           await wait();
+           ctx.print('slow-output');
+         });
+       });
+       api.registerCommand('slowfail', command => {
+         command.action(async () => {
+           await wait();
+           throw new Error('slow-failure');
+         });
+       });
+       api.registerCommand('quiet', command => {
+         command.action(async () => {
+           await wait();
+           writeFileSync(process.env.COMMAND_DONE, '');
+         });
+       });
+     }`,
+  );
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+  function text() {
+    return plain(screen.text());
+  }
+
+  const fast = text().length;
+  screen.type('/fast\r');
+  await until(() => text().slice(fast).includes('fast-output'));
+  assert.doesNotMatch(text().slice(fast), /… \/fast/);
+
+  writeFileSync(gate, '');
+  const slow = text().length;
+  screen.type('/slow\r');
+  await until(() => text().slice(slow).includes('… /slow'));
+  assert.doesNotMatch(text().slice(slow), /slow-output/);
+  rmSync(gate);
+  await until(() => text().slice(slow).includes('slow-output'));
+  await screen.resize(10, 71);
+  assert.match(screen.frame(), /slow-output/);
+  assert.doesNotMatch(screen.frame(), /… \/slow/);
+
+  writeFileSync(gate, '');
+  const failed = text().length;
+  screen.type('/slowfail\r');
+  await until(() => text().slice(failed).includes('… /slowfail'));
+  rmSync(gate);
+  await until(() => text().slice(failed).includes('slow-failure'));
+  await screen.resize(10, 70);
+  assert.match(screen.frame(), /Error:/);
+  assert.match(screen.frame(), /slow-failure/);
+  assert.doesNotMatch(screen.frame(), /… \/slowfail/);
+
+  writeFileSync(gate, '');
+  const quiet = text().length;
+  screen.type('/quiet\r');
+  await until(() => text().slice(quiet).includes('… /quiet'));
+  rmSync(gate);
+  await until(() => existsSync(done));
+  await screen.resize(10, 71);
+  assert.doesNotMatch(screen.frame(), /… \/quiet|\/quiet/);
+
+  writeFileSync(gate, '');
+  const escaped = text().length;
+  screen.type('/slow\r');
+  await until(() => text().slice(escaped).includes('… /slow'));
+  screen.type('\x1b');
+  await sleep(50);
+  await screen.resize(10, 70);
+  assert.doesNotMatch(screen.frame(), /… \/slow/);
+  rmSync(gate);
+  const afterEscape = text().length;
+  await until(() => text().slice(afterEscape).includes('slow-output'));
+  await screen.resize(10, 71);
+  assert.match(screen.frame(), /slow-output/);
+  assert.doesNotMatch(screen.frame(), /… \/slow/);
+
+  screen.type('\x03');
+  await screen.done();
+});
+
 test('PTY sending plain, literal slash, and unknown slash prompts clears command output', async (t) => {
   const h = home(t);
   const { env, fake, ok, messages, idle } = h;
@@ -1480,15 +1580,17 @@ test('PTY login failures and cancellation are ephemeral and restore the editor',
   let before = text().length;
   screen.type('/login fake --api-key\r');
   await until(() => text().slice(before).includes('Enter fake API key'));
+  assert.doesNotMatch(screen.text(), /… \/login/);
   screen.type('FAIL-SECRET\r');
   await until(() => text().slice(before).includes('Fake login rejected [redacted]'));
-  assert.doesNotMatch(screen.text(), /FAIL-SECRET/);
+  assert.doesNotMatch(screen.text(), /FAIL-SECRET|… \/login/);
 
   before = text().length;
   screen.type('/login fake --api-key\r');
   await until(() => text().slice(before).includes('Enter fake API key'));
   screen.type('SUCCESS-SECRET\r');
   await until(() => text().slice(before).includes('Logged in to fake'));
+  assert.doesNotMatch(screen.text(), /… \/login/);
   assert.deepEqual(readAuth(env), {
     fake: { type: 'api_key', key: 'SUCCESS-SECRET' },
   });

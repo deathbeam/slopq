@@ -220,8 +220,15 @@ export async function attach(
     commandOutput.clear();
     tui.requestRender();
   }
+  function showPending(command: string) {
+    if (!running || signal.aborted) return;
+    commandOutput.clear();
+    commandOutput.addChild(new Panel(theme.pending, '…', sanitizeText(oneLine(command))));
+    commandOutput.addChild(new Spacer());
+    tui.requestRender();
+  }
   function showOutput(command: string, output: string, error?: string) {
-    if (signal.aborted) return;
+    if (!running || signal.aborted) return;
     const text = sanitizeText(output).trimEnd();
     const title = sanitizeText(oneLine(command));
     commandOutput.clear();
@@ -237,6 +244,7 @@ export async function attach(
       // The auth prompt owns stdin and stdout until the editor resumes.
       tui.stop();
       running = false;
+      commandOutput.clear();
       interaction = createTerminalInteraction(signal);
       await slopq.login(provider, interaction, options);
     } finally {
@@ -338,6 +346,8 @@ export async function attach(
       })
       .exitOverride();
     let failure: string | undefined;
+    // Let a command that settles at once replace the pending panel before it renders.
+    queueMicrotask(() => showPending(text));
     const task = (async () => {
       installCommand(parser, target, registered.registrar, { ...context, print });
       return parser.parseAsync(helpTarget ? [target, '--help'] : args, { from: 'user' });

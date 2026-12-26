@@ -8,8 +8,9 @@ import {
   validateToolArguments,
 } from '@earendil-works/pi-ai';
 
-import { createSlopq } from '../../src/api.ts';
-import { bindTools, createRuntime, type ExtensionContext } from '../../src/extensions.ts';
+import { createSlopq, type ExtensionContext } from '../../src/api.ts';
+import { bindTools, createRuntime } from '../../src/extensions.ts';
+import { sessionData } from '../../src/session.ts';
 import { home } from './home.ts';
 
 export const cap = 50 * 1024;
@@ -47,6 +48,7 @@ export async function directTools(
     cwd: session.cwd,
     slopq,
     registry,
+    data: sessionData(session.id),
     messages: [],
     signal: undefined,
   });

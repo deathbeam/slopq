@@ -969,7 +969,8 @@ test('6. connection aborted makes a combo with another quota failure retryable',
     ...settings('retry-mixed-a/one', 'retry-mixed-b/two'),
     retry: { maxRetries: 1, baseDelayMs: 0, maxDelayMs: 0 },
   });
-  t.mock.method(console, 'error', () => {});
+  const warnings: string[] = [];
+  t.mock.method(console, 'error', (...parts: unknown[]) => warnings.push(parts.join(' ')));
   const firstCalls = script(first, () => earlyError('connection aborted'));
   const secondCalls = script(second, () =>
     secondCalls.length === 1 ? earlyError('insufficient_quota') : fauxAssistantMessage('recovered'),
@@ -982,6 +983,43 @@ test('6. connection aborted makes a combo with another quota failure retryable',
   const last = agent.state.messages.at(-1);
   assert.ok(last?.role === 'assistant');
   assert.equal(contentText(last.content), 'recovered');
+  assert.ok(
+    warnings.some(
+      (line) =>
+        line.includes('retry-mixed-a/one: connection aborted') &&
+        !line.includes('insufficient_quota'),
+    ),
+  );
+});
+
+test('6. a quota failure before a connection aborted failure is still retried', async (t) => {
+  const first = fauxProvider({ provider: 'retry-mixed-c', models: [{ id: 'one' }] });
+  const second = fauxProvider({ provider: 'retry-mixed-d', models: [{ id: 'two' }] });
+  const h = streamHome(t, [first.provider, second.provider], {
+    ...settings('retry-mixed-c/one', 'retry-mixed-d/two'),
+    retry: { maxRetries: 1, baseDelayMs: 0, maxDelayMs: 0 },
+  });
+  const warnings: string[] = [];
+  t.mock.method(console, 'error', (...parts: unknown[]) => warnings.push(parts.join(' ')));
+  const firstCalls = script(first, () =>
+    firstCalls.length === 1 ? earlyError('insufficient_quota') : fauxAssistantMessage('recovered'),
+  );
+  const secondCalls = script(second, () => earlyError('connection aborted'));
+  const session = createSession({ model: 'combo/cheap', cwd: h.env.HOME });
+  const agent = await freshAgent(session);
+  await agent.prompt('question');
+  assert.equal(firstCalls.length, 2);
+  assert.equal(secondCalls.length, 1);
+  const last = agent.state.messages.at(-1);
+  assert.ok(last?.role === 'assistant');
+  assert.equal(contentText(last.content), 'recovered');
+  assert.ok(
+    warnings.some(
+      (line) =>
+        line.includes('retry-mixed-d/two: connection aborted') &&
+        !line.includes('insufficient_quota'),
+    ),
+  );
 });
 
 test('6. quota on every combo member is not retried and names every member', async (t) => {

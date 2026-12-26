@@ -18,7 +18,6 @@ import {
   hasOutput,
   isAborted,
   isRetryableError,
-  markComboRetryable,
   parseModel,
   readSettings,
 } from 'slopq';
@@ -178,12 +177,12 @@ export default function register(api: ExtensionAPI) {
       if (!failed) return;
     }
     if (last) {
-      const errorMessage = `Combo ${name} failed: ${failures
+      const retryable = failures.filter((failure) => failure.retryable);
+      // Retryable failures must stay visible so a permanent member error cannot hide them from retry classification.
+      const errorMessage = `Combo ${name} failed: ${(retryable.length ? retryable : failures)
         .map(({ key, message }) => `${key}: ${message}`)
         .join('; ')}`;
-      const error = { ...last.error, errorMessage };
-      if (failures.some((failure) => failure.retryable)) markComboRetryable(error);
-      yield { ...last, error };
+      yield { ...last, error: { ...last.error, errorMessage } };
     }
   }
 

@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { type Api, createProvider, type Model, type StreamOptions } from '@earendil-works/pi-ai';
 import { isRecord } from '@earendil-works/pi-ai/api/json-request';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/compat';
-import { type ExtensionAPI, providerData } from 'slopq';
+import { type ExtensionAPI, sessionData } from 'slopq';
 
 const API = 'openai-completions';
 const MODELS_URL = 'https://opencode.ai/inference/v1/models';
@@ -187,7 +187,12 @@ export default function register(api: ExtensionAPI) {
   const models = builtin.getAllModels?.() ?? builtinChats;
   const known = new Set(models.map((model) => model.id));
   function sessionId(options: StreamOptions | undefined) {
-    return providerData('opencode', options?.sessionId, () => `ses_${generatedId(true)}`);
+    const data = sessionData(options?.sessionId);
+    const existing = data.get<string>('opencode');
+    if (existing !== undefined) return existing;
+    const created = `ses_${generatedId(true)}`;
+    data.set('opencode', created);
+    return created;
   }
   const provider = createProvider({
     id: builtin.id,

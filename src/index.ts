@@ -4,10 +4,14 @@ export const slopq: Slopq = createSlopq();
 
 export type {
   EventsOptions,
+  ExtensionContext,
+  ExtensionData,
   InventoryOptions,
   ListSessionsOptions,
+  NextRequest,
   PromptOptions,
   RunOptions,
+  SessionOperation,
   Slopq,
   SlopqContext,
 } from './api.ts';
@@ -19,10 +23,10 @@ export { alignedRows, withCompletionKind } from './commands.ts';
 export { isMissing, readSettings } from './config.ts';
 
 export type {
+  BeforeModelCallContext,
   CommandContext,
   CommandRegistrar,
   ExtensionAPI,
-  ExtensionContext,
   ExtensionHooks,
   ExtensionTool,
 } from './extensions.ts';
@@ -31,7 +35,10 @@ export type { FileLockOptions } from './lock.ts';
 export { withFileLock } from './lock.ts';
 export type { ListModelsOptions } from './models.ts';
 export type { AgentInfo, SkillInfo } from './project.ts';
-export { emptyEvent, hasOutput, isAborted, isRetryableError, markComboRetryable } from './retry.ts';
+
+export { emptyEvent, hasOutput, isAborted, isRetryableError, streamWithRetry } from './retry.ts';
+
+export { withSignal } from './signal.ts';
 
 export type {
   Session,
@@ -43,9 +50,9 @@ export type {
   SessionSummary,
 } from './session.ts';
 
-export { parseModel, providerData } from './session.ts';
+export { parseModel, sessionData } from './session.ts';
 export { disappeared } from './runner.ts';
 
-export { formatTokens, hasContent, oneLine, sanitizeText, sessionSubject } from './text.ts';
+export { formatTokens, oneLine, sanitizeText, sessionSubject } from './text.ts';
 
 export { appendTruncationNote, createOutputCollector } from './truncate.ts';
