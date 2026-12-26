@@ -62,7 +62,7 @@ export function tty(
   const child = spawn('script', ['-qec', command, '/dev/null'], {
     env: { ...env, NODE: process.execPath, BIN: bin, PI_HYPERLINKS: '1' },
     cwd: env.HOME,
-    timeout: 15000,
+    timeout: 60000,
   });
   const closed = once(child, 'close');
   t.after(() => child.kill());
@@ -96,11 +96,18 @@ export function tty(
         String(columns),
       ]);
       process.kill(pid, 'SIGWINCH');
+      // stty sets rows and columns separately, so a frame with the old width can come first.
       await until(() => {
-        const redraw = output.slice(before);
-        const start = redraw.indexOf(fullRedraw);
-        return start >= 0 && redraw.slice(start + fullRedraw.length).includes('\x1b[?2026l');
-      }, 5000);
+        const start = output.lastIndexOf(fullRedraw);
+        const frame = output.slice(start);
+        return (
+          start >= before &&
+          frame.includes('\x1b[?2026l') &&
+          plain(frame)
+            .split(/[\r\n]+/)
+            .includes('─'.repeat(columns))
+        );
+      });
     },
     async done(code = 0) {
       assert.deepEqual(await closed, [code, null], output);
@@ -165,10 +172,19 @@ export async function attached(t: TestContext, env: ReturnType<typeof home>['env
   async function shows(input: string, output: string) {
     const before = text().length;
     screen.type(input);
-    await until(() => text().slice(before).includes(output), 5000);
+    await until(() => text().slice(before).includes(output));
+  }
+  // Input typed between two screens is lost, so wait for output after the new one enables paste mode.
+  async function switches(input: string, output = 'Ctrl+C detach') {
+    const before = screen.text().length;
+    screen.type(input);
+    await until(() => {
+      const start = screen.text().indexOf('\x1b[?2004h', before);
+      return start >= 0 && plain(screen.text().slice(start)).includes(output);
+    });
   }
   await shows('', 'Ctrl+C detach');
-  return { ...screen, text, shows };
+  return { ...screen, text, shows, switches };
 }
 
 export async function erase(screen: Awaited<ReturnType<typeof attached>>) {

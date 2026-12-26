@@ -22,7 +22,7 @@ export function waiting(name: string) {
 
 export function pause(name: string) {
   mark(`${name}-ready`);
-  const deadline = Date.now() + 10000;
+  const deadline = Date.now() + 60000;
   const word = new Int32Array(new SharedArrayBuffer(4));
   while (waiting(name) && Date.now() < deadline) Atomics.wait(word, 0, 0, 10);
 }

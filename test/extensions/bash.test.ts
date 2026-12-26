@@ -213,7 +213,8 @@ test('bash cancellation kills a wrapped command', async (t) => {
   const controller = new AbortController();
   t.after(() => controller.abort());
   const pending = h.bash(`echo $$ > ${pidFile}; exec sleep 30`, controller.signal);
-  await until(() => existsSync(pidFile) && existsSync(fake.argv));
+  // The shell creates the file before it writes the PID.
+  await until(() => existsSync(fake.argv) && existsSync(pidFile) && statSync(pidFile).size);
   controller.abort();
   await assert.rejects(pending, /Bash cancelled/);
   const pid = Number(readFileSync(pidFile, 'utf8'));

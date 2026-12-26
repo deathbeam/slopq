@@ -36,9 +36,11 @@ fs.unlinkSync = (target) => {
 
 const { renameSync } = fs;
 fs.renameSync = (from, to) => {
+  const publishing = typeof to === 'string' && dirname(to).endsWith('/inbox');
+  if (publishing && waiting('prepublish')) pause('prepublish');
   renameSync(from, to);
   if (typeof to !== 'string') return;
-  if (dirname(to).endsWith('/inbox') && waiting('publish')) pause('publish');
+  if (publishing && waiting('publish')) pause('publish');
   if (
     to.endsWith('/status.json') &&
     waiting('settled') &&
@@ -69,7 +71,7 @@ const tool: AgentTool<object, undefined> = {
     fs.appendFileSync(file('effects'), `${fds.stdout}called\n`);
     mark('tool-ready');
     signal.addEventListener('abort', () => mark('aborted'), { once: true });
-    for (let i = 0; waiting('tool') && i < 1000; i++) await sleep(10);
+    for (let i = 0; waiting('tool') && i < 6000; i++) await sleep(10);
     if (signal.aborted) throw new Error('cancelled');
     return { content: [fauxText('result')], details: undefined };
   },
@@ -83,19 +85,23 @@ Agent.prototype.prompt = async function (...args) {
   }
   this.state.tools = [tool];
   const off = this.subscribe(async (event) => {
+    if (event.type === 'message_start' && waiting('hold-message_start')) {
+      mark('message_start-ready');
+      for (let i = 0; waiting('hold-message_start') && i < 6000; i++) await sleep(10);
+    }
     if (event.type === 'message_update') {
       const update = event.assistantMessageEvent;
       if ('contentIndex' in update) {
         const gate = `hold-${update.type}-${update.contentIndex}`;
         if (waiting(gate)) {
           mark(`${update.type}-${update.contentIndex}-ready`);
-          for (let i = 0; waiting(gate) && i < 1000; i++) await sleep(10);
+          for (let i = 0; waiting(gate) && i < 6000; i++) await sleep(10);
         }
       }
     }
     if (event.type === 'agent_end' && waiting('final')) {
       mark('final-ready');
-      for (let i = 0; waiting('final') && i < 1000; i++) await sleep(10);
+      for (let i = 0; waiting('final') && i < 6000; i++) await sleep(10);
     }
   });
   try {

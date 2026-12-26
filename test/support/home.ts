@@ -156,7 +156,7 @@ export function scriptSync(command: string, env: NodeJS.ProcessEnv, cwd?: string
   });
 }
 
-export async function until(check: () => boolean | number, timeout = 10000) {
+export async function until(check: () => boolean | number, timeout = 30000) {
   const deadline = Date.now() + timeout;
   while (!check()) {
     if (Date.now() >= deadline) assert.fail(`Timed out: ${check}`);

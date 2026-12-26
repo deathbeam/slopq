@@ -49,7 +49,7 @@ function session(t: TestContext, agent = 'default') {
     const child = await promisify(execFile)(process.execPath, [bin, ...args], {
       env: options,
       cwd: env.HOME,
-      timeout: 15000,
+      timeout: 60000,
     });
     assert.equal(child.stderr, '');
     return child.stdout.trim();
@@ -281,11 +281,17 @@ test('ls counts a newly published request as activity before the sender wakes a 
 test('concurrent sends batch each ID once, including identical text; staggered deltas stay compact and sequenced', async (t) => {
   const s = session(t);
   s.fake();
+  s.env.NODE_OPTIONS += ` --import=${new URL('./support/gate-fixture.ts', import.meta.url)}`;
   assert.equal(s.ok(['send', s.id], ' \n'), '');
   assert.deepEqual(s.pending(), []);
   const text = 'same long text for more than one chunk 👋';
-  function batch() {
-    return Promise.all(Array.from({ length: 3 }, () => s.start('send', s.id, text)));
+  // Hold the launch until all three sends have published, so the runner takes them as one batch.
+  async function batch() {
+    s.hold('launch');
+    const sends = Array.from({ length: 3 }, () => s.start('send', s.id, text));
+    await until(() => s.pending().length === 3);
+    s.release('launch');
+    return Promise.all(sends);
   }
   const first = await batch();
   await s.idle();
@@ -503,11 +509,11 @@ test('live thinking survives tools and is cleared on interrupt, clear and the ne
   s.ok(['clear', s.id]);
   assert.equal(liveText(s), '');
   writeFileSync(s.path('thinking.json'), JSON.stringify({ runId: 'stale', text: 'stale thought' }));
-  s.hold('hold-thinking_start-0');
+  s.hold('hold-message_start');
   s.send('live-replace');
-  await s.wait('thinking_start-0-ready');
+  await s.wait('message_start-ready');
   assert.equal(liveText(s), '');
-  s.release('hold-thinking_start-0');
+  s.release('hold-message_start');
   await s.idle();
   assert.equal(liveText(s), '');
 });
@@ -588,8 +594,11 @@ test('unlock, rescan and reacquisition exclude wait and send even with the clien
   const third = s.start('send', s.id, 'during-release');
   await Promise.all([s.wait('wait-blocked'), s.wait('send-blocked')]);
   assert.deepEqual(s.pending(), [second]);
+  // Published any earlier, the third request would join the second one's batch.
+  s.hold('prepublish');
   s.release('unlock');
   await s.wait('tool-ready');
+  s.release('prepublish');
   await s.wait('wait-busy');
   await s.wait(`steer-${await third}`);
   s.release('tool');

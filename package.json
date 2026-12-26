@@ -29,7 +29,7 @@
     "check": "tsc --noEmit && oxlint . && oxfmt --check \"**/*.{ts,json}\"",
     "fix": "oxlint --fix .; oxfmt --write \"**/*.{ts,json}\" && oxlint --fix .",
     "pack": "npm run build && npm pack ./dist",
-    "test": "nice node --test --test-concurrency=8 \"test/**/*.test.ts\""
+    "test": "nice node --test --test-concurrency=$(( $(nproc) < 8 ? $(nproc) : 8 )) \"test/**/*.test.ts\""
   },
   "dependencies": {
     "@earendil-works/pi-agent-core": "1.12.0",

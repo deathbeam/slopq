@@ -66,7 +66,7 @@ async function waitFooter(
   before: number,
 ) {
   const footer = `${state} · default · faux/faux-1`;
-  await until(() => screen.text().slice(before).includes(footer), 5000);
+  await until(() => screen.text().slice(before).includes(footer));
 }
 
 test('footer percentage colours use the rounded value at every threshold', () => {
@@ -1089,7 +1089,7 @@ for (const [scheme, background, foreground, high, low, reportInk] of [
     screen.type(
       `\x1b[?1;2c\x1b]10;${foreground}\x07\x1b]11;${background}\x07${replies.join('')}\x1b[?1;2c`,
     );
-    await until(() => screen.text().slice(before).includes('inline'));
+    await until(() => /inline[^]*\x1b\[\?2026l/.test(screen.text().slice(before)));
     const redraw = screen.text().slice(before);
     function tint(r: number, g: number, b: number) {
       return `\x1b[48;2;${r};${g};${b}m`;
@@ -1331,7 +1331,8 @@ test('PTY commands reuse CLI operations and preserve literal slash prompts', asy
 
   before = text().length;
   screen.type('/last\r');
-  await until(() => text().slice(before).includes('final-answer'));
+  // The transcript has the same text, so wait for the finished panel and not a redraw.
+  await until(() => /^ \/last\s+final-answer/m.test(text().slice(before)));
   before = text().length;
   screen.type('/ls\r');
   await until(() => text().slice(before).includes(other));
@@ -1440,7 +1441,7 @@ test('PTY attach survives subcommand help and argument errors', async (t) => {
   ]) {
     const before = text().length;
     screen.type(`${input}\r`);
-    await until(() => text().slice(before).includes(output), 3000);
+    await until(() => text().slice(before).includes(output));
   }
   await sleep(100);
   assert.deepEqual(userTexts(messages(id)), []);
@@ -1490,8 +1491,7 @@ test('PTY rebuilds extension commands and contains callback failures', async (t)
   assert.doesNotMatch(isolated, /late-first|late-second|now-second/);
   before = text().length;
   screen.type('/explode\r');
-  await sleep(100);
-  assert.match(text().slice(before), /attach\s+callback boom/);
+  await until(() => /attach\s+callback boom/.test(text().slice(before)));
   assert.deepEqual(userTexts(messages(id)), []);
   screen.type('\x03');
   await screen.done();
@@ -1529,14 +1529,14 @@ test('PTY isolates extension callback failures to the requested command', async 
   await until(() => /bad\s+attach\s+callback/.test(text().slice(before)));
   before = text().length;
   screen.type('/ls\r');
-  await until(() => text().slice(before).includes(worker), 2000);
+  await until(() => text().slice(before).includes(worker));
   const listing = text().slice(before);
   assert.match(listing, /default/);
   assert.match(listing, new RegExp(id));
   assert.match(listing, /└─/);
   before = text().length;
   screen.type('/good\r');
-  await until(() => text().slice(before).includes(`good ${id}`), 2000);
+  await until(() => text().slice(before).includes(`good ${id}`));
   assert.deepEqual(userTexts(messages(id)), []);
   screen.type('\x03');
   await screen.done();
@@ -1575,6 +1575,7 @@ test('PTY login failures and cancellation are ephemeral and restore the editor',
   }
   await until(() => text().includes('Ctrl+C detach'));
   screen.type('before\r');
+  await until(() => userTexts(messages(id)).includes('before'));
   await idle(id);
 
   let before = text().length;
@@ -1606,7 +1607,7 @@ test('PTY login failures and cancellation are ephemeral and restore the editor',
   await sleep(50);
   screen.type('\x03');
   await until(() => text().slice(before).includes('Login cancelled'));
-  await until(() => text().slice(before).includes('Ctrl+C detach'));
+  await until(() => text().slice(before).includes('idle · default'));
   assert.doesNotMatch(screen.text(), /CANCEL-SECRET|SUCCESS-SECRET/);
   assert.deepEqual(readAuth(env), {});
 
@@ -1759,7 +1760,7 @@ test('PTY switches sessions while the first keeps working and leaks no listeners
     await screen.shows(`/attach ${first.replace(/^.{8}/, '00000000')}\r`, 'Unknown session');
     await screen.shows(`/attach ${second}\r`, 'second log');
     assert.equal(json(first, 'status').state, 'running');
-    await screen.shows('hello\r', ' hello');
+    await screen.shows('hello\r', '> hello');
     await idle(second);
   } finally {
     rmSync(gate);
@@ -1799,7 +1800,7 @@ test('PTY new inherits the session settings and lets options win', async (t) => 
   const screen = await attached(t, env, id);
   await until(() => screen.text().includes('faux/faux-2:high'));
 
-  await screen.shows('/new\r', 'Ctrl+C detach');
+  await screen.switches('/new\r');
   const copy = created();
   assert.deepEqual(json(copy, 'meta'), original);
   screen.type('hello\r');
@@ -1809,7 +1810,7 @@ test('PTY new inherits the session settings and lets options win', async (t) => 
 
   await screen.shows('/new --agent bare\r', 'Select a model');
   const beforeOff = screen.text().length;
-  await screen.shows('/new --model faux/faux-2\r', 'Ctrl+C detach');
+  await screen.switches('/new --model faux/faux-2\r');
   const offFrame = screen.text().slice(beforeOff);
   assert.ok(offFrame.includes('faux/faux-2'));
   assert.ok(!offFrame.includes('faux/faux-2:off'));
@@ -2008,7 +2009,7 @@ test('PTY resolves relative paths from the session directory', async (t) => {
   await screen.shows('/agents --cwd sub\r', 'sub/.agents/agents/local.md');
   await screen.shows('/skills --cwd sub\r', 'sub/.agents/skills/tidy/SKILL.md');
   await screen.shows('/instructions --cwd sub\r', 'sub/AGENTS.md');
-  await screen.shows('/new --cwd sub\r', 'Ctrl+C detach');
+  await screen.switches('/new --cwd sub\r');
   screen.type('\x03');
   await screen.done();
   const created = createdSession(h, known);

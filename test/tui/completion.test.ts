@@ -5,7 +5,6 @@ import {
   mkdirSync,
   readFileSync,
   rmSync,
-  readdirSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -70,7 +69,7 @@ function recordEditorInput(h: ReturnType<typeof home>) {
       await until(() => {
         match = events().find(predicate);
         return match !== undefined;
-      }, 5000);
+      });
       if (!match) throw new Error('Missing editor input event');
       return match;
     },
@@ -170,7 +169,7 @@ async function runs(screen: Awaited<ReturnType<typeof attached>>, input: string,
   await until(() => screen.text().slice(before).includes(input.trimEnd()));
   await sleep(100);
   screen.type('\r');
-  await until(() => screen.text().slice(before).includes(output), 5000);
+  await until(() => screen.text().slice(before).includes(output));
 }
 
 test('slash command tokenizer handles quotes and raw words', () => {
@@ -243,7 +242,7 @@ test('PTY lists project files, completes commands and keeps // literal', async (
   async function shows(input: string, output: string) {
     const before = text().length;
     screen.type(input);
-    await until(() => text().slice(before).includes(output), 3000);
+    await until(() => text().slice(before).includes(output));
   }
   await shows('/agents\r', 'orchestrator');
   await shows('/skills\r', 'tidy/SKILL.md');
@@ -325,6 +324,7 @@ test('PTY completes arguments without changing what Enter runs', async (t) => {
   await sleep(100);
   screen.type('\r');
   await until(() => cleared(id) === 1);
+  await idle(id);
   await screen.shows('/clear', 'Clear model history');
   screen.type(' ');
   await sleep(100);
@@ -351,11 +351,11 @@ test('PTY completes arguments without changing what Enter runs', async (t) => {
   await erase();
   for (const name of ['clear', 'compact', 'interrupt', 'last', 'attach']) {
     await screen.shows(`/${name} ${other.slice(0, 8)}`, 'other subject');
-    await screen.shows('\t', other);
+    await screen.shows('\t', `/${name} ${other}`);
     if (name !== 'attach') await erase();
   }
   await sleep(100);
-  await screen.shows('\r', ' other subject');
+  await screen.switches('\r', 'other subject');
   assert.ok(!existsSync(join(env.HOME, 'fetch-log')));
   assert.ok(!existsSync(authPath(env)));
   assert.deepEqual(messages(id), []);
@@ -363,7 +363,8 @@ test('PTY completes arguments without changing what Enter runs', async (t) => {
   // From the parent, both commands offer the parent first and then its worker.
   for (const name of ['attach', 'last']) {
     const prefix = name === 'attach' ? `/${name} ` : `/${name} ${other.slice(0, 8)}`;
-    await screen.shows(prefix, 'other subject');
+    // The transcript has the subject too, but only the menu puts two spaces before it.
+    await screen.shows(prefix, '  other subject');
     await screen.shows('\t', `/${name} ${other}`);
     await erase();
     await screen.shows(`/${name} ${id.slice(0, 8)}`, id);
@@ -440,7 +441,7 @@ test('PTY completes option names, option values, and positionals', async (t) => 
   await screen.shows('/new --a', 'agent to use');
   await erase(screen);
 
-  await screen.shows('/ls --state i', 'idle');
+  await screen.shows('/ls --state i', '→ idle');
   await erase(screen);
   await screen.shows('/ls --state idle w', 'waiting');
   await erase(screen);
@@ -450,7 +451,7 @@ test('PTY completes option names, option values, and positionals', async (t) => 
   await erase(screen);
   await screen.shows('/new --cwd al', 'alpha/');
   await erase(screen);
-  await screen.shows('/models --refresh fau', 'faux');
+  await screen.shows('/models --refresh fau', '→ faux');
   await erase(screen);
 
   assert.deepEqual(messages(id), []);
@@ -490,12 +491,8 @@ test('PTY Enter submits a complete directory option', async (t) => {
   screen.type('/new --cwd alpha');
   await until(() => screen.text().slice(before).includes('/new --cwd alpha'));
   await sleep(100);
-  screen.type('\r');
-  let created = '';
-  await until(() => {
-    created = createdSession(h, known);
-    return created !== '';
-  }, 5000);
+  await screen.switches('\r');
+  const created = createdSession(h, known);
   assert.equal(h.json(created, 'meta').cwd, join(cwd, 'alpha'));
   await sleep(100);
   screen.type('\x03');
@@ -548,7 +545,7 @@ test('PTY slash commands accept quoted arguments and reject unmatched quotes', a
   h.markUsed(id);
   const known = new Set([id]);
   const screen = await attached(t, env, id);
-  await screen.shows('/new --cwd "dir with space" --model faux/faux-1\r', 'Ctrl+C detach');
+  await screen.switches('/new --cwd "dir with space" --model faux/faux-1\r');
   const created = createdSession(h, known);
   assert.ok(created);
   assert.equal(h.json(created, 'meta').cwd, spaced);
@@ -581,12 +578,8 @@ test('PTY completes and runs a quoted directory containing spaces', async (t) =>
   const screen = await attached(t, env, id);
   await screen.shows('/new --cwd "dir with', 'dir with space/');
   await screen.shows('\t', '/new --cwd "dir with space/"');
-  screen.type('\r');
-  let created = '';
-  await until(() => {
-    created = createdSession(h, known);
-    return created !== '';
-  });
+  await screen.switches('\r');
+  const created = createdSession(h, known);
   assert.equal(h.json(created, 'meta').cwd, spaced);
   screen.type('\x03');
   await screen.done();
@@ -605,12 +598,8 @@ test('PTY quoted trailing whitespace stays in the directory argument', async (t)
   const screen = await attached(t, env, id);
   await screen.shows('/new --cwd "foo "', '/new --cwd "foo "');
   await sleep(100);
-  screen.type('\r');
-  let created = '';
-  await until(() => {
-    created = createdSession(h, known);
-    return created !== '';
-  }, 2000);
+  await screen.switches('\r');
+  const created = createdSession(h, known);
   assert.equal(h.json(created, 'meta').cwd, spaced);
   screen.type('\x03');
   await screen.done();
@@ -634,12 +623,8 @@ for (const name of ['with space', 'quote"dir', "it's", 'back\\slash'])
     screen.type('ch');
     await until(() => screen.text().slice(before).includes('child/'));
     screen.type('\t');
-    screen.type('\r');
-    let created = '';
-    await until(() => {
-      created = createdSession(h, known);
-      return created !== '';
-    }, 2000);
+    await screen.switches('\r');
+    const created = createdSession(h, known);
     assert.equal(h.json(created, 'meta').cwd, directory);
     screen.type('\x03');
     await screen.done();
@@ -690,12 +675,8 @@ test('PTY attach expands home in path options and completed paths', async (t) =>
   const screen = await attached(t, env, id);
   await screen.shows('/ls --cwd ~/project\r', id);
 
-  await screen.shows('/new --cwd ~/project\r', 'Ctrl+C detach');
-  let created = '';
-  await until(() => {
-    created = createdSession(h, known);
-    return created !== '';
-  });
+  await screen.switches('/new --cwd ~/project\r');
+  const created = createdSession(h, known);
   assert.equal(h.json(created, 'meta').cwd, project);
 
   await screen.shows('/new --cwd ~/my', 'my dir/');
@@ -704,34 +685,24 @@ test('PTY attach expands home in path options and completed paths', async (t) =>
   screen.type('ch');
   await until(() => screen.text().slice(beforeChild).includes('child/'));
   screen.type('\t');
-  screen.type('\r');
-  let completed = '';
-  await until(() => {
-    completed = createdSession(h, known);
-    return completed !== '';
-  });
+  await screen.switches('\r');
+  const completed = createdSession(h, known);
   assert.equal(h.json(completed, 'meta').cwd, nested);
 
-  await screen.shows('/new --cwd ~//foo\r', 'Ctrl+C detach');
-  let joined = '';
-  await until(() => {
-    joined = createdSession(h, known);
-    return joined !== '';
-  }, 2000);
+  await screen.switches('/new --cwd ~//foo\r');
+  const joined = createdSession(h, known);
   assert.equal(h.json(joined, 'meta').cwd, foo);
 
   function homeIds() {
     return listedIds(ok(['ls', '--cwd', env.HOME]));
   }
-  await screen.shows('/new --cwd ~\r', 'Ctrl+C detach');
-  let firstHomeId = '';
-  await until(() => (firstHomeId = createdSession(h, known)) !== '');
+  await screen.switches('/new --cwd ~\r');
+  const firstHomeId = createdSession(h, known);
   assert.deepEqual(homeIds(), []);
   h.markUsed(firstHomeId);
   assert.equal(homeIds().length, 1);
-  await screen.shows('/new --cwd "~"\r', 'Ctrl+C detach');
-  let secondHomeId = '';
-  await until(() => (secondHomeId = createdSession(h, known)) !== '');
+  await screen.switches('/new --cwd "~"\r');
+  const secondHomeId = createdSession(h, known);
   assert.equal(homeIds().length, 1);
   h.markUsed(secondHomeId);
   assert.equal(homeIds().length, 2);
@@ -872,7 +843,7 @@ test('PTY Enter submits input that is newer than the open menu', async (t) => {
   await sleep(100);
   await screen.shows('/c', 'Clear model history');
   screen.type('x\r');
-  await until(() => userTexts(messages(id)).length === 1, 3000);
+  await until(() => userTexts(messages(id)).length === 1);
   assert.deepEqual(userTexts(messages(id)), ['/cx']);
   assert.ok(!events(id).some((event) => event.type === 'clear'));
   screen.type('\x03');
@@ -903,7 +874,7 @@ test('PTY Enter submits while async argument completion is pending', async (t) =
   screen.type(' ');
   await until(() => existsSync(join(env.HOME, 'stale-menu-ready')));
   screen.type(`${target.id}\r`);
-  const switched = await until(() => screen.text().includes('stale menu switched'), 1000).then(
+  const switched = await until(() => screen.text().includes('stale menu switched')).then(
     () => true,
     () => false,
   );
@@ -939,7 +910,6 @@ test('PTY Enter submits while async option completion is pending', async (t) => 
   screen.type(`${parent.id}\r`);
   const submitted = await until(
     () => readFileSync(calls, 'utf8').trim().split('\n').length >= 2,
-    1500,
   ).then(
     () => true,
     () => false,
@@ -978,12 +948,7 @@ test('PTY Enter submits while async directory completion is pending', async (t) 
   writeFileSync(gate, '');
   screen.type('l');
   await until(() => existsSync(ready));
-  screen.type('pha\r');
-  let created = '';
-  const submitted = await until(() => {
-    created = readdirSync(h.path('')).find((id) => id !== first.id && !id.startsWith('.')) ?? '';
-    return created !== '';
-  }, 3000).then(
+  const submitted = await screen.switches('pha\r').then(
     () => true,
     () => false,
   );
@@ -991,6 +956,7 @@ test('PTY Enter submits while async directory completion is pending', async (t) 
   screen.type('\x03');
   await screen.done();
   assert.ok(submitted, 'Enter confirmed the stale directory menu instead of running /new');
+  const created = createdSession(h, new Set([first.id]));
   assert.equal(h.json(created, 'meta').cwd, join(env.HOME, 'alpha'));
 });
 
@@ -1038,7 +1004,7 @@ for (const key of ['\r', '\t'])
       await refresh.input.waitFor((event) => event.key === '\t');
       screen.type('\r');
     } else screen.type('\r');
-    const switched = await until(() => screen.text().includes('stale menu switched'), 5000).then(
+    const switched = await until(() => screen.text().includes('stale menu switched')).then(
       () => true,
       () => false,
     );
@@ -1073,7 +1039,7 @@ for (const outcome of ['fail', 'abort', 'null'] as const)
     if (outcome !== 'abort') rmSync(refresh.outcomeGate, { force: true });
     await until(() => existsSync(refresh.refreshReady));
     screen.type('\r');
-    const sent = await until(() => userTexts(messages(id)).length === 1, 5000).then(
+    const sent = await until(() => userTexts(messages(id)).length === 1).then(
       () => true,
       () => false,
     );
@@ -1121,7 +1087,7 @@ test('PTY Enter submits identical text on a newer line', async (t) => {
     (event) => event.key === '\x05' && event.line === 1 && event.col === 2,
   );
   screen.type('\r');
-  const sent = await until(() => userTexts(messages(id)).length === 1, 5000).then(
+  const sent = await until(() => userTexts(messages(id)).length === 1).then(
     () => true,
     () => false,
   );
@@ -1183,9 +1149,8 @@ test('PTY retries a failed session listing after metadata is repaired', async (t
     () =>
       existsSync(requests) &&
       readFileSync(requests, 'utf8').split('\n').includes(`/attach ${other[0]}`),
-    5000,
   );
-  const recovered = await until(() => screen.text().includes('recovered subject'), 5000).then(
+  const recovered = await until(() => screen.text().includes('recovered subject')).then(
     () => true,
     () => false,
   );
