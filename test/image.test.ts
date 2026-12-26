@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { contentText } from '@earendil-works/pi-ai';
+import { contentText, fauxAssistantMessage } from '@earendil-works/pi-ai';
 import { slopq } from 'slopq';
 
 import { createSlopq } from '../src/api.ts';
 import { loadImage } from '../src/image.ts';
 import { loadSession, type SessionMessage } from '../src/session.ts';
+import { faux } from './support/faux.ts';
 import { holdRunnerLock, localHome } from './support/home.ts';
 
 const png =
@@ -107,6 +108,100 @@ test('client send queues image file references and rejects bad input before queu
     { type: 'text', text: 'look' },
     { type: 'image', data: png, mimeType: 'image/png' },
   ]);
+});
+
+test('CLI run --image delivers the image to the faux model and leaves no session or image files', async (t) => {
+  const h = localHome(t);
+  const requests = join(h.env.HOME, 'requests.jsonl');
+  h.env.NODE_OPTIONS = `--import=${new URL('./support/image-fixture.ts', import.meta.url).href}`;
+  h.env.FAUX_REQUEST_LOG = requests;
+  writeFileSync(join(h.env.HOME, 'shot.png'), Buffer.from(png, 'base64'));
+  assert.equal(h.ok(['run', '--model', 'faux/faux-1', '--image', 'shot.png', 'look']), 'look\n');
+  const request = readFileSync(requests, 'utf8')
+    .trim()
+    .split('\n')
+    .flatMap((line) => JSON.parse(line) as SessionMessage[]);
+  assert.deepEqual(userContent(request), [
+    { type: 'text', text: 'look' },
+    { type: 'image', data: png, mimeType: 'image/png' },
+  ]);
+  assert.ok(!existsSync(h.env.XDG_STATE_HOME));
+});
+
+test('CLI run --image rejects a bad image before calling the model', async (t) => {
+  const h = localHome(t);
+  const requests = join(h.env.HOME, 'requests.jsonl');
+  h.env.NODE_OPTIONS = `--import=${new URL('./support/image-fixture.ts', import.meta.url).href}`;
+  h.env.FAUX_REQUEST_LOG = requests;
+  writeFileSync(join(h.env.HOME, 'bad.png'), 'not an image');
+  assert.match(
+    h.fail(['run', '--model', 'faux/faux-1', '--image', 'bad.png', 'look']),
+    /not a PNG, JPEG, GIF or WebP file/,
+  );
+  assert.equal(existsSync(requests), false);
+  assert.ok(!existsSync(h.env.XDG_STATE_HOME));
+});
+test('CLI run --image resolves relative paths from the process cwd, not --cwd', async (t) => {
+  const h = localHome(t);
+  const requests = join(h.env.HOME, 'requests.jsonl');
+  h.env.NODE_OPTIONS = `--import=${new URL('./support/image-fixture.ts', import.meta.url).href}`;
+  h.env.FAUX_REQUEST_LOG = requests;
+  writeFileSync(join(h.env.HOME, 'shot.png'), Buffer.from(png, 'base64'));
+  const cwd = join(h.env.HOME, 'project');
+  mkdirSync(cwd);
+  writeFileSync(join(cwd, 'shot.png'), 'not an image');
+  assert.equal(
+    h.ok(['run', '--model', 'faux/faux-1', '--cwd', cwd, '--image', 'shot.png', 'look']),
+    'look\n',
+  );
+  const request = readFileSync(requests, 'utf8')
+    .trim()
+    .split('\n')
+    .flatMap((line) => JSON.parse(line) as SessionMessage[]);
+  assert.deepEqual(userContent(request), [
+    { type: 'text', text: 'look' },
+    { type: 'image', data: png, mimeType: 'image/png' },
+  ]);
+});
+
+test('client run rejects a pre-aborted signal before reading images', async (t) => {
+  const h = localHome(t);
+  const controller = new AbortController();
+  const reason = new Error('stopped');
+  controller.abort(reason);
+  await assert.rejects(
+    slopq.run('look', {
+      model: 'faux/faux-1',
+      cwd: h.env.HOME,
+      images: ['missing.png'],
+      signal: controller.signal,
+    }),
+    (error) => error === reason,
+  );
+});
+
+test('client run passes images to the model without saving them', async (t) => {
+  const h = localHome(t);
+  let content: unknown;
+  faux.setResponses([
+    ({ messages }) => {
+      content = messages.at(-1)?.content;
+      return fauxAssistantMessage('look');
+    },
+  ]);
+  assert.equal(
+    await slopq.run('look', {
+      model: 'faux/faux-1',
+      cwd: h.env.HOME,
+      images: [Buffer.from(png, 'base64')],
+    }),
+    'look',
+  );
+  assert.deepEqual(content, [
+    { type: 'text', text: 'look' },
+    { type: 'image', data: png, mimeType: 'image/png' },
+  ]);
+  assert.ok(!existsSync(h.env.XDG_STATE_HOME));
 });
 
 test('CLI send --image rejects an invalid image and blank text without queuing', async (t) => {

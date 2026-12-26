@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import {
   appendFileSync,
   existsSync,
+  mkdirSync,
   readFileSync,
   rmSync,
   truncateSync,
@@ -37,7 +38,7 @@ function viewer(t: TestContext, env: ReturnType<typeof home>['env'], ...args: st
   };
 }
 
-test('events and attach replay once and follow split UTF-8 without repairing the log', async (t) => {
+test('events replays and follows raw records without rewriting the log', async (t) => {
   const { env, ok, path } = home(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const log = path(id, 'events.jsonl');
@@ -54,8 +55,7 @@ test('events and attach replay once and follow split UTF-8 without repairing the
   appendFileSync(log, next.subarray(0, split));
   assert.equal(ok(['events', id]), replay);
   const raw = viewer(t, env, 'events', id, '--follow');
-  const attached = viewer(t, env, 'attach', id);
-  await until(() => raw.text() === replay && attached.text() === '> hello\none ');
+  await until(() => raw.text() === replay);
   assert.deepEqual(
     readFileSync(log),
     Buffer.concat([Buffer.from(replay), next.subarray(0, split)]),
@@ -68,67 +68,78 @@ test('events and attach replay once and follow split UTF-8 without repairing the
       line({ type: 'tool_execution_end', toolName: 'test\x9b', isError: true, error: 'oops\x08' }) +
       line({ type: 'error', message: 'bad\x1b]52;c;x\x07' }),
   );
-  const expected = '> hello\none 👋 two[2J\n[test failed: oops]\n[error] bad\n';
-  await until(() => attached.text() === expected && raw.text() === readFileSync(log, 'utf8'));
+  await until(() => raw.text() === readFileSync(log, 'utf8'));
   const marker =
     line({ type: 'tool_execution_start' }) +
     line({ type: 'tool_execution_end', isError: true }) +
     line({ type: 'error' });
   const committed = raw.text() + marker;
-  const marked = `${expected}[tool started]\n[tool failed: unknown error]\n[error] unknown error\n`;
   appendFileSync(log, `${marker}{"torn":"`);
-  await until(() => attached.text() === marked && raw.text() === committed);
+  await until(() => raw.text() === committed);
   truncateSync(log, Buffer.byteLength(committed));
   appendFileSync(log, line({ type: 'clear' }));
-  await until(
-    () => attached.text() === `${marked}[cleared]\n` && raw.text() === readFileSync(log, 'utf8'),
-  );
-  attached.child.stdin.end();
-  await attached.done();
+  await until(() => raw.text() === readFileSync(log, 'utf8'));
   raw.child.stdout.destroy();
   appendFileSync(log, line({ type: 'user', text: 'x'.repeat(100000) }));
   await raw.done();
   assert.equal(ok(['events', id]), readFileSync(log, 'utf8'));
 });
 
-test('EOF detaches the last viewer without cancelling an active tool or its runner', async (t) => {
-  const { env, ok, json, idle } = home(t);
-  const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  const gate = join(env.HOME, 'tool');
-  const attached = viewer(t, env, 'attach', id);
-  env.NODE_OPTIONS = `--import=${new URL('./support/runner-fixture.ts', import.meta.url)}`;
-  writeFileSync(gate, '');
-  try {
-    ok(['send', id, 'tool']);
-    await until(
-      () => existsSync(join(env.HOME, 'tool-ready')) && attached.text().includes('[gate started]'),
-    );
-    attached.child.stdin.end();
-    await attached.done();
-    assert.equal(json(id, 'status').state, 'running');
-  } finally {
-    rmSync(gate);
-  }
-  await idle(id);
-  assert.ok(!existsSync(join(env.HOME, 'aborted')));
-  assert.equal(ok(['attach', id]), '> tool\n[gate started]\n[gate done]\nresult\n');
-});
-
-test('event and non-TTY attach followers drain events and exit after session deletion', async (t) => {
+test('messages prints messages.jsonl byte for byte and keeps image data as a file reference', async (t) => {
   const { env, ok, path } = home(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  const log = path(id, 'events.jsonl');
-  const first = `${JSON.stringify({ seq: 1, type: 'user', text: 'first' })}\n`;
-  const last = `${JSON.stringify({ seq: 2, type: 'user', text: 'last' })}\n`;
-  writeFileSync(log, first);
-  const raw = viewer(t, env, 'events', id, '--follow');
-  const attached = viewer(t, env, 'attach', id);
-  await until(() => raw.text() === first && attached.text() === '> first\n');
-  appendFileSync(log, last);
+  const name = `${'a'.repeat(64)}.png`;
+  const bytes = Buffer.from('fake png bytes');
+  const images = join(env.XDG_STATE_HOME, 'slopq/images');
+  mkdirSync(images, { recursive: true });
+  writeFileSync(join(images, name), bytes);
+  const raw =
+    `{ "role" : "user", "content" : [ { "type" : "text", "text" : "look" }, ` +
+    `{ "type" : "image", "data" : null, "mimeType" : "image/png", "file" : "${name}" } ], ` +
+    `"timestamp" : 1 }\n`;
+  writeFileSync(path(id, 'messages.jsonl'), raw);
+  const output = ok(['messages', id]);
+  assert.equal(output, raw);
+  assert.ok(!output.includes(bytes.toString('base64')));
+});
+
+test('messages --follow keeps reading after clear truncates the log', async (t) => {
+  const { env, ok, path } = home(t);
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const history = path(id, 'messages.jsonl');
+  const old = `${JSON.stringify({ role: 'assistant', content: [{ type: 'text', text: 'old '.repeat(100) }], timestamp: 1 })}\n`;
+  const next = `${JSON.stringify({ role: 'user', content: [{ type: 'text', text: 'new' }], timestamp: 2 })}\n`;
+  writeFileSync(history, old);
+  const follower = viewer(t, env, 'messages', id, '--follow');
+  await until(() => follower.text() === old);
+  ok(['clear', id]);
+  writeFileSync(history, next);
+  await until(() => follower.text() === old + next);
+  assert.equal(ok(['messages', id]), next);
+  follower.child.kill();
+});
+
+test('events and messages followers drain records and exit after session deletion', async (t) => {
+  const { env, ok, path } = home(t);
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const eventLog = path(id, 'events.jsonl');
+  const history = path(id, 'messages.jsonl');
+  const events = [1, 2].map((seq) => `${JSON.stringify({ seq, type: 'user', text: `${seq}` })}\n`);
+  const messages = [1, 2].map(
+    (seq) =>
+      `${JSON.stringify({ role: 'user', content: [{ type: 'text', text: `${seq}` }], timestamp: seq })}\n`,
+  );
+  writeFileSync(eventLog, events[0]);
+  writeFileSync(history, messages[0]);
+  const rawEvents = viewer(t, env, 'events', id, '--follow');
+  const rawMessages = viewer(t, env, 'messages', id, '--follow');
+  await until(() => rawEvents.text() === events[0] && rawMessages.text() === messages[0]);
+  appendFileSync(eventLog, events[1]);
+  appendFileSync(history, messages[1]);
   rmSync(path(id), { recursive: true, force: true });
-  await raw.done();
-  await attached.done();
-  assert.equal(raw.text(), first + last);
-  assert.equal(attached.text(), '> first\n> last\n');
+  await rawEvents.done();
+  await rawMessages.done();
+  assert.equal(rawEvents.text(), events[0] + events[1]);
+  assert.equal(rawMessages.text(), messages[0] + messages[1]);
   assert.ok(!existsSync(path(id)));
 });

@@ -454,8 +454,9 @@ test('ls --active includes active sessions and only the latest root by subtree a
   if (terminal.error) throw terminal.error;
   assert.equal(terminal.status, 0, terminal.stderr || terminal.stdout);
   const rows = terminal.stdout.replace(/\r\n/g, '\n').trimEnd().split('\n');
+  assert.match(rows[0], /^id\s+agent\s+state\s+age\s+cwd\s+prompt$/);
   assert.deepEqual(
-    rows.map((row) => /[0-9a-f-]{36}/.exec(row)?.[0]),
+    rows.slice(1).map((row) => /[0-9a-f-]{36}/.exec(row)?.[0]),
     [running.id, waiting.id, pendingWorker.id],
   );
   assert.ok(rows.every((row) => !row.includes('\t')));
@@ -519,7 +520,9 @@ test('ls renders a terminal tree ordered by newest subtree activity and keeps pi
     [M, 'M'],
   ]);
   function shape(text: string) {
-    return text.split('\n').map((line) => {
+    const [header, ...rows] = text.split('\n');
+    assert.match(header, /^id\s+agent\s+state\s+age\s+cwd\s+prompt$/);
+    return rows.map((line) => {
       const match = /^([│├└─ ]*)([0-9a-f-]{36})\s/.exec(line);
       assert.ok(match, line);
       const label = labels.get(match[2]);
@@ -547,6 +550,8 @@ test('ls renders a terminal tree ordered by newest subtree activity and keeps pi
   const tree = tty('ls --cwd "$DIR"', { DIR: dir });
   assert.ok(!tree.includes('\t'));
   assert.ok(tree.includes('  '));
+  assert.ok(tree.includes('~/dir'));
+  assert.ok(!tree.includes(dir));
   assert.deepEqual(shape(tree), ['P', '├─ C1', '│  └─ G1', '└─ C2', 'Q', 'M', 'V']);
   const parentFlat = ok(['ls', '--parent', P]).split('\n').slice(0, -1);
   assert.deepEqual(

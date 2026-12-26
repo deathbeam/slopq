@@ -72,23 +72,25 @@ slopq attach "$id"   # ctrl+c detaches, /help lists commands
 slopq last "$id"     # print the latest answer
 ```
 
-`slopq send "$id" --image shot.png "what is wrong here?"` attaches an image, and Ctrl+V in `slopq attach` pastes a clipboard image.
+`slopq send "$id" --image shot.png "what is wrong here?"` attaches an image, and Ctrl+V in `slopq attach` pastes an image or text from the clipboard.
+
+`slopq events "$id"` and `slopq messages "$id"` print the event and message logs as raw NDJSON. Both accept `--follow` to keep reading.
 
 `slopq --help` lists everything else, and `slopq <command> --help` explains it.
 
 ## recipes
 
-start and attach, with or without a first prompt:
+start and attach with an agent:
 
 ```sh
 sqn() {
-  id=$(slopq new --agent orchestrator) || return
-  [ $# -eq 0 ] || slopq send "$id" "$*" >/dev/null || return
+  local id
+  id=$(slopq new --agent "${1:-orchestrator}") || return
   slopq attach "$id"
 }
 
-sqn                          # start and attach
-sqn 'fix the failing tests'  # start with a prompt
+sqn         # start with the orchestrator
+sqn worker  # start with another agent
 ```
 
 continue the last used session in this directory:

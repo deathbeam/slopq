@@ -961,6 +961,7 @@ test('providers CLI aligns columns in a PTY without tabs or secrets', async (t) 
   assert.doesNotMatch(output, /SECRET/);
 
   const lines = output.trimEnd().split('\n');
+  assert.match(lines[0], /^provider\s+auth\s+source$/);
   const ttyIds = lines
     .map((line) => /^(tty-\S+) /.exec(line)?.[1])
     .filter((id): id is string => id !== undefined);

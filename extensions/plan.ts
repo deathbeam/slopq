@@ -11,7 +11,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 
-import { type ExtensionAPI, isMissing, withFileLock } from 'slopq';
+import { type ExtensionAPI, isMissing, table, withCompletion, withFileLock } from 'slopq';
 
 const STATUSES = ['pending', 'in_progress', 'completed', 'cancelled', 'blocked'] as const;
 
@@ -380,13 +380,37 @@ function listPlan(root: string, args: PlanListArgs) {
 
 export default function register(api: ExtensionAPI) {
   api.registerCommand('plans', (command, ctx) => {
+    const idArgument = command.createArgument('[id]', 'plan ID');
+    const taskArgument = command.createArgument('[task]', 'task ID');
     command
       .description('List and read plans')
-      .argument('[id]', 'plan ID')
-      .argument('[task]', 'task ID')
+      .addArgument(
+        withCompletion(idArgument, () =>
+          listPlans(repoRoot(ctx.cwd)).plans.map((plan) => ({
+            value: plan.id,
+            description: plan.title,
+          })),
+        ),
+      )
+      .addArgument(
+        withCompletion(taskArgument, ([id]) => {
+          if (!id) return [];
+          const plan = readPlan(repoRoot(ctx.cwd), id);
+          return plan.tasks.map((task) => ({ value: task.id, description: task.title }));
+        }),
+      )
       .action((id: string | undefined, task: string | undefined) => {
         const root = repoRoot(ctx.cwd);
-        if (id === undefined) return ctx.print(listPlan(root, {}).text);
+        if (id === undefined) {
+          const list = listPlans(root);
+          const rows = [
+            ...list.plans.map((plan) => [plan.id, plan.title, planCount(plan)]),
+            ...list.unreadable.map((name) => ['?', name, 'unreadable']),
+          ];
+          if (!rows.length) return ctx.print(listText(root, list));
+          for (const row of table(['plan', 'title', 'progress'], rows)) ctx.print(row);
+          return;
+        }
         if (task !== undefined) return ctx.print(getPlan(root, { plan: id, task }).text);
         ctx.print(planDocument(readPlan(root, id)));
       });

@@ -4,7 +4,12 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import { Agent, type PrepareRequestContext } from '@earendil-works/pi-agent-core';
-import { contentText, lazyStream, normalizeContext } from '@earendil-works/pi-ai';
+import {
+  contentText,
+  type ImageContent,
+  lazyStream,
+  normalizeContext,
+} from '@earendil-works/pi-ai';
 
 import { createSlopq, type ExtensionContext } from './api.ts';
 import { readSettings } from './config.ts';
@@ -248,6 +253,7 @@ export async function run(
   text: string,
   runtime: Runtime,
   signal?: AbortSignal,
+  images?: ImageContent[],
 ): Promise<string> {
   signal?.throwIfAborted();
   const sessionId = randomUUID();
@@ -260,7 +266,7 @@ export async function run(
     }
     signal?.addEventListener('abort', cancel, { once: true });
     try {
-      await agent.prompt(text);
+      await agent.prompt(text, images);
     } finally {
       signal?.removeEventListener('abort', cancel);
     }

@@ -8,30 +8,32 @@ import {
   type AutocompleteProvider,
   CombinedAutocompleteProvider,
   Editor,
+  fuzzyFilter,
 } from '@earendil-works/pi-tui';
 import type { Argument, Command, Option } from 'commander';
 
-import { getCompletionKind, pathFrom } from '../commands.ts';
+import { getCompletion, pathFrom } from '../commands.ts';
 import type { CommandContext } from '../extensions.ts';
-import type { SessionSummary } from '../session.ts';
-import { sessionSubject } from '../text.ts';
+import { loadCachedModels } from '../models.ts';
+import { parseModel, type SessionSummary } from '../session.ts';
+import { oneLine, sanitizeText, sessionSubject } from '../text.ts';
+
+function cleanText(value: unknown) {
+  return typeof value === 'string' ? sanitizeText(oneLine(value)) : '';
+}
+
+function displayItem(value: string, description?: unknown, label = value): AutocompleteItem {
+  const detail = cleanText(description);
+  const item = { value: cleanText(value), label: cleanText(label) };
+  return detail ? { ...item, description: detail } : item;
+}
 
 function commandItem(command: Command): AutocompleteItem {
-  return {
-    value: command.name(),
-    label: command.name(),
-    description: command.description(),
-  };
+  return displayItem(command.name(), command.description());
 }
 
 function hasOptionName(option: Option, name: string) {
   return option.short === name || option.long === name;
-}
-
-function completionValue(value: string) {
-  return tokenize(value)
-    .words.map((w) => w.value)
-    .join(' ');
 }
 
 function quoteWord(value: string) {
@@ -43,7 +45,7 @@ function quoteWord(value: string) {
 
 function parseWords(command: Command, words: string[]) {
   let current = command;
-  let given = false;
+  const positionals: string[] = [];
   let valueOption: Option | undefined;
   let hasValue = false;
   let optionsEnded = false;
@@ -67,13 +69,62 @@ function parseWords(command: Command, words: string[]) {
       }
       continue;
     }
-    const subcommand = !given
+    const subcommand = !positionals.length
       ? visibleCommands(current).find((item) => item.name() === word)
       : undefined;
     if (subcommand) current = subcommand;
-    else given = true;
+    else positionals.push(word);
   }
-  return { command: current, given, valueOption, hasValue, optionsEnded };
+  return { command: current, positionals, valueOption, hasValue, optionsEnded };
+}
+
+function completionValue(value: string) {
+  return tokenize(value)
+    .words.map((w) => w.value)
+    .join(' ');
+}
+
+function completionQuery(value: Argument | Option | undefined, typed: string) {
+  if (!value || getCompletion(value) !== 'model') return typed;
+  try {
+    return parseModel(typed).model;
+  } catch {
+    return typed;
+  }
+}
+
+function withDefault(value: Argument | Option | undefined, items: readonly AutocompleteItem[]) {
+  const defaultValue = value?.defaultValue;
+  if (typeof defaultValue !== 'string' || !defaultValue) return items;
+  const text = completionValue(cleanText(defaultValue));
+  const match = items.find((item) => completionValue(item.value) === text);
+  const first = match ?? displayItem(defaultValue, value?.defaultValueDescription);
+  return [first, ...items.filter((item) => item !== match)];
+}
+
+function suggestionItems(
+  value: Argument | Option | undefined,
+  found: readonly AutocompleteItem[],
+  typed: string,
+  complete?: boolean,
+) {
+  const query = completionQuery(value, typed);
+  const items = withDefault(value, found);
+  if (typed && (complete ?? items.some((item) => completionValue(item.value) === query)))
+    return null;
+  if (value && getCompletion(value) === 'model')
+    return fuzzyFilter([...items], query, (item) => completionValue(item.value));
+  return items.filter((item) => completionValue(item.value).startsWith(query));
+}
+
+function customItems(rows: unknown): AutocompleteItem[] {
+  if (!Array.isArray(rows)) return [];
+  return rows.flatMap((row) => {
+    if (typeof row !== 'object' || row === null) return [];
+    const { value, description } = row as { value?: unknown; description?: unknown };
+    if (typeof value !== 'string' || !cleanText(value)) return [];
+    return [displayItem(value, description)];
+  });
 }
 
 function completion(
@@ -83,6 +134,7 @@ function completion(
   completionItems: (
     value: Argument | Option,
     prefix: string,
+    positionals: readonly string[],
   ) => AutocompleteItem[] | undefined | Promise<AutocompleteItem[] | undefined>,
   pi: CombinedAutocompleteProvider,
 ): AutocompleteProvider {
@@ -113,44 +165,36 @@ function completion(
         const visible = selected.createHelp().visibleOptions(selected);
         const items = visible.flatMap((option) =>
           [...new Set([option.short, option.long])].flatMap((value) =>
-            value ? [{ value, label: value, description: option.description }] : [],
+            value ? [displayItem(value, option.description)] : [],
           ),
         );
-        const matches = items.filter((item) => completionValue(item.value).startsWith(typed));
         const option = visible.find((item) => hasOptionName(item, typed));
         // Enter applies an open menu instead of submitting, so open none once the input can run as is.
-        if (!matches.length || (option && !option.required)) return null;
-        return { items: matches, prefix: rawTyped };
+        const complete = option !== undefined && !option.required;
+        const matches = suggestionItems(undefined, items, typed, complete);
+        return matches?.length ? { items: matches, prefix: rawTyped } : null;
       }
       if (takingValue && valueOption) {
-        const items = valueOption.argChoices
-          ? valueOption.argChoices.map((value) => ({ value, label: value }))
-          : await completionItems(valueOption, typed);
-        if (!items) return null;
-        const complete = typed
-          ? items.some((item) => completionValue(item.value) === typed)
-          : !valueOption.required || state.hasValue;
-        if (complete) return null;
-        return {
-          items: items.filter((item) => completionValue(item.value).startsWith(typed)),
-          prefix: rawTyped,
-        };
+        const found = valueOption.argChoices
+          ? valueOption.argChoices.map((value) => displayItem(value))
+          : await completionItems(valueOption, typed, state.positionals);
+        if (!found) return null;
+        const items = suggestionItems(valueOption, found, typed);
+        return items && { items, prefix: rawTyped };
       }
-      const argument = selected.registeredArguments[0];
       let items: AutocompleteItem[] | undefined;
-      if (!state.given) {
-        if (selected.commands.length) items = visibleCommands(selected).map(commandItem);
-        else if (argument) items = await completionItems(argument, typed);
+      let argument: Argument | undefined;
+      if (!state.positionals.length && selected.commands.length) {
+        items = visibleCommands(selected).map(commandItem);
+      } else {
+        const args = selected.registeredArguments;
+        argument =
+          args[state.positionals.length] ?? (args.at(-1)?.variadic ? args.at(-1) : undefined);
+        if (argument) items = await completionItems(argument, typed, state.positionals);
       }
       if (!items) return await pi.getSuggestions(lines, row, column, options);
-      const complete = typed
-        ? items.some((item) => completionValue(item.value) === typed)
-        : state.given || argument?.required === false;
-      if (complete) return null;
-      return {
-        items: items.filter((item) => completionValue(item.value).startsWith(typed)),
-        prefix: rawTyped,
-      };
+      const result = suggestionItems(argument, items, typed);
+      return result && { items: result, prefix: rawTyped };
     } catch {
       return null; // Pi does not catch completion errors, so a bad read would end attach.
     }
@@ -219,6 +263,8 @@ export function createCompletion(
   const pi = new CombinedAutocompleteProvider(menu.map(commandItem), cwd);
   let sessionItems: Promise<SessionSummary[]> | undefined;
   let agentItems: AutocompleteItem[] | undefined;
+  let modelItems: Promise<AutocompleteItem[]> | undefined;
+  const functionItems = new Map<Argument | Option, Map<string, Promise<AutocompleteItem[]>>>();
   async function sessionCompletionItems(related = true): Promise<AutocompleteItem[]> {
     if (signal?.aborted) return [];
     sessionItems ??= slopq.ls({ signal }).catch(() => {
@@ -227,9 +273,8 @@ export function createCompletion(
     });
     let items = await sessionItems;
     if (related) {
-      const family = new Set([id]);
-      if (session?.parentId !== undefined) family.add(session?.parentId);
       const parent = session?.parentId ?? id;
+      const family = new Set([id, parent]);
       items = items
         .filter(
           (item) =>
@@ -237,22 +282,54 @@ export function createCompletion(
         )
         .sort((a, b) => Number(b.id === parent) - Number(a.id === parent));
     }
-    return items.map((item) => ({
-      value: item.id,
-      label: item.id,
-      description: sessionSubject(item.prompt),
-    }));
+    return items.map((item) => displayItem(item.id, sessionSubject(item.prompt)));
   }
   function agentCompletionItems() {
-    agentItems ??= slopq.agents({ cwd }).map((agent) => ({
-      value: agent.id,
-      label: agent.id,
-      description: agent.description,
-    }));
+    agentItems ??= slopq.agents({ cwd }).map((agent) => displayItem(agent.id, agent.description));
     return agentItems;
   }
-  async function completionItems(value: Argument | Option, prefix: string) {
-    switch (getCompletionKind(value)) {
+  function modelCompletionItems() {
+    modelItems ??= (async () => {
+      await loadCachedModels(registry, signal);
+      const models = await registry.getAvailable(undefined, { signal });
+      return models
+        .map((model) => displayItem(`${model.provider}/${model.id}`, model.name))
+        .sort((a, b) => a.value.localeCompare(b.value));
+    })().catch((error) => {
+      modelItems = undefined;
+      throw error;
+    });
+    return modelItems;
+  }
+  function functionCompletionItems(
+    value: Argument | Option,
+    source: (values: readonly string[]) => unknown,
+    positionals: readonly string[],
+  ) {
+    let byKey = functionItems.get(value);
+    if (!byKey) functionItems.set(value, (byKey = new Map()));
+    const key = JSON.stringify(positionals);
+    let items = byKey.get(key);
+    if (!items) {
+      items = Promise.resolve()
+        .then(() => source(positionals))
+        .then(customItems)
+        .catch((error) => {
+          byKey.delete(key);
+          throw error;
+        });
+      byKey.set(key, items);
+    }
+    return items;
+  }
+  async function completionItems(
+    value: Argument | Option,
+    prefix: string,
+    positionals: readonly string[],
+  ) {
+    const source = getCompletion(value);
+    if (typeof source === 'function') return functionCompletionItems(value, source, positionals);
+    switch (source) {
       case 'related-session':
         return sessionCompletionItems();
       case 'any-session':
@@ -260,11 +337,9 @@ export function createCompletion(
       case 'agent':
         return agentCompletionItems();
       case 'provider':
-        return registry.getProviders().map((provider) => ({
-          value: provider.id,
-          label: provider.id,
-          description: provider.name,
-        }));
+        return registry.getProviders().map((provider) => displayItem(provider.id, provider.name));
+      case 'model':
+        return modelCompletionItems();
       case 'directory': {
         const slash = prefix.lastIndexOf('/');
         const base = prefix.slice(0, slash + 1);
@@ -285,12 +360,12 @@ export function createCompletion(
         // A directory name without its trailing slash is already a valid value.
         if (entries.some((entry) => `${base}${entry.name}/` === `${prefix}/`)) return undefined;
         return entries.flatMap((entry) => {
-          const value = quoteWord(`${base}${entry.name}/`);
-          return value === undefined ? [] : [{ value, label: `${entry.name}/` }];
+          const name = cleanText(entry.name);
+          const value = quoteWord(`${base}${name}/`);
+          return value === undefined ? [] : [displayItem(value, undefined, `${name}/`)];
         });
       }
     }
-    // Model catalogs need an async cache refresh, so completing them could delay every key.
   }
 
   const autocomplete = completion(editor, menu, isCommand, completionItems, pi);
@@ -299,6 +374,8 @@ export function createCompletion(
     resetCache() {
       sessionItems = undefined;
       agentItems = undefined;
+      modelItems = undefined;
+      functionItems.clear();
     },
   };
 }

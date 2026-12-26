@@ -14,10 +14,19 @@ import { text } from 'node:stream/consumers';
 import test from 'node:test';
 
 import { contentText, fauxAssistantMessage, fauxText, fauxThinking } from '@earendil-works/pi-ai';
-import { slopq } from 'slopq';
+import { slopq, table } from 'slopq';
 
 import { createSession, sessionConfig } from '../src/session.ts';
-import { bin, home, localHome, scriptSync, until, writeAgent } from './support/home.ts';
+import { attached } from './support/attach-helpers.ts';
+import {
+  bin,
+  holdRunnerLock,
+  home,
+  localHome,
+  scriptSync,
+  until,
+  writeAgent,
+} from './support/home.ts';
 import { call, toolHome } from './support/tool-helpers.ts';
 
 test('CLI and API reject missing models even with old selection env vars and write no state', async (t) => {
@@ -96,8 +105,6 @@ test('invalid paths, agents and unknown sessions fail without creating sessions'
     ['new', '--agent', 'bad', '--model', 'faux/faux-1'],
     ['new', '--agent', 'missing', '--model', 'faux/faux-1'],
     ['new', '--cwd', 'missing', '--model', 'faux/faux-1'],
-    ['exec', '../bad', '--', 'true'],
-    ['exec', '00000000-0000-0000-0000-000000000000', '--', 'true'],
     ['wait', '00000000-0000-0000-0000-000000000000'],
     ['last', '00000000-0000-0000-0000-000000000000'],
     ['compact', '00000000-0000-0000-0000-000000000000'],
@@ -109,7 +116,7 @@ test('invalid paths, agents and unknown sessions fail without creating sessions'
 });
 
 test('attach without an ID selects the newest top-level session in the current directory', async (t) => {
-  const { env, ok, path } = localHome(t);
+  const { env, path } = localHome(t);
   const elsewhere = join(env.HOME, 'elsewhere');
   mkdirSync(elsewhere);
   const older = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
@@ -135,8 +142,15 @@ test('attach without an ID selects the newest top-level session in the current d
   at(latest.id, 300);
   at(worker.id, 200);
   at(other.id, 100);
-  assert.equal(ok(['attach']), 'latest\n');
-  assert.equal(ok(['attach', older.id]), 'older\n');
+  for (const [id, marker] of [
+    ['', 'latest'],
+    [older.id, 'older'],
+  ] as const) {
+    const screen = await attached(t, env, id);
+    await until(() => screen.text().includes(marker));
+    screen.type('\x03');
+    await screen.done();
+  }
 });
 
 test('ls hides unused sessions until prompted and bare attach skips them', async (t) => {
@@ -161,8 +175,14 @@ test('ls hides unused sessions until prompted and bare attach skips them', async
   assert.deepEqual(ids(), [session]);
 
   const unused = ok(['new', ...options]).trim();
-  assert.match(ok(['attach']), /\[cleared\]/);
-  assert.equal(ok(['attach', unused]), '');
+  const screen = await attached(t, env, '');
+  await until(() => screen.text().includes('[cleared]'));
+  screen.type('\x03');
+  await screen.done();
+  const unusedScreen = await attached(t, env, unused);
+  assert.doesNotMatch(unusedScreen.text(), /\[cleared\]/);
+  unusedScreen.type('\x03');
+  await unusedScreen.done();
 
   const queued = ok(['new', ...options]).trim();
   writeFileSync(path(queued, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
@@ -179,6 +199,26 @@ test('attach without an ID fails when the current directory has no top-level ses
   assert.equal(fail(['attach']), 'slopq: No top-level session found in this directory\n');
 });
 
+test('attach requires a terminal on stdin and stdout and points to raw log commands', async (t) => {
+  const { env, ok, fail } = home(t);
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const hint = /attach requires an interactive terminal; use slopq events or slopq messages/;
+  assert.match(fail(['attach', id], 'piped\n'), hint);
+  for (const command of [
+    `exec "$NODE" "$BIN" attach ${id} >/dev/null`,
+    `exec "$NODE" "$BIN" attach ${id} </dev/null`,
+  ]) {
+    const result = scriptSync(command, { ...env, NODE: process.execPath, BIN: bin }, env.HOME);
+    assert.equal(result.status, 1, result.stderr || result.stdout);
+    assert.match(`${result.stdout}${result.stderr}`, hint);
+  }
+  assert.match(
+    fail(['attach', '00000000-0000-0000-0000-000000000000']),
+    /^slopq: Unknown session: 00000000-0000-0000-0000-000000000000\n$/,
+  );
+  assert.match(fail(['attach', '../bad']), /^slopq: Invalid session ID\n$/);
+});
+
 test('--dir is rejected as an unknown option', async (t) => {
   const { fail } = home(t);
   for (const args of [
@@ -187,48 +227,6 @@ test('--dir is rejected as an unknown option', async (t) => {
   ]) {
     assert.match(fail(args), /unknown option '--dir'/);
   }
-});
-
-test('exec inherits cwd, stdin, stdout, stderr and status, with literal arguments', async (t) => {
-  const { env, cli, ok } = home(t);
-  const cwd = join(env.HOME, 'work dir');
-  mkdirSync(cwd);
-  const id = ok(['new', '--cwd', cwd, '--model', 'faux/faux-1']).trim();
-  const script = `console.log(process.cwd(), process.argv[1], require('node:fs').readFileSync(0, 'utf8'));
-    console.error(process.env.HOME); process.exitCode = 17`;
-  const child = cli(['exec', id, '--', process.execPath, '-e', script, '$HOME; *'], 'input');
-  assert.equal(child.stdout, `${cwd} $HOME; * input\n`);
-  assert.equal(child.stderr, `${env.HOME}\n`);
-  assert.equal(child.status, 17);
-  assert.equal(cli(['exec', id, '--', 'sh', '-c', 'kill -PIPE $$']).status, 141);
-});
-
-test('exec requires a literal -- and passes --help and -- through unchanged', async (t) => {
-  const { env, fail, ok } = home(t);
-  const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  const marker = join(env.HOME, 'ran');
-  for (const args of [
-    ['exec', id, 'touch', marker],
-    ['exec', id, '--help'],
-  ]) {
-    assert.match(fail(args), /^slopq: Expected -- before command/);
-  }
-  assert.match(fail(['exec', id]), /^error: missing required argument 'command'/);
-  assert.match(fail(['exec', id, '--']), /^slopq: Expected command after --/);
-  assert.ok(!existsSync(marker));
-  const output = ok([
-    'exec',
-    id,
-    '--',
-    'sh',
-    '-c',
-    'printf "%s\\n" "$@"',
-    'sh',
-    '--help',
-    '--',
-    '-x',
-  ]);
-  assert.equal(output, '--help\n--\n-x\n');
 });
 
 test('run sends text, piped input, or both and prints only the final answer, without state', async (t) => {
@@ -261,6 +259,77 @@ test('run sends text, piped input, or both and prints only the final answer, wit
   assert.match(fail(['run', '--model', 'faux/faux-1', 'question']), /failed/);
   assert.equal(ok(['ls']), '');
   assert.ok(!existsSync(env.XDG_STATE_HOME));
+});
+
+test('send combines text with piped stdin and queues both', async (t) => {
+  const { fake, ok, idle, messages } = home(t);
+  fake();
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  ok(['send', id, 'review this'], 'the diff\n');
+  await idle(id);
+  const user = messages(id).find((message) => message.role === 'user');
+  assert.ok(user);
+  assert.equal(contentText(user.content), 'review this\n\nthe diff\n');
+});
+
+test('PTY send with text queues without waiting for terminal EOF', async (t) => {
+  const h = home(t);
+  h.fake();
+  const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
+  const release = holdRunnerLock(t, h.path(id, 'lock'));
+  const child = spawn('script', ['-qec', 'exec "$NODE" "$BIN" send "$ID" hello', '/dev/null'], {
+    env: { ...h.env, NODE: process.execPath, BIN: bin, ID: id },
+    cwd: h.env.HOME,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  t.after(() => child.kill());
+  let output = '';
+  child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+    output += chunk;
+  });
+  const [code, signal] = await once(child, 'close', { signal: AbortSignal.timeout(10000) });
+  assert.equal(signal, null, output);
+  assert.equal(code, 0, output);
+  assert.deepEqual(h.pending(id), [output.replace(/\r?\n/g, '')]);
+  release();
+  h.ok(['send', id, 'wake']);
+  await h.idle(id);
+  const user = h.messages(id).find((message) => message.role === 'user');
+  assert.ok(user);
+  assert.equal(contentText(user.content), 'hello');
+});
+
+test('table renders aligned headers on a TTY, tabs when piped and nothing for no rows', () => {
+  const columns = ['Name', 'Value'];
+  const rows = [
+    ['a', '1'],
+    ['long', '2'],
+  ];
+  const original = process.stdout.isTTY;
+  function withTTY<T>(value: boolean, fn: () => T): T {
+    Object.defineProperty(process.stdout, 'isTTY', { value, configurable: true });
+    try {
+      return fn();
+    } finally {
+      Object.defineProperty(process.stdout, 'isTTY', { value: original, configurable: true });
+    }
+  }
+  assert.deepEqual(
+    withTTY(false, () => table(columns, rows)),
+    ['a\t1', 'long\t2'],
+  );
+  assert.deepEqual(
+    withTTY(true, () => table(columns, rows)),
+    ['name  value', 'a     1', 'long  2'],
+  );
+  assert.deepEqual(
+    withTTY(false, () => table(columns, [])),
+    [],
+  );
+  assert.deepEqual(
+    withTTY(true, () => table(columns, [])),
+    [],
+  );
 });
 
 test('run selects a local project agent with --agent and rejects unknown agents', async (t) => {
@@ -312,12 +381,12 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
     'prompt',
     'models',
     'providers',
-    'exec',
     'run',
     'send',
     'wait',
     'last',
     'events',
+    'messages',
     'attach',
     'interrupt',
     'clear',
@@ -351,24 +420,67 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
     assert.match(help, /--model <provider\/model\[:thinking\]>/);
     assert.doesNotMatch(help, /--thinking/);
   }
+  for (const command of ['run', 'send']) {
+    const help = ok([command, '--help']);
+    assert.match(help, /--image <path>/);
+    assert.doesNotMatch(help, /default: \[\]/);
+    assert.match(help.replace(/\s+/g, ' '), /Piped stdin is appended to the text/);
+  }
+  assert.match(
+    ok(['send', '--help']).replace(/\s+/g, ' '),
+    /When text is omitted, read typed stdin/,
+  );
   const help = ok(['--help']);
-  const sections = help.split('\n\nExtensions:\n');
-  assert.equal(sections.length, 2, help);
-  const [builtins, extensions] = sections;
-  assert.match(builtins, /^Commands:$/m);
-  assert.match(builtins, /^\s+ls \[options\]\s+List sessions$/m);
-  assert.match(builtins, /^\s+new \[options\]\s+Create a session$/m);
-  assert.match(builtins, /^\s+help \[command\]\s+display help for command$/m);
-  assert.doesNotMatch(builtins, /^\s+(compact|plans|usage)\b/m);
+  const extensionsAt = help.indexOf('\n\nExtensions:\n');
+  assert.ok(extensionsAt > 0, help);
+  const builtins = help.slice(0, extensionsAt);
+  const extensions = help.slice(extensionsAt);
+  const sessionsAt = builtins.indexOf('\nSessions:\n');
+  const agentsAt = builtins.indexOf('\nAgents and models:\n');
+  assert.ok(sessionsAt >= 0 && agentsAt > sessionsAt, help);
+  assert.doesNotMatch(builtins, /^Commands:$/m);
+  assert.doesNotMatch(help, /^\s+help \[command\]/m);
+  function names(text: string) {
+    return text
+      .split('\n')
+      .filter((line) => /^  \S/.test(line))
+      .map((line) => line.trim().split(/\s+/)[0]);
+  }
+  assert.deepEqual(names(builtins.slice(sessionsAt + '\nSessions:\n'.length, agentsAt)), [
+    'attach',
+    'clear',
+    'events',
+    'interrupt',
+    'last',
+    'ls',
+    'messages',
+    'new',
+    'run',
+    'send',
+    'wait',
+  ]);
+  assert.deepEqual(names(builtins.slice(agentsAt + '\nAgents and models:\n'.length)), [
+    'agents',
+    'login',
+    'logout',
+    'models',
+    'prompt',
+    'providers',
+  ]);
   assert.match(extensions, /^\s+compact <id>\s+Compact session history$/m);
   assert.match(extensions, /^\s+plans \[id\] \[task\]\s+List and read plans$/m);
   assert.match(extensions, /^\s+usage \[options\]\s+Show per-model usage/m);
+  const flat = help.replace(/\s+/g, ' ');
+  assert.match(flat, /attach \[id\] Attach to a session, defaulting to the newest used one here /);
+  assert.match(flat, /run \[options\] \[text\] Print one answer without saving a session /);
+  assert.match(flat, /send \[options\] <id> \[text\] Send a prompt to a session /);
+  assert.doesNotMatch(help, /piped stdin|typed stdin/);
   const noArgs = fail([]);
   assert.match(noArgs, /^Usage: slopq /);
-  assert.match(noArgs, /Commands:/);
+  assert.match(noArgs, /Sessions:/);
   assert.equal(ok(['ls']), '');
   assert.ok(!existsSync(env.XDG_STATE_HOME));
-  for (const args of [['--help'], ['run', '--help'], ['exec', '--help']]) {
+  for (const args of [['--help'], ['run', '--help']]) {
     const child = spawn(process.execPath, [bin, ...args], {
       env,
       stdio: ['pipe', 'ignore', 'ignore'],
@@ -398,16 +510,17 @@ test('only human-facing terminal output strips control characters', async (t) =>
   const id = ok(['new', '--cwd', cwd, '--model', 'faux/faux-1']).trim();
   markUsed(id);
   assert.equal(ok(['ls']).replace(/\t\d+s\t/, '\t'), `${id}\tdefault\tidle\t${cwd}\t\n`);
-  assert.equal(
+  assert.match(
     tty('ls').replace(/ {2}\d+s {2}/, '  AGE  '),
-    `${id}  default  idle  AGE  ${env.HOME}/hello\r\n`,
+    new RegExp(`^id +agent +state +age +cwd +prompt\r\n${id} +default +idle +AGE +~/hello\r\n$`),
   );
-  assert.equal(tty(`exec ${id} -- pwd`), `${cwd}\r\n`);
   const event = JSON.stringify({ seq: 1, type: 'user', text: raw });
   writeFileSync(path(id, 'events.jsonl'), `${event}\n`);
   assert.equal(tty(`events ${id}`), `${event}\r\n`);
   const history = path(id, 'messages.jsonl');
-  writeFileSync(history, `${JSON.stringify(fauxAssistantMessage(raw))}\n`);
+  const message = JSON.stringify(fauxAssistantMessage(raw));
+  writeFileSync(history, `${message}\n`);
+  assert.equal(tty(`messages ${id}`), `${message}\r\n`);
   assert.equal(ok(['last', id]), `${raw}\n`);
   assert.equal(tty(`last ${id}`), 'hello\r\n');
   writeFileSync(

@@ -46,13 +46,14 @@ export const bin = fileURLToPath(new URL('../../bin/slopq.ts', import.meta.url))
 const exec = promisify(execFile);
 
 export async function runChild(env: NodeJS.ProcessEnv, script: string, cwd = env.HOME) {
-  const { stdout } = await exec(process.execPath, ['--input-type=module', '-e', script], {
+  const child = exec(process.execPath, ['--input-type=module', '-e', script], {
     env,
     cwd,
     timeout: 20000,
     killSignal: 'SIGKILL',
   });
-  return stdout;
+  child.child.stdin?.end();
+  return (await child).stdout;
 }
 
 export function holdRunnerLock(t: TestContext, path: string) {

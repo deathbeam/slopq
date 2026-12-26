@@ -1190,6 +1190,7 @@ test('CLI agents and skills align IDs and shorten home paths in a terminal, whil
   assert.equal(agents[3].path, bundled('researcher.md'));
   assert.equal(agents[4].path, bundled('reviewer.md'));
   assert.deepEqual(terminal('agents', nested).split('\n'), [
+    'agent       path',
     `a${' '.repeat(11)}${short(agents[0].path)}`,
     `explorer${' '.repeat(4)}${short(agents[1].path)}`,
     `longer-id${' '.repeat(3)}${short(agents[2].path)}`,
@@ -1202,6 +1203,7 @@ test('CLI agents and skills align IDs and shorten home paths in a terminal, whil
   );
 
   assert.deepEqual(terminal('skills', nested).split('\n'), [
+    'skill       path',
     `long-skill  ${short(longSkill)}`,
     `s${' '.repeat(11)}${short(sSkill)}`,
   ]);

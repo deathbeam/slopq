@@ -141,6 +141,49 @@ test('event followers drain committed events and end when their session is delet
   assert.ok(ending.done);
 });
 
+test('message followers read across clear and end when their session is deleted', async (t) => {
+  const h = localHome(t);
+  const { path } = h;
+  const id = (
+    await createSession({ model: 'faux/faux-1', cwd: h.env.HOME }, undefined, await freshRuntime())
+  ).id;
+  const history = path(id, 'messages.jsonl');
+  const first = {
+    role: 'user',
+    content: [{ type: 'text', text: 'old '.repeat(100) }],
+    timestamp: 1,
+  };
+  const last = { role: 'user', content: [{ type: 'text', text: 'new' }], timestamp: 2 };
+  writeFileSync(history, `${JSON.stringify(first)}\n`);
+  const signal = AbortSignal.timeout(5000);
+  const stream = slopq.messages(id, { follow: true, signal });
+  assert.deepEqual((await stream.next()).value, first);
+  await slopq.clear(id);
+  writeFileSync(history, `${JSON.stringify(last)}\n`);
+  assert.deepEqual((await stream.next()).value, last);
+  fs.rmSync(path(id), { recursive: true, force: true });
+  const ending = await stream.next();
+  assert.equal(signal.aborted, false, 'follower did not end after session deletion');
+  assert.ok(ending.done);
+});
+
+test('readBatches restarts at zero when the file shrinks below the offset', async (t) => {
+  const h = localHome(t);
+  const id = (
+    await createSession({ model: 'faux/faux-1', cwd: h.env.HOME }, undefined, await freshRuntime())
+  ).id;
+  const history = h.path(id, 'messages.jsonl');
+  const first = `{"text":"${'old '.repeat(20)}"}\n`;
+  const second = '{"text":"new"}\n';
+  writeFileSync(history, first);
+  const [batch] = await Array.fromAsync(readBatches(history));
+  writeFileSync(history, second);
+  assert.ok(second.length < batch.offset);
+  const [restarted] = await Array.fromAsync(readBatches(history, { offset: batch.offset }));
+  assert.equal(restarted.data.toString(), second);
+  assert.equal(restarted.offset, Buffer.byteLength(second));
+});
+
 const image: ImageContent = {
   type: 'image',
   data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEX/AAAZ4gk3AAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==',

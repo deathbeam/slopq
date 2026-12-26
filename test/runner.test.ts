@@ -46,13 +46,15 @@ function session(t: TestContext, agent = 'default') {
   }
   async function start(...args: string[]) {
     const options = ['wait', 'last'].includes(args[0]) ? { ...env, NODE_OPTIONS: gate } : env;
-    const child = await promisify(execFile)(process.execPath, [bin, ...args], {
+    const child = promisify(execFile)(process.execPath, [bin, ...args], {
       env: options,
       cwd: env.HOME,
       timeout: 60000,
     });
-    assert.equal(child.stderr, '');
-    return child.stdout.trim();
+    child.child.stdin?.end();
+    const result = await child;
+    assert.equal(result.stderr, '');
+    return result.stdout.trim();
   }
   return {
     ...h,

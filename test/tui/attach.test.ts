@@ -63,6 +63,18 @@ import {
 const png =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEX/AAAZ4gk3AAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==';
 
+function fakeWlPaste(bin: string) {
+  writeFileSync(
+    join(bin, 'wl-paste'),
+    `#!/bin/sh
+case "$*" in
+  *"--type text"*) cat "$WL_PASTE_TEXT" 2>/dev/null || exit 1;;
+  *) cat "$WL_PASTE_IMAGE" 2>/dev/null || exit 1;;
+esac`,
+    { mode: 0o755 },
+  );
+}
+
 async function waitFooter(
   screen: Awaited<ReturnType<typeof attached>>,
   state: SessionState,
@@ -584,21 +596,27 @@ test('attached ls lists the session and its direct workers by default', async (t
   assert.equal(await lsThroughCommandContext(parent, ['--state', 'pending']), '');
 });
 
-test('plain attach sends only terminal input with redirected stdout', async (t) => {
-  const { env, fake, ok, idle, messages } = home(t);
-  fake();
+test('PTY EOF detaches without cancelling an active tool or its runner', async (t) => {
+  const { env, ok, json, idle } = home(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  assert.equal(ok(['attach', id], 'piped\n'), '');
+  const gate = join(env.HOME, 'tool');
+  const screen = tty(t, env, id);
+  env.NODE_OPTIONS = `--import=${new URL('../support/runner-fixture.ts', import.meta.url)}`;
+  writeFileSync(gate, '');
+  try {
+    ok(['send', id, 'tool']);
+    await until(
+      () => existsSync(join(env.HOME, 'tool-ready')) && plain(screen.text()).includes('gate'),
+    );
+    screen.type('\x04');
+    await screen.done();
+    assert.equal(json(id, 'status').state, 'running');
+  } finally {
+    rmSync(gate);
+  }
   await idle(id);
-  assert.deepEqual(messages(id), []);
-
-  const screen = tty(t, env, id, true);
-  const output = join(env.HOME, 'out');
-  screen.type('typed\r');
-  await until(() => existsSync(output) && readFileSync(output, 'utf8') === '> typed\ntyped\n');
-  screen.type('\x04');
-  await screen.done();
-  await idle(id);
+  assert.ok(!existsSync(join(env.HOME, 'aborted')));
+  assert.equal(ok(['last', id]), 'result\n');
 });
 
 test('PTY command output is replaced, survives model output, and clears when empty', async (t) => {
@@ -1294,7 +1312,7 @@ test('PTY restores terminal settings after log errors', async (t) => {
 
 test('PTY commands reuse CLI operations and preserve literal slash prompts', async (t) => {
   const h = home(t);
-  const { env, ok, messages, events, idle } = h;
+  const { env, ok, fail, messages, events, idle } = h;
   h.fake();
   attachFixture(h);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
@@ -1302,7 +1320,10 @@ test('PTY commands reuse CLI operations and preserve literal slash prompts', asy
   h.setParent(other, id);
   ok(['send', id, 'final-answer']);
   await idle(id);
-  assert.equal(ok(['attach', other], '/clear\n/login fake --api-key\n'), '');
+  assert.match(
+    fail(['attach', other], '/clear\n/login fake --api-key\n'),
+    /attach requires an interactive terminal/,
+  );
   assert.deepEqual(messages(other), []);
   assert.deepEqual(events(other), []);
   assert.ok(!existsSync(authPath(env)));
@@ -1335,6 +1356,7 @@ test('PTY commands reuse CLI operations and preserve literal slash prompts', asy
   screen.type('/ls\r');
   await until(() => text().slice(before).includes(other));
   const listing = text().slice(before);
+  assert.match(listing, /id\s+agent\s+state\s+age\s+cwd\s+prompt/);
   assert.match(listing, new RegExp(other));
   assert.match(listing, new RegExp(id));
   assert.match(listing, /└─/);
@@ -1404,7 +1426,13 @@ test('PTY plans command survives a broken extension', async (t) => {
   );
   const before = text().length;
   screen.type('/plans\r');
-  await until(() => text().slice(before).includes('demo Demo plan 0/0'));
+  await until(() => {
+    const output = text().slice(before);
+    return output.includes('progress') && output.includes('Demo plan');
+  });
+  const list = text().slice(before);
+  assert.match(list, /plan\s+title\s+progress/);
+  assert.match(list, /demo\s+Demo plan\s+0\/0/);
   const documentBefore = text().length;
   screen.type('/plans demo\r');
   await until(() => {
@@ -1567,7 +1595,7 @@ test('PTY login failures and cancellation are ephemeral and restore the editor',
   h.fake();
   attachFixture(h);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  const screen = tty(t, env, id, false, 20);
+  const screen = tty(t, env, id, 20);
   function text() {
     return plain(screen.text());
   }
@@ -1636,7 +1664,7 @@ test('PTY login discards command typeahead without leaking it into the editor', 
   h.fake();
   attachFixture(h);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  const screen = tty(t, env, id, false, 20);
+  const screen = tty(t, env, id, 20);
   function text() {
     return plain(screen.text());
   }
@@ -1843,7 +1871,7 @@ test('PTY shell-only commands show an error instead of reaching the model', asyn
   fake();
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const screen = await attached(t, env, id);
-  for (const name of ['send', 'wait', 'events', 'exec', 'run'])
+  for (const name of ['send', 'wait', 'events', 'run'])
     await screen.shows(`/${name} ${id} text\r`, `/${name} only works in the shell`);
   await sleep(100);
   assert.deepEqual(messages(id), []);
@@ -2006,8 +2034,12 @@ test('PTY resolves relative paths from the session directory', async (t) => {
   const known = new Set([id, parent]);
   const screen = await attached(t, env, id);
   await screen.shows(`/ls --parent ${parent} --cwd .\r`, id);
+  let before = screen.text().length;
   await screen.shows('/agents --cwd sub\r', 'sub/.agents/agents/local.md');
+  assert.match(screen.text().slice(before), /agent\s+path/);
+  before = screen.text().length;
   await screen.shows('/skills --cwd sub\r', 'sub/.agents/skills/tidy/SKILL.md');
+  assert.match(screen.text().slice(before), /skill\s+path/);
   await screen.shows('/instructions --cwd sub\r', 'sub/AGENTS.md');
   await screen.switches('/new --cwd sub\r');
   screen.type('\x03');
@@ -2071,6 +2103,7 @@ test('PTY usage reports the attached tree without including unrelated sessions',
   const before = screen.text().length;
   await screen.shows('/usage\r', 'anthropic/attached');
   const output = screen.text().slice(before);
+  assert.match(output, /model\s+cost\s+in\s+out\s+cache\s+errors/);
   assert.match(output, /\$1\.25/);
   assert.doesNotMatch(output, /other\/secret/);
   screen.type('\x03');
@@ -2085,6 +2118,7 @@ test('PTY help lists the attach commands', async (t) => {
     `export default api => {
        api.registerCommand('greet', (command) => {
          command.description('Print a greeting').argument('<name>').action(() => {});
+         command.addHelpText('after', 'Greet help extra');
        });
        api.registerCommand('custom', (command) => {
          command.description('Print a custom line').helpGroup('Custom:').action(() => {});
@@ -2097,33 +2131,38 @@ test('PTY help lists the attach commands', async (t) => {
   const before = screen.text().length;
   await screen.shows('\r', 'estimates from saved replies');
   const help = screen.text().slice(before);
-  const commandsAt = help.indexOf('Commands:');
+  const sessionsAt = help.indexOf('Sessions:');
+  const agentsAt = help.indexOf('Agents and models:');
   const extensionsAt = help.indexOf('Extensions:');
   const customAt = help.indexOf('Custom:');
-  assert.ok(commandsAt >= 0 && extensionsAt > commandsAt, help);
-  assert.ok(customAt > extensionsAt, help);
-  const builtins = help.slice(commandsAt, extensionsAt);
+  const commandsAt = help.indexOf('Commands:');
+  assert.ok(
+    sessionsAt >= 0 &&
+      agentsAt > sessionsAt &&
+      extensionsAt > agentsAt &&
+      customAt > extensionsAt &&
+      commandsAt > customAt,
+    help,
+  );
+  const sessions = help.slice(sessionsAt, agentsAt);
+  const agents = help.slice(agentsAt, extensionsAt);
   const extensions = help.slice(extensionsAt, customAt);
-  const custom = help.slice(customAt);
-  assert.match(builtins, /\/attach <id> +Attach to a session/);
-  assert.match(builtins, /\/login \[options\] <provider> +Sign in to a provider/);
-  assert.match(builtins, /\/new \[options\] +Create a session/);
-  assert.match(builtins, /\/\/text +Send \/text/);
-  assert.match(builtins, /\/help \[command\] +List commands/);
-  assert.doesNotMatch(builtins, /\/greet|\/usage|\/compact|\/plans/);
+  const custom = help.slice(customAt, commandsAt);
+  const commands = help.slice(commandsAt);
+  assert.match(sessions, /\/attach <id> +Attach to a session/);
+  assert.match(sessions, /\/clear \[id\] +Clear model history/);
+  assert.match(sessions, /\/new \[options\] +Create a session/);
+  assert.doesNotMatch(sessions, /\/login|\/agents/);
+  assert.match(agents, /\/agents \[options\] +List effective agents/);
+  assert.match(agents, /\/login \[options\] <provider> +Sign in to a provider/);
+  assert.doesNotMatch(agents, /\/attach|\/greet/);
   assert.match(extensions, /\/greet <name> +Print a greeting/);
   assert.match(extensions, /\/usage \[options\] +Show per-model usage/);
-  assert.doesNotMatch(extensions, /\/custom|\/help \[command\]|\/\/text/);
+  assert.doesNotMatch(extensions, /\/custom|\/help \[command\]/);
   assert.match(custom, /\/custom +Print a custom line/);
+  assert.match(commands, /\/help \[command\] +List commands/);
+  assert.doesNotMatch(help, /\/\/text/);
   assert.doesNotMatch(help, /only works in the shell|\/send/);
-  const lines = help.split('\n');
-  const textRow = lines.findIndex((line) => line.includes('//text'));
-  const extensionsRow = lines.findIndex((line) => line.includes('Extensions:'));
-  assert.ok(textRow >= 0 && extensionsRow > textRow, help);
-  assert.deepEqual(
-    lines.slice(textRow + 1, extensionsRow).map((line) => line.trim()),
-    [''],
-  );
 
   for (const [command, usage, description] of [
     ['new', 'Usage: slopq new [options]', 'Create a session'],
@@ -2134,11 +2173,31 @@ test('PTY help lists the attach commands', async (t) => {
     const output = screen.text().slice(beforeHelp);
     assert.ok(output.includes(description), output);
   }
-  const beforeCompletion = screen.text().length;
-  screen.type('/help n');
-  // /help does not complete another command's help.
-  await sleep(200);
-  assert.doesNotMatch(screen.text().slice(beforeCompletion), /Create a session|Usage:/);
+  function helpBody(output: string) {
+    const start = output.lastIndexOf('Usage:');
+    const end = output.indexOf('Greet help extra', start) + 'Greet help extra'.length;
+    return output
+      .slice(start, end)
+      .replace(/\r/g, '')
+      .split('\n')
+      .map((line) => line.trimEnd())
+      .filter(Boolean)
+      .join('\n');
+  }
+  await erase(screen);
+  const beforeHelpGreet = screen.text().length;
+  await screen.shows('/help greet\r', 'Greet help extra');
+  const fromHelp = helpBody(screen.text().slice(beforeHelpGreet));
+  await erase(screen);
+  const beforeFlagGreet = screen.text().length;
+  await screen.shows('/greet --help\r', 'Greet help extra');
+  assert.equal(helpBody(screen.text().slice(beforeFlagGreet)), fromHelp);
+  await erase(screen);
+  await screen.shows('/help h', 'List commands');
+  await erase(screen);
+  await screen.shows('/help help\r', 'Usage: slopq help');
+  await erase(screen);
+  await screen.shows('/help n', 'Create a session');
   await erase(screen);
   await screen.shows('/help send\r', '/send only works in the shell');
   await screen.shows('/help missing\r', "Unknown command 'missing'");
@@ -2155,11 +2214,13 @@ test('PTY Ctrl+V pastes clipboard images, sends markers and drops deleted ones',
   const bin = join(env.HOME, 'bin');
   mkdirSync(bin);
   const image = join(env.HOME, 'clip.png');
+  const text = join(env.HOME, 'clip.txt');
   writeFileSync(image, Buffer.from(png, 'base64'));
-  writeFileSync(join(bin, 'wl-paste'), '#!/bin/sh\ncat "$WL_PASTE_IMAGE"\n', { mode: 0o755 });
+  fakeWlPaste(bin);
   env.PATH = `${bin}:${env.PATH}`;
   env.WAYLAND_DISPLAY = 'wayland-test';
   env.WL_PASTE_IMAGE = image;
+  env.WL_PASTE_TEXT = text;
   const screen = await attached(t, env, id);
 
   screen.type('look ');
@@ -2177,9 +2238,12 @@ test('PTY Ctrl+V pastes clipboard images, sends markers and drops deleted ones',
   );
 
   writeFileSync(image, 'not an image');
+  writeFileSync(text, 'should not paste');
   const invalidAt = screen.text().length;
   screen.type('\x16');
   await until(() => screen.text().slice(invalidAt).includes('not a PNG, JPEG, GIF or WebP file'));
+  await sleep(100);
+  assert.ok(!screen.text().slice(invalidAt).includes('should not paste'));
 
   writeFileSync(image, Buffer.from(png, 'base64'));
   const pasteAt = screen.text().length;
@@ -2195,9 +2259,10 @@ test('PTY Ctrl+V pastes clipboard images, sends markers and drops deleted ones',
   assert.deepEqual(users[1]?.content, [{ type: 'text', text: 'plain' }]);
 
   rmSync(image);
+  rmSync(text);
   const missingAt = screen.text().length;
   screen.type('\x16');
-  await until(() => screen.text().slice(missingAt).includes('No image on the clipboard'));
+  await until(() => screen.text().slice(missingAt).includes('Nothing to paste'));
   screen.type('\x03');
   await screen.done();
 });
@@ -2238,6 +2303,120 @@ test('PTY history recall sends a pasted image again', async (t) => {
       { type: 'image', data: png, mimeType: 'image/png' },
     ]);
   }
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY Ctrl+V pastes clipboard text with normal paste behavior', async (t) => {
+  const h = localHome(t);
+  const { env, ok, messages, idle } = h;
+  h.fake();
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const bin = join(env.HOME, 'bin');
+  mkdirSync(bin);
+  fakeWlPaste(bin);
+  const image = join(env.HOME, 'clip.png');
+  const text = join(env.HOME, 'clip.txt');
+  env.PATH = `${bin}:${env.PATH}`;
+  env.WAYLAND_DISPLAY = 'wayland-test';
+  env.WL_PASTE_IMAGE = image;
+  env.WL_PASTE_TEXT = text;
+  const screen = await attached(t, env, id);
+
+  writeFileSync(text, 'from the clipboard');
+  screen.type('\x16');
+  await until(() => screen.text().includes('from the clipboard'));
+  screen.type('\r');
+  await until(() => userTexts(messages(id)).includes('from the clipboard'));
+  await idle(id);
+
+  const long = Array.from({ length: 11 }, (_, index) => `line ${index + 1}`).join('\n');
+  writeFileSync(text, long);
+  screen.type('\x16');
+  await until(() => screen.text().includes('[paste #1 +11 lines]'));
+  await sleep(150);
+  assert.deepEqual(userTexts(messages(id)), ['from the clipboard']);
+  assert.deepEqual(h.pending(id), []);
+  screen.type('\r');
+  await until(() => userTexts(messages(id)).length === 2);
+  await idle(id);
+  assert.deepEqual(userTexts(messages(id)), ['from the clipboard', long]);
+
+  writeFileSync(text, 'before\x1b[201~\rafter');
+  const escapeAt = screen.text().length;
+  screen.type('\x16');
+  await until(() => screen.text().slice(escapeAt).includes('before[201~'));
+  await sleep(150);
+  assert.deepEqual(userTexts(messages(id)), ['from the clipboard', long]);
+  assert.deepEqual(h.pending(id), []);
+  assert.ok(screen.text().slice(escapeAt).includes('after'));
+  await erase(screen);
+
+  writeFileSync(image, Buffer.from(png, 'base64'));
+  writeFileSync(text, 'text should lose');
+  const imageAt = screen.text().length;
+  screen.type('\x16');
+  await until(() => screen.text().slice(imageAt).includes('[image 1]'));
+  await sleep(150);
+  assert.ok(!screen.text().slice(imageAt).includes('text should lose'));
+  await erase(screen);
+
+  rmSync(image);
+  rmSync(text);
+  const emptyAt = screen.text().length;
+  screen.type('\x16');
+  await until(() => screen.text().slice(emptyAt).includes('Nothing to paste'));
+  assert.deepEqual(userTexts(messages(id)), ['from the clipboard', long]);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY Enter waits for a pending text clipboard paste', async (t) => {
+  const h = localHome(t);
+  const { env, ok, messages, idle } = h;
+  h.fake();
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const bin = join(env.HOME, 'bin');
+  mkdirSync(bin);
+  const text = join(env.HOME, 'clip.txt');
+  const started = join(env.HOME, 'wl-paste-started');
+  const gate = join(env.HOME, 'wl-paste-gate');
+  writeFileSync(text, 'pending text');
+  writeFileSync(
+    join(bin, 'wl-paste'),
+    `#!/bin/sh
+case "$*" in
+  *"--type text"*)
+    : > "$WL_PASTE_STARTED"
+    while [ -e "$WL_PASTE_GATE" ]; do sleep 0.02; done
+    cat "$WL_PASTE_TEXT"
+    ;;
+  *) exit 1;;
+esac`,
+    { mode: 0o755 },
+  );
+  env.PATH = `${bin}:${env.PATH}`;
+  env.WAYLAND_DISPLAY = 'wayland-test';
+  env.WL_PASTE_TEXT = text;
+  env.WL_PASTE_STARTED = started;
+  env.WL_PASTE_GATE = gate;
+  writeFileSync(gate, '');
+  const screen = await attached(t, env, id);
+
+  screen.type('\x16');
+  await until(() => existsSync(started));
+  screen.type('\x16');
+  screen.type('\r');
+  await sleep(200);
+  assert.deepEqual(h.pending(id), []);
+  assert.deepEqual(messages(id), []);
+  const pasteAt = screen.text().length;
+  rmSync(gate);
+  await until(() => screen.text().slice(pasteAt).includes('pending text'));
+  screen.type('\r');
+  await until(() => userTexts(messages(id)).includes('pending text'));
+  await idle(id);
+  assert.deepEqual(userTexts(messages(id)), ['pending text']);
   screen.type('\x03');
   await screen.done();
 });
@@ -2310,4 +2489,24 @@ test('PTY Enter during a clipboard paste waits for the paste and ignores repeat 
   screen.type('\x03');
   await screen.done();
   assert.equal(messages(id).filter((message) => message.role === 'user').length, 1);
+});
+
+test('PTY extension help command wins in attach', async (t) => {
+  const h = home(t);
+  const { env, ok } = h;
+  h.fake();
+  h.extension(
+    'help.mjs',
+    `export default api => api.registerCommand('help', (command, ctx) => {
+       command.description('Extension help').action(() => ctx.print('extension help'));
+     });`,
+  );
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+  await screen.shows('/help\r', 'extension help');
+  assert.match(screen.text(), /cannot\s+add command 'help'/);
+  await erase(screen);
+  await screen.shows('/new --help\r', 'Usage: slopq new');
+  screen.type('\x03');
+  await screen.done();
 });

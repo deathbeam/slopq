@@ -24,8 +24,9 @@ import {
   userTexts,
   wrapFlock,
 } from '../support/attach-helpers.ts';
-import { authPath } from '../support/auth-fixture.ts';
+import { authPath, writeAuth } from '../support/auth-fixture.ts';
 import { createdSession, happens, home, localHome, until, writeAgent } from '../support/home.ts';
+import { emptyPlan, writePlan } from '../support/plan-fixture.ts';
 import { lines } from '../support/transcript-fixture.ts';
 
 type EditorInputEvent = {
@@ -244,13 +245,15 @@ test('PTY lists project files, completes commands and keeps // literal', async (
   await screen.shows('\r', 'project/AGENTS.md');
   assert.deepEqual(userTexts(messages(id)), []);
 
-  screen.type('//ls');
-  // A literal // command opens no menu; let completion settle before Enter.
-  await sleep(200);
-  screen.type('\r');
-  await until(() => userTexts(messages(id)).length === 1);
-  await idle(id);
-  assert.deepEqual(userTexts(messages(id)), ['/ls']);
+  for (const command of ['//ls', '//help']) {
+    screen.type(command);
+    // A literal // command opens no menu; let completion settle before Enter.
+    await sleep(200);
+    screen.type('\r');
+    await until(() => userTexts(messages(id)).length === (command === '//ls' ? 1 : 2));
+    await idle(id);
+  }
+  assert.deepEqual(userTexts(messages(id)), ['/ls', '/help']);
   screen.type('\x03');
   await screen.done();
 });
@@ -302,24 +305,48 @@ test('PTY completes arguments without changing what Enter runs', async (t) => {
   await sleep(100);
   await screen.shows('\r', 'listed');
 
-  // An optional ID stays the attached session until the user types one.
-  await screen.shows('/clea', 'Clear model history');
-  await screen.shows('\t', '/clear ');
-  screen.type('\t');
-  // Let the optional-ID completion request finish before Enter.
-  await sleep(100);
+  // A space opens the menu for the next optional argument, with the attached session first.
+  await screen.shows('/clear ', 'other subject');
+  screen.type('\r');
+  await sleep(150);
+  assert.equal(cleared(id), 0);
   screen.type('\r');
   await until(() => cleared(id) === 1);
+  assert.equal(cleared(other), 0);
   await idle(id);
-  await screen.shows('/clear', 'Clear model history');
-  screen.type(' ');
-  // Let the optional-ID completion request finish before Enter.
-  await sleep(100);
+
+  // A second Tab opens the same menu after Tab completed the command name.
+  await erase(screen);
+  await screen.shows('/clea', 'Clear model history');
+  await screen.shows('\t', '/clear ');
+  await screen.shows('\t', 'other subject');
+  screen.type('\r');
+  await sleep(150);
+  assert.equal(cleared(id), 1);
   screen.type('\r');
   await until(() => cleared(id) === 2);
   assert.equal(cleared(other), 0);
   await idle(id);
-  await screen.shows('/compact\r', `Nothing to compact in ${id}`);
+
+  // Esc closes the menu, so Enter runs the command with its default attached session.
+  await erase(screen);
+  await screen.shows('/clear ', 'other subject');
+  screen.type('\x1b');
+  await sleep(100);
+  screen.type('\r');
+  await until(() => cleared(id) === 3);
+  assert.equal(cleared(other), 0);
+  await idle(id);
+
+  // The same default keeps the parent uncompacted from a worker session.
+  await erase(screen);
+  await screen.shows('/compac', 'Compact session history');
+  await screen.shows('\t', '/compact ');
+  await screen.shows('\t', 'other subject');
+  screen.type('\r');
+  await sleep(150);
+  assert.equal(existsSync(path(other, 'extension-data/compaction.json')), false);
+  await screen.shows('\r', `Nothing to compact in ${id}`);
   assert.equal(existsSync(path(other, 'extension-data/compaction.json')), false);
 
   for (const name of ['attach', 'last', 'clear', 'compact']) {
@@ -754,7 +781,7 @@ test('PTY caches agent completion until submit', async (t) => {
   agent('Second agent description');
   await screen.shows('/new --agent cust', 'First agent description');
   await erase(screen);
-  await screen.shows('/help\r', '//text');
+  await screen.shows('/help\r', 'List commands');
   await screen.shows('/new --agent cust', 'Second agent description');
   await erase(screen);
   screen.type('\x03');
@@ -1177,10 +1204,10 @@ test('PTY extension commands use attach context and shared completion kinds', as
   fake();
   h.extension(
     'jump.mjs',
-    `import { withCompletionKind } from 'slopq';
+    `import { withCompletion } from 'slopq';
      export default api => api.registerCommand('jump', (command, ctx) => {
        command.description('Jump to a session')
-         .addArgument(withCompletionKind(command.createArgument('<id>', 'session ID'), 'related-session'))
+         .addArgument(withCompletion(command.createArgument('<id>', 'session ID'), 'related-session'))
          .action(id => ctx.attach(id));
      });`,
   );
@@ -1195,6 +1222,233 @@ test('PTY extension commands use attach context and shared completion kinds', as
   await screen.shows('\r', 'faux/faux-2');
   assert.deepEqual(messages(first), []);
   assert.deepEqual(messages(second), []);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY extension function completions receive earlier positional values', async (t) => {
+  const h = home(t);
+  const { env, ok } = h;
+  h.extension(
+    'picker.mjs',
+    `import { withCompletion } from 'slopq';
+     export default api => {
+       api.registerCommand('pick', (command, ctx) => {
+         command.description('Pick values')
+           .addArgument(withCompletion(command.createArgument('<first>', 'first'), () => [
+             { value: 'alpha', description: 'Alpha option' },
+             { value: 'beta', description: 'Beta option' },
+           ]))
+           .addArgument(withCompletion(command.createArgument('<second>', 'second'), async ([first]) => {
+             await Promise.resolve();
+             return first === 'alpha'
+               ? [{ value: 'one', description: 'Alpha one' }]
+               : [{ value: 'two', description: 'Beta two' }];
+           }))
+           .action((first, second) => ctx.print('ran ' + first + ' ' + second));
+       });
+       api.registerCommand('many', command => {
+         command.description('Many values')
+           .addArgument(withCompletion(command.createArgument('<first>', 'first'), () => [{ value: 'a' }]))
+           .addArgument(withCompletion(command.createArgument('<rest...>', 'rest'), values => [{ value: 'n' + values.length }]));
+       });
+     };`,
+  );
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+  await screen.shows('/pick ', 'Alpha option');
+  await screen.shows('alpha ', 'Alpha one');
+  await erase(screen);
+  await screen.shows('/pick beta ', 'Beta two');
+  await erase(screen);
+  await screen.shows('/many a ', 'n1');
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY completion functions that throw or hang do not end or block attach', async (t) => {
+  const h = home(t);
+  const { env, ok } = h;
+  h.extension(
+    'bad-completion.mjs',
+    `import { withCompletion } from 'slopq';
+     export default api => {
+       api.registerCommand('boom', command => {
+         command.description('Throws')
+           .addArgument(withCompletion(command.createArgument('[value]', 'value'), () => {
+             throw new Error('boom');
+           }));
+       });
+       api.registerCommand('hang', command => {
+         command.description('Hangs')
+           .addArgument(withCompletion(command.createArgument('[value]', 'value'), () => new Promise(() => {})));
+       });
+     };`,
+  );
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+  screen.type('/boom ');
+  await sleep(150);
+  await erase(screen);
+  screen.type('/hang ');
+  await sleep(150);
+  await erase(screen);
+  await screen.shows('/help\r', 'List commands');
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY --model completes credentialed models with fuzzy matches', async (t) => {
+  const h = home(t);
+  const { env, fake, ok, extension } = h;
+  fake();
+  writeAuth(env, JSON.stringify({ anthropic: { type: 'api_key', key: 'test-key' } }));
+  extension(
+    'opus.mjs',
+    `import { fauxProvider } from '@earendil-works/pi-ai';
+     export default api => {
+       const available = fauxProvider({
+         provider: 'anthropic',
+         models: [
+           { id: 'claude-opus-4', name: 'Claude Opus 4' },
+           { id: 'claude-sonnet-4', name: 'Claude Sonnet 4' },
+         ],
+       });
+       api.registerProvider({
+         ...available.provider,
+         auth: { apiKey: { name: 'Key', resolve: async ({ credential }) =>
+           credential ? { auth: { apiKey: credential.key } } : undefined } },
+       });
+       const hidden = fauxProvider({ provider: 'hidden', models: [{ id: 'hidden-opus' }] });
+       api.registerProvider({
+         ...hidden.provider,
+         auth: { apiKey: { name: 'Key', resolve: async () => undefined } },
+       });
+     };`,
+  );
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+  const before = screen.text().length;
+  screen.type('/new --model opus');
+  await until(() => screen.text().slice(before).includes('Claude Opus 4'));
+  const menu = screen.text().slice(before);
+  assert.ok(!menu.includes('hidden'), menu);
+  await erase(screen);
+
+  const beforeFull = screen.text().length;
+  screen.type('/new --model anthropic/claude-opus-4:high');
+  await sleep(150);
+  assert.ok(!screen.text().slice(beforeFull).includes('Claude Opus 4'));
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY /plans completes plan ids and then the chosen plan tasks', async (t) => {
+  const h = home(t);
+  const { env, ok } = h;
+  writePlan(env.HOME, {
+    ...emptyPlan,
+    title: 'Demo \x1b]0;pwn\x07plan',
+    tasks: [
+      {
+        id: 't1',
+        title: 'First task',
+        goal: 'Do first',
+        detail: 'Where: one:1',
+        dependsOn: [],
+        status: 'pending',
+        notes: [],
+      },
+      {
+        id: 't2',
+        title: 'Second task',
+        goal: 'Do second',
+        detail: 'Where: two:2',
+        dependsOn: [],
+        status: 'pending',
+        notes: [],
+      },
+    ],
+  });
+  const id = ok(['new', '--model', 'faux/faux-1', '--cwd', env.HOME]).trim();
+  const screen = await attached(t, env, id);
+  await screen.shows('/plans ', 'Demo plan');
+  assert.ok(!screen.rawFrame().includes('pwn'));
+  await screen.shows('demo ', 'First task');
+  assert.ok(!screen.rawFrame().includes('pwn'));
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY completion items drop bad values and sanitize text', async (t) => {
+  const h = home(t);
+  const { env, ok } = h;
+  h.extension(
+    'dirty.mjs',
+    `import { withCompletion } from 'slopq';
+     export default api => api.registerCommand('dirty', command => {
+       command.description('Dirty items')
+         .addArgument(withCompletion(command.createArgument('[value]', 'value'), () => [
+           { value: 42, description: 'Numeric value' },
+           { value: 'good', description: { bad: true } },
+           { value: 'clean', description: 'Has \x1b]0;pwn\x07 control' },
+           { value: 'esc\x1b]0;pwn\x07value' },
+         ]));
+     });`,
+  );
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+  await screen.shows('/dirty ', 'escvalue');
+  assert.ok(!screen.rawFrame().includes('pwn'));
+  assert.ok(!screen.text().includes('Numeric value'));
+  assert.ok(!screen.text().includes('[object Object]'));
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY caches completion function results until submit', async (t) => {
+  const h = home(t);
+  const { env, ok } = h;
+  const log = join(env.HOME, 'completion-calls');
+  env.COMPLETION_CALLS = log;
+  h.extension(
+    'cache.mjs',
+    `import { appendFileSync } from 'node:fs';
+     import { withCompletion } from 'slopq';
+     export default api => api.registerCommand('pick', (command, ctx) => {
+       command.description('Pick values')
+         .addArgument(withCompletion(command.createArgument('<first>', 'first'), () => {
+           appendFileSync(process.env.COMPLETION_CALLS, 'first\\n');
+           return [{ value: 'a', description: 'First completion' }];
+         }))
+         .addArgument(withCompletion(command.createArgument('[second]', 'second'), values => {
+           appendFileSync(process.env.COMPLETION_CALLS, 'second:' + values.join(',') + '\\n');
+           return [{ value: 'b', description: 'Second completion' }];
+         }))
+         .action(() => ctx.print('ran'));
+     });`,
+  );
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+  function calls() {
+    return readFileSync(log, 'utf8').trim().split('\n');
+  }
+  await erase(screen);
+  await screen.shows('/pick ', 'First completion');
+  await erase(screen);
+  await screen.shows('/pick ', 'First completion');
+  await screen.shows('a ', 'Second completion');
+  assert.deepEqual(calls(), ['first', 'second:a']);
+  await erase(screen);
+  await screen.shows('/pick a ', 'Second completion');
+  assert.deepEqual(calls(), ['first', 'second:a']);
+  screen.type('\r');
+  await sleep(100);
+  screen.type('\r');
+  await until(() => screen.text().includes('ran'));
+  await erase(screen);
+  await screen.shows('/pick ', 'First completion');
+  assert.deepEqual(calls(), ['first', 'second:a', 'first']);
   screen.type('\x03');
   await screen.done();
 });

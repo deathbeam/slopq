@@ -19,16 +19,9 @@ export type {
 
 export type { LoginOptions } from './auth.ts';
 export { parseWhen } from './date.ts';
-export type { CompletionKind } from './commands.ts';
+export type { Completion, CompletionFunction, CompletionItem, CompletionKind } from './commands.ts';
 
-export {
-  alignedRows,
-  cwdOption,
-  displayPath,
-  fileRows,
-  withCompletionKind,
-  withSignal,
-} from './commands.ts';
+export { cwdOption, displayPath, table, withCompletion, withSignal } from './commands.ts';
 
 export { isMissing, readSettings, requireDirectory } from './config.ts';
 

@@ -4,10 +4,11 @@ import { basename, dirname } from 'node:path';
 import {
   agentDirs,
   cwdOption,
+  displayPath,
   type ExtensionAPI,
-  fileRows,
   readMarkdown,
   requireDirectory,
+  table,
   walkFiles,
 } from 'slopq';
 
@@ -77,7 +78,8 @@ export default function register(api: ExtensionAPI) {
       .addOption(cwdOption(ctx))
       .action(({ cwd = ctx.cwd }: { cwd?: string }) => {
         const directory = requireDirectory(cwd);
-        for (const row of fileRows(listSkills(directory))) ctx.print(row);
+        const rows = listSkills(directory).map(({ id, path }) => [id, displayPath(path)]);
+        for (const row of table(['skill', 'path'], rows)) ctx.print(row);
       });
   });
 }

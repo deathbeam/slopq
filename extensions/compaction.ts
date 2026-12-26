@@ -27,7 +27,7 @@ import {
   readSettings,
   sanitizeText,
   streamWithRetry,
-  withCompletionKind,
+  withCompletion,
   withSignal,
 } from 'slopq';
 
@@ -471,7 +471,7 @@ export default function register(api: ExtensionAPI) {
     if (current !== undefined) argument.default(current, 'attached session');
     command
       .description('Compact session history')
-      .addArgument(withCompletionKind(argument, 'related-session'))
+      .addArgument(withCompletion(argument, 'related-session'))
       .action((id: string) => run(id));
   });
 }

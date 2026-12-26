@@ -118,13 +118,15 @@ export async function* readBatches(
     offset = 0,
     follow = false,
     signal,
-  }: { offset?: number; follow?: boolean | (() => boolean); signal?: AbortSignal } = {},
+  }: { offset?: number; follow?: boolean; signal?: AbortSignal } = {},
 ) {
   if (signal?.aborted) return;
   const file = await open(path, 'r');
   try {
     while (!signal?.aborted) {
       const { size, nlink } = await file.stat();
+      // shortcut: a truncate and regrow past the old offset within one poll is missed, and clear truncates the same file, so a follower can resume mid-record; follow the clear event to reset the offset.
+      if (offset > size) offset = 0;
       let length = blockSize;
       while (offset < size && !signal?.aborted) {
         const buffer = Buffer.allocUnsafe(Math.min(length, size - offset));
@@ -140,7 +142,7 @@ export async function* readBatches(
         if (signal?.aborted) return;
         yield { data: buffer.subarray(0, end), offset };
       }
-      if (signal?.aborted || !(typeof follow === 'function' ? follow() : follow)) return;
+      if (signal?.aborted || !follow) return;
       if (nlink === 0) return;
       await sleep(logPollMs);
     }

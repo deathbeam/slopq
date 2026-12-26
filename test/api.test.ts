@@ -30,10 +30,6 @@ test('package and CLI share sessions, but only a scoped send requests a worker r
   assert.equal(session.cwd, env.XDG_CONFIG_HOME);
   assert.ok(!('dirs' in session));
   assert.equal(session.thinking, 'high');
-  const result = children.exec(child, ['printf', '%s:%s', '$PWD', '*'], { shell: true });
-  assert.equal(result.stdout, '$PWD:*');
-  assert.equal(result.status, 0);
-  assert.equal(slopq.exec(child, ['pwd'], { cwd: env.HOME }).stdout, `${session.cwd}\n`);
   // @ts-expect-error Extra JS arguments cannot override the reporting destination.
   const request = await children.send(child, 'task', { parentId: 'spoof' });
   assert.ok(request);
@@ -58,7 +54,7 @@ test('package and CLI share sessions, but only a scoped send requests a worker r
   await assert.rejects(slopq.last(child), /No final answer/);
 });
 
-test('child scope checks every target before reading, executing or writing; run has no persistent scope', async (t) => {
+test('child scope checks every target before reading or writing; run has no persistent scope', async (t) => {
   const { env, path, pending, markUsed } = localHome(t);
   const id = await slopq.new({ cwd: env.HOME, model: 'faux/faux-2' });
   // @ts-expect-error JS callers cannot forge a child session.
@@ -85,7 +81,6 @@ test('child scope checks every target before reading, executing or writing; run 
     [children, /Not a child/],
     [stateless, missing],
   ] as const) {
-    assert.throws(() => scope.exec(foreign, ['true']), error);
     await assert.rejects(scope.last(foreign), error);
     assert.throws(() => scope.interrupt(foreign), error);
     await assert.rejects(scope.wait(foreign), error);
@@ -102,7 +97,7 @@ test('child scope checks every target before reading, executing or writing; run 
   assert.ok(!existsSync(path(foreign, 'lock')));
 });
 
-test('invalid models, prompts, IDs and empty commands fail', async (t) => {
+test('invalid models, prompts and IDs fail', async (t) => {
   const { env, pending } = localHome(t);
   for (const options of [{ model: 1 }, { model: 'missing-provider' }] as const) {
     // @ts-expect-error Exercise malformed JS model options.
@@ -115,8 +110,6 @@ test('invalid models, prompts, IDs and empty commands fail', async (t) => {
   const id = await slopq.new({ model: 'faux/faux-1' });
   // @ts-expect-error Session IDs must not be coerced from arrays.
   await assert.rejects(slopq.last([id]), /Invalid session ID/);
-  assert.throws(() => slopq.exec(id, []), TypeError);
-  assert.throws(() => slopq.exec(id, ['']), TypeError);
   // @ts-expect-error A trim method is not sufficient to make a message text.
   await assert.rejects(slopq.send(id, { trim: () => 'x' }), /prompt text/);
   assert.deepEqual(pending(id), []);
@@ -138,25 +131,9 @@ test('new, sessionConfig and createSession take agent in options and store it in
   assert.equal((await createSession({}, loadSession(id))).agent, 'default');
 });
 
-test('exec exposes ignored and failed output, and persisted errors allow no message', async (t) => {
+test('persisted errors allow no message', async (t) => {
   const { env, path } = localHome(t);
   const id = await slopq.new({ cwd: env.HOME, model: 'faux/faux-1' });
-  const ignored = slopq.exec(id, [process.execPath, '-e', ''], { stdio: 'ignore' });
-  assert.equal(ignored.status, 0);
-  assert.equal(ignored.stdout, null);
-  assert.equal(ignored.stderr, null);
-  const failed = slopq.exec(id, ['/definitely/missing-command']);
-  assert.ok(failed.error);
-  assert.equal(failed.stdout, undefined);
-  assert.equal(failed.stderr, undefined);
-  const script = 'process.stdout.write("hello")';
-  const text: string | null | undefined = slopq.exec(id, [process.execPath, '-e', script]).stdout;
-  // @ts-expect-error JS callers cannot request another encoding from exec.
-  const forced = slopq.exec(id, [process.execPath, '-e', script], { encoding: 'buffer' });
-  assert.equal(text, 'hello');
-  assert.equal(forced.stdout, 'hello');
-  assert.equal(typeof forced.stdout, 'string');
-
   writeFileSync(path(id, 'status.json'), JSON.stringify({ state: 'error' }));
   appendFileSync(path(id, 'events.jsonl'), `${JSON.stringify({ seq: 1, type: 'error' })}\n`);
   assert.equal((await slopq.ls())[0].state, 'error');
@@ -212,9 +189,9 @@ test('shell and JS clients steer a worker and collect its report without attach'
     await until(() => existsSync(join(cwd, `steer-${steer}`)));
 
     writeFileSync(join(cwd, 'correction'), cliCorrection);
-    const pipe = '"$NODE" "$BIN" exec "$ID" -- cat correction | "$NODE" "$BIN" send "$ID"';
+    const pipe = 'cat correction | "$NODE" "$BIN" send "$ID"';
     const request = execFileSync('bash', ['-o', 'pipefail', '-c', pipe], {
-      cwd: env.HOME,
+      cwd,
       env: { ...env, NODE: process.execPath, BIN: bin, ID: worker },
       encoding: 'utf8',
       timeout: 10000,

@@ -20,9 +20,14 @@ import {
 import { Command, CommanderError } from 'commander';
 
 import { createSlopq } from '../api.ts';
-import { builtinCommands, type CommandRouter, installCommand } from '../commands.ts';
+import {
+  builtinCommands,
+  type CommandRouter,
+  installCommand,
+  withCompletion,
+} from '../commands.ts';
 import { isMissing } from '../config.ts';
-import type { CommandContext } from '../extensions.ts';
+import type { CommandContext, CommandRegistrar } from '../extensions.ts';
 import { loadImage } from '../image.ts';
 import { logPollMs } from '../log.ts';
 import { readSessionState } from '../runner.ts';
@@ -65,9 +70,12 @@ function readLiveThinking(dir: string, { runId, pid }: { runId: string; pid: num
   }
 }
 
-async function readWlPaste(signal: AbortSignal): Promise<Uint8Array | null | undefined> {
+async function readWlPaste(
+  signal: AbortSignal,
+  args: string[],
+): Promise<Buffer | null | undefined> {
   try {
-    const { stdout } = await execFileAsync('wl-paste', ['--type', 'image/png'], {
+    const { stdout } = await execFileAsync('wl-paste', args, {
       encoding: 'buffer',
       timeout: clipboardTimeoutMs,
       maxBuffer: maxClipboardBytes,
@@ -78,26 +86,32 @@ async function readWlPaste(signal: AbortSignal): Promise<Uint8Array | null | und
     const failure = error as NodeJS.ErrnoException & { killed?: boolean };
     if (failure.code === 'ENOENT') return undefined;
     if (failure.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')
-      throw new Error('Clipboard image is too large');
-    if (failure.killed) throw new Error('Reading the clipboard image timed out');
+      throw new Error('Clipboard content is too large');
+    if (failure.killed) throw new Error('Reading the clipboard timed out');
     if (typeof failure.code === 'number') return null;
     throw error;
   }
 }
 
-// shortcut: Wayland paste asks for image/png only, add type negotiation if other clipboard formats matter.
-async function readClipboardImage(signal: AbortSignal): Promise<Uint8Array | null> {
+// shortcut: Wayland paste tries image/png then text only, add other clipboard formats if they matter.
+async function readClipboard(signal: AbortSignal): Promise<Uint8Array | string | null> {
   signal.throwIfAborted();
   if (process.env.WAYLAND_DISPLAY) {
-    const pasted = await readWlPaste(signal);
-    if (pasted !== undefined) return pasted;
+    const image = await readWlPaste(signal, ['--type', 'image/png']);
+    if (image) return image;
+    if (image === null)
+      return (await readWlPaste(signal, ['--no-newline', '--type', 'text']))?.toString() ?? null;
   }
   const clipboard = getNativeClipboard();
   if (!clipboard) throw new Error('Clipboard access is not available');
   const image = await clipboard.getImage();
   signal.throwIfAborted();
   if (image === undefined) throw new Error('Clipboard access is not available');
-  return image;
+  if (image) return image;
+  const text = await clipboard.getText();
+  signal.throwIfAborted();
+  if (text === undefined) throw new Error('Clipboard access is not available');
+  return text || null;
 }
 
 export class PendingInputs extends Container {
@@ -234,7 +248,7 @@ export async function attach(
   const editor = new CompletionEditor(tui, theme.editor, { paddingX: 1 });
   const pastedImages = new Map<number, Uint8Array>();
   let pasting = false;
-  let activeTask: ReturnType<typeof runCommand>;
+  let activeTask: ReturnType<typeof runCommand> | undefined;
   let state: SessionState | undefined;
   let stateLoop: Promise<void> | undefined;
   let running = false;
@@ -315,6 +329,32 @@ export async function attach(
     login,
     attach: switchTo,
   };
+  function getOutHelpWidth() {
+    return Math.max(1, tui.terminal.columns - 2);
+  }
+  const definitions = new Command('slopq').configureOutput({ getOutHelpWidth });
+  const helpCommand: CommandRegistrar = (command, ctx) => {
+    command
+      .description('List commands')
+      .addArgument(
+        withCompletion(command.createArgument('[command]', 'command name'), () =>
+          definitions.commands.map((item) => ({
+            value: item.name(),
+            description: item.summary() || item.description(),
+          })),
+        ),
+      )
+      .action((name?: string) => {
+        const target = name
+          ? definitions.commands.find((item) => item.name() === name)
+          : definitions;
+        if (!target)
+          throw new Error(
+            isCommand(name!) ? `/${name} only works in the shell` : `Unknown command '${name}'`,
+          );
+        target.configureOutput({ writeOut: ctx.print }).outputHelp();
+      });
+  };
   const commands = [
     ...Object.entries(builtinCommands).map(([name, registrar]) => ({
       name,
@@ -322,26 +362,28 @@ export async function attach(
       source: '',
     })),
     ...router.commands.values(),
+    { name: 'help', registrar: helpCommand, source: '' },
   ];
-  const definitions = new Command();
-  const menu: Command[] = [];
   for (const command of commands) {
     try {
-      menu.push(
-        installCommand(definitions, command.name, command.registrar, context, command.source),
-      );
+      installCommand(definitions, command.name, command.registrar, context, command.source);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       transcript.error(command.source ? `${command.source}: ${message}` : message);
     }
   }
-  menu.push(new Command('help').description('List commands').argument('[command]'));
+  definitions.configureHelp({
+    sortSubcommands: true,
+    subcommandTerm: (command) => `/${command.createHelp().subcommandTerm(command)}`,
+    visibleOptions: () => [],
+    commandUsage: () => '/<command> [arguments]',
+  });
   function isCommand(name: string) {
     return visibleCommands(router.program).some((command) => command.name() === name);
   }
   const { autocomplete, resetCache } = createCompletion(
     editor,
-    menu,
+    definitions.commands,
     isCommand,
     context,
     router.runtime.registry,
@@ -358,27 +400,10 @@ export async function attach(
       showOutput(text, '', 'Unmatched quote');
       return Promise.resolve();
     }
-    const helpTarget = name === 'help' ? args[1] : undefined;
-    const target = helpTarget ?? name;
-    const registered = commands.find((command) => command.name === target);
+    const registered = commands.find((command) => command.name === name);
     if (!registered) {
-      if (!isCommand(target)) {
-        if (!helpTarget) return;
-        showOutput(text, '', `Unknown command '${target}'`);
-      } else if (name === 'help' && !helpTarget) {
-        const groups = new Map<string, [string, string][]>();
-        for (const command of menu) {
-          const heading = command.helpGroup() || 'Commands:';
-          const rows = groups.get(heading) ?? [];
-          rows.push([command.createHelp().subcommandTerm(command), command.description()]);
-          groups.set(heading, rows);
-        }
-        groups.get('Commands:')?.push(['/text', 'Send /text to the model']);
-        const lines = [...groups].map(([heading, rows]) =>
-          [heading, ...rows.map(([term, text]) => `/${term.padEnd(28)} ${text}`)].join('\n'),
-        );
-        showOutput(text, lines.join('\n\n'));
-      } else showOutput(text, '', `/${target} only works in the shell`);
+      if (!isCommand(name)) return;
+      showOutput(text, '', `/${name} only works in the shell`);
       return Promise.resolve();
     }
     let output = '';
@@ -397,20 +422,15 @@ export async function attach(
           output += value;
         },
         outputError: (value, write) => write(value),
+        getOutHelpWidth,
       })
       .exitOverride();
     let failure: string | undefined;
     // Let a command that settles at once replace the pending panel before it renders.
     queueMicrotask(() => showPending(text));
     const task = (async () => {
-      installCommand(
-        parser,
-        target,
-        registered.registrar,
-        { ...context, print },
-        registered.source,
-      );
-      return parser.parseAsync(helpTarget ? [target, '--help'] : args, { from: 'user' });
+      installCommand(parser, name, registered.registrar, { ...context, print }, registered.source);
+      return parser.parseAsync(args, { from: 'user' });
     })()
       .catch((error: unknown) => {
         if (error instanceof CommanderError) return;
@@ -435,22 +455,26 @@ export async function attach(
   function syncSubmit() {
     editor.disableSubmit = pasting || activeTask !== undefined;
   }
-  async function pasteImage() {
+  async function pasteClipboard() {
     if (pasting) return;
     pasting = true;
     syncSubmit();
     try {
-      const bytes = await readClipboardImage(signal);
+      const content = await readClipboard(signal);
       if (!running || signal.aborted) return;
-      if (!bytes) {
-        showOutput('Ctrl+V', '', 'No image on the clipboard');
+      if (!content) {
+        showOutput('Ctrl+V', '', 'Nothing to paste');
         return;
       }
-      await loadImage(bytes, { name: 'on the clipboard', signal });
-      if (!running || signal.aborted) return;
-      const number = pastedImages.size + 1;
-      pastedImages.set(number, bytes);
-      editor.insertTextAtCursor(`[image ${number}]`);
+      if (typeof content === 'string') {
+        editor.handleInput(`\x1b[200~${content.replaceAll('\x1b', '')}\x1b[201~`);
+      } else {
+        await loadImage(content, { name: 'on the clipboard', signal });
+        if (!running || signal.aborted) return;
+        const number = pastedImages.size + 1;
+        pastedImages.set(number, content);
+        editor.insertTextAtCursor(`[image ${number}]`);
+      }
       tui.requestRender();
     } catch (error) {
       if (!running || signal.aborted) return;
@@ -485,7 +509,7 @@ export async function attach(
       return { consume: true };
     }
     if (matchesKey(data, 'ctrl+v')) {
-      void pasteImage();
+      void pasteClipboard();
       return { consume: true };
     }
     if (matchesKey(data, 'ctrl+c') || (matchesKey(data, 'ctrl+d') && !editor.getText())) {

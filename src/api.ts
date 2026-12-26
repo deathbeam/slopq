@@ -1,4 +1,3 @@
-import { type SpawnSyncOptions, type SpawnSyncReturns, spawnSync } from 'node:child_process';
 import { truncateSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
@@ -32,7 +31,7 @@ import {
 
 export type { ExtensionData };
 
-export interface RunOptions extends SessionOptions {
+export interface RunOptions extends SessionOptions, SendOptions {
   signal?: AbortSignal;
 }
 
@@ -203,6 +202,20 @@ export function createSlopq(session?: SessionConfig | Session) {
     return requireDirectory(cwd);
   }
 
+  async function loadPromptImages(
+    text: string,
+    images: SendOptions['images'],
+    signal?: AbortSignal,
+  ) {
+    signal?.throwIfAborted();
+    if (images !== undefined && !Array.isArray(images))
+      throw new TypeError('Expected images as an array');
+    if (!images?.length) return;
+    if (typeof text !== 'string' || !text.trim()) throw new Error('Images require prompt text');
+    const cwd = parent?.cwd ?? process.cwd();
+    return Promise.all(images.map((image) => loadImage(image, { cwd, signal })));
+  }
+
   return {
     async login(
       provider: string,
@@ -251,13 +264,7 @@ export function createSlopq(session?: SessionConfig | Session) {
       { images }: SendOptions = {},
     ): Promise<string | undefined> {
       const parentId = persistentParent()?.id;
-      if (images !== undefined && !Array.isArray(images))
-        throw new TypeError('Expected images as an array');
-      if (!images?.length) return send(id, text, parentId);
-      if (typeof text !== 'string' || !text.trim()) throw new Error('Images require prompt text');
-      const cwd = parent?.cwd ?? process.cwd();
-      const loaded = await Promise.all(images.map((image) => loadImage(image, { cwd })));
-      return send(id, text, parentId, loaded);
+      return send(id, text, parentId, await loadPromptImages(text, images));
     },
     async wait(id: string): Promise<void> {
       return wait(id, persistentParent()?.id);
@@ -286,10 +293,11 @@ export function createSlopq(session?: SessionConfig | Session) {
     },
     async *messages(
       id: string,
-      { signal }: { signal?: AbortSignal } = {},
+      options: EventsOptions = {},
     ): AsyncGenerator<SessionMessage, void, void> {
       const dir = sessionDir(loadSession(id, persistentParent()?.id).id);
-      for await (const { data } of readBatches(join(dir, 'messages.jsonl'), { signal })) {
+      const { follow, signal } = options;
+      for await (const { data } of readBatches(join(dir, 'messages.jsonl'), { follow, signal })) {
         for (const message of parseRecords<SessionMessage>(data)) {
           if (signal?.aborted) return;
           yield loadImages(message);
@@ -309,26 +317,14 @@ export function createSlopq(session?: SessionConfig | Session) {
         }
       }
     },
-    exec(
-      id: string,
-      argv: readonly string[],
-      options: Omit<SpawnSyncOptions, 'encoding'> = {},
-    ): SpawnSyncReturns<string | null | undefined> {
-      const { cwd } = loadSession(id, persistentParent()?.id);
-      return spawnSync(argv[0], argv.slice(1), {
-        ...options,
-        cwd,
-        shell: false,
-        encoding: 'utf8',
-      });
-    },
     async run(text: string, options: RunOptions = {}): Promise<string> {
-      if (!text.trim()) throw new Error('Expected prompt text or piped stdin');
       const { signal } = options;
       signal?.throwIfAborted();
+      const images = await loadPromptImages(text, options.images, signal);
+      if (!text.trim()) throw new Error('Expected prompt text or piped stdin');
       const config = await sessionConfig(options, parent);
       const { run } = await import('./agent.ts');
-      return run(config, text, await loadRuntime(), signal);
+      return run(config, text, await loadRuntime(), signal, images);
     },
   };
 }

@@ -22,14 +22,14 @@ A change is done when `npm run check` and `npm test` both pass. Do not format or
 - Give people, programs and agents the same operations. The CLI, `attach` and extension commands use the JavaScript client, and hosts give built-in and extension commands the same `CommandContext`.
 - A worker is an ordinary session you can inspect and steer directly. In tools and hooks, session operations target direct workers.
 - Sessions are addressed by ID, not by directory: a directory can hold several conversations and one task can span directories. `run` is for a one-off answer. Inbox, messages and events stay on disk, so a viewer can follow a session without owning the runner and an idle session needs no process.
-- Keep pipes useful. `exec` runs in the session directory, `send` and `run` read stdin, and external tools own their UI.
+- Keep pipes useful. `send` and `run` read stdin, and external tools own their UI.
 - Extensions import from `slopq`, the public surface in `src/index.ts`.
 - Agents get only the tools their frontmatter lists, so a new tool also needs adding to the agents that should have it.
 - Core knows nothing about specific providers, compaction, skills, `AGENTS.md`, `<environment>` or the worker's available-agents section. Provider wire behavior lives in `extensions/providers/`; compaction lives in `extensions/compaction.ts` and has no core hook; skills, instructions, environment and the worker's available-agents section live in their bundled extensions.
 - Bundled and user extensions share one extension name namespace. A user extension in the extensions directory replaces the bundled extension with the same name.
 - Extension capabilities stay generic: hooks, named system-prompt sections, per-session data and owning a session with `withSession`.
 - Importing `slopq` must not install Node resolver hooks. The client and detached runner load extensions on demand.
-- Only `src/view.ts` and `bin/slopq.ts` load `src/tui/`, for interactive attach and login.
+- Only `bin/slopq.ts` loads `src/tui/`, for interactive attach and login.
 
 ## Rules
 

@@ -1,13 +1,11 @@
 import { Option } from 'commander';
 import {
-  alignedRows,
   type CommandContext,
   type ExtensionAPI,
   isMissing,
   formatTokens,
-  oneLine,
   parseWhen,
-  sanitizeText,
+  table,
 } from 'slopq';
 
 interface UsageRow {
@@ -77,7 +75,8 @@ function usageFields(row: UsageRow) {
 }
 
 function usageRows(rows: readonly UsageRow[]) {
-  if (!process.stdout.isTTY) return rows.map((row) => usageFields(row).map(oneLine).join('\t'));
+  const columns = ['model', 'cost', 'in', 'out', 'cache', 'errors'];
+  if (!process.stdout.isTTY) return table(columns, rows.map(usageFields));
   if (!rows.length) return [];
   const total: UsageRow = { model: 'total', cost: 0, input: 0, output: 0, cache: 0, errors: 0 };
   for (const row of rows) {
@@ -87,26 +86,17 @@ function usageRows(rows: readonly UsageRow[]) {
     total.cache += row.cache;
     total.errors += row.errors;
   }
-  const cells = [
-    ['model', 'cost', 'in', 'out', 'cache', 'errors'],
-    ...rows.map((row) => [
+  function cells(row: UsageRow) {
+    return [
       row.model,
       formatCost(row.cost),
       formatTokens(row.input),
       formatTokens(row.output),
       formatTokens(row.cache),
       String(row.errors),
-    ]),
-    [
-      total.model,
-      formatCost(total.cost),
-      formatTokens(total.input),
-      formatTokens(total.output),
-      formatTokens(total.cache),
-      String(total.errors),
-    ],
-  ].map((row) => row.map((cell) => sanitizeText(oneLine(cell))));
-  return alignedRows(cells);
+    ];
+  }
+  return table(columns, [...rows.map(cells), cells(total)]);
 }
 
 export default function register(api: ExtensionAPI) {

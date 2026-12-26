@@ -49,15 +49,9 @@ export function holdReasoning(
   return holdRunnerLock(t, path(id, 'lock'));
 }
 
-export function tty(
-  t: TestContext,
-  env: ReturnType<typeof home>['env'],
-  id: string,
-  redirect = false,
-  rows = 10,
-) {
+export function tty(t: TestContext, env: ReturnType<typeof home>['env'], id: string, rows = 10) {
   const command = `stty rows ${rows} cols 70; before=$(stty -g)
-    sh -c 'echo $$ > pid; exec "$NODE" "$BIN" attach ${id}'${redirect ? ' >out' : ''}; code=$?
+    sh -c 'echo $$ > pid; exec "$NODE" "$BIN" attach ${id}'; code=$?
     test "$(stty -g)" = "$before" || exit 99; exit "$code"`;
   const child = spawn('script', ['-qec', command, '/dev/null'], {
     env: { ...env, NODE: process.execPath, BIN: bin, PI_HYPERLINKS: '1' },
@@ -132,7 +126,6 @@ export function tty(
     },
     async done(code = 0) {
       assert.deepEqual(await closed, [code, null], output);
-      if (redirect) return;
       assert.match(output, /\x1b\[\?25h/);
       assert.match(output, /\x1b\[\?2004l/);
       assert.doesNotMatch(

@@ -8,7 +8,7 @@ import { slopq } from 'slopq';
 import { login as authLogin } from '../src/auth.ts';
 import { createRuntime } from '../src/extensions.ts';
 import { readAuth, scriptedInteraction, writeAuth } from './support/auth-fixture.ts';
-import { home, localHome, runChild, until } from './support/home.ts';
+import { bin, home, localHome, runChild, scriptSync, until } from './support/home.ts';
 import { emptyPlan, writePlan } from './support/plan-fixture.ts';
 
 const pi = import.meta.resolve('@earendil-works/pi-ai');
@@ -81,7 +81,7 @@ test('plans command renders every form and Commander handles help and bad argume
       },
     ],
   });
-  assert.equal(h.ok(['plans']), 'demo Demo plan 0/2\n');
+  assert.equal(h.ok(['plans']), 'demo\tDemo plan\t0/2\n');
   const header = '# Plan demo: Demo plan (0/2 closed)';
   assert.equal(
     h.ok(['plans', 'demo']),
@@ -100,6 +100,16 @@ test('plans command renders every form and Commander handles help and bad argume
       '### Notes\n- Second note\n',
     ].join('\n\n'),
   );
+  const terminal = scriptSync(
+    'exec "$NODE" "$BIN" plans',
+    { ...h.env, NODE: process.execPath, BIN: bin },
+    h.env.HOME,
+  );
+  assert.equal(terminal.status, 0, terminal.stderr || terminal.stdout);
+  assert.deepEqual(terminal.stdout.replace(/\r\n/g, '\n').trimEnd().split('\n'), [
+    'plan  title      progress',
+    'demo  Demo plan  0/2',
+  ]);
   assert.equal(
     h.ok(['plans', 'demo', 't1']),
     [
@@ -196,7 +206,7 @@ test('eager CLI warns once per broken file and keeps built-ins and other command
   assert.match(help.stdout, /ls \[options\]\s+List sessions/);
   const extensionsAt = help.stdout.indexOf('\nExtensions:\n');
   const customAt = help.stdout.indexOf('\nCustom:\n');
-  assert.ok(extensionsAt > help.stdout.indexOf('\nCommands:\n'));
+  assert.ok(extensionsAt > help.stdout.indexOf('\nAgents and models:\n'));
   assert.ok(customAt > extensionsAt, help.stdout);
   const builtins = help.stdout.slice(0, extensionsAt);
   assert.match(builtins, /^\s+ls \[options\]\s+List sessions$/m);
@@ -220,7 +230,8 @@ test('CLI help omits the Extensions heading when no extension command registers'
   for (const name of ['compaction.mjs', 'instructions.mjs', 'plan.mjs', 'skills.mjs', 'usage.mjs'])
     h.extension(name, 'export default () => {};');
   const help = h.ok(['--help']);
-  assert.match(help, /^Commands:$/m);
+  assert.match(help, /^Sessions:$/m);
+  assert.match(help, /^Agents and models:$/m);
   assert.doesNotMatch(help, /^Extensions:$/m);
 });
 
@@ -405,12 +416,28 @@ test('ls, attach and logout register once per process', async (t) => {
   assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['register', 'command']);
 
   writeFileSync(log, '');
-  h.ok(['attach', id], '');
+  assert.match(h.fail(['attach', id], ''), /attach requires an interactive terminal/);
   assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['register', 'command']);
 
   writeFileSync(log, '');
   assert.equal(h.ok(['logout', 'mistral']), 'Logged out of mistral\n');
   assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['register', 'command']);
+});
+
+test('attach from an extension command rejects a non-terminal like the CLI command', async (t) => {
+  const h = home(t);
+  h.fake();
+  h.extension(
+    'jump.mjs',
+    `export default api => api.registerCommand('jump', (command, ctx) => {
+       command.argument('<id>').action(id => ctx.attach(id));
+     });`,
+  );
+  const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
+  assert.match(
+    h.fail(['jump', id]),
+    /attach requires an interactive terminal; use slopq events or slopq messages/,
+  );
 });
 
 test('logout beside a broken extension removes the credential and only warns', async (t) => {
@@ -493,4 +520,20 @@ test('using slopq while registering fails with the extension name', async (t) =>
   const later = h.cli(['ls']);
   assert.equal(later.status, 0, later.stderr);
   assert.match(later.stdout, /later true/);
+});
+
+test('an extension named help does not break CLI commands', async (t) => {
+  const h = home(t);
+  h.fake();
+  h.extension(
+    'help.mjs',
+    `export default api => api.registerCommand('help', (command, ctx) => {
+       command.description('Extension help').action(() => ctx.print('extension help'));
+     });`,
+  );
+  assert.equal(h.ok(['new', '--model', 'faux/faux-1']).trim().length, 36);
+  assert.equal(h.ok(['ls']), '');
+  assert.equal(h.ok(['help']), 'extension help\n');
+  assert.match(h.ok(['--help']), /^\s+help\s+Extension help$/m);
+  assert.match(h.ok(['ls', '--help']), /Usage: slopq ls/);
 });

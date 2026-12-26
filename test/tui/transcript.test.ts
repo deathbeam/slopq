@@ -294,11 +294,6 @@ test('incremental replay pairs parallel calls, late results and reused IDs acros
   await replay.refresh(path(id));
   replay.toggle();
   assert.deepEqual(replay.render(50), transcript.render(50));
-  assert.equal(
-    ok(['attach', id]),
-    '[sample started]\n[sample started]\n[sample done]\n[sample done]\n' +
-      '[sample started]\n[sample failed: failed]\n[cleared]\n[sample started]\n[sample done]\n',
-  );
 });
 
 test('tool tones distinguish running, finished, failed, interrupted and cleared calls', () => {

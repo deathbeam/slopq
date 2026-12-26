@@ -1,23 +1,51 @@
 #!/usr/bin/env node
-import { constants } from 'node:os';
+import { join } from 'node:path';
 import { text as readText } from 'node:stream/consumers';
+import { pipeline } from 'node:stream/promises';
 
-import { Command, CommanderError } from 'commander';
+import { Command, CommanderError, Help, Option } from 'commander';
 import { slopq } from 'slopq';
 
 import {
-  addSessionOptions,
+  agentOption,
   builtinCommands,
   type CommandRouter,
+  cwdOption,
   installCommand,
+  modelOption,
   withSignal,
 } from '../src/commands.ts';
 import { type CommandContext, getRuntime, type RegisteredCommand } from '../src/extensions.ts';
+import { readBatches } from '../src/log.ts';
+import { loadSession, type Session, sessionDir } from '../src/session.ts';
 import { sanitizeText } from '../src/text.ts';
-import { view } from '../src/view.ts';
 
 function display(text: string, stream: NodeJS.WriteStream = process.stdout) {
   return stream.isTTY ? sanitizeText(text) : text;
+}
+
+async function printLog(id: string, name: 'events' | 'messages', follow: boolean) {
+  const session = loadSession(id);
+  const path = join(sessionDir(session.id), `${name}.jsonl`);
+  try {
+    await pipeline(async function* ({ signal }: { signal?: AbortSignal } = {}) {
+      for await (const { data } of readBatches(path, { follow, signal })) yield data;
+    }, process.stdout);
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'EPIPE')) throw error;
+  }
+}
+
+async function promptText(text?: string, readTerminal = false) {
+  if (readTerminal && text === undefined) return readText(process.stdin);
+  const piped = process.stdin.isTTY ? '' : await readText(process.stdin);
+  return text?.trim() && piped.trim() ? `${text}\n\n${piped}` : text?.trim() ? text : piped;
+}
+
+function imageOption() {
+  return new Option('--image <path>', 'attach an image file, repeat for more').argParser(
+    (value: string, previous: string[] = []) => [...previous, value],
+  );
 }
 
 async function login(provider: string, options: { apiKey?: boolean }) {
@@ -42,13 +70,23 @@ async function main() {
   const installed = new Map<string, RegisteredCommand>();
   const program = new Command();
   const router: CommandRouter = { program, runtime, commands: installed };
+  async function attach(id: string) {
+    const session = loadSession(id);
+    if (!process.stdin.isTTY || !process.stdout.isTTY)
+      throw new Error(
+        'attach requires an interactive terminal; use slopq events or slopq messages',
+      );
+    const { attach: runAttach } = await import('../src/tui/attach.ts');
+    let next: Session | undefined = session;
+    while (next) next = await runAttach(next, router);
+  }
   const commandContext: CommandContext = {
     slopq,
     cwd: process.cwd(),
     signal: undefined,
     print: (text) => console.log(display(text)),
     login,
-    attach: (id) => view(id, { router }),
+    attach,
   };
 
   program
@@ -60,54 +98,47 @@ async function main() {
       writeErr: (text) => process.stderr.write(display(text, process.stderr)),
       outputError: (text, write) => write(display(text, process.stderr)),
     })
-    .exitOverride();
+    .exitOverride()
+    .configureHelp({
+      sortSubcommands: true,
+      visibleCommands(command) {
+        return Help.prototype.visibleCommands
+          .call(this, command)
+          .filter((item) => item.name() !== 'help' || command.commands.includes(item));
+      },
+    });
 
   for (const [name, registrar] of Object.entries(builtinCommands))
     installCommand(program, name, registrar, commandContext);
 
+  program.commandsGroup('Sessions:');
   program
-    .command('exec')
-    .description('Run a command in the session directory. Requires a literal -- after ID.')
-    .argument('<id>', 'session ID')
-    .argument('<command...>', 'command and arguments after --')
-    .passThroughOptions()
-    .action((id, command) => {
-      if (command[0] !== '--') throw new Error('Expected -- before command');
-      if (command.length < 2) throw new Error('Expected command after --');
-      const child = slopq.exec(id, command.slice(1), { stdio: 'inherit' });
-      if (child.error) throw child.error;
-      // Node ignores some signals (notably SIGPIPE), so set a fallback before forwarding.
-      process.exitCode = child.status ?? (child.signal ? 128 + constants.signals[child.signal] : 1);
-      if (child.signal) process.kill(process.pid, child.signal);
+    .command('run')
+    .summary('Print one answer without saving a session')
+    .description('Print one answer without saving a session. Piped stdin is appended to the text.')
+    .argument('[text]', 'prompt text')
+    .addOption(agentOption('default'))
+    .addOption(modelOption())
+    .addOption(cwdOption(commandContext))
+    .addOption(imageOption())
+    .action(async (text, { image, ...options }: { image?: string[] }) => {
+      const prompt = await promptText(text);
+      await withSignal(async (signal) => {
+        console.log(display(await slopq.run(prompt, { ...options, images: image, signal })));
+      });
     });
-
-  addSessionOptions(
-    program
-      .command('run')
-      .description('Print only the final answer without saving a session')
-      .argument('[text]', 'prompt text'),
-  ).action(async (text, options) => {
-    const piped = process.stdin.isTTY ? '' : await readText(process.stdin);
-    const prompt =
-      text?.trim() && piped.trim() ? `${text}\n\n${piped}` : text?.trim() ? text : piped;
-    await withSignal(async (signal) => {
-      console.log(display(await slopq.run(prompt, { ...options, signal })));
-    });
-  });
 
   program
     .command('send')
-    .description('Send a prompt to a session (reads stdin when text is omitted)')
+    .summary('Send a prompt to a session')
+    .description(
+      'Send a prompt to a session. Piped stdin is appended to the text. When text is omitted, read typed stdin.',
+    )
     .argument('<id>', 'session ID')
     .argument('[text]', 'prompt text')
-    .option(
-      '--image <path>',
-      'attach an image file, repeat for more',
-      (value: string, previous: string[]) => [...previous, value],
-      [],
-    )
-    .action(async (id, text, options: { image: string[] }) => {
-      const requestId = await slopq.send(id, text ?? (await readText(process.stdin)), {
+    .addOption(imageOption())
+    .action(async (id, text, options: { image?: string[] }) => {
+      const requestId = await slopq.send(id, await promptText(text, true), {
         images: options.image,
       });
       if (requestId) console.log(requestId);
@@ -115,16 +146,23 @@ async function main() {
 
   program
     .command('wait')
-    .description('Wait for this session and its active workers to finish')
+    .description('Wait for a session and its workers to finish')
     .argument('<id>', 'session ID')
     .action((id) => slopq.wait(id));
 
   program
     .command('events')
-    .description('Print raw NDJSON')
+    .description('Print the event log as NDJSON')
     .argument('<id>', 'session ID')
     .option('--follow', 'keep reading new events')
-    .action((id, options) => view(id, { follow: options.follow }));
+    .action((id, options) => printLog(id, 'events', options.follow));
+
+  program
+    .command('messages')
+    .description('Print the message log as NDJSON')
+    .argument('<id>', 'session ID')
+    .option('--follow', 'keep reading new messages')
+    .action((id, options) => printLog(id, 'messages', options.follow));
 
   for (const command of runtime.commands) {
     try {
