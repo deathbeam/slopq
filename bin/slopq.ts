@@ -10,9 +10,9 @@ import {
   builtinCommands,
   type CommandRouter,
   installCommand,
+  withSignal,
 } from '../src/commands.ts';
 import { type CommandContext, getRuntime, type RegisteredCommand } from '../src/extensions.ts';
-import { withSignal } from '../src/signal.ts';
 import { sanitizeText } from '../src/text.ts';
 import { view } from '../src/view.ts';
 

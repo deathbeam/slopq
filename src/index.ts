@@ -21,7 +21,14 @@ export type { LoginOptions } from './auth.ts';
 export { parseWhen } from './date.ts';
 export type { CompletionKind } from './commands.ts';
 
-export { alignedRows, cwdOption, displayPath, fileRows, withCompletionKind } from './commands.ts';
+export {
+  alignedRows,
+  cwdOption,
+  displayPath,
+  fileRows,
+  withCompletionKind,
+  withSignal,
+} from './commands.ts';
 
 export { isMissing, readSettings, requireDirectory } from './config.ts';
 
@@ -52,8 +59,6 @@ export {
 
 export type { AttemptEnd } from './retry.ts';
 export { attemptStream, streamWithRetry } from './retry.ts';
-
-export { withSignal } from './signal.ts';
 
 export type {
   Session,

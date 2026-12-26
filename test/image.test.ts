@@ -76,6 +76,13 @@ test('client send queues image file references and rejects bad input before queu
 
   await assert.rejects(slopq.send(id, 'bad', { images: [join(cwd, 'missing.png')] }), /ENOENT/);
   await assert.rejects(slopq.send(id, 'bad', { images: [Buffer.from('text')] }), /not a PNG/);
+  // @ts-expect-error Non-array images are rejected at runtime.
+  await assert.rejects(slopq.send(id, 'bad', { images: {} }), /Expected images as an array/);
+  await assert.rejects(
+    // @ts-expect-error A bare image buffer is not an image list.
+    slopq.send(id, 'bad', { images: new Uint8Array(Buffer.from(png, 'base64')) }),
+    /Expected images as an array/,
+  );
   await assert.rejects(slopq.send(id, '   ', { images: [image] }), /Images require prompt text/);
   assert.equal(await slopq.send(id, '   '), undefined);
   assert.deepEqual(h.pending(id), []);

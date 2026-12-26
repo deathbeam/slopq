@@ -251,6 +251,8 @@ export function createSlopq(session?: SessionConfig | Session) {
       { images }: SendOptions = {},
     ): Promise<string | undefined> {
       const parentId = persistentParent()?.id;
+      if (images !== undefined && !Array.isArray(images))
+        throw new TypeError('Expected images as an array');
       if (!images?.length) return send(id, text, parentId);
       if (typeof text !== 'string' || !text.trim()) throw new Error('Images require prompt text');
       const cwd = parent?.cwd ?? process.cwd();
