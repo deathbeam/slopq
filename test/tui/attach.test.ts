@@ -144,7 +144,7 @@ test('footer sanitizes before colouring and resets colours truncated inside perc
 
 test('queued previews follow IDs through handoff, crash recovery and clear', async (t) => {
   const h = localHome(t);
-  const session = createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
+  const session = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
   const dir = h.path(session.id);
   let transcript = new Transcript();
   let pending = new PendingInputs();
@@ -241,7 +241,7 @@ test('queued previews follow IDs through handoff, crash recovery and clear', asy
 test('PTY footer replays and follows context and the summed session cache rate and amount', async (t) => {
   const h = localHome(t);
   const { env, path } = h;
-  const session = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const session = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
   const log = path(session.id, 'events.jsonl');
   appendFileSync(
     log,
@@ -308,9 +308,9 @@ test('PTY footer replays and follows context and the summed session cache rate a
 test('PTY footer follows direct and nested workers and returns to idle', async (t) => {
   const h = localHome(t);
   const { env, path } = h;
-  const parent = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
-  const worker = createSession({ cwd: env.HOME }, parent);
-  const grandchild = createSession({ cwd: env.HOME }, worker);
+  const parent = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const worker = await createSession({ cwd: env.HOME }, parent);
+  const grandchild = await createSession({ cwd: env.HOME }, worker);
   const screen = await attached(t, env, parent.id);
   assert.ok(plain(screen.text()).includes('idle · default · faux/faux-1'));
 
@@ -336,9 +336,9 @@ test('PTY footer follows direct and nested workers and returns to idle', async (
 test('PTY footer carries a live grandchild through an orphaned pending worker', async (t) => {
   const h = localHome(t);
   const { env, path } = h;
-  const parent = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
-  const worker = createSession({ cwd: env.HOME }, parent);
-  const grandchild = createSession({ cwd: env.HOME }, worker);
+  const parent = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const worker = await createSession({ cwd: env.HOME }, parent);
+  const grandchild = await createSession({ cwd: env.HOME }, worker);
   const screen = await attached(t, env, parent.id);
   writeFileSync(path(worker.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
   let before = screen.text().length;
@@ -360,7 +360,7 @@ test('PTY footer carries a live grandchild through an orphaned pending worker', 
 test('PTY footer shows and colours a queued message as pending', async (t) => {
   const h = localHome(t);
   const { env, path } = h;
-  const session = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const session = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
   const screen = await attached(t, env, session.id);
   let before = screen.text().length;
   writeFileSync(path(session.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
@@ -492,7 +492,7 @@ test('PTY batches sorted sanitized previews into separate transcript entries', a
 test('PTY footer shows error when a running owner dies', async (t) => {
   const h = localHome(t);
   const { env, path } = h;
-  const session = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const session = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
   const screen = await attached(t, env, session.id);
   let before = screen.text().length;
   writeFileSync(
@@ -554,11 +554,11 @@ async function lsThroughCommandContext(session: Session, args: string[] = []) {
 
 test('attached ls lists the session and its direct workers by default', async (t) => {
   const { env, markUsed } = localHome(t);
-  const parent = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
-  const worker = createSession({ cwd: env.HOME }, parent);
-  const grandchild = createSession({ cwd: env.HOME }, worker);
-  const otherParent = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
-  const otherWorker = createSession({ cwd: env.HOME }, otherParent);
+  const parent = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const worker = await createSession({ cwd: env.HOME }, parent);
+  const grandchild = await createSession({ cwd: env.HOME }, worker);
+  const otherParent = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const otherWorker = await createSession({ cwd: env.HOME }, otherParent);
   for (const session of [parent, worker, grandchild, otherParent, otherWorker])
     markUsed(session.id);
 
@@ -1877,8 +1877,8 @@ test('PTY switches and detaches without waiting for the next log poll', async (t
 test('PTY detaches while a footer directory gate is held', async (t) => {
   const h = localHome(t);
   const { env, path } = h;
-  const parent = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
-  const worker = createSession({ cwd: env.HOME }, parent);
+  const parent = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const worker = await createSession({ cwd: env.HOME }, parent);
   const screen = await attached(t, env, parent.id);
   writeFileSync(
     path(worker.id, 'status.json'),
@@ -1958,16 +1958,17 @@ test('PTY footer finishes a slow check during continuous transcript appends', as
     'slow-footer',
     'if test -e "$HOME/slow-footer" && test "$1" = "-n"; then sleep 0.02; fi',
   );
-  const parent = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const parent = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
   const screen = await attached(t, env, parent.id);
-  const releases = Array.from({ length: 25 }, () => {
-    const worker = createSession({ cwd: env.HOME }, parent);
+  const releases = [];
+  for (let i = 0; i < 25; i++) {
+    const worker = await createSession({ cwd: env.HOME }, parent);
     writeFileSync(
       path(worker.id, 'status.json'),
       JSON.stringify({ state: 'running', runId: 'held', pid: process.pid }),
     );
-    return holdRunnerLock(t, path(worker.id, 'lock'));
-  });
+    releases.push(holdRunnerLock(t, path(worker.id, 'lock')));
+  }
   const before = screen.text().length;
   writeFileSync(join(env.HOME, 'slow-footer'), '');
   let appending = true;

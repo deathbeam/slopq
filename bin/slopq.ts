@@ -12,7 +12,6 @@ import {
   installCommand,
 } from '../src/commands.ts';
 import { type CommandContext, getRuntime, type RegisteredCommand } from '../src/extensions.ts';
-import { sessionConfig } from '../src/session.ts';
 import { withSignal } from '../src/signal.ts';
 import { sanitizeText } from '../src/text.ts';
 import { view } from '../src/view.ts';
@@ -88,7 +87,6 @@ async function main() {
       .description('Print only the final answer without saving a session')
       .argument('[text]', 'prompt text'),
   ).action(async (text, options) => {
-    sessionConfig(options);
     const piped = process.stdin.isTTY ? '' : await readText(process.stdin);
     const prompt =
       text?.trim() && piped.trim() ? `${text}\n\n${piped}` : text?.trim() ? text : piped;

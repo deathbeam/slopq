@@ -19,8 +19,10 @@ export type {
 export type { LoginOptions } from './auth.ts';
 export { parseWhen } from './date.ts';
 export type { CompletionKind } from './commands.ts';
-export { alignedRows, withCompletionKind } from './commands.ts';
-export { isMissing, readSettings } from './config.ts';
+
+export { alignedRows, cwdOption, displayPath, fileRows, withCompletionKind } from './commands.ts';
+
+export { isMissing, readSettings, requireDirectory } from './config.ts';
 
 export type {
   BeforeModelCallContext,
@@ -29,12 +31,22 @@ export type {
   ExtensionAPI,
   ExtensionHooks,
   ExtensionTool,
+  SystemPromptContext,
+  SystemPromptUpdate,
 } from './extensions.ts';
 
 export type { FileLockOptions } from './lock.ts';
 export { withFileLock } from './lock.ts';
 export type { ListModelsOptions } from './models.ts';
-export type { AgentInfo, SkillInfo } from './project.ts';
+
+export {
+  agentDirs,
+  agentsDir,
+  type AgentInfo,
+  projectDirs,
+  readMarkdown,
+  walkFiles,
+} from './project.ts';
 
 export type { AttemptEnd } from './retry.ts';
 export { attemptStream, streamWithRetry } from './retry.ts';

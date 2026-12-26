@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
-import {
+import fs, {
   closeSync,
   mkdirSync,
   mkdtempSync,
@@ -11,6 +11,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
@@ -20,6 +21,7 @@ import { promisify } from 'node:util';
 
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 
+import { createRuntime } from '../../src/extensions.ts';
 import { createEventWriter } from '../../src/log.ts';
 import type {
   SessionEvent,
@@ -116,6 +118,35 @@ export function writeAgents(root: string, content: string) {
   return file;
 }
 
+export function reverseReadDir(t: TestContext, onRead?: (dir: unknown) => void) {
+  const readDir = fs.readdirSync;
+  function name(entry: unknown) {
+    return typeof entry === 'string' ? entry : (entry as fs.Dirent).name;
+  }
+  t.mock.method(fs, 'readdirSync', ((...args: unknown[]) => {
+    onRead?.(args[0]);
+    const entries = Reflect.apply(readDir, fs, args) as unknown[];
+    return entries.sort((a, b) => (name(a) < name(b) ? 1 : name(a) > name(b) ? -1 : 0));
+  }) as typeof fs.readdirSync);
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+}
+
+export function skillsFromPrompt(prompt: string) {
+  return [
+    ...prompt.matchAll(
+      /<skill>\n<name>(.*?)<\/name>\n<description>(.*?)<\/description>\n<location>(.*?)<\/location>\n<\/skill>/g,
+    ),
+  ].map((match) => ({ id: match[1], description: match[2], path: match[3] }));
+}
+
+export function instructionsFromPrompt(prompt: string) {
+  return [...prompt.matchAll(/<instructions source="([^"]*)">/g)].map((match) => match[1]);
+}
+
 export function scriptSync(command: string, env: NodeJS.ProcessEnv, cwd?: string) {
   return spawnSync('script', ['-qec', command, '/dev/null'], {
     env,
@@ -131,6 +162,10 @@ export async function until(check: () => boolean | number, timeout = 10000) {
     if (Date.now() >= deadline) assert.fail(`Timed out: ${check}`);
     await sleep(15);
   }
+}
+
+export function freshRuntime() {
+  return createRuntime();
 }
 
 export function home(t: TestContext) {

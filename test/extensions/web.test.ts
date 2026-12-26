@@ -43,7 +43,7 @@ async function setup(
     calls.push({ url, method, headers, body });
     return respond(signal, url);
   });
-  const tools = await directTools(sessionConfig({ model: 'faux/faux-1', cwd: env.HOME }));
+  const tools = await directTools(await sessionConfig({ model: 'faux/faux-1', cwd: env.HOME }));
   assert.equal(reads, 0, 'registration read the API key');
   delete env.KEENABLE_API_KEY;
   assert.deepEqual(calls, []);

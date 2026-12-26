@@ -24,7 +24,7 @@ import type {
 import { MODEL_THINKING_LEVELS } from '@earendil-works/pi-ai/providers/model-schema';
 
 import { isMissing, requireDirectory, stateDir } from './config.ts';
-import { readAgentPrompt } from './project.ts';
+import { readAgent } from './project.ts';
 
 const memory = new Map<string | undefined, Map<string, unknown>>();
 const dataKey = /^[\w-]+$/;
@@ -154,10 +154,16 @@ export function parseModel(value: unknown) {
   return { model, thinking: hasThinking ? level : undefined };
 }
 
-export function sessionConfig(options: SessionOptions = {}, parent?: SessionConfig): SessionConfig {
+export async function sessionConfig(
+  options: SessionOptions = {},
+  parent?: SessionConfig,
+  parentId?: string,
+  runtime?: Awaited<ReturnType<typeof import('./extensions.ts').createRuntime>>,
+): Promise<SessionConfig> {
   const { cwd: requestedCwd = parent?.cwd ?? '.', agent = 'default' } = options;
   const cwd = requireDirectory(requestedCwd);
-  const { model: agentModel, cacheRetention, tools, systemPrompt } = readAgentPrompt(agent, cwd);
+  const parsed = readAgent(agent, cwd);
+  const { model: agentModel, cacheRetention, systemPrompt } = parsed;
   const reference = options.model === undefined ? agentModel : options.model;
   const selected =
     reference === undefined
@@ -166,13 +172,14 @@ export function sessionConfig(options: SessionOptions = {}, parent?: SessionConf
   if (!selected)
     throw new Error('Select a model with --model provider/model or configure the agent');
   const { model, thinking = 'off' } = selected;
+  const { composeSystemPrompt } = await import('./extensions.ts');
   return {
     agent,
     model,
     thinking,
     ...(cacheRetention === undefined ? {} : { cacheRetention }),
-    tools,
-    systemPrompt,
+    tools: [...parsed.agent.tools],
+    systemPrompt: await composeSystemPrompt(parsed.agent, systemPrompt, cwd, parentId, runtime),
     cwd,
   };
 }
@@ -259,8 +266,12 @@ export function clearExtensionData(sessionId: string) {
   rmSync(join(sessionDir(sessionId), dataDir), { recursive: true, force: true });
 }
 
-export function createSession(options?: SessionOptions, parent?: Session): Session {
-  const config: SessionMeta = sessionConfig(options, parent);
+export async function createSession(
+  options?: SessionOptions,
+  parent?: Session,
+  runtime?: Awaited<ReturnType<typeof import('./extensions.ts').createRuntime>>,
+): Promise<Session> {
+  const config: SessionMeta = await sessionConfig(options, parent, parent?.id, runtime);
   if (parent) config.parentId = parent.id;
   const id = randomUUID();
   if (parent) {

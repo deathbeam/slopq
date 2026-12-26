@@ -39,7 +39,7 @@ test('theme names the five color categories', () => {
     assert.ok(tone.fg('x').startsWith(`\x1b[38;5;${index}m`));
 });
 
-test('background tints use 0.2 in truecolor and 256-color fallback', (t) => {
+test('background tints use 0.2 in truecolor and 256-color fallback', async (t) => {
   const capabilities = getCapabilities();
   t.after(() => setCapabilities(capabilities));
   const transcript = new Transcript();

@@ -107,7 +107,7 @@ async function setup(t: TestContext) {
     syncBuiltinESMExports();
   });
   const tools = await directTools(
-    sessionConfig({ model: 'faux/faux-1', agent: 'worker', cwd: h.env.HOME }),
+    await sessionConfig({ model: 'faux/faux-1', agent: 'worker', cwd: h.env.HOME }),
   );
   function args(command: string, images?: string[]) {
     return {
@@ -566,7 +566,7 @@ test('the next faux request retains a bash image while messages.jsonl stores a f
   const cwd = join(h.env.HOME, 'session');
   mkdirSync(cwd);
   writeFileSync(join(cwd, 'pixel.txt'), Buffer.from(png, 'base64'));
-  const session = createSession({ model: 'faux/faux-1', agent: 'worker', cwd });
+  const session = await createSession({ model: 'faux/faux-1', agent: 'worker', cwd });
   const { faux } = await import('../support/faux.ts');
   const requests: TranscriptContext[] = [];
   faux.setResponses([
@@ -623,7 +623,7 @@ function text(message: SessionMessage | undefined) {
   return block.text;
 }
 
-test('orchestrator selects bash while the default agent denies it', (t) => {
+test('orchestrator selects bash while the default agent denies it', async (t) => {
   const { env, ok } = toolHome(t);
   const cwd = join(env.HOME, 'session');
   mkdirSync(cwd);
@@ -646,7 +646,7 @@ test('orchestrator selects bash while the default agent denies it', (t) => {
   );
 });
 
-test('worker bash forwards the environment, disables prompts, caps output, respects cwd and surfaces errors', (t) => {
+test('worker bash forwards the environment, disables prompts, caps output, respects cwd and surfaces errors', async (t) => {
   const { env, ok } = toolHome(t);
   env.CUSTOM = 'forwarded';
   env.EDITOR = 'nvim';

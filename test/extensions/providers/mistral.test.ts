@@ -94,7 +94,7 @@ test('Mistral Vibe shapes headers and metadata on stream and streamSimple', asyn
   const h = localHome(t);
   h.env.TERM_PROGRAM = 'WezTerm';
   const requests = mockFetch(t);
-  const session = createSession({ model: 'mistral/mistral-large-latest', cwd: h.env.HOME });
+  const session = await createSession({ model: 'mistral/mistral-large-latest', cwd: h.env.HOME });
   const { registry } = await createRuntime();
   const provider = registry.getProvider('mistral');
   const model = registry.getModel('mistral', 'mistral-large-latest');
@@ -169,7 +169,7 @@ test('Mistral Vibe shapes headers and metadata on stream and streamSimple', asyn
 test('Mistral null headers suppress defaults on the wire while keeping other null overrides', async (t) => {
   const h = localHome(t);
   const requests = mockFetch(t);
-  const session = createSession({ model: 'mistral/mistral-large-latest', cwd: h.env.HOME });
+  const session = await createSession({ model: 'mistral/mistral-large-latest', cwd: h.env.HOME });
   const { registry } = await createRuntime();
   const provider = registry.getProvider('mistral');
   const model = registry.getModel('mistral', 'mistral-large-latest');
@@ -201,7 +201,7 @@ test('Mistral null headers suppress defaults on the wire while keeping other nul
 test('caller onPayload runs before metadata shaping and controls the payload', async (t) => {
   const h = localHome(t);
   const requests = mockFetch(t);
-  const session = createSession({ model: 'mistral/mistral-large-latest', cwd: h.env.HOME });
+  const session = await createSession({ model: 'mistral/mistral-large-latest', cwd: h.env.HOME });
   const { registry } = await createRuntime();
   const provider = registry.getProvider('mistral');
   const model = registry.getModel('mistral', 'mistral-large-latest');
@@ -249,7 +249,7 @@ test('caller onPayload runs before metadata shaping and controls the payload', a
 test('named sessions persist Mistral affinity across fresh runtimes and processes', async (t) => {
   const h = localHome(t);
   const requests = mockFetch(t);
-  const session = createSession({ model: 'mistral/mistral-large-latest', cwd: h.env.HOME });
+  const session = await createSession({ model: 'mistral/mistral-large-latest', cwd: h.env.HOME });
 
   for (let index = 0; index < 2; index++) {
     const { registry } = await createRuntime();
@@ -350,7 +350,7 @@ test('combo routing keeps provider-injected headers while shaping Mistral reques
   h.settings({ combo: { cheap: ['mistral/mistral-large-latest'] } });
   h.env.MISTRAL_API_KEY = 'mistral-key';
   const requests = mockFetch(t);
-  const session = createSession({ model: 'combo/cheap', cwd: h.env.HOME });
+  const session = await createSession({ model: 'combo/cheap', cwd: h.env.HOME });
   const { registry } = await createRuntime();
   const member = registry
     .getProvider('mistral')
@@ -490,7 +490,7 @@ test('Mistral refresh adds only new chat models and preserves known cards offlin
   offline = true;
   assert.ok((await listFreshModels('mistral')).includes('mistral/mistral-new-vision'));
   assert.equal(fetchMock.calls, 1);
-  const agent = await freshAgent(sessionConfig({ model: 'mistral/mistral-new-vision' }));
+  const agent = await freshAgent(await sessionConfig({ model: 'mistral/mistral-new-vision' }));
   assert.equal(agent.state.model?.id, 'mistral-new-vision');
 
   h.extension(
@@ -503,7 +503,11 @@ test('Mistral refresh adds only new chat models and preserves known cards offlin
     };`,
   );
   assert.equal(
-    await run(sessionConfig({ model: 'mistral/override-model' }), 'hello', await createRuntime()),
+    await run(
+      await sessionConfig({ model: 'mistral/override-model' }),
+      'hello',
+      await createRuntime(),
+    ),
     'override',
   );
   assert.equal(fetchMock.calls, 1);

@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 
-import { type ExtensionAPI, sessionSubject } from 'slopq';
+import { type AgentInfo, type ExtensionAPI, sessionSubject, slopq } from 'slopq';
 
 const workerPrompt =
   "The orchestrator wrote your task. You cannot see its conversation or ask it questions, so treat the task as the user's whole request. Stay within its scope and fill its gaps with your tools; if you are still blocked, stop and report what you tried and the exact blocker. The orchestrator sees only your final message, none of your tool calls, so make your report self-contained. List every file you changed, including through shell commands, formatters or generators; list each verification command with its result; and name what remains unverified.";
@@ -13,14 +13,34 @@ interface WorkerArgs {
   cwd?: string;
 }
 
+function describeAgents(agent: string, agents: readonly AgentInfo[]) {
+  const available = agents.filter((entry) => entry.id !== agent && entry.description);
+  if (!available.length) return '';
+  return [
+    'Agents the worker tool can start:',
+    [
+      '<available_agents>',
+      ...available.flatMap(({ id, description, tools }) => [
+        '<agent>',
+        `<name>${id}</name>`,
+        `<description>${description}</description>`,
+        ...(tools.length ? [`<tools>${tools.join(', ')}</tools>`] : []),
+        '</agent>',
+      ]),
+      '</available_agents>',
+    ].join('\n'),
+  ].join('\n\n');
+}
+
 export default function register(api: ExtensionAPI) {
-  api.on('transformContext', (messages, ctx) => {
-    if (!ctx.session.parentId) return;
-    const [first, ...rest] = messages;
-    const sections = { worker: workerPrompt };
-    return first?.role === 'system'
-      ? [{ ...first, sections: { ...first.sections, ...sections } }, ...rest]
-      : [{ role: 'system', content: '', sections, timestamp: Date.now() }, ...messages];
+  api.on('buildSystemPrompt', ({ agent, cwd, parentId }) => {
+    const update: Record<string, string> = {};
+    if (agent.tools.includes('worker')) {
+      const text = describeAgents(agent.id, slopq.agents({ cwd }));
+      if (text) update.agents = text;
+    }
+    if (parentId) update.worker = workerPrompt;
+    return update;
   });
 
   api.registerTool<WorkerArgs>({
@@ -63,7 +83,7 @@ export default function register(api: ExtensionAPI) {
         (!candidate.description && candidate.id !== 'worker')
       )
         throw new Error(`Agent not available for delegation: ${target}`);
-      const id = ctx.slopq.new({ agent: target, model: model || undefined, cwd });
+      const id = await ctx.slopq.new({ agent: target, model: model || undefined, cwd });
       await ctx.slopq.send(id, task);
       return { content: [{ type: 'text', text: id }] };
     },

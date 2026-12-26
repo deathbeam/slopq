@@ -18,7 +18,7 @@ test('package and CLI share sessions, but only a scoped send requests a worker r
   writeAgent(env.HOME, 'worker', '---\ntools: [bash, plan_get]\n---\nWork.');
   const id = ok(['new', '--model', 'faux/faux-1:high']).trim();
   const children = createSlopq(loadSession(id));
-  const child = children.new({
+  const child = await children.new({
     agent: 'worker',
     // @ts-expect-error JS callers cannot override the scoped parent.
     parentId: 'spoof',
@@ -60,16 +60,16 @@ test('package and CLI share sessions, but only a scoped send requests a worker r
 
 test('child scope checks every target before reading, executing or writing; run has no persistent scope', async (t) => {
   const { env, path, pending, markUsed } = localHome(t);
-  const id = slopq.new({ cwd: env.HOME, model: 'faux/faux-2' });
+  const id = await slopq.new({ cwd: env.HOME, model: 'faux/faux-2' });
   // @ts-expect-error JS callers cannot forge a child session.
-  const foreign = slopq.new({ parentId: id, parent: loadSession(id), model: 'faux/faux-1' });
+  const foreign = await slopq.new({ parentId: id, parent: loadSession(id), model: 'faux/faux-1' });
   assert.equal(loadSession(foreign).parentId, undefined);
   assert.equal(loadSession(foreign).model, 'faux/faux-1');
   writeFileSync(path(foreign, 'messages.jsonl'), 'invalid prompt\n');
   const session = loadSession(id);
   const children = createSlopq(session);
   session.id = foreign;
-  const child = children.new();
+  const child = await children.new();
   markUsed(child);
   assert.equal(loadSession(child).model, 'faux/faux-2');
   assert.equal(loadSession(child).cwd, env.HOME);
@@ -77,9 +77,9 @@ test('child scope checks every target before reading, executing or writing; run 
     (await children.ls()).map((row) => row.id),
     [child],
   );
-  const stateless = createSlopq(sessionConfig({ model: 'faux/faux-1' }));
+  const stateless = createSlopq(await sessionConfig({ model: 'faux/faux-1' }));
   const missing = /requires a persistent session/;
-  assert.throws(() => stateless.new(), missing);
+  await assert.rejects(stateless.new(), missing);
   await assert.rejects(stateless.ls(), missing);
   for (const [scope, error] of [
     [children, /Not a child/],
@@ -106,13 +106,13 @@ test('invalid models, prompts, IDs and empty commands fail', async (t) => {
   const { env, pending } = localHome(t);
   for (const options of [{ model: 1 }, { model: 'missing-provider' }] as const) {
     // @ts-expect-error Exercise malformed JS model options.
-    assert.throws(() => slopq.new(options), /Expected model as provider\/model/);
+    await assert.rejects(slopq.new(options), /Expected model as provider\/model/);
     // @ts-expect-error The same validation applies to sessionConfig.
-    assert.throws(() => sessionConfig(options), /Expected model as provider\/model/);
+    await assert.rejects(sessionConfig(options), /Expected model as provider\/model/);
   }
   await assert.rejects(slopq.run('  '), /prompt text/);
   assert.ok(!existsSync(env.XDG_STATE_HOME));
-  const id = slopq.new({ model: 'faux/faux-1' });
+  const id = await slopq.new({ model: 'faux/faux-1' });
   // @ts-expect-error Session IDs must not be coerced from arrays.
   await assert.rejects(slopq.last([id]), /Invalid session ID/);
   assert.throws(() => slopq.exec(id, []), TypeError);
@@ -122,25 +122,25 @@ test('invalid models, prompts, IDs and empty commands fail', async (t) => {
   assert.deepEqual(pending(id), []);
 });
 
-test('new, sessionConfig and createSession take agent in options and store it in meta.json', (t) => {
+test('new, sessionConfig and createSession take agent in options and store it in meta.json', async (t) => {
   const { env, agentDir, path } = localHome(t);
   writeFileSync(join(agentDir, 'writer.md'), '---\nmodel: faux/faux-1\n---\nWrite.');
-  const id = slopq.new({ agent: 'writer', cwd: env.HOME, model: 'faux/faux-1' });
+  const id = await slopq.new({ agent: 'writer', cwd: env.HOME, model: 'faux/faux-1' });
   const meta = JSON.parse(readFileSync(path(id, 'meta.json'), 'utf8'));
   assert.equal(meta.agent, 'writer');
   assert.ok(!('role' in meta));
   assert.equal(
-    sessionConfig({ agent: 'writer', cwd: env.HOME, model: 'faux/faux-1' }).agent,
+    (await sessionConfig({ agent: 'writer', cwd: env.HOME, model: 'faux/faux-1' })).agent,
     'writer',
   );
-  const child = createSession({ agent: 'writer' }, loadSession(id));
+  const child = await createSession({ agent: 'writer' }, loadSession(id));
   assert.equal(child.agent, 'writer');
-  assert.equal(createSession({}, loadSession(id)).agent, 'default');
+  assert.equal((await createSession({}, loadSession(id))).agent, 'default');
 });
 
 test('exec exposes ignored and failed output, and persisted errors allow no message', async (t) => {
   const { env, path } = localHome(t);
-  const id = slopq.new({ cwd: env.HOME, model: 'faux/faux-1' });
+  const id = await slopq.new({ cwd: env.HOME, model: 'faux/faux-1' });
   const ignored = slopq.exec(id, [process.execPath, '-e', ''], { stdio: 'ignore' });
   assert.equal(ignored.status, 0);
   assert.equal(ignored.stdout, null);

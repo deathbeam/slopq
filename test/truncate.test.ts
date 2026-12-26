@@ -82,7 +82,7 @@ async function runOutput(t: TestContext, args: JsonObject) {
     fauxAssistantMessage('done'),
   ]);
   const agent = await freshAgent(
-    sessionConfig({ model: 'faux/faux-1', agent: 'tester', cwd: h.env.HOME }),
+    await sessionConfig({ model: 'faux/faux-1', agent: 'tester', cwd: h.env.HOME }),
     (event) => {
       events.push(event);
     },
@@ -137,7 +137,7 @@ function tempHome(t: TestContext) {
   return { ...h, spill };
 }
 
-test('collector keeps exact-limit text without a file and saves longer text', (t) => {
+test('collector keeps exact-limit text without a file and saves longer text', async (t) => {
   const { spill } = tempHome(t);
   const exact = createOutputCollector();
   exact.write('x'.repeat(limit));
@@ -152,7 +152,7 @@ test('collector keeps exact-limit text without a file and saves longer text', (t
   assert.equal(keptTail(text), 'x'.repeat(limit));
 });
 
-test('collector bounds its saved file at 10 MiB', (t) => {
+test('collector bounds its saved file at 10 MiB', async (t) => {
   const { spill } = tempHome(t);
   const output = createOutputCollector();
   output.write('x'.repeat(10 * 1024 * 1024));
@@ -164,14 +164,14 @@ test('collector bounds its saved file at 10 MiB', (t) => {
   assert.ok(text.endsWith('y'));
 });
 
-test('collector keeps the last bytes of one huge line', (t) => {
+test('collector keeps the last bytes of one huge line', async (t) => {
   tempHome(t);
   const output = createOutputCollector();
   output.write('x'.repeat(limit + 100));
   assert.equal(keptTail(output.text()), 'x'.repeat(limit));
 });
 
-test('collector cuts multibyte text without splitting a code point', (t) => {
+test('collector cuts multibyte text without splitting a code point', async (t) => {
   const { spill } = tempHome(t);
   const source = '😀€abcd'.repeat(10000);
   const output = createOutputCollector();
@@ -185,7 +185,7 @@ test('collector cuts multibyte text without splitting a code point', (t) => {
   assert.ok(!text.includes('\uFFFD'));
 });
 
-test('collector cuts at a line start without sacrificing a useful tail', (t) => {
+test('collector cuts at a line start without sacrificing a useful tail', async (t) => {
   tempHome(t);
   const aligned = createOutputCollector();
   aligned.write(`${'z'.repeat(200)}\n${'y'.repeat(limit - 100)}`);
@@ -196,7 +196,7 @@ test('collector cuts at a line start without sacrificing a useful tail', (t) => 
   assert.equal(keptTail(nearEnd.text()), `${'x'.repeat(limit - 4)}\nend`);
 });
 
-test('collector follows the newest output across many tiny writes', (t) => {
+test('collector follows the newest output across many tiny writes', async (t) => {
   tempHome(t);
   const output = createOutputCollector();
   const source = `${'x'.repeat(2 * limit + 100)}\nlatest\n`;
@@ -210,7 +210,7 @@ test('collector follows the newest output across many tiny writes', (t) => {
   assert.ok(Buffer.byteLength(kept) > limit / 2);
 });
 
-test('capText keeps text at the limit and saves longer text', (t) => {
+test('capText keeps text at the limit and saves longer text', async (t) => {
   const { spill } = tempHome(t);
   const under = 'x'.repeat(limit - 1);
   assert.equal(capText(under), under);
@@ -224,7 +224,7 @@ test('capText keeps text at the limit and saves longer text', (t) => {
   assert.equal(readdirSync(spill).length, 1);
 });
 
-test('saved paths are absolute even when the temp directory is relative', (t) => {
+test('saved paths are absolute even when the temp directory is relative', async (t) => {
   const { env } = localHome(t);
   t.mock.method(os, 'tmpdir', () => relative(process.cwd(), env.HOME));
   syncBuiltinESMExports();
@@ -235,7 +235,7 @@ test('saved paths are absolute even when the temp directory is relative', (t) =>
   assert.ok(capText('x'.repeat(limit + 1)).includes(`full output: ${env.HOME}/slopq-output-`));
 });
 
-test('core leaves text inside the headroom untouched', (t) => {
+test('core leaves text inside the headroom untouched', async (t) => {
   const { spill } = tempHome(t);
   const result = {
     content: [{ type: 'text' as const, text: 'x'.repeat(limit + 1024) }],
@@ -271,7 +271,7 @@ test('text, image, text through a hook keeps order and saves joined text', async
   assert.equal(end.result.structuredContent, undefined);
 });
 
-test('core saves multibyte text without splitting a code point', (t) => {
+test('core saves multibyte text without splitting a code point', async (t) => {
   const { spill } = tempHome(t);
   const source = '😀€abcd'.repeat(10000);
   const capped = capToolResult({ content: [{ type: 'text', text: source }], details: {} });
@@ -292,7 +292,7 @@ test('a thrown long error stays an error and is saved', async (t) => {
   assertSaved(text, source, spill);
 });
 
-test('a write failure returns a failure note without throwing', (t) => {
+test('a write failure returns a failure note without throwing', async (t) => {
   const h = localHome(t);
   const notDirectory = join(h.env.HOME, 'not-directory');
   writeFileSync(notDirectory, 'x');

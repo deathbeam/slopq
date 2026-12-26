@@ -53,7 +53,7 @@ function localProvider(t: TestContext) {
   return { h, log, interaction: scriptedInteraction(['fake-key']).interaction };
 }
 
-test('plans command renders every form and Commander handles help and bad arguments', (t) => {
+test('plans command renders every form and Commander handles help and bad arguments', async (t) => {
   const h = home(t);
   writePlan(h.env.HOME, {
     ...emptyPlan,
@@ -143,7 +143,7 @@ test('plans command renders every form and Commander handles help and bad argume
   assert.match(unknown.stderr, /unknown command 'missing'/);
 });
 
-test('eager CLI warns once per broken file and keeps built-ins and other commands', (t) => {
+test('eager CLI warns once per broken file and keeps built-ins and other commands', async (t) => {
   const h = home(t);
   h.fake();
   const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
@@ -176,10 +176,16 @@ test('eager CLI warns once per broken file and keeps built-ins and other command
     assert.doesNotMatch(result.stdout, /slopq: warning/);
   }
   const created = h.cli(['new', '--model', 'faux/faux-1']);
-  assert.equal(created.status, 0, created.stderr);
-  assert.match(created.stdout, /^[0-9a-f-]{36}\n$/);
-  h.markUsed(created.stdout.trim());
-  warnings(created);
+  assert.equal(created.status, 1);
+  assert.equal(created.stdout, '');
+  const failure = created.stderr.trim().split('\n');
+  assert.equal(failure.length, 4, created.stderr);
+  assert.match(failure[3], /^slopq: .*a-broken\.mjs: broken extension$/);
+  for (const file of ['a-broken.mjs', 'c-clash.mjs', 'd-duplicate.mjs'])
+    assert.equal(
+      failure.filter((line) => line.includes(file)).length,
+      file === 'a-broken.mjs' ? 2 : 1,
+    );
   const listed = h.cli(['ls']);
   assert.equal(listed.status, 0, listed.stderr);
   assert.match(listed.stdout, new RegExp(id));
@@ -208,17 +214,17 @@ test('eager CLI warns once per broken file and keeps built-ins and other command
   assert.match(listed.stderr, /c-clash.mjs: cannot add command 'ls'/);
 });
 
-test('CLI help omits the Extensions heading when no extension command registers', (t) => {
+test('CLI help omits the Extensions heading when no extension command registers', async (t) => {
   const h = home(t);
   h.fake();
-  for (const name of ['compaction.mjs', 'plan.mjs', 'usage.mjs'])
+  for (const name of ['compaction.mjs', 'instructions.mjs', 'plan.mjs', 'skills.mjs', 'usage.mjs'])
     h.extension(name, 'export default () => {};');
   const help = h.ok(['--help']);
   assert.match(help, /^Commands:$/m);
   assert.doesNotMatch(help, /^Extensions:$/m);
 });
 
-test('eager registration reads no settings, credentials or model catalogs and uses no network', (t) => {
+test('eager registration reads no settings, credentials or model catalogs and uses no network', async (t) => {
   const h = home(t);
   h.fake();
   const path = join(h.env.XDG_CONFIG_HOME, 'slopq/settings.json');
@@ -254,13 +260,12 @@ test('eager registration reads no settings, credentials or model catalogs and us
     assert.doesNotMatch(result.stdout, /slopq: warning/);
   }
   const created = h.cli(['new', '--model', 'faux/faux-1']);
-  assert.equal(created.status, 0, created.stderr);
+  assert.equal(created.status, 1);
+  assert.equal(created.stdout, '');
   warning(created);
-  const next = created.stdout.trim();
-  h.markUsed(next);
   const sessions = h.cli(['ls']);
   assert.equal(sessions.status, 0, sessions.stderr);
-  assert.match(sessions.stdout, new RegExp(next));
+  assert.match(sessions.stdout, new RegExp(id));
   warning(sessions);
   for (const args of [['--help'], ['run', '--help'], ['help', 'new']]) {
     const result = h.cli(args);
@@ -311,13 +316,13 @@ test('the detached runner registers extensions without configuring CLI commands'
   ]);
 });
 
-test('models reuses the eager registry and extension registration', (t) => {
+test('models reuses the eager registry and extension registration', async (t) => {
   const { h, log } = trackRegistrations(t);
   assert.match(h.ok(['models', 'faux']), /^faux\/faux-1$/m);
   assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['register', 'command']);
 });
 
-test('run keeps broken extensions fatal without registering again', (t) => {
+test('run keeps broken extensions fatal without registering again', async (t) => {
   const h = home(t);
   h.fake();
   const log = join(h.env.HOME, 'run-registrations');
@@ -357,7 +362,7 @@ test('duplicate tools fail registration without blocking later extensions', asyn
   assert.ok(result.commands.some((command) => command.name === 'good-command'));
 });
 
-test('an unsettled top-level await is reported and exits non-zero', (t) => {
+test('an unsettled top-level await is reported and exits non-zero', async (t) => {
   const h = home(t);
   h.extension('never.mjs', `await new Promise(() => {}); export default () => {};`);
   const result = h.cli(['ls']);
@@ -366,7 +371,7 @@ test('an unsettled top-level await is reported and exits non-zero', (t) => {
   assert.match(result.stderr, /top-level await/i);
 });
 
-test('a command callback failure drops only that command', (t) => {
+test('a command callback failure drops only that command', async (t) => {
   const h = home(t);
   h.fake();
   writeFileSync(join(h.agentDir, 'kept.md'), '---\ntools: [kept-tool]\n---\nTest');
@@ -390,7 +395,7 @@ test('a command callback failure drops only that command', (t) => {
   assert.match(result.stderr, /kept\.mjs.*command boom/);
 });
 
-test('ls, attach and logout register once per process', (t) => {
+test('ls, attach and logout register once per process', async (t) => {
   const { h, log } = trackRegistrations(t);
   const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
   assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['register', 'command']);
@@ -408,7 +413,7 @@ test('ls, attach and logout register once per process', (t) => {
   assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['register', 'command']);
 });
 
-test('logout beside a broken extension removes the credential and only warns', (t) => {
+test('logout beside a broken extension removes the credential and only warns', async (t) => {
   const h = home(t);
   h.extension('broken.mjs', `throw new Error('broken extension');`);
   writeAuth(h.env, '{"mistral":{"type":"api_key","key":"fake-key"}}');
@@ -461,6 +466,7 @@ test('extensions see their providers immediately', async (t) => {
 
 test('using slopq while registering fails with the extension name', async (t) => {
   const h = home(t);
+  const id = h.cli(['new', '--model', 'faux/faux-1']).stdout.trim();
   h.extension(
     'early.mjs',
     `import { slopq } from 'slopq'; export default async () => { await slopq.models(); };`,
@@ -469,8 +475,10 @@ test('using slopq while registering fails with the extension name', async (t) =>
   const listed = h.cli(['ls']);
   assert.equal(listed.status, 0, listed.stderr);
   assert.match(listed.stderr, expected);
-
-  const id = h.cli(['new', '--model', 'faux/faux-1']).stdout.trim();
+  const created = h.cli(['new', '--model', 'faux/faux-1']);
+  assert.equal(created.status, 1);
+  assert.equal(created.stdout, '');
+  assert.match(created.stderr, expected);
   assert.equal(h.cli(['send', id, 'hello']).status, 0);
   await until(() => h.events(id).some(({ type }) => type === 'error') && h.unlocked(id));
   assert.match(JSON.stringify(h.events(id)), expected);

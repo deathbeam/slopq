@@ -23,6 +23,7 @@ export function cacheDir() {
   return xdg('XDG_CACHE_HOME', '.cache');
 }
 
+/** Resolves a real directory path, rejecting missing files and non-directories. */
 export function requireDirectory(path: unknown) {
   if (typeof path !== 'string' || !path) throw new TypeError('Expected a directory path');
   const resolved = realpathSync(path);

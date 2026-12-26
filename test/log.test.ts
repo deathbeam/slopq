@@ -38,7 +38,7 @@ import { listSessions } from '../src/runner.ts';
 import { createSession, loadSession } from '../src/session.ts';
 import { freshAgent } from './support/agent.ts';
 import { faux } from './support/faux.ts';
-import { localHome } from './support/home.ts';
+import { freshRuntime, localHome } from './support/home.ts';
 
 test('listing, tail lookup and event recovery read only edge blocks, including oversized and torn records', async (t) => {
   const { ok, path } = localHome(t);
@@ -91,8 +91,11 @@ test('listing, tail lookup and event recovery read only edge blocks, including o
 });
 
 test('readers resume at LF byte offsets, preserve raw JSON and stop following on abort', async (t) => {
-  const { ok, path } = localHome(t);
-  const id = slopq.new({ model: 'faux/faux-1' });
+  const h = localHome(t);
+  const { ok, path } = h;
+  const id = (
+    await createSession({ model: 'faux/faux-1', cwd: h.env.HOME }, undefined, await freshRuntime())
+  ).id;
   const history = path(id, 'messages.jsonl');
   const log = path(id, 'events.jsonl');
   const line = '{ "text" : "👋" }\r\n';
@@ -118,8 +121,11 @@ test('readers resume at LF byte offsets, preserve raw JSON and stop following on
 });
 
 test('event followers drain committed events and end when their session is deleted', async (t) => {
-  const { path } = localHome(t);
-  const id = slopq.new({ model: 'faux/faux-1' });
+  const h = localHome(t);
+  const { path } = h;
+  const id = (
+    await createSession({ model: 'faux/faux-1', cwd: h.env.HOME }, undefined, await freshRuntime())
+  ).id;
   const log = path(id, 'events.jsonl');
   const first = { seq: 1, type: 'user', text: 'first' } as const;
   const last = { seq: 2, type: 'user', text: 'last' } as const;
@@ -162,7 +168,11 @@ function firstUser(context: TranscriptContext) {
 
 test('saved images are deduplicated and restored byte-identically for models and clients', async (t) => {
   const h = localHome(t);
-  const first = createSession({ model: 'faux/faux-1', cwd: h.env.HOME });
+  const first = await createSession(
+    { model: 'faux/faux-1', cwd: h.env.HOME },
+    undefined,
+    await freshRuntime(),
+  );
   const original = structuredClone(image);
   const events: AgentEvent[] = [];
   faux.setResponses([fauxAssistantMessage('done')]);
@@ -212,7 +222,11 @@ test('saved images are deduplicated and restored byte-identically for models and
   const inode = statSync(file).ino;
   const old = new Date(Date.now() - 10000);
   utimesSync(file, old, old);
-  const second = createSession({ model: 'faux/faux-1', cwd: h.env.HOME });
+  const second = await createSession(
+    { model: 'faux/faux-1', cwd: h.env.HOME },
+    undefined,
+    await freshRuntime(),
+  );
   await attach(second, image);
   assert.deepEqual(readdirSync(dir), [imageName]);
   assert.notEqual(statSync(file).ino, inode);
@@ -221,7 +235,11 @@ test('saved images are deduplicated and restored byte-identically for models and
 
 test('a deleted image leaves a note and the session still runs', async (t) => {
   const h = localHome(t);
-  const session = createSession({ model: 'faux/faux-1', cwd: h.env.HOME });
+  const session = await createSession(
+    { model: 'faux/faux-1', cwd: h.env.HOME },
+    undefined,
+    await freshRuntime(),
+  );
   await attach(session, image);
   rmSync(join(imagesDir(h), imageName));
 
@@ -242,7 +260,11 @@ test('a deleted image leaves a note and the session still runs', async (t) => {
 
 test('old inline images load unchanged without creating the image directory', async (t) => {
   const h = localHome(t);
-  const session = createSession({ model: 'faux/faux-1', cwd: h.env.HOME });
+  const session = await createSession(
+    { model: 'faux/faux-1', cwd: h.env.HOME },
+    undefined,
+    await freshRuntime(),
+  );
   const message: UserMessage = {
     role: 'user',
     content: [{ type: 'text', text: 'old' }, image],
@@ -260,7 +282,11 @@ test('old inline images load unchanged without creating the image directory', as
 
 test('unsupported MIME types and non-canonical base64 stay inline', async (t) => {
   const h = localHome(t);
-  const session = createSession({ model: 'faux/faux-1', cwd: h.env.HOME });
+  const session = await createSession(
+    { model: 'faux/faux-1', cwd: h.env.HOME },
+    undefined,
+    await freshRuntime(),
+  );
   const unsupported = { ...image, mimeType: 'image/avif' };
   const nonCanonical = { ...image, data: image.data.slice(0, -1) };
   faux.setResponses([fauxAssistantMessage('done')]);
@@ -300,7 +326,11 @@ test('slopq run with a tool image writes no image files', async (t) => {
 
 test('client reads reject unsafe names and surface image read errors', async (t) => {
   const h = localHome(t);
-  const session = createSession({ model: 'faux/faux-1', cwd: h.env.HOME });
+  const session = await createSession(
+    { model: 'faux/faux-1', cwd: h.env.HOME },
+    undefined,
+    await freshRuntime(),
+  );
   const history = h.path(session.id, 'messages.jsonl');
   function reference(file: string) {
     const message = {
@@ -322,7 +352,11 @@ test('image storage failure keeps every message inline and resumable', async (t)
   const h = localHome(t);
   mkdirSync(join(h.env.XDG_STATE_HOME, 'slopq'), { recursive: true });
   writeFileSync(imagesDir(h), 'regular file');
-  const session = createSession({ model: 'faux/faux-1', cwd: h.env.HOME });
+  const session = await createSession(
+    { model: 'faux/faux-1', cwd: h.env.HOME },
+    undefined,
+    await freshRuntime(),
+  );
   faux.setResponses([fauxAssistantMessage('first')]);
   await (await freshAgent(session)).prompt('inspect', [image]);
 
@@ -348,7 +382,7 @@ for (const [name, block] of [
   ['property order', { type: 'image', mimeType: image.mimeType, data: image.data }],
   ['extra fields', { type: 'image', mimeType: image.mimeType, data: image.data, extra: 'keep' }],
 ] as const) {
-  test(`image save and load preserve ${name}`, (t) => {
+  test(`image save and load preserve ${name}`, async (t) => {
     localHome(t);
     const message = { role: 'user', content: [block], timestamp: 1 } as UserMessage;
     const before = JSON.stringify(message);
@@ -359,7 +393,7 @@ for (const [name, block] of [
 }
 
 for (const mimeType of ['constructor', '__proto__']) {
-  test(`MIME type ${mimeType} stays inline`, (t) => {
+  test(`MIME type ${mimeType} stays inline`, async (t) => {
     const h = localHome(t);
     const message: UserMessage = {
       role: 'user',
@@ -371,7 +405,7 @@ for (const mimeType of ['constructor', '__proto__']) {
   });
 }
 
-test('inline images with their own file field stay unchanged', (t) => {
+test('inline images with their own file field stay unchanged', async (t) => {
   localHome(t);
   const messages = [image.data, ''].map(
     (data) =>

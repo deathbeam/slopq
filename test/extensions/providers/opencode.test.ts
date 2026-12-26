@@ -240,16 +240,16 @@ test('OpenCode Go sends a fresh x-opencode-session per run and reuses persistent
     return new Response(null, { status: 400 });
   });
 
-  function config() {
-    return sessionConfig({ model: 'opencode-go/deepseek-v4.1-flash:high' });
+  async function config() {
+    return await sessionConfig({ model: 'opencode-go/deepseek-v4.1-flash:high' });
   }
-  await (await freshAgent(config())).prompt('hello');
-  await (await freshAgent(config())).prompt('hello');
+  await (await freshAgent(await config())).prompt('hello');
+  await (await freshAgent(await config())).prompt('hello');
   assert.ok(ids[0] && ids[1], 'expected a session header on both runs');
   assert.notEqual(ids[0], ids[1]);
   assert.ok(!existsSync(env.XDG_STATE_HOME));
 
-  const session = createSession({ model: 'opencode-go/deepseek-v4.1-flash:high' });
+  const session = await createSession({ model: 'opencode-go/deepseek-v4.1-flash:high' });
   await (await freshAgent(session)).prompt('hello');
   await (await freshAgent(loadSession(session.id))).prompt('again');
   assert.deepEqual(ids.slice(2), [session.id, session.id]);
@@ -351,14 +351,10 @@ test('preserves builtin OpenCode fields and delegates non-free models untouched'
 
 test('OpenCode free requests send CLI headers, stable sessions and rotating request ids', async (t) => {
   const h = localHome(t);
-  const firstSessionId = createSession({
-    model: 'opencode/big-pickle',
-    cwd: h.env.HOME,
-  }).id;
-  const secondSessionId = createSession({
-    model: 'opencode/big-pickle',
-    cwd: h.env.HOME,
-  }).id;
+  const firstSessionId = (await createSession({ model: 'opencode/big-pickle', cwd: h.env.HOME }))
+    .id;
+  const secondSessionId = (await createSession({ model: 'opencode/big-pickle', cwd: h.env.HOME }))
+    .id;
   const { registry } = await createRuntime();
   const provider = registry.getProvider('opencode');
   assert.ok(provider);
@@ -408,8 +404,8 @@ test('OpenCode free requests send CLI headers, stable sessions and rotating requ
 
 test('OpenCode ids are ULID-shaped with descending sessions and forward requests', async (t) => {
   const h = localHome(t);
-  const sessionA = createSession({ model: 'opencode/big-pickle', cwd: h.env.HOME }).id;
-  const sessionB = createSession({ model: 'opencode/big-pickle', cwd: h.env.HOME }).id;
+  const sessionA = (await createSession({ model: 'opencode/big-pickle', cwd: h.env.HOME })).id;
+  const sessionB = (await createSession({ model: 'opencode/big-pickle', cwd: h.env.HOME })).id;
   t.mock.method(Date, 'now', () => 1_700_000_000_000);
   const { registry } = await createRuntime();
   const provider = registry.getProvider('opencode');
@@ -753,7 +749,7 @@ test('OpenCode free models work as combo members', async (t) => {
   });
   const runtime = await createRuntime();
   const answer = await run(
-    sessionConfig({ model: 'combo/cheap', cwd: h.env.HOME }),
+    await sessionConfig({ model: 'combo/cheap', cwd: h.env.HOME }),
     'question',
     runtime,
   );

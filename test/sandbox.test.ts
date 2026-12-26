@@ -21,7 +21,7 @@ function mountIndex(argv: string[], flag: string, dir: string) {
   return index;
 }
 
-test('sandbox confines optional paths and mounts protected directories last', (t) => {
+test('sandbox confines optional paths and mounts protected directories last', async (t) => {
   const { env } = home(t);
   const fakeBin = join(env.HOME, 'bin');
   const allowed = join(env.HOME, 'allowed');

@@ -104,7 +104,7 @@ test('refreshing all providers skips unconfigured catalogs', async (t) => {
   assert.equal(fetchMock.calls, 0);
 });
 
-test('CLI models --refresh selects one catalog and reuses its cache offline', (t) => {
+test('CLI models --refresh selects one catalog and reuses its cache offline', async (t) => {
   const h = home(t);
   const log = join(h.env.HOME, 'fetch-log');
   h.preload(
@@ -258,10 +258,10 @@ test('agent startup ignores bad caches and credentials per provider', async (t) 
   );
   mkdirSync(stateDir(), { recursive: true });
   writeFileSync(join(stateDir(), 'auth.json'), '{bad auth', { mode: 0o600 });
-  function config() {
-    return sessionConfig({ model: 'mistral/mistral-large-latest' });
+  async function config() {
+    return await sessionConfig({ model: 'mistral/mistral-large-latest' });
   }
-  assert.equal((await freshAgent(config())).state.model?.id, 'mistral-large-latest');
+  assert.equal((await freshAgent(await config())).state.model?.id, 'mistral-large-latest');
 
   const { registry } = await createRuntime();
   await loadCachedModels(registry);
@@ -270,7 +270,7 @@ test('agent startup ignores bad caches and credentials per provider', async (t) 
   rmSync(mistralPath);
   writeFileSync(mistralPath, '{}', { mode: 0o600 });
   chmodSync(mistralPath, 0);
-  assert.equal((await freshAgent(config())).state.model?.id, 'mistral-large-latest');
+  assert.equal((await freshAgent(await config())).state.model?.id, 'mistral-large-latest');
   chmodSync(mistralPath, 0o600);
   assert.equal(fetchMock.calls, 0);
 });
@@ -461,7 +461,7 @@ async function savedCatalog(t: TestContext) {
 
 test('parallel runs both find a model known only from the saved catalog', async (t) => {
   const { runtime } = await savedCatalog(t);
-  const config = sessionConfig({ model: 'saved/old' });
+  const config = await sessionConfig({ model: 'saved/old' });
   const answers = await Promise.all([run(config, 'a', runtime), run(config, 'b', runtime)]);
   assert.deepEqual(answers.sort(), ['one', 'two']);
 });
@@ -470,7 +470,7 @@ test('a run started during a forced refresh does not cancel it', async (t) => {
   const { runtime, fetching, release } = await savedCatalog(t);
   const refresh = listModels(runtime.registry, 'saved', { refresh: true });
   await until(fetching);
-  const answer = run(sessionConfig({ model: 'saved/old' }), 'a', runtime);
+  const answer = run(await sessionConfig({ model: 'saved/old' }), 'a', runtime);
   release();
   assert.deepEqual(await refresh, ['saved/new', 'saved/old']);
   assert.equal(await answer, 'one');
@@ -478,7 +478,7 @@ test('a run started during a forced refresh does not cancel it', async (t) => {
   assert.deepEqual(saved?.models.map(({ id }) => id).sort(), ['new', 'old']);
 });
 
-test('native class providers support offline refresh and cross-provider request hooks', (t) => {
+test('native class providers support offline refresh and cross-provider request hooks', async (t) => {
   const { extension, fake, ok } = home(t);
   fake();
   extension(
@@ -514,7 +514,7 @@ test('native class providers support offline refresh and cross-provider request 
   assert.equal(ok(['run', 'test', '--model', 'faux/faux-1']), 'second\n');
 });
 
-test('refreshed provider catalog and filter methods are resolved and checked live', (t) => {
+test('refreshed provider catalog and filter methods are resolved and checked live', async (t) => {
   const { extension, fake, ok } = home(t);
   fake();
   extension(
@@ -573,7 +573,7 @@ for (const lookup of ["getModel('other', 'one')", "getProvider('other').getModel
   }`,
     );
     await assert.rejects(
-      run(sessionConfig({ model: 'configured/one' }), 'test', await createRuntime()),
+      run(await sessionConfig({ model: 'configured/one' }), 'test', await createRuntime()),
       /provider.*other\/one.*original/i,
     );
     assert.deepEqual(
@@ -623,7 +623,7 @@ test('the registry checks filtered and refreshed catalogs on every read', async 
   await fixture.check(runtime.registry);
 });
 
-test('a copied catalog cannot route a configured prompt to another provider', (t) => {
+test('a copied catalog cannot route a configured prompt to another provider', async (t) => {
   const { extension, fake, ok, cli, pending, messages } = home(t);
   fake();
   extension(

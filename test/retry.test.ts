@@ -99,7 +99,7 @@ test('an unknown error is retried by default with one history message and one cl
   const calls = script(faux, () =>
     calls.length === 1 ? earlyError('odd gateway blip') : fauxAssistantMessage('answer'),
   );
-  const session = createSession({ model: 'faux/main', cwd: h.env.HOME });
+  const session = await createSession({ model: 'faux/main', cwd: h.env.HOME });
   const events: AgentEvent[] = [];
   const agent = await freshAgent(session, (event) => {
     events.push(event);
@@ -161,7 +161,7 @@ test('a retry after a tool step does not repeat the tool or user message', async
     );
     return fauxAssistantMessage('done');
   });
-  const session = createSession({ agent: 'retry', model: 'faux/main', cwd: h.env.HOME });
+  const session = await createSession({ agent: 'retry', model: 'faux/main', cwd: h.env.HOME });
   const events: AgentEvent[] = [];
   const agent = await freshAgent(session, (event) => {
     events.push(event);
@@ -193,7 +193,7 @@ for (const [name, errorMessage] of [
     const { h, faux } = environment(t, { maxRetries: 3, baseDelayMs: 0, maxDelayMs: 0 });
     captureWarnings(t);
     const calls = script(faux, () => earlyError(errorMessage));
-    const session = createSession({ model: 'faux/main', cwd: h.env.HOME });
+    const session = await createSession({ model: 'faux/main', cwd: h.env.HOME });
     const agent = await freshAgent(session);
     await agent.prompt('goal');
     assert.equal(calls.length, 1);
@@ -210,7 +210,7 @@ test('missing credentials from the auth resolver are not retried', async (t) => 
   assert.ok(auth);
   auth.resolve = async () => undefined;
   faux.setResponses([fauxAssistantMessage('must not run')]);
-  const session = createSession({ model: 'faux/main', cwd: h.env.HOME });
+  const session = await createSession({ model: 'faux/main', cwd: h.env.HOME });
   const agent = await freshAgent(session);
   await agent.prompt('goal');
   assert.equal(faux.state.callCount, 0);
@@ -233,7 +233,7 @@ for (const [name, content] of [
         errorMessage: 'odd gateway blip',
       }),
     );
-    const session = createSession({ model: 'faux/main', cwd: h.env.HOME });
+    const session = await createSession({ model: 'faux/main', cwd: h.env.HOME });
     const agent = await freshAgent(session);
     await agent.prompt('goal');
     assert.equal(calls.length, 1);
@@ -247,7 +247,7 @@ test('zero disables retries', async (t) => {
   const { h, faux } = environment(t, { maxRetries: 0, baseDelayMs: 0, maxDelayMs: 0 });
   captureWarnings(t);
   const calls = script(faux, () => earlyError('odd gateway blip'));
-  const session = createSession({ model: 'faux/main', cwd: h.env.HOME });
+  const session = await createSession({ model: 'faux/main', cwd: h.env.HOME });
   const agent = await freshAgent(session);
   await agent.prompt('goal');
   assert.equal(calls.length, 1);
@@ -262,7 +262,7 @@ test('exhausted retries return the last error after exactly 1 + maxRetries reque
   const delays = mockBackoff(t);
   const warnings = captureWarnings(t);
   const calls = script(faux, () => earlyError('odd gateway blip'));
-  const session = createSession({ model: 'faux/main', cwd: h.env.HOME });
+  const session = await createSession({ model: 'faux/main', cwd: h.env.HOME });
   const agent = await freshAgent(session);
   await agent.prompt('goal');
   assert.equal(calls.length, 3);
@@ -290,7 +290,7 @@ test('abort during the retry wait ends the run as aborted', async (t) => {
   const delays = mockBackoff(t, true);
   captureWarnings(t);
   const calls = script(faux, () => earlyError('odd gateway blip'));
-  const session = createSession({ model: 'faux/main', cwd: h.env.HOME });
+  const session = await createSession({ model: 'faux/main', cwd: h.env.HOME });
   const agent = await freshAgent(session);
   t.after(() => agent.abort());
   const prompting = agent.prompt('goal');
@@ -309,7 +309,7 @@ test('connection aborted is retried like an unknown transport error', async (t) 
   const calls = script(faux, () =>
     calls.length === 1 ? earlyError('connection aborted') : fauxAssistantMessage('recovered'),
   );
-  const session = createSession({ model: 'faux/main', cwd: h.env.HOME });
+  const session = await createSession({ model: 'faux/main', cwd: h.env.HOME });
   const agent = await freshAgent(session);
   await agent.prompt('goal');
   assert.equal(calls.length, 2);
@@ -420,7 +420,7 @@ test('delay caps are applied without overflow', async (t) => {
   assert.deepEqual(delays, [2147483647, 2147483647]);
 });
 
-test('settings reader treats only a missing file as empty and never echoes malformed contents', (t) => {
+test('settings reader treats only a missing file as empty and never echoes malformed contents', async (t) => {
   localHome(t);
   const path = join(configDir(), 'settings.json');
   assert.deepEqual(readSettings(), {});
@@ -444,7 +444,7 @@ test('settings reader treats only a missing file as empty and never echoes malfo
   }
 });
 
-test('retry settings have defaults, accept custom values and zero, and reject invalid fields', (t) => {
+test('retry settings have defaults, accept custom values and zero, and reject invalid fields', async (t) => {
   localHome(t);
   assert.deepEqual(readRetrySettings({}), {
     maxRetries: 3,

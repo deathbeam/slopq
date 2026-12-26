@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
@@ -11,16 +11,24 @@ import {
 } from '@earendil-works/pi-ai';
 
 import { run } from '../src/agent.ts';
-import { createRuntime, type Runtime } from '../src/extensions.ts';
+import type { Runtime } from '../src/extensions.ts';
 import { builtins } from '../src/models.ts';
-import { type SessionOptions, sessionConfig } from '../src/session.ts';
-import { bin, home, localHome, noFetch, scriptSync } from './support/home.ts';
+import { createSession, type SessionOptions, sessionConfig, sessionsDir } from '../src/session.ts';
+import {
+  bin,
+  freshRuntime,
+  home,
+  localHome,
+  noFetch,
+  scriptSync,
+  writeAgent,
+} from './support/home.ts';
 import { call, directTools, runTool, toolHome } from './support/tool-helpers.ts';
 
 const pi = import.meta.resolve('@earendil-works/pi-ai');
 
-function execute(runtime: Runtime, text: string, options: SessionOptions) {
-  return run(sessionConfig(options), text, runtime);
+async function execute(runtime: Runtime, text: string, options: SessionOptions) {
+  return run(await sessionConfig(options, undefined, undefined, runtime), text, runtime);
 }
 
 test('async global providers and hook-only files compose in extension name order for each agent', async (t) => {
@@ -64,6 +72,104 @@ test('async global providers and hook-only files compose in extension name order
   );
 });
 
+test('buildSystemPrompt handlers see the agent and collected sections, replace in place and remove with null', async (t) => {
+  const h = localHome(t);
+  writeAgent(
+    h.env.HOME,
+    'custom',
+    '---\nname: custom\ndescription: Custom agent\ntools: [bash]\n---\nCustom prompt',
+  );
+  const check =
+    "if (agent.id !== 'custom' || agent.description !== 'Custom agent' || !agent.path.endsWith('/custom.md') || agent.tools.join(',') !== 'bash') throw Error('wrong agent');";
+  h.extension(
+    'a.mjs',
+    `export default api => api.on('buildSystemPrompt', ({ agent, sections }) => {
+      ${check}
+      if (Object.keys(sections).length) throw Error('expected no sections');
+      return { one: 'first', keep: 'keep' };
+    });`,
+  );
+  h.extension(
+    'b.mjs',
+    `export default api => api.on('buildSystemPrompt', async ({ sections }) => {
+      if (Object.keys(sections).join(',') !== 'one,keep') throw Error('wrong order before replace');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return { one: 'replaced', two: 'second' };
+    });`,
+  );
+  h.extension(
+    'c.mjs',
+    `export default api => api.on('buildSystemPrompt', ({ sections }) => {
+      if (Object.keys(sections).join(',') !== 'one,keep,two') throw Error('replace moved a section');
+      if (sections.one !== 'replaced') throw Error('missing replacement');
+      return { keep: null, three: 'third' };
+    });`,
+  );
+  const prompt = h.ok(['prompt', '--agent', 'custom', '--cwd', h.env.HOME]);
+  assert.ok(prompt.startsWith('Custom prompt\n\n'));
+  assert.ok(prompt.includes('replaced'));
+  assert.ok(prompt.includes('second'));
+  assert.ok(prompt.includes('third'));
+  assert.ok(!prompt.includes('first'));
+  assert.ok(!prompt.includes('keep'));
+  assert.ok(prompt.indexOf('replaced') < prompt.indexOf('second'));
+  assert.ok(prompt.indexOf('second') < prompt.indexOf('third'));
+});
+
+for (const [field, value, pattern] of [
+  ['1', "'integer-like name'", /Invalid system prompt section name: 1/],
+  ['ok', '42', /Invalid system prompt section value for ok/],
+] as const) {
+  test(`buildSystemPrompt rejects ${field === '1' ? 'integer-like names' : 'non-string values'}`, async (t) => {
+    const h = localHome(t);
+    h.extension(
+      'bad.mjs',
+      `export default api => api.on('buildSystemPrompt', () => ({ ${field}: ${value} }));`,
+    );
+    await assert.rejects(
+      createSession({ model: 'faux/faux-1', cwd: h.env.HOME }, undefined, await freshRuntime()),
+      pattern,
+    );
+    assert.equal(existsSync(sessionsDir()), false);
+  });
+}
+
+test('a thrown buildSystemPrompt handler fails creation without writes', async (t) => {
+  const h = localHome(t);
+  h.extension(
+    'boom.mjs',
+    `export default api => api.on('buildSystemPrompt', () => { throw new Error('prompt boom'); });`,
+  );
+  await assert.rejects(
+    createSession({ model: 'faux/faux-1', cwd: h.env.HOME }, undefined, await freshRuntime()),
+    /prompt boom/,
+  );
+  const prompted = h.cli(['prompt', '--cwd', h.env.HOME]);
+  assert.equal(prompted.status, 1);
+  assert.equal(prompted.stdout, '');
+  assert.match(prompted.stderr, /prompt boom/);
+  assert.equal(existsSync(sessionsDir()), false);
+});
+
+test('a broken extension blocks creation and writes nothing', async (t) => {
+  const h = localHome(t);
+  h.extension('broken.mjs', `export default () => { throw new Error('cannot load'); };`);
+  await assert.rejects(
+    createSession({ model: 'faux/faux-1', cwd: h.env.HOME }, undefined, await freshRuntime()),
+    /broken\.mjs: cannot load/,
+  );
+  assert.equal(existsSync(sessionsDir()), false);
+  const created = h.cli(['new', '--model', 'faux/faux-1']);
+  assert.equal(created.status, 1);
+  assert.equal(created.stdout, '');
+  assert.match(created.stderr, /broken\.mjs: cannot load/);
+  const prompted = h.cli(['prompt', '--cwd', h.env.HOME]);
+  assert.equal(prompted.status, 1);
+  assert.equal(prompted.stdout, '');
+  assert.match(prompted.stderr, /broken\.mjs: cannot load/);
+  assert.equal(existsSync(sessionsDir()), false);
+});
+
 test('two agents share one registration and provider but receive their own request context', async (t) => {
   const { env, extension } = localHome(t);
   const log = join(env.HOME, 'registrations');
@@ -89,7 +195,7 @@ test('two agents share one registration and provider but receive their own reque
       });
     }`,
   );
-  const runtime = await createRuntime();
+  const runtime = await freshRuntime();
   assert.equal(await execute(runtime, 'initial', { model: 'local/one' }), '200:0:5:OpenAI API key');
   assert.equal(
     await execute(runtime, 'edit', { agent: 'worker', model: 'local/one' }),
@@ -121,7 +227,7 @@ test('a replacement provider is shared by two agents after one registration', as
       api.registerProvider(faux.provider);
     }`,
   );
-  const runtime = await createRuntime();
+  const runtime = await freshRuntime();
   assert.equal(
     await execute(runtime, 'original', { agent: 'worker', model: 'faux/faux-1' }),
     'replacement',
@@ -225,7 +331,14 @@ test('core drops null optionals before validation using the tool schema and keep
       },
     });`,
   );
-  const tools = await directTools(sessionConfig({ model: 'faux/faux-1', cwd: h.env.HOME }));
+  const tools = await directTools(
+    await sessionConfig(
+      { model: 'faux/faux-1', cwd: h.env.HOME },
+      undefined,
+      undefined,
+      await freshRuntime(),
+    ),
+  );
   for (const value of [null, 'null', ['null']]) {
     const args = {
       required: 'null',
@@ -284,9 +397,12 @@ test('tool results preserve object and getter-based content and isError', async 
 });
 
 for (const field of ['auth', 'streamSimple']) {
-  test(`a provider missing ${field} fails before the user message commits`, (t) => {
+  test(`a provider missing ${field} fails before the user message commits`, async (t) => {
     const { extension, fake, cli, pending, messages } = home(t);
     fake();
+    const initial = cli(['new', '--model', 'faux/faux-1']);
+    assert.equal(initial.status, 0, initial.stderr);
+    const id = initial.stdout.trim();
     extension(
       'bad.mjs',
       `export default api => {
@@ -294,11 +410,11 @@ for (const field of ['auth', 'streamSimple']) {
        api.registerProvider(provider);
      }`,
     );
-    const created = cli(['new', '--model', 'faux/faux-1']);
-    assert.equal(created.status, 0, created.stderr);
     const failure = new RegExp(`bad.mjs.*provider.*${field}`, 'i');
+    const created = cli(['new', '--model', 'faux/faux-1']);
+    assert.equal(created.status, 1);
+    assert.equal(created.stdout, '');
     assert.match(created.stderr, failure);
-    const id = created.stdout.trim();
     const sent = cli(['send', id, 'test']);
     assert.equal(sent.status, 0, sent.stderr);
     assert.match(sent.stderr, failure);
@@ -325,7 +441,7 @@ test('throwing message observers cannot undo a commit, lose a worker report or c
         if (existsSync(dir + '/inbox/' + message.requestId) || saved.role !== message.role ||
             ctx.messages.at(-1) !== message || !ctx.signal) throw Error('not committed');
         if (message.role === 'user' && message.content[0].text === 'start') {
-          const child = ctx.slopq.new({ agent: 'worker', model: 'faux/faux-1' });
+          const child = await ctx.slopq.new({ agent: 'worker', model: 'faux/faux-1' });
           writeFileSync('child', child);
           await ctx.slopq.send(child, 'task');
         }
@@ -367,7 +483,7 @@ test('throwing message observers cannot undo a commit, lose a worker report or c
   );
 });
 
-test('a typed user extension shadows bundled tools by basename', (t) => {
+test('a typed user extension shadows bundled tools by basename', async (t) => {
   const { extension, ok } = toolHome(t);
   extension('ignored.d.ts', `throw Error('declaration')`);
   extension(
@@ -393,7 +509,7 @@ test('a typed user extension shadows bundled tools by basename', (t) => {
   );
 });
 
-test('extensions load in basename order and override bundled files', (t) => {
+test('extensions load in basename order and override bundled files', async (t) => {
   const { extension, fake, ok } = home(t);
   fake();
   function append(name: string) {
@@ -412,7 +528,7 @@ test('extensions load in basename order and override bundled files', (t) => {
   );
 });
 
-test('a user file replaces the bundled compaction extension by basename', (t) => {
+test('a user file replaces the bundled compaction extension by basename', async (t) => {
   const h = home(t);
   h.extension(
     'compaction.mjs',
@@ -424,7 +540,7 @@ test('a user file replaces the bundled compaction extension by basename', (t) =>
   assert.match(h.ok(['compact', '--help']), /Replacement command/);
 });
 
-test('XDG filenames shadow bundled tools and management warns while agents fail', (t) => {
+test('XDG filenames shadow bundled tools and management warns while agents fail', async (t) => {
   const { extension, fake, cli, pending, path } = home(t);
   fake();
   extension(
@@ -436,6 +552,7 @@ test('XDG filenames shadow bundled tools and management warns while agents fail'
     /Unknown tool: bash/,
   );
   assert.match(cli(['run', 'x', '--model', 'faux/faux-1']).stderr, /bad context/);
+  const id = cli(['new', '--model', 'faux/faux-1']).stdout.trim();
   extension('bad.mjs', `export default api => api.on('typo', () => {})`);
   function managed(args: readonly string[]) {
     const result = cli(args);
@@ -443,7 +560,10 @@ test('XDG filenames shadow bundled tools and management warns while agents fail'
     assert.match(result.stderr, /bad.mjs.*typo/);
     return result.stdout;
   }
-  const id = managed(['new', '--model', 'faux/faux-1']).trim();
+  const blocked = cli(['new', '--model', 'faux/faux-1']);
+  assert.equal(blocked.status, 1);
+  assert.equal(blocked.stdout, '');
+  assert.match(blocked.stderr, /bad.mjs.*typo/);
   const queued = path(id, 'inbox/queued');
   writeFileSync(queued, JSON.stringify({ text: 'queued' }));
   assert.match(managed(['ls']), new RegExp(id));
@@ -478,7 +598,7 @@ test('XDG filenames shadow bundled tools and management warns while agents fail'
   assert.match(cli(['run', 'x', '--model', 'faux/faux-1']).stderr, /Duplicate tool: worker/);
 });
 
-test('copied user extensions resolve slopq and pi-ai from the source package', (t) => {
+test('copied user extensions resolve slopq and pi-ai from the source package', async (t) => {
   const h = home(t);
   const directory = join(h.env.XDG_CONFIG_HOME, 'slopq', 'extensions');
   mkdirSync(directory, { recursive: true });
@@ -500,7 +620,7 @@ test('copied user extensions resolve slopq and pi-ai from the source package', (
   assert.match(opencode.stdout, /^opencode\/big-pickle$/m);
 });
 
-test('user config providers subdirectory loads and overrides bundled files by basename', (t) => {
+test('user config providers subdirectory loads and overrides bundled files by basename', async (t) => {
   const h = home(t);
   h.fake();
   const directory = join(h.env.XDG_CONFIG_HOME, 'slopq', 'extensions', 'providers');
@@ -516,7 +636,7 @@ test('user config providers subdirectory loads and overrides bundled files by ba
   assert.match(plan.stderr, /unknown command 'plans'/);
 });
 
-test('a user extension cannot borrow other packages from slopq', (t) => {
+test('a user extension cannot borrow other packages from slopq', async (t) => {
   const h = home(t);
   h.extension('bad.mjs', `import 'commander'; export default () => {};`);
   const result = h.cli(['models', 'mistral']);
@@ -529,7 +649,7 @@ function worker(task: string, agent?: string) {
   return call('worker', agent === undefined ? { task } : { task, agent });
 }
 
-test('XDG tools register, but project extensions and unlisted tools stay unavailable', (t) => {
+test('XDG tools register, but project extensions and unlisted tools stay unavailable', async (t) => {
   const { env, agentDir, cli, ok, extension } = toolHome(t);
   extension(
     'where.mjs',

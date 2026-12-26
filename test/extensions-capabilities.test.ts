@@ -10,8 +10,8 @@ import { home, localHome } from './support/home.ts';
 
 const pi = import.meta.resolve('@earendil-works/pi-ai');
 
-function execute(runtime: Runtime, text: string) {
-  return run(sessionConfig({ model: 'local/one' }), text, runtime);
+async function execute(runtime: Runtime, text: string) {
+  return run(await sessionConfig({ model: 'local/one' }), text, runtime);
 }
 
 test('beforeModelCall composes handlers after request preparation and conversion', async (t) => {

@@ -28,13 +28,13 @@ test('CLI and API reject missing models even with old selection env vars and wri
   for (const args of [['new'], ['run', 'hello']]) {
     assert.match(fail(args), guidance);
   }
-  assert.throws(() => slopq.new(), guidance);
-  assert.throws(() => sessionConfig(), guidance);
+  await assert.rejects(slopq.new(), guidance);
+  await assert.rejects(sessionConfig(), guidance);
   await assert.rejects(slopq.run('hello'), guidance);
   assert.ok(!existsSync(env.XDG_STATE_HOME));
 });
 
-test('prompt prints the composed prompt without a model or session', (t) => {
+test('prompt prints the composed prompt without a model or session', async (t) => {
   const { env, ok, fail, json } = localHome(t);
   const cwd = join(env.HOME, 'project');
   mkdirSync(cwd);
@@ -42,11 +42,12 @@ test('prompt prints the composed prompt without a model or session', (t) => {
   writeAgent(env.HOME, 'writer', '---\ntools: []\n---\nWriter prompt');
   writeFileSync(join(cwd, 'AGENTS.md'), 'Project rules');
 
-  const expected = sessionConfig({ model: 'faux/faux-1', agent: 'writer', cwd }).systemPrompt;
+  const expected = (await sessionConfig({ model: 'faux/faux-1', agent: 'writer', cwd }))
+    .systemPrompt;
   assert.equal(ok(['prompt', '--agent', 'writer', '--cwd', cwd]), `${expected}\n`);
   assert.equal(
     ok(['prompt']),
-    `${sessionConfig({ model: 'faux/faux-1', cwd: env.HOME }).systemPrompt}\n`,
+    `${(await sessionConfig({ model: 'faux/faux-1', cwd: env.HOME })).systemPrompt}\n`,
   );
   assert.ok(!existsSync(env.XDG_STATE_HOME));
 
@@ -58,7 +59,7 @@ test('prompt prints the composed prompt without a model or session', (t) => {
   assert.match(fail(['prompt', '--agent', 'missing', '--cwd', cwd]), /Unknown agent: missing/);
 });
 
-test('invalid models and removed --thinking fail before creating state', (t) => {
+test('invalid models and removed --thinking fail before creating state', async (t) => {
   const { env, agentDir, fail } = home(t);
   writeFileSync(join(agentDir, 'bad-model.md'), '---\nmodel: missing-provider\n---\nTest');
   for (const [args, message] of [
@@ -87,7 +88,7 @@ test('run rejects removed --thinking without waiting for open stdin', async (t) 
   assert.equal(code, 1);
 });
 
-test('invalid paths, agents and unknown sessions fail without creating sessions', (t) => {
+test('invalid paths, agents and unknown sessions fail without creating sessions', async (t) => {
   const { fail, ok, agentDir } = home(t);
   writeFileSync(join(agentDir, 'bad.md'), '---\ntools: bash\n---\nTest');
   for (const args of [
@@ -107,14 +108,14 @@ test('invalid paths, agents and unknown sessions fail without creating sessions'
   assert.equal(ok(['ls']), '');
 });
 
-test('attach without an ID selects the newest top-level session in the current directory', (t) => {
+test('attach without an ID selects the newest top-level session in the current directory', async (t) => {
   const { env, ok, path } = localHome(t);
   const elsewhere = join(env.HOME, 'elsewhere');
   mkdirSync(elsewhere);
-  const older = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
-  const latest = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
-  const worker = createSession({}, latest);
-  const other = createSession({ cwd: elsewhere, model: 'faux/faux-1' });
+  const older = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const latest = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const worker = await createSession({}, latest);
+  const other = await createSession({ cwd: elsewhere, model: 'faux/faux-1' });
   for (const [id, marker] of [
     [older.id, 'older\n'],
     [latest.id, 'latest\n'],
@@ -169,16 +170,16 @@ test('ls hides unused sessions until prompted and bare attach skips them', async
   assert.match(ok(['ls']), new RegExp(`${queued}\tdefault\tpending\t`));
 });
 
-test('attach without an ID fails when the current directory has no top-level session', (t) => {
+test('attach without an ID fails when the current directory has no top-level session', async (t) => {
   const { env, fail } = localHome(t);
   const elsewhere = join(env.HOME, 'elsewhere');
   mkdirSync(elsewhere);
-  const parent = createSession({ cwd: elsewhere, model: 'faux/faux-1' });
-  createSession({ cwd: env.HOME }, parent);
+  const parent = await createSession({ cwd: elsewhere, model: 'faux/faux-1' });
+  await createSession({ cwd: env.HOME }, parent);
   assert.equal(fail(['attach']), 'slopq: No top-level session found in this directory\n');
 });
 
-test('--dir is rejected as an unknown option', (t) => {
+test('--dir is rejected as an unknown option', async (t) => {
   const { fail } = home(t);
   for (const args of [
     ['new', '--dir', 'config', '--model', 'faux/faux-1'],
@@ -188,7 +189,7 @@ test('--dir is rejected as an unknown option', (t) => {
   }
 });
 
-test('exec inherits cwd, stdin, stdout, stderr and status, with literal arguments', (t) => {
+test('exec inherits cwd, stdin, stdout, stderr and status, with literal arguments', async (t) => {
   const { env, cli, ok } = home(t);
   const cwd = join(env.HOME, 'work dir');
   mkdirSync(cwd);
@@ -202,7 +203,7 @@ test('exec inherits cwd, stdin, stdout, stderr and status, with literal argument
   assert.equal(cli(['exec', id, '--', 'sh', '-c', 'kill -PIPE $$']).status, 141);
 });
 
-test('exec requires a literal -- and passes --help and -- through unchanged', (t) => {
+test('exec requires a literal -- and passes --help and -- through unchanged', async (t) => {
   const { env, fail, ok } = home(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const marker = join(env.HOME, 'ran');
@@ -230,7 +231,7 @@ test('exec requires a literal -- and passes --help and -- through unchanged', (t
   assert.equal(output, '--help\n--\n-x\n');
 });
 
-test('run sends text, piped input, or both and prints only the final answer, without state', (t) => {
+test('run sends text, piped input, or both and prints only the final answer, without state', async (t) => {
   const { env, agentDir, fake, ok, fail } = home(t);
   writeFileSync(join(agentDir, 'writer.md'), '---\nmodel: faux/faux-1\n---\nWrite.');
   writeFileSync(join(agentDir, 'prompt-name.md'), '---\nmodel: missing/model\n---\nPrompt name.');
@@ -262,7 +263,7 @@ test('run sends text, piped input, or both and prints only the final answer, wit
   assert.ok(!existsSync(env.XDG_STATE_HOME));
 });
 
-test('run selects a local project agent with --agent and rejects unknown agents', (t) => {
+test('run selects a local project agent with --agent and rejects unknown agents', async (t) => {
   const { env, fake, ok, fail, extension } = home(t);
   fake();
   const project = join(env.HOME, 'project');
@@ -287,7 +288,7 @@ test('run selects a local project agent with --agent and rejects unknown agents'
   assert.ok(!existsSync(env.XDG_STATE_HOME));
 });
 
-test('new rejects positionals', (t) => {
+test('new rejects positionals', async (t) => {
   const { env, fail, ok } = home(t);
   for (const args of [
     ['new', 'worker', '--model', 'faux/faux-1'],
@@ -378,7 +379,7 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
   }
 });
 
-test('only human-facing terminal output strips control characters', (t) => {
+test('only human-facing terminal output strips control characters', async (t) => {
   const { env, fake, ok, cli, path, markUsed } = home(t);
   function tty(command: string, status = 0, extra: NodeJS.ProcessEnv = {}) {
     const child = scriptSync(
@@ -509,7 +510,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   });
 }
 
-test('compact CLI prints results and preserves state when a summary fails', (t) => {
+test('compact CLI prints results and preserves state when a summary fails', async (t) => {
   const h = home(t);
   const { ok, fail, path, fake, settings } = h;
   settings({ retry: { maxRetries: 0 } });

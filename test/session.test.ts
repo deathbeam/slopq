@@ -38,7 +38,7 @@ import { faux } from './support/faux.ts';
 import { gitProject, home, localHome, withEnvironment, writeAgent } from './support/home.ts';
 import { script } from './support/stream-fixture.ts';
 
-test('new creates independent private sessions, not keyed by cwd', (t) => {
+test('new creates independent private sessions, not keyed by cwd', async (t) => {
   const { env, ok, path, markUsed } = home(t);
   env.UNRELATED = 'do not persist';
   const first = ok(['new', '--model', 'faux/faux-1']).trim();
@@ -68,10 +68,10 @@ test('new creates independent private sessions, not keyed by cwd', (t) => {
   assert.ok(!('role' in session));
 });
 
-test('worker and cwd links are relative and a missing parent leaves no temporary session', (t) => {
+test('worker and cwd links are relative and a missing parent leaves no temporary session', async (t) => {
   const h = localHome(t);
-  const parent = createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
-  const child = createSession({}, parent);
+  const parent = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
+  const child = await createSession({}, parent);
   const workerLink = h.path(parent.id, `workers/${child.id}`);
   const cwdLink = join(h.env.XDG_STATE_HOME, 'slopq', 'by-cwd', cwdKey(parent.cwd), child.id);
   assert.equal(readlinkSync(workerLink), `../../${child.id}`);
@@ -81,14 +81,14 @@ test('worker and cwd links are relative and a missing parent leaves no temporary
   rmSync(h.path(parent.id), { recursive: true });
   assert.ok(existsSync(h.path(child.id)));
   const before = readdirSync(sessionsDir()).sort();
-  assert.throws(() => createSession({}, parent), { code: 'ENOENT' });
+  await assert.rejects(createSession({}, parent), { code: 'ENOENT' });
   assert.deepEqual(readdirSync(sessionsDir()).sort(), before);
   assert.ok(!existsSync(h.path(parent.id)));
 });
 
 test('legacy dirs metadata loads and runs without migration', async (t) => {
   const h = localHome(t);
-  const created = createSession({ model: 'faux/faux-1', cwd: h.env.HOME });
+  const created = await createSession({ model: 'faux/faux-1', cwd: h.env.HOME });
   const path = h.path(created.id, 'meta.json');
   const legacy = JSON.stringify({ ...h.json(created.id, 'meta'), dirs: ['/legacy'] });
   writeFileSync(path, legacy);
@@ -119,7 +119,7 @@ test('model suffixes set precedence and missing suffixes default to off', async 
   const saved = ok(['new', '--model', 'faux/faux-1']).trim();
   assert.equal(json(saved, 'meta').model, 'faux/faux-1');
   assert.equal(json(saved, 'meta').thinking, 'off');
-  const api = slopq.new({ model: 'faux/faux-1:high' });
+  const api = await slopq.new({ model: 'faux/faux-1:high' });
   assert.equal(loadSession(api).thinking, 'high');
 
   const agentFile = join(agentDir, 'writer.md');
@@ -129,14 +129,14 @@ test('model suffixes set precedence and missing suffixes default to off', async 
   const overrideSuffix = ok(['new', '--agent', 'writer', '--model', 'faux/faux-1:low']).trim();
 
   const parent = loadSession(writer);
-  const inherited = createSession({}, parent);
+  const inherited = await createSession({}, parent);
   assert.equal(inherited.model, 'faux/faux-2');
   assert.equal(inherited.thinking, 'max');
-  const childOverride = createSession({ model: 'faux/faux-1' }, parent);
+  const childOverride = await createSession({ model: 'faux/faux-1' }, parent);
   assert.equal(childOverride.model, 'faux/faux-1');
   assert.equal(childOverride.thinking, 'off');
   writeFileSync(agentFile, '---\nmodel: faux/faux-2\n---\nWrite.');
-  const agentDefault = createSession({ agent: 'writer' }, parent);
+  const agentDefault = await createSession({ agent: 'writer' }, parent);
   assert.equal(agentDefault.model, 'faux/faux-2');
   assert.equal(agentDefault.thinking, 'off');
   writeFileSync(agentFile, 'Changed');
@@ -177,14 +177,14 @@ test('agent cache retention validates, persists and stays with its own agent', a
   const options = { agent: 'cached', cwd: env.HOME, model: 'faux/faux-1' };
   for (const cacheRetention of ['none', 'short', 'long'] as const) {
     writeFileSync(agentFile, `---\ncacheRetention: ${cacheRetention}\n---\nCached.`);
-    assert.equal(sessionConfig(options).cacheRetention, cacheRetention);
+    assert.equal((await sessionConfig(options)).cacheRetention, cacheRetention);
   }
 
   writeFileSync(agentFile, '---\nmodel: faux/faux-1\ncacheRetention: long\n---\nCached.');
-  const parent = createSession({ agent: 'cached', cwd: env.HOME });
+  const parent = await createSession({ agent: 'cached', cwd: env.HOME });
   assert.equal(parent.cacheRetention, 'long');
   assert.equal(json(parent.id, 'meta').cacheRetention, 'long');
-  const child = createSession({}, parent);
+  const child = await createSession({}, parent);
   assert.ok(!Object.hasOwn(child, 'cacheRetention'));
   assert.ok(!Object.hasOwn(json(child.id, 'meta'), 'cacheRetention'));
 
@@ -194,7 +194,11 @@ test('agent cache retention validates, persists and stays with its own agent', a
   await (await freshAgent(loadSession(parent.id))).prompt('saved');
   await (await freshAgent(loadSession(child.id))).prompt('child');
   assert.equal(
-    await run(sessionConfig({ agent: 'cached', cwd: env.HOME }), 'one-off', await createRuntime()),
+    await run(
+      await sessionConfig({ agent: 'cached', cwd: env.HOME }),
+      'one-off',
+      await createRuntime(),
+    ),
     'answer',
   );
   assert.deepEqual(
@@ -203,10 +207,10 @@ test('agent cache retention validates, persists and stays with its own agent', a
   );
 
   writeFileSync(agentFile, '---\ncacheRetention: 1h\n---\nInvalid.');
-  assert.throws(() => sessionConfig(options), /Agent cacheRetention must be none, short or long/);
+  await assert.rejects(sessionConfig(options), /Agent cacheRetention must be none, short or long/);
 });
 
-test('--cwd selects local agents and child sessions inherit the parent cwd but default to default agent', (t) => {
+test('--cwd selects local agents and child sessions inherit the parent cwd but default to default agent', async (t) => {
   const { env, cli, ok, json } = localHome(t);
   const { nested } = gitProject(env.HOME);
   writeAgent(nested, 'local-agent', 'Local prompt');
@@ -230,11 +234,12 @@ test('--cwd selects local agents and child sessions inherit the parent cwd but d
   const date = /date: (\d{4}-\d{2}-\d{2})/.exec(directPrompt)?.[1];
   assert.ok(date);
   t.mock.timers.enable({ apis: ['Date'], now: new Date(`${date}T12:00:00`).getTime() });
-  const child = createSession({ agent: 'local-agent' }, loadSession(parent));
+  const child = await createSession({ agent: 'local-agent' }, loadSession(parent));
   assert.equal(child.agent, 'local-agent');
-  assert.equal(child.systemPrompt, directPrompt);
+  assert.ok(child.systemPrompt.startsWith(`${directPrompt}\n\n`));
+  assert.match(child.systemPrompt, /The orchestrator wrote your task/);
   assert.equal(child.cwd, json(parent, 'meta').cwd);
-  assert.equal(createSession({}, loadSession(parent)).agent, 'default');
+  assert.equal((await createSession({}, loadSession(parent))).agent, 'default');
 });
 
 test('message_end commits full tool data and replays under a single role baseline', async (t) => {

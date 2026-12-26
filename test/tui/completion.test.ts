@@ -887,15 +887,15 @@ test('PTY Enter submits while async argument completion is pending', async (t) =
     'stale-menu',
     'if test -e "$HOME/stale-menu-trigger" && test "$1" = "-x"; then : > "$HOME/stale-menu-ready"; fi',
   );
-  const first = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
-  const target = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const first = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const target = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
   appendFileSync(
     path(target.id, 'events.jsonl'),
     lines({ type: 'user', text: 'stale menu switched' }),
   );
   const screen = await attached(t, env, first.id);
   await screen.shows('/attach', 'Attach to a session');
-  const blocked = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const blocked = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
   writeFileSync(path(blocked.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
   const held = holdDirectoryGate(t, path(blocked.id), env.HOME);
   await until(() => existsSync(held.ready));
@@ -925,11 +925,11 @@ test('PTY Enter submits while async option completion is pending', async (t) => 
        : > "$HOME/option-ready"
      fi`,
   );
-  const first = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
-  const parent = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const first = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const parent = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
   const screen = await attached(t, env, first.id);
   await screen.shows('/ls', 'List sessions');
-  const blocked = createSession({}, parent);
+  const blocked = await createSession({}, parent);
   writeFileSync(path(blocked.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
   const held = holdDirectoryGate(t, path(blocked.id), env.HOME);
   await until(() => existsSync(held.ready));
@@ -972,7 +972,7 @@ test('PTY Enter submits while async directory completion is pending', async (t) 
     };
     syncBuiltinESMExports();`);
   mkdirSync(join(env.HOME, 'alpha'));
-  const first = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const first = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
   const screen = await attached(t, env, first.id);
   await screen.shows('/new --cwd a', 'alpha/');
   writeFileSync(gate, '');
@@ -998,8 +998,8 @@ for (const key of ['\r', '\t'])
   test(`PTY stale menu preserves newer input for ${key === '\r' ? 'Enter' : 'Tab'}`, async (t) => {
     const h = localHome(t);
     const { env, path } = h;
-    const first = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
-    const target = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+    const first = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+    const target = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
     appendFileSync(
       path(target.id, 'events.jsonl'),
       lines({ type: 'user', text: 'stale menu switched' }),
@@ -1013,7 +1013,7 @@ for (const key of ['\r', '\t'])
     const screen = await attached(t, env, first.id);
     await screen.shows('/a', 'List effective agents');
     await screen.shows('\x1b[B', '→ attach');
-    const blocked = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+    const blocked = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
     writeFileSync(path(blocked.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
     const held = holdDirectoryGate(t, path(blocked.id), env.HOME);
     await until(() => existsSync(held.ready));
@@ -1206,9 +1206,9 @@ for (const input of ['/attach ', '/ls --parent '])
          : > "$HOME/completion-ready"
        fi`,
     );
-    const parent = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+    const parent = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
     const screen = await attached(t, env, parent.id);
-    const worker = createSession({ cwd: env.HOME }, parent);
+    const worker = await createSession({ cwd: env.HOME }, parent);
     writeFileSync(path(worker.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
     const held = holdDirectoryGate(t, path(worker.id), env.HOME);
     const trigger = join(env.HOME, 'completion-trigger');

@@ -9,14 +9,7 @@ import { type LoginOptions, login, logout } from './auth.ts';
 import { requireDirectory } from './config.ts';
 import { createEventWriter, loadImages, parseRecords, readBatches } from './log.ts';
 import type { ListModelsOptions, ProviderStatus } from './models.ts';
-import {
-  type AgentInfo,
-  listAgents,
-  listInstructions,
-  listSkills,
-  readAgentPrompt,
-  type SkillInfo,
-} from './project.ts';
+import { type AgentInfo, listAgents, readAgent } from './project.ts';
 import { interrupt, last, listSessions, removeThinking, runAsOwner, send, wait } from './runner.ts';
 import {
   clearExtensionData,
@@ -67,8 +60,8 @@ export interface EventsOptions {
 export type Slopq = ReturnType<typeof createSlopq>;
 
 export interface SlopqContext {
-  /** Use ctx.slopq in extensions. In tools and hooks, its session methods reach only this session's
-   * direct workers and need a saved session.
+  /** Use ctx.slopq in extensions. In tools and other hooks that receive ctx, its session methods reach
+   * only this session's direct workers and need a saved session.
    * The imported slopq is for standalone scripts; using it in a tool creates unrelated sessions. */
   readonly slopq: Slopq;
   readonly cwd: string;
@@ -224,8 +217,8 @@ export function createSlopq(session?: SessionConfig | Session) {
       const { registry } = await loadRuntime();
       return listProviders(registry, options);
     },
-    new(options: SessionOptions = {}): string {
-      return createSession(options, persistentParent()).id;
+    async new(options: SessionOptions = {}): Promise<string> {
+      return (await createSession(options, persistentParent())).id;
     },
     async ls({ cwd, state, parent, after, before, signal }: ListSessionsOptions = {}): Promise<
       SessionSummary[]
@@ -240,11 +233,12 @@ export function createSlopq(session?: SessionConfig | Session) {
       });
     },
     agents: (options: InventoryOptions = {}): AgentInfo[] => listAgents(resolveCwd(options)),
-    skills: (options: InventoryOptions = {}): SkillInfo[] => listSkills(resolveCwd(options)),
-    instructions: (options: InventoryOptions = {}): string[] =>
-      listInstructions(resolveCwd(options)),
-    prompt: ({ agent = 'default', cwd }: PromptOptions = {}): string =>
-      readAgentPrompt(agent, resolveCwd({ cwd })).systemPrompt,
+    async prompt({ agent = 'default', cwd }: PromptOptions = {}): Promise<string> {
+      const directory = resolveCwd({ cwd });
+      const parsed = readAgent(agent, directory);
+      const { composeSystemPrompt } = await import('./extensions.ts');
+      return composeSystemPrompt(parsed.agent, parsed.systemPrompt, directory);
+    },
     async send(id: string, text: string): Promise<string | undefined> {
       return send(id, text, persistentParent()?.id);
     },
@@ -315,7 +309,7 @@ export function createSlopq(session?: SessionConfig | Session) {
       if (!text.trim()) throw new Error('Expected prompt text or piped stdin');
       const { signal } = options;
       signal?.throwIfAborted();
-      const config = sessionConfig(options, parent);
+      const config = await sessionConfig(options, parent);
       const { run } = await import('./agent.ts');
       return run(config, text, await loadRuntime(), signal);
     },

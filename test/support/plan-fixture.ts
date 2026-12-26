@@ -28,7 +28,7 @@ export async function planTools(t: TestContext) {
   const project = join(h.env.HOME, 'project');
   mkdirSync(project);
   const tools = await directTools(
-    sessionConfig({ model: 'faux/faux-1', agent: 'orchestrator', cwd: project }),
+    await sessionConfig({ model: 'faux/faux-1', agent: 'orchestrator', cwd: project }),
   );
   return { ...h, project, tools };
 }

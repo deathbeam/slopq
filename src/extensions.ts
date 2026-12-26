@@ -17,6 +17,7 @@ import type {
   BeforeToolCallResult,
   PrepareRequestContext,
 } from '@earendil-works/pi-agent-core';
+import { getSystemMessageText } from '@earendil-works/pi-ai';
 import type {
   Api,
   Model,
@@ -32,6 +33,7 @@ import type { ExtensionContext, SlopqContext } from './api.ts';
 import type { LoginOptions } from './auth.ts';
 import { configDir, isMissing } from './config.ts';
 import { createRegistry } from './models.ts';
+import type { AgentInfo } from './project.ts';
 import type { Session } from './session.ts';
 
 const registration = new AsyncLocalStorage<{ active: boolean }>();
@@ -60,6 +62,15 @@ export interface BeforeModelCallContext {
   overflow: boolean;
 }
 
+export interface SystemPromptContext {
+  readonly agent: AgentInfo;
+  readonly cwd: string;
+  readonly sections: Readonly<Record<string, string>>;
+  readonly parentId?: string;
+}
+
+export type SystemPromptUpdate = Record<string, string | null>;
+
 export interface ExtensionTool<
   Args extends object = Record<string, unknown>,
   Details = unknown,
@@ -80,19 +91,15 @@ type Hook<Input, Output = void> = (
 ) => Output | void | Promise<Output | undefined> | Promise<void>;
 
 export interface ExtensionHooks {
-  /**
-   * Runs before every conversational model call, after `prepareRequest`, `transformContext` and conversion
-   * to `TranscriptContext`. Handlers run in extension name order (filename without suffix), each sees the
-   * previous handler's context and may return a replacement. A thrown error ends the turn. On a pre-output
-   * context overflow the handlers run again with `overflow: true` and the original context. The request is
-   * retried at most once per agent run, and only when the returned context differs from the one sent.
-   */
   beforeModelCall: Hook<BeforeModelCallContext, TranscriptContext>;
   prepareRequest: Hook<PrepareRequestContext, AgentRequestUpdate>;
   transformContext: Hook<AgentMessage[], AgentMessage[]>;
   beforeToolCall: Hook<BeforeToolCallContext, BeforeToolCallResult>;
   afterToolCall: Hook<AfterToolCallContext, AfterToolCallResult>;
   messageEnd: Hook<Extract<AgentEvent, { type: 'message_end' }>>;
+  buildSystemPrompt: (
+    input: SystemPromptContext,
+  ) => SystemPromptUpdate | void | Promise<SystemPromptUpdate | undefined> | Promise<void>;
 }
 
 export interface ExtensionAPI {
@@ -214,6 +221,7 @@ export async function createRuntime(
     transformContext: [],
     prepareRequest: [],
     messageEnd: [],
+    buildSystemPrompt: [],
   };
   const commands: RegisteredCommand[] = [];
   const errors: Error[] = [];
@@ -286,4 +294,37 @@ export function getRuntime(onError?: (error: Error) => void): Promise<Runtime> {
       });
   }
   return cached;
+}
+
+export async function composeSystemPrompt(
+  agent: AgentInfo,
+  agentPrompt: string,
+  cwd: string,
+  parentId?: string,
+  runtime?: Runtime,
+): Promise<string> {
+  runtime ??= await getRuntime();
+  if (runtime.errors[0]) throw runtime.errors[0];
+  const sections: Record<string, string> = {};
+  for (const handler of runtime.hooks.buildSystemPrompt) {
+    const update = await handler({
+      agent,
+      cwd,
+      sections: Object.freeze({ ...sections }),
+      ...(parentId === undefined ? {} : { parentId }),
+    });
+    if (update === undefined) continue;
+    if (!isRecord(update)) throw new Error('buildSystemPrompt handler must return an object');
+    for (const [name, value] of Object.entries(update)) {
+      if (/^-?\d+$/.test(name)) throw new Error(`Invalid system prompt section name: ${name}`);
+      if (value === null) {
+        delete sections[name];
+        continue;
+      }
+      if (typeof value !== 'string')
+        throw new Error(`Invalid system prompt section value for ${name}`);
+      sections[name] = value;
+    }
+  }
+  return getSystemMessageText({ role: 'system', content: agentPrompt, sections, timestamp: 0 });
 }

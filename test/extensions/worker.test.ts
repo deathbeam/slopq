@@ -53,7 +53,7 @@ async function workerTools(t: TestContext, settings: unknown) {
     throw new Error('Unexpected network request');
   });
   h.settings(settings);
-  const parent = createSession({
+  const parent = await createSession({
     agent: 'orchestrator',
     model: 'faux/faux-1:xhigh',
     cwd: h.env.HOME,
@@ -85,7 +85,7 @@ test('worker uses a static description and accepts described or worker targets u
   writeAgent(env.HOME, 'broken', '---\nname: wrong\ndescription: Broken\n---\nSECRET BROKEN');
   writeAgent(env.HOME, 'worker', '---\ntools: [bash]\n---\nSECRET WORKER');
   const session = {
-    ...sessionConfig({ model: 'faux/faux-1', agent: 'orchestrator', cwd: env.HOME }),
+    ...(await sessionConfig({ model: 'faux/faux-1', agent: 'orchestrator', cwd: env.HOME })),
     tools: ['worker'],
   };
   const tools = await directTools(session);
@@ -165,10 +165,10 @@ test('the orchestrator delegates to bundled agents, but not to an override witho
 test('only child sessions get the worker instructions, once per request', async (t) => {
   const { env } = localHome(t);
   const options = { agent: 'explorer', model: 'faux/faux-1', cwd: env.HOME };
-  const parent = createSession(options);
+  const parent = await createSession(options);
   for (const [session, count] of [
     [parent, 0],
-    [createSession(options, parent), 1],
+    [await createSession(options, parent), 1],
   ] as const) {
     const prompts: string[] = [];
     function record(reply: Parameters<typeof fauxAssistantMessage>[0]) {
@@ -200,7 +200,7 @@ test('worker rejects self even when the current agent can delegate', async (t) =
     '---\nname: reviewer\ndescription: Reviewer\ntools: [bash]\n---\nSECRET',
   );
   const session = {
-    ...sessionConfig({ model: 'faux/faux-1', agent: 'worker', cwd: env.HOME }),
+    ...(await sessionConfig({ model: 'faux/faux-1', agent: 'worker', cwd: env.HOME })),
     tools: ['worker'],
   };
   const tools = await directTools(session);
@@ -243,7 +243,7 @@ test('worker discovery and revalidation use session cwd instead of process cwd',
     '---\nname: reviewer\ndescription: Global reviewer\ntools: [bash]\n---\nGlobal prompt',
   );
   const session = {
-    ...sessionConfig({ model: 'faux/faux-1', agent: 'orchestrator', cwd: project }),
+    ...(await sessionConfig({ model: 'faux/faux-1', agent: 'orchestrator', cwd: project })),
     tools: ['worker'],
   };
   const tools = await directTools(session);
@@ -527,11 +527,11 @@ for (const [model, error, thrown = error] of [
 test('a broken extension fails each detached attempt before committing input', async (t) => {
   const h = toolHome(t);
   withEnv(t, h.env);
+  const worker = await createSession({ agent: 'worker', model: 'faux/faux-1', cwd: h.env.HOME });
   h.extension(
     'startup.mjs',
     `export default () => { throw new Error('broken worker extension'); };`,
   );
-  const worker = createSession({ agent: 'worker', model: 'faux/faux-1', cwd: h.env.HOME });
   for (const [index, text] of ['first task', 'second task'].entries()) {
     const sent = h.cli(['send', worker.id, text]);
     assert.equal(sent.status, 0, sent.stderr);
@@ -572,12 +572,12 @@ test('worker_list passes its abort signal to the listing', async (t) => {
 test('startup failure ignores direct sends and reports a delegated retry once with mixed retained input', async (t) => {
   const h = toolHome(t);
   withEnv(t, h.env);
-  const parent = createSession({
+  const parent = await createSession({
     agent: 'orchestrator',
     model: 'faux/faux-1',
     cwd: h.env.HOME,
   });
-  const worker = createSession(
+  const worker = await createSession(
     { agent: 'worker', model: 'faux/missing', cwd: h.env.HOME },
     loadSession(parent.id),
   );
@@ -614,14 +614,14 @@ test('startup failure ignores direct sends and reports a delegated retry once wi
 test('a failed worker spawn returns a tool error without a separate report', async (t) => {
   const h = toolHome(t);
   withEnv(t, h.env);
-  const parent = createSession({
+  const parent = await createSession({
     agent: 'orchestrator',
     model: 'faux/faux-1',
     cwd: h.env.HOME,
   });
   const cwd = join(h.env.HOME, 'removed');
   mkdirSync(cwd);
-  const worker = createSession(
+  const worker = await createSession(
     { agent: 'worker', model: 'faux/faux-1', cwd },
     loadSession(parent.id),
   );

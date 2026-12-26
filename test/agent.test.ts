@@ -13,7 +13,7 @@ test('run is stateless, accepts a signal and never installs process handlers', a
   const { faux } = await import('./support/faux.ts');
   const { fauxAssistantMessage } = await import('@earendil-works/pi-ai');
   const runtime = await createRuntime();
-  assert.equal(await run(sessionConfig({ model: 'faux/faux-1' }), 'hello', runtime), 'hello');
+  assert.equal(await run(await sessionConfig({ model: 'faux/faux-1' }), 'hello', runtime), 'hello');
   const controller = new AbortController();
   const listeners = process.listeners('SIGINT');
   let active: AbortSignal | undefined;
@@ -27,11 +27,14 @@ test('run is stateless, accepts a signal and never installs process handlers', a
     },
   ]);
   const options = { signal: controller.signal, model: 'faux/faux-1' };
-  await assert.rejects(run(sessionConfig(options), 'stop', runtime, options.signal), /cancel run/);
+  await assert.rejects(
+    run(await sessionConfig(options), 'stop', runtime, options.signal),
+    /cancel run/,
+  );
   assert.ok(active?.aborted);
   assert.deepEqual(handlers, listeners);
   await assert.rejects(
-    run(sessionConfig(options), 'never start', runtime, options.signal),
+    run(await sessionConfig(options), 'never start', runtime, options.signal),
     /cancel run/,
   );
   assert.ok(!existsSync(env.XDG_STATE_HOME));

@@ -89,13 +89,6 @@ function activeSessions(sessions: readonly SessionSummary[]) {
   return sessions.filter((session) => activeStates.has(session.state) || session === latest);
 }
 
-function displayPath(path: string) {
-  if (!process.stdout.isTTY) return oneLine(path);
-  const text = sanitizeText(oneLine(path));
-  const home = (process.env.HOME || homedir()).replace(/\/+$/, '');
-  return home && `${text}/`.startsWith(`${home}/`) ? `~${text.slice(home.length)}` : text;
-}
-
 function providerRows(statuses: readonly ProviderStatus[]) {
   if (!process.stdout.isTTY)
     return statuses.map((status) =>
@@ -111,16 +104,6 @@ function providerRows(statuses: readonly ProviderStatus[]) {
       .map(sanitizeText),
   );
   return alignedRows(rows);
-}
-
-function fileRows(files: readonly { id: string; path: string }[]) {
-  const rows = files.map(({ id, path }) => ({ id: oneLine(id), path: displayPath(path) }));
-  if (!process.stdout.isTTY) return rows.map(({ id, path }) => `${id}\t${path}`);
-  const width = Math.max(...rows.map(({ id }) => visibleWidth(sanitizeText(id))));
-  return rows.map(
-    ({ id, path }) =>
-      sanitizeText(id) + ' '.repeat(width - visibleWidth(sanitizeText(id)) + 2) + path,
-  );
 }
 
 function sessionCommand(
@@ -164,13 +147,13 @@ const attachCommand: CommandRegistrar = (command, context) => {
 const newCommand: CommandRegistrar = (command, context) => {
   const { session } = context;
   command.description('Create a session');
-  addSessionOptions(command, session?.agent).action((options: SessionOptions) => {
+  addSessionOptions(command, session?.agent).action(async (options: SessionOptions) => {
     const inherited =
       session && command.getOptionValueSource('agent') === 'default'
         ? { model: `${session.model}:${session.thinking}` }
         : {};
     const path = pathFrom(context);
-    const id = context.slopq.new({
+    const id = await context.slopq.new({
       ...inherited,
       ...options,
       ...(session ? { cwd: path(options.cwd ?? session.cwd) } : {}),
@@ -182,14 +165,7 @@ const newCommand: CommandRegistrar = (command, context) => {
 const lsCommand: CommandRegistrar = (command, context) => {
   command
     .description('List sessions')
-    .addOption(
-      withCompletionKind(
-        new Option('--cwd <path>', 'filter by exact working directory').argParser(
-          pathFrom(context),
-        ),
-        'directory',
-      ),
-    )
+    .addOption(cwdOption(context, 'filter by exact working directory'))
     .addOption(
       new Option('--state <state...>', 'match a session state (repeatable)').choices([
         'running',
@@ -230,42 +206,9 @@ const lsCommand: CommandRegistrar = (command, context) => {
 const agentsCommand: CommandRegistrar = (command, context) => {
   command
     .description('List effective agents')
-    .addOption(
-      withCompletionKind(
-        new Option('--cwd <path>', 'working directory').argParser(pathFrom(context)),
-        'directory',
-      ),
-    )
+    .addOption(cwdOption(context))
     .action(({ cwd = context.cwd }) => {
       for (const row of fileRows(context.slopq.agents({ cwd }))) context.print(row);
-    });
-};
-
-const skillsCommand: CommandRegistrar = (command, context) => {
-  command
-    .description('List effective skills')
-    .addOption(
-      withCompletionKind(
-        new Option('--cwd <path>', 'working directory').argParser(pathFrom(context)),
-        'directory',
-      ),
-    )
-    .action(({ cwd = context.cwd }) => {
-      for (const row of fileRows(context.slopq.skills({ cwd }))) context.print(row);
-    });
-};
-
-const instructionsCommand: CommandRegistrar = (command, context) => {
-  command
-    .description('List AGENTS.md files in prompt order')
-    .addOption(
-      withCompletionKind(
-        new Option('--cwd <path>', 'working directory').argParser(pathFrom(context)),
-        'directory',
-      ),
-    )
-    .action(({ cwd = context.cwd }) => {
-      for (const path of context.slopq.instructions({ cwd })) context.print(displayPath(path));
     });
 };
 
@@ -273,18 +216,13 @@ const promptCommand: CommandRegistrar = (command, context) => {
   command
     .description('Print the fully built system prompt')
     .addOption(withCompletionKind(new Option('--agent <name>', 'agent to use'), 'agent'))
-    .addOption(
-      withCompletionKind(
-        new Option('--cwd <path>', 'working directory').argParser(pathFrom(context)),
-        'directory',
-      ),
-    )
-    .action(({ agent, cwd }: PromptOptions) => {
+    .addOption(cwdOption(context))
+    .action(async ({ agent, cwd }: PromptOptions) => {
       const { session } = context;
       if (session && agent === undefined && cwd === undefined)
         return context.print(session.systemPrompt);
       context.print(
-        context.slopq.prompt({
+        await context.slopq.prompt({
           agent: agent ?? session?.agent,
           cwd: cwd ?? session?.cwd ?? context.cwd,
         }),
@@ -350,6 +288,23 @@ const logoutCommand: CommandRegistrar = (command, context) => {
     });
 };
 
+export function displayPath(path: string) {
+  if (!process.stdout.isTTY) return oneLine(path);
+  const text = sanitizeText(oneLine(path));
+  const home = (process.env.HOME || homedir()).replace(/\/+$/, '');
+  return home && `${text}/`.startsWith(`${home}/`) ? `~${text.slice(home.length)}` : text;
+}
+
+export function fileRows(files: readonly { id: string; path: string }[]) {
+  const rows = files.map(({ id, path }) => ({ id: oneLine(id), path: displayPath(path) }));
+  if (!process.stdout.isTTY) return rows.map(({ id, path }) => `${id}\t${path}`);
+  const width = Math.max(...rows.map(({ id }) => visibleWidth(sanitizeText(id))));
+  return rows.map(
+    ({ id, path }) =>
+      sanitizeText(id) + ' '.repeat(width - visibleWidth(sanitizeText(id)) + 2) + path,
+  );
+}
+
 export function alignedRows(cells: readonly (readonly string[])[]) {
   const columns = Math.max(0, ...cells.map((row) => row.length - 1));
   const widths = Array.from({ length: columns }, (_, column) =>
@@ -364,6 +319,14 @@ export function alignedRows(cells: readonly (readonly string[])[]) {
       )
       .join('')
       .trimEnd(),
+  );
+}
+
+/** Adds the shared `--cwd` option, resolving paths from the attached session and completing directories. */
+export function cwdOption(context: CommandContext, description = 'working directory') {
+  return withCompletionKind(
+    new Option('--cwd <path>', description).argParser(pathFrom(context)),
+    'directory',
   );
 }
 
@@ -417,8 +380,6 @@ export function addSessionOptions(command: Command, agent = 'default') {
 export const builtinCommands: Readonly<Record<string, CommandRegistrar>> = {
   ls: lsCommand,
   agents: agentsCommand,
-  skills: skillsCommand,
-  instructions: instructionsCommand,
   prompt: promptCommand,
   models: modelsCommand,
   providers: providersCommand,

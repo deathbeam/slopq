@@ -109,7 +109,7 @@ function rejects(
 
 test('a held gate lets timers run and cancellation reaps each blocked flock', async (t) => {
   const h = localHome(t);
-  const session = createSession({ model: 'faux/faux-1' });
+  const session = await createSession({ model: 'faux/faux-1' });
   const { id } = session;
   writeFileSync(h.path(id, 'inbox/queued'), '{}');
   const holder = cp.spawn('flock', ['-F', h.path(id), 'bash', '-c', 'echo ready; read -t 3']);
@@ -176,7 +176,7 @@ test('direct and CLI send reject saved sessions without a model before starting 
   assert.ok(!existsSync(s.path('runner.log')));
 });
 
-test('send → wait → last works in pipes without a provider; clear removes the answer', (t) => {
+test('send → wait → last works in pipes without a provider; clear removes the answer', async (t) => {
   const s = session(t);
   delete s.env.NODE_OPTIONS;
   assert.equal(s.ok(['wait', s.id]), '');
@@ -199,7 +199,7 @@ test('send → wait → last works in pipes without a provider; clear removes th
   rejects(s, /No final answer/, s.id, ['last']);
 });
 
-test('a newer incomplete, thinking-only or torn record hides a previous answer without repair', (t) => {
+test('a newer incomplete, thinking-only or torn record hides a previous answer without repair', async (t) => {
   const s = session(t);
   delete s.env.NODE_OPTIONS;
   const history = s.path('messages.jsonl');
@@ -223,7 +223,7 @@ test('a newer incomplete, thinking-only or torn record hides a previous answer w
   assert.deepEqual(readFileSync(history), before);
 });
 
-test('observers never wake abandoned requests, even when an old answer exists', (t) => {
+test('observers never wake abandoned requests, even when an old answer exists', async (t) => {
   const s = session(t);
   delete s.env.NODE_OPTIONS;
   writeFileSync(s.path('messages.jsonl'), `${JSON.stringify(fauxAssistantMessage('old'))}\n`);
@@ -234,7 +234,7 @@ test('observers never wake abandoned requests, even when an old answer exists', 
   assert.ok(!existsSync(s.path('lock')) && !existsSync(s.path('runner.log')));
 });
 
-test('invalid inbox text fails before committing or removing requests', (t) => {
+test('invalid inbox text fails before committing or removing requests', async (t) => {
   const s = session(t);
   writeFileSync(s.path('inbox/0'), JSON.stringify({ text: 42 }));
   const next = s.send('next');
@@ -336,8 +336,8 @@ test('initial batches preserve duplicate and mixed parent inputs and report once
   const h = home(t);
   h.fake();
   withEnv(t, h.env);
-  const parent = createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
-  const worker = createSession({}, loadSession(parent.id));
+  const parent = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
+  const worker = await createSession({}, loadSession(parent.id));
   const release = holdRunnerLock(t, join(sessionDir(worker.id), 'lock'));
   const first = await send(worker.id, 'same', parent.id);
   const second = await send(worker.id, 'same');
@@ -641,7 +641,7 @@ test('last excludes clear; clear hands late work to a runner before wait can see
 test('saved session data persists per key across processes and preserves meta fields', async (t) => {
   const h = home(t);
   withEnv(t, h.env);
-  const created = createSession({ model: 'faux/faux-1', cwd: h.env.HOME });
+  const created = await createSession({ model: 'faux/faux-1', cwd: h.env.HOME });
   const dir = sessionDir(created.id);
   const metaPath = join(dir, 'meta.json');
   const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
@@ -758,11 +758,15 @@ test('ctx.data and providers share one store while one-off runs stay separate', 
        });
      };`,
   );
-  await (await freshAgent(sessionConfig({ model: 'local/one', cwd: h.env.HOME }))).prompt('hello');
-  await (await freshAgent(sessionConfig({ model: 'local/one', cwd: h.env.HOME }))).prompt('hello');
+  await (
+    await freshAgent(await sessionConfig({ model: 'local/one', cwd: h.env.HOME }))
+  ).prompt('hello');
+  await (
+    await freshAgent(await sessionConfig({ model: 'local/one', cwd: h.env.HOME }))
+  ).prompt('hello');
   assert.equal(existsSync(h.env.XDG_STATE_HOME), false);
 
-  const created = createSession({ model: 'local/one', cwd: h.env.HOME });
+  const created = await createSession({ model: 'local/one', cwd: h.env.HOME });
   await (await freshAgent(loadSession(created.id))).prompt('hello');
   const dir = sessionDir(created.id);
   const dataDir = join(dir, 'extension-data');
@@ -778,7 +782,7 @@ test('ctx.data and providers share one store while one-off runs stay separate', 
 test('clear removes session data before truncating history and keeps meta unchanged', async (t) => {
   const h = home(t);
   withEnv(t, h.env);
-  const created = createSession({ model: 'faux/faux-1', cwd: h.env.HOME });
+  const created = await createSession({ model: 'faux/faux-1', cwd: h.env.HOME });
   const dir = sessionDir(created.id);
   const metaPath = join(dir, 'meta.json');
   const messagesPath = join(dir, 'messages.jsonl');
@@ -904,14 +908,14 @@ test('an idle parent waiter stays for a future worker report', async (t) => {
 
 test('readSessionState follows worker links, skips dangling links and honors parentId', async (t) => {
   const h = localHome(t);
-  const root = createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
+  const root = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
   function state() {
     return readSessionState(root, { nonblocking: true });
   }
 
   assert.equal(await state(), 'idle');
 
-  const worker = createSession({}, loadSession(root.id));
+  const worker = await createSession({}, loadSession(root.id));
   writeFileSync(
     join(sessionDir(worker.id), 'status.json'),
     JSON.stringify({ state: 'running', runId: 'worker', pid: process.pid }),
@@ -921,7 +925,7 @@ test('readSessionState follows worker links, skips dangling links and honors par
   release();
   writeFileSync(join(sessionDir(worker.id), 'status.json'), JSON.stringify({ state: 'idle' }));
 
-  const nested = createSession({}, loadSession(worker.id));
+  const nested = await createSession({}, loadSession(worker.id));
   writeFileSync(
     join(sessionDir(nested.id), 'status.json'),
     JSON.stringify({ state: 'running', runId: 'nested', pid: process.pid }),
@@ -933,8 +937,8 @@ test('readSessionState follows worker links, skips dangling links and honors par
   writeFileSync(join(sessionDir(worker.id), 'workers', 'invalid'), '');
   assert.equal(await state(), 'idle');
 
-  const other = createSession({ model: 'faux/faux-1' });
-  const misplaced = createSession({}, loadSession(other.id));
+  const other = await createSession({ model: 'faux/faux-1' });
+  const misplaced = await createSession({}, loadSession(other.id));
   fs.symlinkSync(`../../${misplaced.id}`, join(sessionDir(root.id), 'workers', misplaced.id));
   writeFileSync(
     join(sessionDir(misplaced.id), 'status.json'),
@@ -982,9 +986,9 @@ test('wait and ls include a running grandchild below an idle worker', async (t) 
   const s = session(t);
   withEnv(t, s.env);
   s.env.NODE_OPTIONS = `${gate} --import=${new URL('./support/tools-fixture.ts', import.meta.url)}`;
-  const parent = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
-  const worker = createSession({}, loadSession(parent.id));
-  const grandchild = createSession({}, loadSession(worker.id));
+  const parent = await createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
+  const worker = await createSession({}, loadSession(parent.id));
+  const grandchild = await createSession({}, loadSession(worker.id));
   await send(grandchild.id, 'assigned task', worker.id);
   await s.wait('ready');
 
@@ -1023,8 +1027,8 @@ test('wait and ls include a running grandchild below an idle worker', async (t) 
 test('wait ignores worker failures and crashes but preserves the parent error', async (t) => {
   const s = session(t);
   withEnv(t, s.env);
-  const parent = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
-  const worker = createSession({}, loadSession(parent.id));
+  const parent = await createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
+  const worker = await createSession({}, loadSession(parent.id));
   s.markUsed(parent.id);
   const client = createSlopq();
   writeFileSync(
@@ -1037,7 +1041,7 @@ test('wait ignores worker failures and crashes but preserves the parent error', 
   );
   await client.wait(parent.id);
 
-  const grandchild = createSession({}, loadSession(worker.id));
+  const grandchild = await createSession({}, loadSession(worker.id));
   writeFileSync(
     join(sessionDir(grandchild.id), 'inbox', 'queued'),
     JSON.stringify({ text: 'work' }),
@@ -1066,8 +1070,8 @@ test('wait ignores worker failures and crashes but preserves the parent error', 
 test('wait ignores an orphaned worker inbox but the worker itself still fails', async (t) => {
   const s = session(t);
   withEnv(t, s.env);
-  const parent = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
-  const worker = createSession({}, loadSession(parent.id));
+  const parent = await createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
+  const worker = await createSession({}, loadSession(parent.id));
   s.markUsed(parent.id);
   const client = createSlopq();
   writeFileSync(
@@ -1085,9 +1089,9 @@ test('wait ignores an orphaned worker inbox but the worker itself still fails', 
 test('wait carries a live grandchild through an orphaned pending worker', async (t) => {
   const s = session(t);
   withEnv(t, s.env);
-  const parent = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
-  const worker = createSession({}, loadSession(parent.id));
-  const grandchild = createSession({}, loadSession(worker.id));
+  const parent = await createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
+  const worker = await createSession({}, loadSession(parent.id));
+  const grandchild = await createSession({}, loadSession(worker.id));
   s.markUsed(parent.id);
   s.markUsed(grandchild.id);
   const client = createSlopq();
@@ -1128,9 +1132,9 @@ test('wait carries a live grandchild through an orphaned pending worker', async 
 test('wait rechecks a new grandchild before returning', async (t) => {
   const s = session(t);
   withEnv(t, s.env);
-  const parent = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
-  const worker = createSession({}, loadSession(parent.id));
-  const grandchild = createSession({}, loadSession(worker.id));
+  const parent = await createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
+  const worker = await createSession({}, loadSession(parent.id));
+  const grandchild = await createSession({}, loadSession(worker.id));
   writeFileSync(
     join(sessionDir(parent.id), 'messages.jsonl'),
     `${JSON.stringify(fauxAssistantMessage('answer'))}\n`,
@@ -1171,8 +1175,8 @@ test('wait rechecks a new grandchild before returning', async (t) => {
 test('wait compares session IDs for a new worker before its first message', async (t) => {
   const s = session(t);
   withEnv(t, s.env);
-  const parent = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
-  const worker = createSession({}, loadSession(parent.id));
+  const parent = await createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
+  const worker = await createSession({}, loadSession(parent.id));
   writeFileSync(
     join(sessionDir(parent.id), 'messages.jsonl'),
     `${JSON.stringify(fauxAssistantMessage('answer'))}\n`,
@@ -1197,7 +1201,7 @@ test('wait compares session IDs for a new worker before its first message', asyn
 test('wait does not reuse a snapshot across clear', async (t) => {
   const s = session(t);
   withEnv(t, s.env);
-  const parent = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
+  const parent = await createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
   writeFileSync(
     join(sessionDir(parent.id), 'messages.jsonl'),
     `${JSON.stringify(fauxAssistantMessage('old'))}\n`,
@@ -1223,7 +1227,7 @@ test('wait does not reuse a snapshot across clear', async (t) => {
 
 test('wait rechecks the tree if the root changed after both snapshots', async (t) => {
   const h = localHome(t);
-  const { id } = createSession({ model: 'faux/faux-1' });
+  const { id } = await createSession({ model: 'faux/faux-1' });
   const { stat } = fsp;
   let markers = 0;
   t.mock.method(fsp, 'stat', (async (path: string) => {
@@ -1244,8 +1248,8 @@ test('wait rechecks the tree if the root changed after both snapshots', async (t
 test('wait tolerates a worker deleted while it is active', async (t) => {
   const s = session(t);
   withEnv(t, s.env);
-  const parent = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
-  const worker = createSession({}, loadSession(parent.id));
+  const parent = await createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
+  const worker = await createSession({}, loadSession(parent.id));
   writeFileSync(
     join(sessionDir(parent.id), 'messages.jsonl'),
     `${JSON.stringify(fauxAssistantMessage('answer'))}\n`,
@@ -1641,8 +1645,8 @@ test('background retry diagnostics sanitize non-TTY runner.log output', async (t
 test('ls reports waiting, then pending and running after a worker report arrives', async (t) => {
   const s = session(t);
   withEnv(t, s.env);
-  const parent = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
-  const worker = createSession({}, loadSession(parent.id));
+  const parent = await createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
+  const worker = await createSession({}, loadSession(parent.id));
   s.markUsed(parent.id);
   s.markUsed(worker.id);
   async function stateOf(id: string) {
@@ -1703,7 +1707,7 @@ for (const [path, after] of [
 ] as const) {
   test(`ls never shows idle when the owner starts a run between two reads on ${path}`, async (t) => {
     const h = localHome(t);
-    const { id } = createSession({ model: 'faux/faux-1' });
+    const { id } = await createSession({ model: 'faux/faux-1' });
     const queued = h.path(id, 'inbox/queued');
     writeFileSync(queued, JSON.stringify({ text: 'queued' }));
     holdRunnerLock(t, h.path(id, 'lock'));
@@ -1745,8 +1749,8 @@ for (const [path, after] of [
 test('ls keeps a live runner running, shows a SIGKILLed runner as error, and stops waiting', async (t) => {
   const s = session(t);
   withEnv(t, s.env);
-  const parent = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
-  const worker = createSession({}, loadSession(parent.id));
+  const parent = await createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
+  const worker = await createSession({}, loadSession(parent.id));
   s.markUsed(parent.id);
   s.markUsed(worker.id);
   async function stateOf(id: string) {
@@ -1764,7 +1768,7 @@ test('ls keeps a live runner running, shows a SIGKILLed runner as error, and sto
   assert.equal(await stateOf(worker.id), 'error');
   assert.equal(await stateOf(parent.id), 'idle');
 
-  const missing = createSession({ model: 'faux/faux-1' });
+  const missing = await createSession({ model: 'faux/faux-1' });
   writeFileSync(
     join(sessionDir(missing.id), 'status.json'),
     JSON.stringify({ state: 'running', runId: 'stale', pid: 999999 }),
@@ -1776,8 +1780,8 @@ test('ls keeps a live runner running, shows a SIGKILLed runner as error, and sto
 test('ls skips a session that disappears while it is being read', async (t) => {
   const s = session(t);
   withEnv(t, s.env);
-  const alive = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
-  const victim = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
+  const alive = await createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
+  const victim = await createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
   s.markUsed(s.id);
   s.markUsed(alive.id);
   s.markUsed(victim.id);
@@ -1818,7 +1822,7 @@ test('wait reports Unknown session when its session disappears', async (t) => {
 test('wait keeps flock helper errors instead of treating sessions as gone', async (t) => {
   const s = session(t);
   withEnv(t, s.env);
-  const victim = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
+  const victim = await createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
   s.env.PATH = '';
   function check(error: unknown) {
     assert.ok(error instanceof Error);
@@ -1835,10 +1839,10 @@ test('wait keeps flock helper errors instead of treating sessions as gone', asyn
 test('a delegated spawn fails directly even when the parent is gone', async (t) => {
   const s = session(t);
   withEnv(t, s.env);
-  const parent = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
+  const parent = await createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
   const cwd = s.file('removed');
   mkdirSync(cwd);
-  const worker = createSession({ cwd, model: 'faux/faux-1' }, loadSession(parent.id));
+  const worker = await createSession({ cwd, model: 'faux/faux-1' }, loadSession(parent.id));
   rmSync(cwd, { recursive: true });
   rmSync(sessionDir(parent.id), { recursive: true });
 
@@ -1851,10 +1855,10 @@ test('a failed direct wake reports a concurrent delegated request once', async (
   const h = home(t);
   h.fake();
   withEnv(t, h.env);
-  const parent = createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
+  const parent = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
   const cwd = join(h.env.HOME, 'removed');
   mkdirSync(cwd);
-  const worker = createSession({ cwd }, parent);
+  const worker = await createSession({ cwd }, parent);
   rmSync(cwd, { recursive: true });
 
   // Make the first open slower so a racing helper could otherwise take the delegated wake.
@@ -1896,8 +1900,8 @@ test('a detached startup report stays queued once when the parent cannot start',
   withEnv(t, h.env);
   const cwd = join(h.env.HOME, 'removed');
   mkdirSync(cwd);
-  const parent = createSession({ cwd, model: 'faux/faux-1' });
-  const worker = createSession({ cwd: h.env.HOME, model: 'faux/missing' }, parent);
+  const parent = await createSession({ cwd, model: 'faux/faux-1' });
+  const worker = await createSession({ cwd: h.env.HOME, model: 'faux/missing' }, parent);
   rmSync(cwd, { recursive: true });
   writeFileSync(h.path(worker.id, 'inbox/00-direct'), JSON.stringify({ text: 'older direct' }));
 

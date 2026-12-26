@@ -25,9 +25,9 @@ A change is done when `npm run check` and `npm test` both pass. Do not format or
 - Keep pipes useful. `exec` runs in the session directory, `send` and `run` read stdin, and external tools own their UI.
 - Extensions import from `slopq`, the public surface in `src/index.ts`.
 - Agents get only the tools their frontmatter lists, so a new tool also needs adding to the agents that should have it.
-- Core knows nothing about specific providers or compaction. Provider wire behavior lives in `extensions/providers/`; compaction lives in `extensions/compaction.ts` and has no core hook.
+- Core knows nothing about specific providers, compaction, skills, `AGENTS.md`, `<environment>` or the worker's available-agents section. Provider wire behavior lives in `extensions/providers/`; compaction lives in `extensions/compaction.ts` and has no core hook; skills, instructions, environment and the worker's available-agents section live in their bundled extensions.
 - Bundled and user extensions share one extension name namespace. A user extension in the extensions directory replaces the bundled extension with the same name.
-- Extension capabilities stay generic: model-call hooks, per-session data and owning a session with `withSession`.
+- Extension capabilities stay generic: hooks, named system-prompt sections, per-session data and owning a session with `withSession`.
 - Importing `slopq` must not install Node resolver hooks. The client and detached runner load extensions on demand.
 - Only `src/view.ts` and `bin/slopq.ts` load `src/tui/`, for interactive attach and login.
 
@@ -40,8 +40,9 @@ A change is done when `npm run check` and `npm test` both pass. Do not format or
 - `meta.json` is authoritative for session ownership and cwd. Listings discover child and cwd entries from symlink names only and never resolve link targets.
 - Core caps executed tool results and tool-thrown errors at 50 KiB plus a marker, with 2 KiB of headroom before cutting. Image blocks, argument-validation errors, blocked calls and hook-thrown errors bypass the cap. Argument-validation errors can echo the full arguments. Tools that stream use `createOutputCollector`: it keeps the end and bounds the spill file at 10 MiB.
 - `bash.wrapper` wraps each bash child, not the runner, so the child gets the session cwd and `SLOPQ_AGENT`. The wrapper owns sandbox policy, and other tools and extensions stay in the slopq process.
-- The session system prompt is built once at creation, including its `<environment>` block, and never changes, so the cached prefix stays valid.
-- Skills open only with the core tool name `bash`, and the agent catalog only with `worker`. A custom replacement tool does not open either catalog.
+- The session system prompt is built once at creation from the agent prompt and the named sections returned by `buildSystemPrompt`, and never changes, so the cached prefix stays valid. Core runs these handlers once, also for `slopq prompt` and one-off `run`, before the session exists.
+- `buildSystemPrompt` handlers run in extension name order and see the sections collected so far. They return a record of section names: string values set or replace a section in place, and `null` values remove it. A failed extension load or a thrown handler error fails `new`, `prompt` and `run`; `slopq prompt` fails too rather than print a prompt without its instructions.
+- Bundled `skills` opens only with the tool name `bash`, and the worker's available-agents section only with `worker`. A custom replacement tool opens neither.
 - The orchestrator uses `cacheRetention: long` because it waits more than five minutes for workers between turns. Workers keep the default because a long cache would raise their input cost. Compaction summaries use `none`.
 - Overflow detection, event buffering and retry limits stay in `src/retry.ts`; stream wrappers supply only the overflow callback.
 - `beforeModelCall` handlers run in extension name order (filename without suffix), so a handler whose name sorts after `compaction` can grow the request again.
