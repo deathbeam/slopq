@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import {
@@ -29,6 +29,7 @@ import { parseModel, writeJsonAtomic } from './session.ts';
 import { oneLine, sanitizeText } from './text.ts';
 
 const VERSION = 1;
+const FILE = 'compaction.json';
 const SUMMARY_PREFIX = 'Summary of earlier conversation messages:\n';
 const DEFAULT_THRESHOLD = 0.9;
 
@@ -41,7 +42,7 @@ type Cache = {
   time?: number;
 };
 
-type Prepared = { context: TranscriptContext; key: string };
+type Prepared = { context: TranscriptContext; key: string; written?: boolean };
 
 function modelKey(model: Model<Api>) {
   return `${model.provider}/${model.id}`;
@@ -64,7 +65,7 @@ function coveredHash(messages: readonly Message[], indices: number[]) {
 
 function readCache(dir: string) {
   try {
-    const cache: Cache = JSON.parse(readFileSync(join(dir, 'compaction.json'), 'utf8'));
+    const cache: Cache = JSON.parse(readFileSync(join(dir, FILE), 'utf8'));
     if (
       cache?.version === VERSION &&
       Array.isArray(cache.indices) &&
@@ -101,6 +102,14 @@ function makeGroups(messages: readonly Message[], goal: number) {
   }
   for (const index of active ?? []) mandatory.add(index);
   return { groups: groups.filter((group) => group !== active), mandatory };
+}
+
+function coverage(messages: readonly Message[]) {
+  const lastUser = messages.findLastIndex((message) => message.role === 'user');
+  const goal =
+    lastUser >= 0 ? lastUser : messages.findLastIndex((message) => message.role !== 'system');
+  const { groups, mandatory } = makeGroups(messages, goal);
+  return { goal, groups, mandatory };
 }
 
 function chooseCovered(
@@ -246,6 +255,10 @@ function compactionSettings(models: Models, fallback: Model<Api>) {
   return { model: selected, thinking, threshold };
 }
 
+export function removeCompaction(dir: string) {
+  rmSync(join(dir, FILE), { force: true });
+}
+
 export function createCompaction(
   models: Models,
   sessionId: string,
@@ -337,10 +350,7 @@ export function createCompaction(
     const reserve = Math.min(16384, Math.floor(window / 4));
     const thresholdTokens = threshold <= 1 ? Math.floor(window * threshold) : threshold;
     const budget = Math.min(thresholdTokens, window - reserve);
-    const lastUser = messages.findLastIndex((message) => message.role === 'user');
-    const goal =
-      lastUser >= 0 ? lastUser : messages.findLastIndex((message) => message.role !== 'system');
-    const { groups, mandatory } = makeGroups(messages, goal);
+    const { goal, groups, mandatory } = coverage(messages);
     const previous =
       cache &&
       cache.hash === coveredHash(messages, cache.indices) &&
@@ -410,8 +420,20 @@ export function createCompaction(
       summary,
       time: Date.now(),
     };
-    if (dir) writeJsonAtomic(dir, 'compaction.json', cache);
-    return compacted;
+    if (dir) writeJsonAtomic(dir, FILE, cache);
+    return { ...compacted, written: true };
+  }
+
+  async function compact(
+    context: TranscriptContext,
+    model: Model<Api>,
+    signal: AbortSignal | undefined,
+  ) {
+    signal?.throwIfAborted();
+    if (!coverage(context.messages).groups.length) return false;
+    const { model: selected, thinking, threshold } = compactionSettings(models, model);
+    const prepared = await prepare(context, model, selected, thinking, threshold, signal, true);
+    return prepared.written === true;
   }
 
   async function* generate(
@@ -439,6 +461,7 @@ export function createCompaction(
   }
 
   return {
+    compact,
     startRun() {
       retryUsed = false;
     },

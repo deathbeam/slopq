@@ -91,6 +91,7 @@ test('child scope checks every target before reading, executing or writing; run 
     await assert.rejects(scope.wait(foreign), error);
     await assert.rejects(scope.send(foreign, ' '), error);
     await assert.rejects(scope.clear(foreign), error);
+    await assert.rejects(scope.compact(foreign), error);
     await assert.rejects(scope.events(foreign).next(), error);
   }
   assert.ok(existsSync(path(foreign)));

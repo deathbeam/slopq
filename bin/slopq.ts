@@ -13,6 +13,7 @@ import {
 } from '../src/commands.ts';
 import { type CommandContext, getRuntime, type RegisteredCommand } from '../src/extensions.ts';
 import { sessionConfig } from '../src/session.ts';
+import { withSignal } from '../src/signal.ts';
 import { sanitizeText } from '../src/text.ts';
 import { view } from '../src/view.ts';
 
@@ -91,18 +92,9 @@ async function main() {
     const piped = process.stdin.isTTY ? '' : await readText(process.stdin);
     const prompt =
       text?.trim() && piped.trim() ? `${text}\n\n${piped}` : text?.trim() ? text : piped;
-    const controller = new AbortController();
-    function cancel(signal: NodeJS.Signals) {
-      return controller.abort(new Error(`Interrupted by ${signal}`));
-    }
-    process.on('SIGINT', cancel);
-    process.on('SIGTERM', cancel);
-    try {
-      console.log(display(await slopq.run(prompt, { ...options, signal: controller.signal })));
-    } finally {
-      process.off('SIGINT', cancel);
-      process.off('SIGTERM', cancel);
-    }
+    await withSignal(async (signal) => {
+      console.log(display(await slopq.run(prompt, { ...options, signal })));
+    });
   });
 
   program

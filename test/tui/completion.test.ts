@@ -331,8 +331,11 @@ test('PTY completes arguments without changing what Enter runs', async (t) => {
   screen.type('\r');
   await until(() => cleared(id) === 2);
   assert.equal(cleared(other), 0);
+  await idle(id);
+  await screen.shows('/compact\r', `Nothing to compact in ${id}`);
+  assert.equal(existsSync(path(other, 'compaction.json')), false);
 
-  for (const name of ['attach', 'last', 'clear']) {
+  for (const name of ['attach', 'last', 'clear', 'compact']) {
     const before = screen.text().length;
     screen.type(`/${name} ${unrelated.slice(0, 8)}`);
     await sleep(150);
@@ -346,7 +349,7 @@ test('PTY completes arguments without changing what Enter runs', async (t) => {
   await screen.shows('\t', '/attach ');
   await screen.shows('\t', 'other subject');
   await erase();
-  for (const name of ['clear', 'interrupt', 'last', 'attach']) {
+  for (const name of ['clear', 'compact', 'interrupt', 'last', 'attach']) {
     await screen.shows(`/${name} ${other.slice(0, 8)}`, 'other subject');
     await screen.shows('\t', other);
     if (name !== 'attach') await erase();

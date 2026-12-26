@@ -101,10 +101,11 @@ test('footer percentage colours use the rounded value at every threshold', () =>
       usage: {
         context: kind === 'context' ? { tokens: raw, window: 100 } : undefined,
         cache: kind === 'cache' ? raw / 100 : undefined,
+        cacheTokens: 1200,
       },
       theme,
     });
-    const prefix = kind === 'context' ? `ctx ${raw}/100 ` : 'cache ';
+    const prefix = kind === 'context' ? `ctx ${raw}/100 ` : 'cache 1.2k ';
     const percent = `\x1b[38;5;${color}m${label}%\x1b[39m`;
     assert.ok(line.includes(`${prefix}${percent}`), `${kind} ${raw}: ${JSON.stringify(line)}`);
     assert.ok(plain(line).includes(`${prefix}${label}%`));
@@ -117,7 +118,7 @@ test('footer sanitizes before colouring and resets colours truncated inside perc
     agent: 'orchestrator\x1b[38;5;1m',
     model: 'combo/strong:high\n\x1b[3J',
     cwd: '/tmp\x1b]52;c;secret\x07',
-    usage: { context: { tokens: 70, window: 100 }, cache: 0.9 },
+    usage: { context: { tokens: 70, window: 100 }, cache: 0.9, cacheTokens: 1200 },
     theme: new Transcript().theme,
   };
   const full = renderFooter({ ...options, width: 500 });
@@ -125,7 +126,7 @@ test('footer sanitizes before colouring and resets colours truncated inside perc
   assert.ok(text.includes('orchestrator'));
   assert.ok(text.includes('combo/strong:high'));
   assert.ok(text.includes('ctx 70/100 70%'));
-  assert.ok(text.includes('cache 90%'));
+  assert.ok(text.includes('cache 1.2k 90%'));
   assert.doesNotMatch(text, /secret/);
   assert.doesNotMatch(full, /\x1b\[38;5;1m|\x1b\[3J|\x1b\]/);
   assert.ok(full.includes('\x1b[38;5;2m70%\x1b[39m'));
@@ -237,7 +238,7 @@ test('queued previews follow IDs through handoff, crash recovery and clear', asy
   assert.deepEqual(pending.render(120), []);
 });
 
-test('PTY footer replays and follows context and the summed session cache rate', async (t) => {
+test('PTY footer replays and follows context and the summed session cache rate and amount', async (t) => {
   const h = localHome(t);
   const { env, path } = h;
   const session = createSession({ cwd: env.HOME, model: 'faux/faux-1' });
@@ -255,7 +256,7 @@ test('PTY footer replays and follows context and the summed session cache rate',
     ),
   );
   const screen = tty(t, env, session.id);
-  await until(() => plain(screen.text()).includes('ctx 60k/200k 30% · cache 0%'));
+  await until(() => plain(screen.text()).includes('ctx 60k/200k 30% · cache 0 0%'));
 
   appendFileSync(
     log,
@@ -266,9 +267,9 @@ test('PTY footer replays and follows context and the summed session cache rate',
       usage: usage(1000, 24000, 99000, 0),
     }),
   );
-  const stats = 'ctx 124k/200k 62% · cache 66%';
+  const stats = 'ctx 124k/200k 62% · cache 99k 66%';
   await until(() => plain(screen.text()).includes('ctx 124k/200k 62%'));
-  await screen.resize(10, 80);
+  await screen.resize(10, 90);
   assert.ok(screen.frame().includes(stats), screen.frame());
   assert.ok(screen.frame().indexOf('faux/faux-1') < screen.frame().indexOf('ctx '));
   assert.ok(screen.frame().indexOf('ctx ') < screen.frame().indexOf('cache '));
@@ -292,7 +293,7 @@ test('PTY footer replays and follows context and the summed session cache rate',
     ),
   );
   await until(() => plain(screen.text().slice(before)).includes('still-here'));
-  await screen.resize(10, 80);
+  await screen.resize(10, 90);
   assert.ok(screen.frame().includes(stats), screen.frame());
 
   const cleared = screen.text().length;

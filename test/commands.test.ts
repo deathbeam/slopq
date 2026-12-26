@@ -1,12 +1,19 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { text } from 'node:stream/consumers';
 import test from 'node:test';
 
-import { fauxAssistantMessage, fauxText, fauxThinking } from '@earendil-works/pi-ai';
+import { contentText, fauxAssistantMessage, fauxText, fauxThinking } from '@earendil-works/pi-ai';
 import { slopq } from 'slopq';
 
 import { createSession, sessionConfig } from '../src/session.ts';
@@ -92,6 +99,7 @@ test('invalid paths, agents and unknown sessions fail without creating sessions'
     ['exec', '00000000-0000-0000-0000-000000000000', '--', 'true'],
     ['wait', '00000000-0000-0000-0000-000000000000'],
     ['last', '00000000-0000-0000-0000-000000000000'],
+    ['compact', '00000000-0000-0000-0000-000000000000'],
     ['run', 'no model'],
   ]) {
     assert.match(fail(args), /^slopq: /);
@@ -312,6 +320,7 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
     'attach',
     'interrupt',
     'clear',
+    'compact',
     'login',
     'logout',
   ];
@@ -487,3 +496,115 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     }
   });
 }
+
+test('compact CLI prints results and preserves state when a summary fails', (t) => {
+  const h = home(t);
+  const { ok, fail, path, fake, settings } = h;
+  settings({ retry: { maxRetries: 0 } });
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const history = [
+    { role: 'user', content: [{ type: 'text', text: 'old goal' }], timestamp: 1 },
+    fauxAssistantMessage('old answer', { timestamp: 2 }),
+  ];
+  writeFileSync(
+    path(id, 'messages.jsonl'),
+    history.map((message) => `${JSON.stringify(message)}\n`).join(''),
+  );
+  fake([fauxAssistantMessage('cli summary')]);
+  assert.equal(ok(['compact', id]), `Compacted ${id}\n`);
+  const cachePath = path(id, 'compaction.json');
+  assert.equal(JSON.parse(readFileSync(cachePath, 'utf8')).summary, 'cli summary');
+  assert.equal(ok(['compact', id]), `Nothing to compact in ${id}\n`);
+
+  appendFileSync(
+    path(id, 'messages.jsonl'),
+    `${JSON.stringify({ role: 'user', content: [{ type: 'text', text: 'new goal' }], timestamp: 3 })}\n`,
+  );
+  appendFileSync(
+    path(id, 'messages.jsonl'),
+    `${JSON.stringify(fauxAssistantMessage('new answer', { timestamp: 4 }))}\n`,
+  );
+  const paths = ['messages.jsonl', 'compaction.json', 'events.jsonl', 'status.json'].map((name) =>
+    path(id, name),
+  );
+  const before = paths.map((file) => readFileSync(file));
+  fake([fauxAssistantMessage([], { stopReason: 'error', errorMessage: 'cli summary broken' })]);
+  assert.match(fail(['compact', id]), /Compaction summary failed.*cli summary broken/);
+  assert.deepEqual(
+    paths.map((file) => readFileSync(file)),
+    before,
+  );
+  assert.equal(h.json(id, 'status').state, 'idle');
+  assert.equal(h.unlocked(id), true);
+});
+
+test('compact CLI cancels on SIGINT and hands off a queued message', async (t) => {
+  const h = home(t);
+  const { env, ok, path, settings } = h;
+  settings({ retry: { maxRetries: 0 } });
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  writeFileSync(
+    path(id, 'messages.jsonl'),
+    `${JSON.stringify({ role: 'user', content: [{ type: 'text', text: 'old goal' }], timestamp: 1 })}\n${JSON.stringify(fauxAssistantMessage('old answer', { timestamp: 2 }))}\n`,
+  );
+  h.fake();
+  const started = join(env.HOME, 'summary-started');
+  env.SUMMARY_STARTED = started;
+  h.preload(`import { writeFileSync } from 'node:fs';
+    import { faux } from ${JSON.stringify(new URL('./support/faux.ts', import.meta.url).href)};
+    import { contentText, fauxAssistantMessage } from ${JSON.stringify(import.meta.resolve('@earendil-works/pi-ai'))};
+    faux.setResponses([(context, options) => {
+      if (!contentText(context.messages[0].content).startsWith('Summarize these')) {
+        return fauxAssistantMessage('answer');
+      }
+      writeFileSync(process.env.SUMMARY_STARTED, '');
+      return new Promise((resolve, reject) => {
+        const keepAlive = setInterval(() => {}, 1000);
+        const cancel = () => {
+          clearInterval(keepAlive);
+          reject(options.signal.reason);
+        };
+        if (options.signal.aborted) cancel();
+        else options.signal.addEventListener('abort', cancel, { once: true });
+      });
+    }]);`);
+  const paths = ['messages.jsonl', 'events.jsonl', 'status.json'].map((name) => path(id, name));
+  const before = paths.map((file) => readFileSync(file));
+  const child = spawn(process.execPath, [bin, 'compact', id], {
+    cwd: env.HOME,
+    env,
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  t.after(() => child.kill('SIGKILL'));
+  const closed = once(child, 'close', { signal: AbortSignal.timeout(10000) });
+  const stderr = text(child.stderr);
+  await until(() => existsSync(started));
+  const request = ok(['send', id, 'after cancel']).trim();
+  assert.ok(request);
+  assert.deepEqual(h.pending(id), [request]);
+  child.kill('SIGINT');
+  const [code, signal] = await closed;
+  const error = await stderr;
+  assert.equal(code, 1, `${signal}: ${error}`);
+  assert.equal(signal, null, error);
+  assert.match(error, /Interrupted by SIGINT/);
+  await h.idle(id);
+  const messages = readFileSync(path(id, 'messages.jsonl'));
+  assert.ok(messages.subarray(0, before[0].length).equals(before[0]));
+  assert.ok(
+    h
+      .messages(id)
+      .some(
+        (message) => message.role === 'user' && contentText(message.content) === 'after cancel',
+      ),
+  );
+  const events = readFileSync(path(id, 'events.jsonl'));
+  assert.ok(events.subarray(0, before[1].length).equals(before[1]));
+  assert.equal(
+    h.events(id).some((event) => event.type === 'error'),
+    false,
+  );
+  assert.equal(existsSync(path(id, 'compaction.json')), false);
+  assert.deepEqual(h.json(id, 'status'), JSON.parse(before[2].toString()));
+  assert.equal(h.unlocked(id), true);
+});

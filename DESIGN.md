@@ -96,6 +96,22 @@ Otherwise the turn ends with the summary error. A retry after a context overflow
 saved summary as is and has no such fallback. If it can cover nothing new and the text already fits,
 slopq makes no summary and the provider's error stands. Cancelling ends the turn without a fallback.
 
+`slopq compact <id>` and `/compact [id]` run the same forced preparation and summary request on demand.
+Attach defaults `/compact` to the attached session. The summary call adds no chat message or assistant
+event. The next request reuses the sidecar when its hash and context budget allow.
+
+Manual compaction holds the session lock and rejects a running session or queued inbox messages with
+`Session is busy`. Sends that arrive during the summary stay queued and transfer to a runner afterward.
+When no messages can be covered, the command succeeds without writing the sidecar. Summary errors and
+aborts reach the caller without the automatic fallback or an error status or event. They preserve the
+repaired history and previous sidecar. A failed handoff launch uses the normal runner error path. If
+both fail, the caller receives both errors.
+
+Compaction stays in core because it must retry after a context overflow, run after all request hooks,
+and write its sidecar while the session is owned. Extensions cannot do those things today.
+`src/agent.ts` prepares requests, `src/compaction.ts` owns summaries and sidecars, and `src/runner.ts`
+owns sessions. `src/api.ts` composes those seams for manual compaction.
+
 Top-level `retry` settings apply to normal answers, summaries, and a fully failed combo.
 `retry.maxRetries` defaults to 3, `retry.baseDelayMs` to 2000, and `retry.maxDelayMs` to 60000.
 Set `retry.maxRetries` to 0 to disable retries. It must be a non-negative safe integer. Delay settings

@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { Agent } from '@earendil-works/pi-agent-core';
-import { contentText } from '@earendil-works/pi-ai';
+import { Agent, type PrepareRequestContext } from '@earendil-works/pi-agent-core';
+import { contentText, normalizeContext } from '@earendil-works/pi-ai';
 
 import { createSlopq } from './api.ts';
 import { createCompaction } from './compaction.ts';
@@ -21,6 +21,7 @@ export async function createAgent(
   runtime: Runtime,
   onEvent?: Parameters<Agent['subscribe']>[0],
   onContextWindow?: (contextWindow: number) => void,
+  signal?: AbortSignal,
 ): Promise<Agent> {
   if (runtime.errors[0]) throw runtime.errors[0];
   if (!session.model)
@@ -36,7 +37,7 @@ export async function createAgent(
       return agent.state.messages;
     },
     get signal() {
-      return agent.signal;
+      return agent.signal ?? signal;
     },
   };
   const available = bindTools(runtime.tools, ctx);
@@ -146,6 +147,32 @@ export async function createAgent(
     }
   });
   return agent;
+}
+
+export async function nextRequest(agent: Agent, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  let request: PrepareRequestContext = {
+    context: {
+      messages: agent.state.messages.slice(),
+      tools: agent.state.tools.slice(),
+    },
+    model: agent.state.model,
+    thinkingLevel: agent.state.thinkingLevel,
+  };
+  const update = await agent.prepareRequest?.(request, signal);
+  if (update) {
+    request = {
+      context: update.context ?? request.context,
+      model: update.model ?? request.model,
+      thinkingLevel: update.thinkingLevel ?? request.thinkingLevel,
+    };
+  }
+  const messages = agent.transformContext
+    ? await agent.transformContext(request.context.messages, signal)
+    : request.context.messages;
+  // normalizeContext does not add tools; the system message in messages carries the prompt and tools.
+  const context = normalizeContext({ messages: await agent.convertToLlm(messages) });
+  return { context, model: request.model };
 }
 
 export async function run(

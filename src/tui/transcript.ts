@@ -245,6 +245,7 @@ export class Transcript extends Container {
         sessionPrompt > 0 && (this.session.cacheRead > 0 || this.session.cacheWrite > 0)
           ? this.session.cacheRead / sessionPrompt
           : undefined,
+      cacheTokens: this.session.cacheRead,
     };
   }
 

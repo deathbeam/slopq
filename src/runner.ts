@@ -8,7 +8,6 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
-  truncateSync,
   unlinkSync,
 } from 'node:fs';
 import { open, readdir, readFile, stat } from 'node:fs/promises';
@@ -22,7 +21,6 @@ import { isMissing, stateDir } from './config.ts';
 import { type DirLockOptions, type Lock, withDirLock } from './lock.ts';
 import { createEventWriter, firstRecord, lastMessage } from './log.ts';
 import {
-  clearProviderData,
   cwdKey,
   type InboxRequest,
   idPattern,
@@ -47,14 +45,7 @@ type StateReading = { state: SessionState; pending: boolean; owned: boolean };
 
 type StateRow = { session: Session; state: SessionState; pending: boolean };
 type SessionScope = { root?: string; cwd?: string };
-
-function removeThinking(dir: string) {
-  try {
-    rmSync(join(dir, thinkingFile), { force: true });
-  } catch {
-    // This file is only a display hint.
-  }
-}
+type OwnerOperation = 'run' | 'wake' | (() => void | Promise<void>);
 
 function inbox(dir: string) {
   return readdirSync(join(dir, 'inbox')).sort();
@@ -478,13 +469,21 @@ async function drain(session: Session, dir: string) {
   writeJsonAtomic(dir, 'status.json', { state: 'idle' });
 }
 
+export function removeThinking(dir: string) {
+  try {
+    rmSync(join(dir, thinkingFile), { force: true });
+  } catch {
+    // This file is only a display hint.
+  }
+}
+
 export function disappeared(error: unknown, id: string) {
   return isMissing(error) || (error instanceof Error && error.message === `Unknown session: ${id}`);
 }
 
 export async function runAsOwner(
   session: Session,
-  operation: 'run' | 'clear' | 'wake',
+  operation: OwnerOperation,
   request?: { data: InboxRequest },
   signal?: AbortSignal,
 ) {
@@ -505,13 +504,13 @@ export async function runAsOwner(
           published = `${String(now).padStart(13, '0')}-${randomUUID()}`;
           writeJsonAtomic(dir, join('inbox', published), request.data);
         }
-        if (operation === 'clear' && inbox(dir).length) throw busy;
+        if (typeof operation === 'function' && inbox(dir).length) throw busy;
         return lock(fd, '-n');
       },
       signal,
     );
     if (!acquired) {
-      if (operation === 'clear') throw busy;
+      if (typeof operation === 'function') throw busy;
       return published;
     }
     for (;;) {
@@ -521,15 +520,10 @@ export async function runAsOwner(
       try {
         if (operation === 'run') {
           await drain(session, dir);
-        } else if (operation === 'clear') {
+        } else if (typeof operation === 'function') {
+          const exclusive = operation;
           operation = 'wake';
-          clearProviderData(session.id);
-          const emit = createEventWriter(dir);
-          truncateSync(join(dir, 'messages.jsonl'));
-          rmSync(join(dir, 'compaction.json'), { force: true });
-          removeThinking(dir);
-          emit({ type: 'clear' });
-          writeJsonAtomic(dir, 'status.json', { state: 'idle' });
+          await exclusive();
         } else if (inbox(dir).length) {
           await launch(session, dir, fd);
           transferred = true; // Close our copy without unlocking the runner's.
@@ -612,11 +606,6 @@ export function interrupt(id: string, parentId?: string) {
   const dir = sessionDir(loadSession(id, parentId).id);
   const current = readStatus(dir);
   if (current.state === 'running') writeJsonAtomic(dir, `interrupt-${current.runId}`, true);
-}
-
-export async function clear(id: string, parentId?: string, signal?: AbortSignal): Promise<void> {
-  signal?.throwIfAborted();
-  await runAsOwner(loadSession(id, parentId), 'clear', undefined, signal);
 }
 
 export async function listSessions(

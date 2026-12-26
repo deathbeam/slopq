@@ -1,11 +1,13 @@
 import { type SpawnSyncOptions, type SpawnSyncReturns, spawnSync } from 'node:child_process';
+import { truncateSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import type { AuthInteraction } from '@earendil-works/pi-ai';
 
 import { type LoginOptions, login, logout } from './auth.ts';
-import { requireDirectory } from './config.ts';
-import { loadImages, parseRecords, readBatches } from './log.ts';
+import { createCompaction, removeCompaction } from './compaction.ts';
+import { readSettings, requireDirectory } from './config.ts';
+import { createEventWriter, loadImages, parseRecords, readBatches } from './log.ts';
 import type { ListModelsOptions, ProviderStatus } from './models.ts';
 import {
   type AgentInfo,
@@ -15,8 +17,10 @@ import {
   readAgentPrompt,
   type SkillInfo,
 } from './project.ts';
-import { clear, interrupt, last, listSessions, send, wait } from './runner.ts';
+import { readRetrySettings } from './retry.ts';
+import { interrupt, last, listSessions, removeThinking, runAsOwner, send, wait } from './runner.ts';
 import {
+  clearProviderData,
   createSession,
   loadSession,
   type Session,
@@ -29,6 +33,7 @@ import {
   type SessionSummary,
   sessionConfig,
   sessionDir,
+  writeJsonAtomic,
 } from './session.ts';
 
 export interface RunOptions extends SessionOptions {
@@ -87,6 +92,71 @@ function resolveDirectory(path: string) {
       return resolve(path);
     throw error;
   }
+}
+
+export async function clear(id: string, parentId?: string, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  const session = loadSession(id, parentId);
+  const dir = sessionDir(session.id);
+  await runAsOwner(
+    session,
+    async () => {
+      clearProviderData(session.id);
+      const emit = createEventWriter(dir);
+      truncateSync(join(dir, 'messages.jsonl'));
+      removeCompaction(dir);
+      removeThinking(dir);
+      emit({ type: 'clear' });
+      writeJsonAtomic(dir, 'status.json', { state: 'idle' });
+    },
+    undefined,
+    signal,
+  );
+}
+
+export async function compact(
+  id: string,
+  parentId?: string,
+  signal?: AbortSignal,
+  runtime?: Awaited<ReturnType<typeof loadRuntime>>,
+): Promise<boolean> {
+  signal?.throwIfAborted();
+  const session = loadSession(id, parentId);
+  const failures: unknown[] = [];
+  let compacted = false;
+  try {
+    await runAsOwner(
+      session,
+      async () => {
+        try {
+          const loaded = runtime ?? (await loadRuntime());
+          const { createAgent, nextRequest } = await import('./agent.ts');
+          const agent = await createAgent(session, loaded, undefined, undefined, signal);
+          const request = await nextRequest(agent, signal);
+          compacted = await createCompaction(
+            loaded.registry,
+            session.id,
+            sessionDir(session.id),
+            readRetrySettings(readSettings()),
+          ).compact(request.context, request.model, signal);
+        } catch (error) {
+          failures.push(error);
+        }
+      },
+      undefined,
+      signal,
+    );
+  } catch (error) {
+    failures.push(error);
+  }
+  if (failures.length > 1) {
+    const message = failures
+      .map((error) => (error instanceof Error ? error.message : String(error)))
+      .join('; ');
+    throw new AggregateError(failures, message);
+  }
+  if (failures.length) throw failures[0];
+  return compacted;
 }
 
 export function createSlopq(session?: SessionConfig | Session) {
@@ -155,6 +225,9 @@ export function createSlopq(session?: SessionConfig | Session) {
     interrupt: (id: string): void => interrupt(id, persistentParent()?.id),
     async clear(id: string, { signal }: { signal?: AbortSignal } = {}): Promise<void> {
       return clear(id, persistentParent()?.id, signal);
+    },
+    async compact(id: string, { signal }: { signal?: AbortSignal } = {}): Promise<boolean> {
+      return compact(id, persistentParent()?.id, signal);
     },
     async *messages(
       id: string,

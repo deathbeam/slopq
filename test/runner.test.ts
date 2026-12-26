@@ -19,8 +19,8 @@ import { promisify, stripVTControlCharacters as plain } from 'node:util';
 
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from '@earendil-works/pi-ai';
 
-import { createSlopq } from '../src/api.ts';
-import { clear, last, listSessions, readSessionState, send, wait } from '../src/runner.ts';
+import { clear, createSlopq } from '../src/api.ts';
+import { last, listSessions, readSessionState, send, wait } from '../src/runner.ts';
 import {
   createSession,
   loadSession,

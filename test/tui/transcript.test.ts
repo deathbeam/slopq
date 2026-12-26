@@ -388,7 +388,7 @@ test('crash errors include running calls whose results arrived first', () => {
 test('usage replay sums cache tokens, ignores empty responses and resets on clear', () => {
   const transcript = new Transcript();
   replay(transcript, { type: 'assistant_end', stopReason: 'stop' });
-  assert.deepEqual(transcript.usageStats, { context: undefined, cache: undefined });
+  assert.deepEqual(transcript.usageStats, { context: undefined, cache: undefined, cacheTokens: 0 });
 
   replay(transcript, {
     type: 'assistant_end',
@@ -399,6 +399,7 @@ test('usage replay sums cache tokens, ignores empty responses and resets on clea
   assert.deepEqual(transcript.usageStats, {
     context: { tokens: 120, window: 200000 },
     cache: undefined,
+    cacheTokens: 0,
   });
   replay(transcript, { type: 'clear' });
 
@@ -411,6 +412,7 @@ test('usage replay sums cache tokens, ignores empty responses and resets on clea
   assert.deepEqual(transcript.usageStats, {
     context: { tokens: 60000, window: 200000 },
     cache: 0,
+    cacheTokens: 0,
   });
 
   replay(transcript, {
@@ -422,6 +424,7 @@ test('usage replay sums cache tokens, ignores empty responses and resets on clea
   assert.deepEqual(transcript.usageStats, {
     context: { tokens: 124000, window: 200000 },
     cache: 0.66,
+    cacheTokens: 99000,
   });
 
   const before = transcript.usageStats;
@@ -443,9 +446,9 @@ test('usage replay sums cache tokens, ignores empty responses and resets on clea
   assert.deepEqual(transcript.usageStats, before);
 
   replay(transcript, { type: 'clear' });
-  assert.deepEqual(transcript.usageStats, { context: undefined, cache: undefined });
+  assert.deepEqual(transcript.usageStats, { context: undefined, cache: undefined, cacheTokens: 0 });
   replay(transcript, { type: 'assistant_end', stopReason: 'stop' });
-  assert.deepEqual(transcript.usageStats, { context: undefined, cache: undefined });
+  assert.deepEqual(transcript.usageStats, { context: undefined, cache: undefined, cacheTokens: 0 });
 });
 
 test('missing tool names and errors use the same defaults as plain attach', () => {

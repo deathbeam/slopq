@@ -10,6 +10,7 @@ import { parseWhen } from './date.ts';
 import type { CommandContext, CommandRegistrar, RegisteredCommand, Runtime } from './extensions.ts';
 import type { ProviderStatus } from './models.ts';
 import type { SessionOptions, SessionSummary } from './session.ts';
+import { withSignal } from './signal.ts';
 import { oneLine, sanitizeText, sessionSubject } from './text.ts';
 
 const completionKinds = new WeakMap<Argument | Option, CompletionKind>();
@@ -327,6 +328,18 @@ const clearCommand: CommandRegistrar = (command, context) => {
   );
 };
 
+const compactCommand: CommandRegistrar = (command, context) => {
+  sessionCommand(command, 'Compact session history', context, async (id) => {
+    async function compact(signal: AbortSignal | undefined) {
+      const compacted = await context.slopq.compact(id, { signal });
+      context.print(compacted ? `Compacted ${id}` : `Nothing to compact in ${id}`);
+    }
+    if (context.signal) return compact(context.signal);
+    // Graceful cancellation hands off messages queued during the summary instead of stranding them.
+    return withSignal(compact);
+  });
+};
+
 const loginCommand: CommandRegistrar = (command, context) => {
   command
     .description('Sign in to a provider')
@@ -420,6 +433,7 @@ export const builtinCommands: Readonly<Record<string, CommandRegistrar>> = {
   last: lastCommand,
   interrupt: interruptCommand,
   clear: clearCommand,
+  compact: compactCommand,
   login: loginCommand,
   logout: logoutCommand,
   new: newCommand,

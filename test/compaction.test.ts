@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict';
+import cp from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 
@@ -25,8 +36,9 @@ import { isRecord } from '@earendil-works/pi-ai/api/json-request';
 import { estimateContextTokens } from '@earendil-works/pi-ai/utils/estimate';
 
 import { run } from '../src/agent.ts';
+import { clear, compact as compactSession } from '../src/api.ts';
 import { createRuntime } from '../src/extensions.ts';
-import { clear } from '../src/runner.ts';
+import { send } from '../src/runner.ts';
 import {
   createSession,
   loadSession,
@@ -35,7 +47,7 @@ import {
   sessionDir,
 } from '../src/session.ts';
 import { freshAgent } from './support/agent.ts';
-import { until } from './support/home.ts';
+import { holdRunnerLock, until } from './support/home.ts';
 import {
   type Call,
   earlyError,
@@ -111,6 +123,7 @@ function environment(
     models: [
       { id: 'main', contextWindow: window, maxTokens: 2000 },
       { id: 'summary', contextWindow: 4000, maxTokens: 2000 },
+      { id: 'faux-1', contextWindow: window, maxTokens: 2000 },
     ],
   });
   const base = isRecord(settings) ? settings : {};
@@ -2013,4 +2026,367 @@ test('batch compaction keeps the newest inputs that fit', async (t) => {
   assert.ok(!retry.includes(first), 'the oldest oversized input is summarized');
   assert.match(retry, /SECOND/, 'the newest input that fits is retained');
   assert.match(retry, /THIRD/, 'the goal is retained');
+});
+
+test('manual compaction saves only the sidecar and the next request reuses it', async (t) => {
+  const { h, faux, config } = environment(t, 300, {
+    retry: { maxRetries: 0 },
+    compaction: { model: 'faux/summary:high' },
+  });
+  const calls = script(faux, (call) =>
+    fauxAssistantMessage(isSummary(call) ? 'manual summary' : 'answer'),
+  );
+  const session = save(config, largeHistory());
+  const messagesPath = join(sessionDir(session.id), 'messages.jsonl');
+  const eventsPath = join(sessionDir(session.id), 'events.jsonl');
+  const messages = readFileSync(messagesPath);
+  const events = readFileSync(eventsPath);
+
+  assert.equal(await compactSession(session.id, undefined, undefined, await createRuntime()), true);
+  assert.equal(summaryCalls(calls).length, 1);
+  assert.equal(mainCalls(calls).length, 0);
+  assert.equal(summaryCalls(calls)[0].model, 'summary');
+  assert.equal(summaryCalls(calls)[0].reasoning, 'high');
+  assert.equal(summaryCalls(calls)[0].cacheRetention, 'none');
+  assert.ok(readFileSync(messagesPath).equals(messages));
+  assert.ok(readFileSync(eventsPath).equals(events));
+  const cachePath = join(sessionDir(session.id), 'compaction.json');
+  const cache = readFileSync(cachePath);
+  assert.equal(JSON.parse(cache.toString()).summary, 'manual summary');
+
+  assert.equal(
+    await compactSession(session.id, undefined, undefined, await createRuntime()),
+    false,
+  );
+  assert.equal(summaryCalls(calls).length, 1);
+  assert.ok(readFileSync(cachePath).equals(cache));
+
+  await (await freshAgent(loadSession(session.id))).prompt('next');
+  assert.equal(summaryCalls(calls).length, 1);
+  assert.equal(mainCalls(calls).length, 1);
+  assert.match(requestText(mainCalls(calls)[0]), /manual summary/);
+  assert.ok(readFileSync(eventsPath).equals(events));
+  assert.equal(h.messages(session.id).at(-1)?.role, 'assistant');
+});
+
+test('manual compaction is a no-op when no messages can be covered', async (t) => {
+  const { faux, config } = environment(t);
+  const calls = script(faux, () => fauxAssistantMessage('must not run'));
+  for (const history of [[], [user('only goal')]]) {
+    const session = save(config, history);
+    assert.equal(
+      await compactSession(session.id, undefined, undefined, await createRuntime()),
+      false,
+    );
+    assert.equal(existsSync(join(sessionDir(session.id), 'compaction.json')), false);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('manual no-op needs no budget when the system and latest input have nothing to cover', async (t) => {
+  const { faux, config } = environment(t, 300);
+  config.systemPrompt = 's'.repeat(2000);
+  const calls = script(faux, () => fauxAssistantMessage('must not run'));
+  const session = save(config, [user('x'.repeat(2000))]);
+
+  assert.equal(
+    await compactSession(session.id, undefined, undefined, await createRuntime()),
+    false,
+  );
+  assert.equal(calls.length, 0);
+  assert.equal(existsSync(join(sessionDir(session.id), 'compaction.json')), false);
+});
+
+test('a failed manual summary preserves history, cache, events and status', async (t) => {
+  const { h, faux, config } = environment(t, 300, { retry: { maxRetries: 0 } });
+  let fail = false;
+  const calls = script(faux, (call) => {
+    if (!isSummary(call)) return fauxAssistantMessage('must not run');
+    return fail ? earlyError('summary broken') : fauxAssistantMessage('saved summary');
+  });
+  const session = save(config, largeHistory());
+  assert.equal(await compactSession(session.id, undefined, undefined, await createRuntime()), true);
+  const extra = largeHistory();
+  extra[0].timestamp = 3;
+  extra[1].timestamp = 4;
+  appendFileSync(
+    join(sessionDir(session.id), 'messages.jsonl'),
+    extra.map((message) => `${JSON.stringify(message)}\n`).join(''),
+  );
+  fail = true;
+  const paths = ['messages.jsonl', 'compaction.json', 'events.jsonl', 'status.json'].map((name) =>
+    join(sessionDir(session.id), name),
+  );
+  const before = paths.map((path) => readFileSync(path));
+
+  await assert.rejects(
+    compactSession(session.id, undefined, undefined, await createRuntime()),
+    /Compaction summary failed: stopReason error: summary broken/,
+  );
+  assert.deepEqual(
+    paths.map((path) => readFileSync(path)),
+    before,
+  );
+  assert.equal(h.json(session.id, 'status').state, 'idle');
+  assert.equal(h.unlocked(session.id), true);
+  assert.equal(mainCalls(calls).length, 0);
+});
+
+test('an aborted manual summary preserves history, cache, events and status', async (t) => {
+  const { h, faux, config } = environment(t, 300, { retry: { maxRetries: 0 } });
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  let started = false;
+  const calls = script(faux, (call) => {
+    if (!isSummary(call)) return fauxAssistantMessage('must not run');
+    if (!started) return fauxAssistantMessage('saved summary');
+    return new Promise<AssistantMessage>((_, reject) => {
+      const { signal } = call;
+      assert.ok(signal);
+      function cancel() {
+        reject(signal?.reason);
+      }
+      if (signal.aborted) cancel();
+      else signal.addEventListener('abort', cancel, { once: true });
+    });
+  });
+  const session = save(config, largeHistory());
+  assert.equal(await compactSession(session.id, undefined, undefined, await createRuntime()), true);
+  const extra = largeHistory();
+  extra[0].timestamp = 3;
+  extra[1].timestamp = 4;
+  appendFileSync(
+    join(sessionDir(session.id), 'messages.jsonl'),
+    extra.map((message) => `${JSON.stringify(message)}\n`).join(''),
+  );
+  started = true;
+  const paths = ['messages.jsonl', 'compaction.json', 'events.jsonl', 'status.json'].map((name) =>
+    join(sessionDir(session.id), name),
+  );
+  const before = paths.map((path) => readFileSync(path));
+
+  const compacting = compactSession(
+    session.id,
+    undefined,
+    controller.signal,
+    await createRuntime(),
+  );
+  const rejection = assert.rejects(compacting, /cancelled summary/);
+  await until(() => calls.length === 2);
+  controller.abort(new Error('cancelled summary'));
+  await rejection;
+  assert.deepEqual(
+    paths.map((path) => readFileSync(path)),
+    before,
+  );
+  assert.equal(h.json(session.id, 'status').state, 'idle');
+  assert.equal(h.unlocked(session.id), true);
+});
+
+test('manual compaction rejects queued and owned sessions and unknown IDs without writes', async (t) => {
+  const { faux, config } = environment(t);
+  const calls = script(faux, () => fauxAssistantMessage('must not run'));
+  const session = save(config, largeHistory());
+  const queued = join(sessionDir(session.id), 'inbox/queued');
+  writeFileSync(queued, JSON.stringify({ text: 'queued' }));
+  await assert.rejects(compactSession(session.id), /Session is busy/);
+  assert.equal(readFileSync(queued, 'utf8'), JSON.stringify({ text: 'queued' }));
+  rmSync(queued);
+
+  const release = holdRunnerLock(t, join(sessionDir(session.id), 'lock'));
+  await assert.rejects(compactSession(session.id), /Session is busy/);
+  release();
+  assert.equal(calls.length, 0);
+  assert.equal(existsSync(join(sessionDir(session.id), 'compaction.json')), false);
+
+  const missing = '00000000-0000-0000-0000-000000000000';
+  await assert.rejects(compactSession(missing), /Unknown session/);
+  assert.equal(existsSync(sessionDir(missing)), false);
+});
+
+test('manual compaction ignores stale running status and hands off arriving sends', async (t) => {
+  const { h, faux, config } = environment(t, 300, { retry: { maxRetries: 0 } });
+  config.model = 'faux/faux-1';
+  h.fake();
+  let gate = Promise.withResolvers<void>();
+  let fail = false;
+  t.after(() => gate.resolve());
+  const calls = script(faux, (call) => {
+    if (!isSummary(call)) return fauxAssistantMessage('answer');
+    const current = gate;
+    return current.promise.then(() =>
+      fail ? earlyError('summary broken') : fauxAssistantMessage('manual summary'),
+    );
+  });
+  const session = save(config, largeHistory());
+  writeFileSync(
+    join(sessionDir(session.id), 'status.json'),
+    JSON.stringify({ state: 'running', runId: 'crashed', pid: 999999 }),
+  );
+  const compacting = compactSession(session.id);
+  await until(() => summaryCalls(calls).length === 1);
+  const request = await send(session.id, 'later');
+  assert.ok(request);
+  assert.deepEqual(h.pending(session.id), [request]);
+  gate.resolve();
+  assert.equal(await compacting, true);
+  await h.idle(session.id);
+  assert.deepEqual(h.pending(session.id), []);
+  assert.ok(
+    h
+      .messages(session.id)
+      .some((message) => message.role === 'user' && contentText(message.content) === 'later'),
+  );
+  assert.equal(h.events(session.id).filter((event) => event.type === 'assistant_end').length, 1);
+
+  const cachePath = join(sessionDir(session.id), 'compaction.json');
+  const cache = readFileSync(cachePath);
+  fail = true;
+  gate = Promise.withResolvers<void>();
+  const failed = compactSession(session.id);
+  const rejection = assert.rejects(failed, /Compaction summary failed.*summary broken/);
+  await until(() => summaryCalls(calls).length === 2);
+  const afterFailure = await send(session.id, 'after failure');
+  assert.ok(afterFailure);
+  assert.deepEqual(h.pending(session.id), [afterFailure]);
+  gate.resolve();
+  await rejection;
+  await h.idle(session.id);
+  assert.ok(
+    h
+      .messages(session.id)
+      .some(
+        (message) => message.role === 'user' && contentText(message.content) === 'after failure',
+      ),
+  );
+  assert.ok(readFileSync(cachePath).equals(cache));
+  assert.equal(
+    h
+      .events(session.id)
+      .some(
+        (event) => event.type === 'error' && event.message?.includes('summary broken') === true,
+      ),
+    false,
+  );
+  assert.equal(h.json(session.id, 'status').state, 'idle');
+});
+
+for (const summaryFails of [false, true]) {
+  test(`manual compaction ${summaryFails ? 'summary and launch' : 'launch'} failure`, async (t) => {
+    const { h, faux, config } = environment(t, 300, { retry: { maxRetries: 0 } });
+    const gate = Promise.withResolvers<void>();
+    const calls = script(faux, (call) => {
+      if (!isSummary(call)) return fauxAssistantMessage('must not run');
+      return gate.promise.then(() =>
+        summaryFails ? earlyError('summary broken') : fauxAssistantMessage('new summary'),
+      );
+    });
+    const session = save(config, largeHistory());
+    const originalSpawn = cp.spawn;
+    function spawn(command: string, ...args: unknown[]) {
+      const argv = args[0];
+      if (
+        command === process.execPath &&
+        Array.isArray(argv) &&
+        String(argv[0]).includes('/bin/runner.')
+      )
+        throw new Error('launch broken');
+      return Reflect.apply(originalSpawn, cp, [command, ...args]) as cp.ChildProcess;
+    }
+    t.mock.method(cp, 'spawn', spawn as unknown as typeof cp.spawn);
+    syncBuiltinESMExports();
+    try {
+      const compacting = compactSession(session.id, undefined, undefined, await createRuntime());
+      const rejection = assert.rejects(compacting, (error: unknown) => {
+        if (summaryFails) {
+          assert.ok(error instanceof AggregateError);
+          assert.equal(error.errors.length, 2);
+          assert.match(error.message, /summary broken/);
+          assert.match(error.message, /; launch broken$/);
+        } else {
+          assert.ok(error instanceof Error);
+          assert.equal(error instanceof AggregateError, false);
+          assert.match(error.message, /launch broken/);
+        }
+        return true;
+      });
+      await until(() => summaryCalls(calls).length === 1);
+      const request = await send(session.id, 'queued');
+      assert.ok(request);
+      gate.resolve();
+      await rejection;
+
+      const status = h.json(session.id, 'status');
+      assert.ok(status.state === 'error');
+      assert.match(status.message ?? '', /launch broken/);
+      assert.deepEqual(h.pending(session.id), [request]);
+      assert.equal(h.events(session.id).at(-1)?.type, 'error');
+      const cachePath = join(sessionDir(session.id), 'compaction.json');
+      if (summaryFails) assert.equal(existsSync(cachePath), false);
+      else assert.equal(JSON.parse(readFileSync(cachePath, 'utf8')).summary, 'new summary');
+    } finally {
+      gate.resolve();
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+  });
+}
+
+test('manual compaction uses the hooked request model, context, tools, images and signal', async (t) => {
+  const other = fauxProvider({
+    provider: 'other',
+    models: [{ id: 'other', contextWindow: 4000, maxTokens: 2000 }],
+  });
+  const { h, faux, config, project } = environment(t, 300, undefined, [other.provider]);
+  const marker = join(project, 'hook.json');
+  config.tools = ['echo'];
+  h.extension('zz-compaction-tool.mjs', echoTool(join(project, 'tool-runs')));
+  h.extension(
+    'zz-compaction-hooks.mjs',
+    `import { writeFileSync } from 'node:fs';
+export default api => {
+  api.on('prepareRequest', (request, ctx) => {
+    const system = request.context.messages.find(message => message.role === 'system');
+    const image = request.context.messages.some(message => typeof message.content !== 'string' &&
+      message.content.some(block => block.type === 'image'));
+    writeFileSync(${JSON.stringify(marker)}, JSON.stringify({
+      tools: request.context.tools.map(tool => tool.name),
+      system: JSON.stringify(system), image, signal: Boolean(ctx.signal),
+    }));
+    return { model: ctx.registry.getModel('other', 'other') };
+  });
+  api.on('transformContext', messages => messages.map(message => message.role === 'assistant' ? {
+    ...message, content: [...message.content, { type: 'text', text: 'TRANSFORMED' }],
+  } : message));
+};`,
+  );
+  const fauxCalls = script(faux, () => fauxAssistantMessage('must not run'));
+  const otherCalls = script(other, (call) =>
+    fauxAssistantMessage(isSummary(call) ? 'other summary' : 'other answer'),
+  );
+  const history = largeHistory();
+  const first = history[0];
+  assert.ok(first.role === 'user' && typeof first.content !== 'string');
+  first.content.push({
+    type: 'image',
+    mimeType: 'image/png',
+    data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  });
+  const session = save(config, history);
+  const controller = new AbortController();
+
+  assert.equal(
+    await compactSession(session.id, undefined, controller.signal, await createRuntime()),
+    true,
+  );
+  assert.equal(fauxCalls.length, 0);
+  assert.equal(summaryCalls(otherCalls).length, 1);
+  assert.equal(otherCalls[0].model, 'other');
+  assert.match(requestText(otherCalls[0]), /TRANSFORMED/);
+  const hook = JSON.parse(readFileSync(marker, 'utf8'));
+  assert.deepEqual(hook.tools, ['echo']);
+  assert.match(hook.system, /system/);
+  assert.equal(hook.image, true);
+  assert.equal(hook.signal, true);
+  assert.equal(existsSync(join(project, 'tool-runs')), false);
 });

@@ -112,7 +112,7 @@ export function renderFooter({ width, state, agent, model, cwd, usage, theme }: 
   function clean(text: string) {
     return sanitizeText(text).replace(/\s/g, ' ');
   }
-  const { context, cache } = usage;
+  const { context, cache, cacheTokens } = usage;
   let contextField: string | undefined;
   if (context) {
     const percent = Math.round((context.tokens / context.window) * 100);
@@ -123,7 +123,7 @@ export function renderFooter({ width, state, agent, model, cwd, usage, theme }: 
   if (cache !== undefined) {
     const percent = Math.round(cache * 100);
     const color = percent >= 90 ? success.fg : percent >= 75 ? pending.fg : failure.fg;
-    cacheField = `cache ${color(`${percent}%`)}`;
+    cacheField = `cache ${formatTokens(cacheTokens)} ${color(`${percent}%`)}`;
   }
   const fields: (string | undefined)[] = [
     state && stateColor(clean(state)),
