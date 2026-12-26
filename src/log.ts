@@ -64,18 +64,18 @@ function* scanTail<T>(path: string, size: number) {
   return { record, end, torn: end !== size };
 }
 
-function updateImages(
-  message: SessionMessage,
+function updateImages<T extends SessionMessage>(
+  message: T,
   update: (block: ImageBlock) => unknown,
-): SessionMessage {
+): T {
   if (!Array.isArray(message.content)) return message;
   const content = message.content.map((block) =>
     block.type === 'image' ? update(block as ImageBlock) : block,
   );
-  return { ...message, content } as SessionMessage;
+  return { ...message, content } as T;
 }
 
-export function saveImages(message: SessionMessage): unknown {
+export function saveImages<T extends SessionMessage>(message: T): T {
   return updateImages(message, (block) => {
     if (block.file !== undefined || typeof block.data !== 'string') return block;
     try {
@@ -97,7 +97,7 @@ export function saveImages(message: SessionMessage): unknown {
   });
 }
 
-export function loadImages(message: SessionMessage): SessionMessage {
+export function loadImages<T extends SessionMessage>(message: T): T {
   return updateImages(message, (block) => {
     if (block.data !== null || block.file === undefined) return block;
     try {

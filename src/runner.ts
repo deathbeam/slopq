@@ -15,11 +15,12 @@ import { extname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import type { AgentEvent, AgentMessage, AgentToolResult } from '@earendil-works/pi-agent-core';
+import type { ImageContent } from '@earendil-works/pi-ai';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 
 import { isMissing, stateDir } from './config.ts';
 import { type DirLockOptions, type Lock, withDirLock } from './lock.ts';
-import { createEventWriter, firstRecord, lastMessage } from './log.ts';
+import { createEventWriter, firstRecord, lastMessage, loadImages, saveImages } from './log.ts';
 import {
   cwdKey,
   type InboxRequest,
@@ -333,14 +334,17 @@ async function drain(session: Session, dir: string) {
   }
 
   function request(requestId: string): RequestMessage {
-    const { text, parentId }: InboxRequest = JSON.parse(readFileSync(path(requestId), 'utf8'));
+    const { text, parentId, images }: InboxRequest = JSON.parse(
+      readFileSync(path(requestId), 'utf8'),
+    );
     if (typeof text !== 'string') throw new TypeError('Expected prompt text');
-    const message: RequestMessage = {
+    const content: RequestMessage['content'] = [{ type: 'text', text }, ...(images ?? [])];
+    const message: RequestMessage = loadImages({
       role: 'user',
-      content: [{ type: 'text', text }],
+      content,
       requestId,
       timestamp: Date.now(),
-    };
+    });
     if (parentId && parentId === session.parentId) message.parentId = parentId;
     return message;
   }
@@ -577,12 +581,15 @@ export async function runAsOwner(
   return published;
 }
 
-export async function send(id: string, text: string, parentId?: string) {
+export async function send(id: string, text: string, parentId?: string, images?: ImageContent[]) {
   const session = loadSession(id, parentId);
   if (typeof text !== 'string') throw new TypeError('Expected prompt text');
   if (!text.trim()) return;
   if (!session.model) throw new Error('Select a model when creating the session');
-  return runAsOwner(session, 'wake', { data: { text, parentId } });
+  const saved = images?.length
+    ? saveImages({ role: 'user', content: images, timestamp: Date.now() }).content
+    : undefined;
+  return runAsOwner(session, 'wake', { data: { text, parentId, images: saved } });
 }
 
 export async function readSessionState(

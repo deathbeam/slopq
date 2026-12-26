@@ -14,6 +14,7 @@ import { dirname, join } from 'node:path';
 import type {
   AssistantMessage,
   CacheRetention,
+  ImageContent,
   ModelThinkingLevel,
   StopReason,
   TextContent,
@@ -87,12 +88,13 @@ export interface SessionSummary {
 export interface InboxRequest {
   text: string;
   parentId?: string;
+  images?: ImageContent[];
 }
 
 export interface RequestMessage extends UserMessage {
   requestId: string;
   parentId?: string;
-  content: [TextContent];
+  content: [TextContent, ...(TextContent | ImageContent)[]];
 }
 
 export type SessionMessage =

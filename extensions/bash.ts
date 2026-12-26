@@ -1,12 +1,9 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { constants } from 'node:fs';
-import { open } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
 import type { ImageContent, TextContent } from '@earendil-works/pi-ai';
-import { getImageDimensions } from '@earendil-works/pi-tui';
-import { createOutputCollector, type ExtensionAPI, readSettings } from 'slopq';
+import { createOutputCollector, type ExtensionAPI, loadImage, readSettings } from 'slopq';
 
 // Nobody can answer a prompt, close an editor or quit a pager here.
 const nonInteractive = {
@@ -31,63 +28,6 @@ const nonInteractive = {
   PIP_NO_INPUT: '1',
   npm_config_yes: 'true',
 };
-
-const maxBase64Size = 4.5 * 1024 * 1024;
-const maxImageSide = 2000;
-const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-
-type MimeType = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
-
-function base64Size(size: number) {
-  return 4 * Math.ceil(size / 3);
-}
-
-function ascii(data: Buffer, offset: number, length: number) {
-  return data.toString('ascii', offset, offset + length);
-}
-
-function detectMimeType(data: Buffer): MimeType | undefined {
-  if (data.length >= 8 && data.subarray(0, 8).equals(pngSignature)) return 'image/png';
-  if (data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff)
-    return 'image/jpeg';
-  if (data.length >= 6 && ['GIF87a', 'GIF89a'].includes(ascii(data, 0, 6))) return 'image/gif';
-  if (ascii(data, 0, 4) === 'RIFF' && ascii(data, 8, 4) === 'WEBP') return 'image/webp';
-  return undefined;
-}
-
-function tooLarge(path: string, reason: string) {
-  return new Error(`Image ${path} is too large: ${reason}. Resize the image and try again.`);
-}
-
-function notImage(path: string) {
-  return new Error(`Image ${path} is not a PNG, JPEG, GIF or WebP file.`);
-}
-
-// shortcut: file completeness is not checked and unreadable dimensions are accepted, upgrade when providers reject such images.
-async function loadImage(path: string, signal?: AbortSignal): Promise<ImageContent> {
-  const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
-  try {
-    const stats = await handle.stat();
-    if (!stats.isFile()) throw notImage(path);
-    const header = Buffer.alloc(12);
-    const { bytesRead } = await handle.read(header, 0, header.length, 0);
-    const mimeType = detectMimeType(header.subarray(0, bytesRead));
-    if (!mimeType) throw notImage(path);
-    if (base64Size(stats.size) >= maxBase64Size)
-      throw tooLarge(path, `base64 data must be below 4.5 MiB (${maxBase64Size} bytes)`);
-    const data = await handle.readFile({ signal });
-    const base64Data = data.toString('base64');
-    const dimensions = getImageDimensions(base64Data, mimeType);
-    if (dimensions && (dimensions.widthPx > maxImageSide || dimensions.heightPx > maxImageSide))
-      throw tooLarge(
-        path,
-        `${dimensions.widthPx}x${dimensions.heightPx}px exceeds the ${maxImageSide}x${maxImageSide}px limit`,
-      );
-    return { type: 'image', data: base64Data, mimeType };
-  } finally {
-    await handle.close();
-  }
-}
 
 function bashArgv(command: string): [string, string[]] {
   const { bash } = readSettings();
@@ -174,7 +114,7 @@ export default function register(api: ExtensionAPI) {
         for (const path of images) {
           const resolved = resolve(ctx.cwd, path);
           try {
-            const image = await loadImage(resolved, signal);
+            const image = await loadImage(resolved, { signal });
             content.push(
               { type: 'text', text: `Read image file ${path} [${image.mimeType}]` },
               image,

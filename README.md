@@ -72,6 +72,8 @@ slopq attach "$id"   # ctrl+c detaches, /help lists commands
 slopq last "$id"     # print the latest answer
 ```
 
+`slopq send "$id" --image shot.png "what is wrong here?"` attaches an image, and Ctrl+V in `slopq attach` pastes a clipboard image.
+
 `slopq --help` lists everything else, and `slopq <command> --help` explains it.
 
 ## recipes

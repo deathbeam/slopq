@@ -11,6 +11,7 @@ export type {
   NextRequest,
   PromptOptions,
   RunOptions,
+  SendOptions,
   SessionOperation,
   Slopq,
   SlopqContext,
@@ -37,6 +38,7 @@ export type {
 
 export type { FileLockOptions } from './lock.ts';
 export { withFileLock } from './lock.ts';
+export { loadImage, type LoadImageOptions } from './image.ts';
 export type { ListModelsOptions } from './models.ts';
 
 export {

@@ -60,6 +60,9 @@ import {
   usage,
 } from '../support/transcript-fixture.ts';
 
+const png =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEX/AAAZ4gk3AAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==';
+
 async function waitFooter(
   screen: Awaited<ReturnType<typeof attached>>,
   state: SessionState,
@@ -2142,4 +2145,169 @@ test('PTY help lists the attach commands', async (t) => {
   assert.deepEqual(messages(id), []);
   screen.type('\x03');
   await screen.done();
+});
+
+test('PTY Ctrl+V pastes clipboard images, sends markers and drops deleted ones', async (t) => {
+  const h = localHome(t);
+  const { env, ok, messages, idle } = h;
+  h.fake();
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const bin = join(env.HOME, 'bin');
+  mkdirSync(bin);
+  const image = join(env.HOME, 'clip.png');
+  writeFileSync(image, Buffer.from(png, 'base64'));
+  writeFileSync(join(bin, 'wl-paste'), '#!/bin/sh\ncat "$WL_PASTE_IMAGE"\n', { mode: 0o755 });
+  env.PATH = `${bin}:${env.PATH}`;
+  env.WAYLAND_DISPLAY = 'wayland-test';
+  env.WL_PASTE_IMAGE = image;
+  const screen = await attached(t, env, id);
+
+  screen.type('look ');
+  screen.type('\x16');
+  await until(() => screen.text().includes('[image 1]'));
+  screen.type('\r');
+  await until(() => messages(id).some((message) => message.role === 'user'));
+  await idle(id);
+  assert.deepEqual(
+    (await Array.fromAsync(slopq.messages(id))).find((message) => message.role === 'user')?.content,
+    [
+      { type: 'text', text: 'look [image 1]' },
+      { type: 'image', data: png, mimeType: 'image/png' },
+    ],
+  );
+
+  writeFileSync(image, 'not an image');
+  const invalidAt = screen.text().length;
+  screen.type('\x16');
+  await until(() => screen.text().slice(invalidAt).includes('not a PNG, JPEG, GIF or WebP file'));
+
+  writeFileSync(image, Buffer.from(png, 'base64'));
+  const pasteAt = screen.text().length;
+  screen.type('\x16');
+  await until(() => screen.text().slice(pasteAt).includes('[image 2]'));
+  screen.type('\x7f'.repeat('[image 2]'.length));
+  screen.type('plain\r');
+  await until(() => messages(id).filter((message) => message.role === 'user').length === 2);
+  await idle(id);
+  const users = (await Array.fromAsync(slopq.messages(id))).filter(
+    (message) => message.role === 'user',
+  );
+  assert.deepEqual(users[1]?.content, [{ type: 'text', text: 'plain' }]);
+
+  rmSync(image);
+  const missingAt = screen.text().length;
+  screen.type('\x16');
+  await until(() => screen.text().slice(missingAt).includes('No image on the clipboard'));
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY history recall sends a pasted image again', async (t) => {
+  const h = localHome(t);
+  const { env, ok, messages, idle } = h;
+  h.fake();
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const bin = join(env.HOME, 'bin');
+  mkdirSync(bin);
+  const image = join(env.HOME, 'clip.png');
+  writeFileSync(image, Buffer.from(png, 'base64'));
+  writeFileSync(join(bin, 'wl-paste'), '#!/bin/sh\ncat "$WL_PASTE_IMAGE"\n', { mode: 0o755 });
+  env.PATH = `${bin}:${env.PATH}`;
+  env.WAYLAND_DISPLAY = 'wayland-test';
+  env.WL_PASTE_IMAGE = image;
+  const screen = await attached(t, env, id);
+
+  screen.type('again ');
+  screen.type('\x16');
+  await until(() => screen.text().includes('[image 1]'));
+  screen.type('\r');
+  await until(() => messages(id).some((message) => message.role === 'user'));
+  await idle(id);
+
+  screen.type('\x1b[A');
+  await sleep(100);
+  screen.type('\r');
+  await until(() => messages(id).filter((message) => message.role === 'user').length === 2);
+  await idle(id);
+  const users = (await Array.fromAsync(slopq.messages(id))).filter(
+    (message) => message.role === 'user',
+  );
+  for (const user of users) {
+    assert.deepEqual(user.content, [
+      { type: 'text', text: 'again [image 1]' },
+      { type: 'image', data: png, mimeType: 'image/png' },
+    ]);
+  }
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY Ctrl+V without clipboard access shows a message', async (t) => {
+  const h = home(t);
+  const { env, fake, ok, messages } = h;
+  fake();
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+  const before = screen.text().length;
+  screen.type('\x16');
+  await until(() => screen.text().slice(before).includes('Clipboard access is not available'));
+  assert.deepEqual(messages(id), []);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY Enter during a clipboard paste waits for the paste and ignores repeat Ctrl+V', async (t) => {
+  const h = localHome(t);
+  const { env, ok, messages, idle } = h;
+  h.fake();
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const bin = join(env.HOME, 'bin');
+  mkdirSync(bin);
+  const image = join(env.HOME, 'clip.png');
+  const started = join(env.HOME, 'wl-paste-started');
+  const gate = join(env.HOME, 'wl-paste-gate');
+  writeFileSync(image, Buffer.from(png, 'base64'));
+  writeFileSync(
+    join(bin, 'wl-paste'),
+    '#!/bin/sh\n: > "$WL_PASTE_STARTED"\nwhile [ -e "$WL_PASTE_GATE" ]; do sleep 0.02; done\ncat "$WL_PASTE_IMAGE"\n',
+    { mode: 0o755 },
+  );
+  env.PATH = `${bin}:${env.PATH}`;
+  env.WAYLAND_DISPLAY = 'wayland-test';
+  env.WL_PASTE_IMAGE = image;
+  env.WL_PASTE_STARTED = started;
+  env.WL_PASTE_GATE = gate;
+  writeFileSync(gate, '');
+  const screen = await attached(t, env, id);
+
+  screen.type('look ');
+  screen.type('\x16');
+  await until(() => existsSync(started));
+  screen.type('\x16');
+  screen.type('\r');
+  await sleep(200);
+  assert.deepEqual(h.pending(id), []);
+  assert.deepEqual(messages(id), []);
+
+  const markerAt = screen.text().length;
+  rmSync(gate);
+  await until(() => screen.text().slice(markerAt).includes('[image 1]'));
+  screen.type('\r');
+  await until(() => messages(id).filter((message) => message.role === 'user').length === 1);
+  await idle(id);
+  assert.deepEqual(
+    (await Array.fromAsync(slopq.messages(id))).find((message) => message.role === 'user')?.content,
+    [
+      { type: 'text', text: 'look [image 1]' },
+      { type: 'image', data: png, mimeType: 'image/png' },
+    ],
+  );
+
+  writeFileSync(gate, '');
+  rmSync(started);
+  screen.type('\x16');
+  await until(() => existsSync(started));
+  screen.type('\x03');
+  await screen.done();
+  assert.equal(messages(id).filter((message) => message.role === 'user').length, 1);
 });

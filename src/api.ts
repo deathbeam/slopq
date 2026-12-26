@@ -7,6 +7,7 @@ import type { Api, AuthInteraction, Model, Models, TranscriptContext } from '@ea
 
 import { type LoginOptions, login, logout } from './auth.ts';
 import { requireDirectory } from './config.ts';
+import { loadImage } from './image.ts';
 import { createEventWriter, loadImages, parseRecords, readBatches } from './log.ts';
 import type { ListModelsOptions, ProviderStatus } from './models.ts';
 import { type AgentInfo, listAgents, readAgent } from './project.ts';
@@ -50,6 +51,11 @@ export interface ListSessionsOptions {
   after?: number;
   before?: number;
   signal?: AbortSignal;
+}
+
+export interface SendOptions {
+  /** Image paths relative to the session cwd when scoped, else the process cwd, or image bytes. */
+  images?: (string | Uint8Array)[];
 }
 
 export interface EventsOptions {
@@ -239,8 +245,17 @@ export function createSlopq(session?: SessionConfig | Session) {
       const { composeSystemPrompt } = await import('./extensions.ts');
       return composeSystemPrompt(parsed.agent, parsed.systemPrompt, directory);
     },
-    async send(id: string, text: string): Promise<string | undefined> {
-      return send(id, text, persistentParent()?.id);
+    async send(
+      id: string,
+      text: string,
+      { images }: SendOptions = {},
+    ): Promise<string | undefined> {
+      const parentId = persistentParent()?.id;
+      if (!images?.length) return send(id, text, parentId);
+      if (typeof text !== 'string' || !text.trim()) throw new Error('Images require prompt text');
+      const cwd = parent?.cwd ?? process.cwd();
+      const loaded = await Promise.all(images.map((image) => loadImage(image, { cwd })));
+      return send(id, text, parentId, loaded);
     },
     async wait(id: string): Promise<void> {
       return wait(id, persistentParent()?.id);

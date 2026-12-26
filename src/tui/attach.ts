@@ -1,10 +1,13 @@
+import { execFile } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { promisify } from 'node:util';
 
 import {
   Container,
+  getNativeClipboard,
   isKeyRelease,
   matchesKey,
   ProcessTerminal,
@@ -20,6 +23,7 @@ import { createSlopq } from '../api.ts';
 import { builtinCommands, type CommandRouter, installCommand } from '../commands.ts';
 import { isMissing } from '../config.ts';
 import type { CommandContext } from '../extensions.ts';
+import { loadImage } from '../image.ts';
 import { logPollMs } from '../log.ts';
 import { readSessionState } from '../runner.ts';
 import {
@@ -34,6 +38,10 @@ import { errorText, formatTokens, oneLine, sanitizeText, sessionSubject } from '
 import { createTerminalInteraction } from './auth-prompt.ts';
 import { CompletionEditor, createCompletion, tokenize, visibleCommands } from './completion.ts';
 import { dim, Panel, Transcript } from './transcript.ts';
+
+const clipboardTimeoutMs = 2000;
+const maxClipboardBytes = 4.5 * 1024 * 1024;
+const execFileAsync = promisify(execFile);
 
 type FooterOptions = {
   width: number;
@@ -55,6 +63,41 @@ function readLiveThinking(dir: string, { runId, pid }: { runId: string; pid: num
   } catch {
     return '';
   }
+}
+
+async function readWlPaste(signal: AbortSignal): Promise<Uint8Array | null | undefined> {
+  try {
+    const { stdout } = await execFileAsync('wl-paste', ['--type', 'image/png'], {
+      encoding: 'buffer',
+      timeout: clipboardTimeoutMs,
+      maxBuffer: maxClipboardBytes,
+      signal,
+    });
+    return stdout.length ? stdout : null;
+  } catch (error) {
+    const failure = error as NodeJS.ErrnoException & { killed?: boolean };
+    if (failure.code === 'ENOENT') return undefined;
+    if (failure.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')
+      throw new Error('Clipboard image is too large');
+    if (failure.killed) throw new Error('Reading the clipboard image timed out');
+    if (typeof failure.code === 'number') return null;
+    throw error;
+  }
+}
+
+// shortcut: Wayland paste asks for image/png only, add type negotiation if other clipboard formats matter.
+async function readClipboardImage(signal: AbortSignal): Promise<Uint8Array | null> {
+  signal.throwIfAborted();
+  if (process.env.WAYLAND_DISPLAY) {
+    const pasted = await readWlPaste(signal);
+    if (pasted !== undefined) return pasted;
+  }
+  const clipboard = getNativeClipboard();
+  if (!clipboard) throw new Error('Clipboard access is not available');
+  const image = await clipboard.getImage();
+  signal.throwIfAborted();
+  if (image === undefined) throw new Error('Clipboard access is not available');
+  return image;
 }
 
 export class PendingInputs extends Container {
@@ -189,6 +232,9 @@ export async function attach(
   const commandOutput = new Container();
   pinned.children.push(liveThinking, thinkingGap, pending, commandOutput);
   const editor = new CompletionEditor(tui, theme.editor, { paddingX: 1 });
+  const pastedImages = new Map<number, Uint8Array>();
+  let pasting = false;
+  let activeTask: ReturnType<typeof runCommand>;
   let state: SessionState | undefined;
   let stateLoop: Promise<void> | undefined;
   let running = false;
@@ -377,13 +423,43 @@ export async function attach(
 
   function send(text: string) {
     clearOutput();
-    slopq.send(id, text).catch((error: unknown) => {
+    const images = [...pastedImages]
+      .filter(([number]) => text.includes(`[image ${number}]`))
+      .map(([, image]) => image);
+    slopq.send(id, text, images.length ? { images } : undefined).catch((error: unknown) => {
       if (signal.aborted) return;
       transcript.error(error instanceof Error ? error.message : undefined);
       tui.requestRender();
     });
   }
-  let activeTask: ReturnType<typeof runCommand>;
+  function syncSubmit() {
+    editor.disableSubmit = pasting || activeTask !== undefined;
+  }
+  async function pasteImage() {
+    if (pasting) return;
+    pasting = true;
+    syncSubmit();
+    try {
+      const bytes = await readClipboardImage(signal);
+      if (!running || signal.aborted) return;
+      if (!bytes) {
+        showOutput('Ctrl+V', '', 'No image on the clipboard');
+        return;
+      }
+      await loadImage(bytes, { name: 'on the clipboard', signal });
+      if (!running || signal.aborted) return;
+      const number = pastedImages.size + 1;
+      pastedImages.set(number, bytes);
+      editor.insertTextAtCursor(`[image ${number}]`);
+      tui.requestRender();
+    } catch (error) {
+      if (!running || signal.aborted) return;
+      showOutput('Ctrl+V', '', error instanceof Error ? error.message : String(error));
+    } finally {
+      pasting = false;
+      syncSubmit();
+    }
+  }
   editor.onSubmit = (text) => {
     resetCache();
     if (!text) return;
@@ -395,7 +471,7 @@ export async function attach(
     activeTask = task
       .finally(() => {
         activeTask = undefined;
-        editor.disableSubmit = false;
+        syncSubmit();
         if (!signal.aborted) tui.requestRender();
       })
       .catch(fail);
@@ -406,6 +482,10 @@ export async function attach(
     if (matchesKey(data, 'ctrl+o')) {
       transcript.toggle();
       tui.requestRender();
+      return { consume: true };
+    }
+    if (matchesKey(data, 'ctrl+v')) {
+      void pasteImage();
       return { consume: true };
     }
     if (matchesKey(data, 'ctrl+c') || (matchesKey(data, 'ctrl+d') && !editor.getText())) {

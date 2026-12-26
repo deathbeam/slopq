@@ -100,8 +100,16 @@ async function main() {
     .description('Send a prompt to a session (reads stdin when text is omitted)')
     .argument('<id>', 'session ID')
     .argument('[text]', 'prompt text')
-    .action(async (id, text) => {
-      const requestId = await slopq.send(id, text ?? (await readText(process.stdin)));
+    .option(
+      '--image <path>',
+      'attach an image file, repeat for more',
+      (value: string, previous: string[]) => [...previous, value],
+      [],
+    )
+    .action(async (id, text, options: { image: string[] }) => {
+      const requestId = await slopq.send(id, text ?? (await readText(process.stdin)), {
+        images: options.image,
+      });
       if (requestId) console.log(requestId);
     });
 
