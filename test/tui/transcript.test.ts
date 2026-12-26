@@ -6,10 +6,10 @@ import { stripVTControlCharacters as plain } from 'node:util';
 import type { JsonObject } from '@earendil-works/pi-ai';
 import { getCapabilities, setCapabilities, Text, visibleWidth } from '@earendil-works/pi-tui';
 
-import { parseRecords } from '../src/log.ts';
-import type { SessionEvent } from '../src/session.ts';
-import { Panel, Transcript } from '../src/tui/transcript.ts';
-import { home } from './home.ts';
+import { parseRecords } from '../../src/log.ts';
+import type { SessionEvent } from '../../src/session.ts';
+import { Panel, Transcript } from '../../src/tui/transcript.ts';
+import { home } from '../support/home.ts';
 import {
   assistant,
   call,
@@ -19,7 +19,7 @@ import {
   result,
   start,
   usage,
-} from './transcript-fixture.ts';
+} from '../support/transcript-fixture.ts';
 
 // Replay intentionally incomplete log records, including legacy assistant_end text.
 function replay(transcript: Transcript, ...events: EventFixture[]) {

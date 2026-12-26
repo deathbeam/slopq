@@ -36,9 +36,9 @@ import {
 } from '../src/log.ts';
 import { listSessions } from '../src/runner.ts';
 import { createSession, loadSession } from '../src/session.ts';
-import { freshAgent } from './agent.ts';
-import { faux } from './faux.ts';
-import { localHome } from './home.ts';
+import { freshAgent } from './support/agent.ts';
+import { faux } from './support/faux.ts';
+import { localHome } from './support/home.ts';
 
 test('listing, tail lookup and event recovery read only edge blocks, including oversized and torn records', async (t) => {
   const { ok, path } = localHome(t);

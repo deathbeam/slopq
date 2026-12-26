@@ -8,8 +8,8 @@ import {
   validateToolArguments,
 } from '@earendil-works/pi-ai';
 
-import { createSlopq } from '../src/api.ts';
-import { bindTools, createRuntime, type ExtensionContext } from '../src/extensions.ts';
+import { createSlopq } from '../../src/api.ts';
+import { bindTools, createRuntime, type ExtensionContext } from '../../src/extensions.ts';
 import { home } from './home.ts';
 
 export const cap = 50 * 1024;

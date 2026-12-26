@@ -20,8 +20,13 @@ import { promisify } from 'node:util';
 
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 
-import { createEventWriter } from '../src/log.ts';
-import type { SessionEvent, SessionMessage, SessionMeta, SessionStatus } from '../src/session.ts';
+import { createEventWriter } from '../../src/log.ts';
+import type {
+  SessionEvent,
+  SessionMessage,
+  SessionMeta,
+  SessionStatus,
+} from '../../src/session.ts';
 
 interface SessionFiles {
   meta: SessionMeta;
@@ -34,7 +39,7 @@ interface Logs {
 }
 
 export const noFetch = `globalThis.fetch = async (url) => { throw new Error('unexpected fetch ' + String(url)); };`;
-export const bin = fileURLToPath(new URL('../bin/slopq.ts', import.meta.url));
+export const bin = fileURLToPath(new URL('../../bin/slopq.ts', import.meta.url));
 
 const exec = promisify(execFile);
 

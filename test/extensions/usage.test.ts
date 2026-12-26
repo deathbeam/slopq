@@ -6,8 +6,8 @@ import { slopq } from 'slopq';
 
 import { createSlopq } from '../../src/api.ts';
 import { createSession, loadSession } from '../../src/session.ts';
-import { bin, home, localHome, scriptSync } from '../home.ts';
-import { assistantUsage, lines } from '../transcript-fixture.ts';
+import { bin, home, localHome, scriptSync } from '../support/home.ts';
+import { assistantUsage, lines } from '../support/transcript-fixture.ts';
 
 test('usage CLI aggregates calls by model and applies exact boundaries', (t) => {
   const { ok, path, markUsed } = localHome(t);

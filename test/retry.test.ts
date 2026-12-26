@@ -22,9 +22,9 @@ import { configDir, readSettings } from '../src/config.ts';
 import { builtins } from '../src/models.ts';
 import { type RetrySettings, readRetrySettings, streamWithRetry } from '../src/retry.ts';
 import { createSession } from '../src/session.ts';
-import { freshAgent } from './agent.ts';
-import { localHome, until, writeAgent } from './home.ts';
-import { earlyError, generatedStream, script } from './stream-fixture.ts';
+import { freshAgent } from './support/agent.ts';
+import { localHome, until, writeAgent } from './support/home.ts';
+import { earlyError, generatedStream, script } from './support/stream-fixture.ts';
 
 function environment(t: TestContext, retry?: RetrySettings) {
   const faux = fauxProvider({

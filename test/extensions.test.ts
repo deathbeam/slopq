@@ -10,12 +10,12 @@ import {
   fauxToolCall,
 } from '@earendil-works/pi-ai';
 
-import { run } from '../../src/agent.ts';
-import { createRuntime, type Runtime } from '../../src/extensions.ts';
-import { builtins } from '../../src/models.ts';
-import { type SessionOptions, sessionConfig } from '../../src/session.ts';
-import { bin, home, localHome, noFetch, scriptSync } from '../home.ts';
-import { toolHome } from '../tool-helpers.ts';
+import { run } from '../src/agent.ts';
+import { createRuntime, type Runtime } from '../src/extensions.ts';
+import { builtins } from '../src/models.ts';
+import { type SessionOptions, sessionConfig } from '../src/session.ts';
+import { bin, home, localHome, noFetch, scriptSync } from './support/home.ts';
+import { call, toolHome } from './support/tool-helpers.ts';
 
 const pi = import.meta.resolve('@earendil-works/pi-ai');
 
@@ -417,11 +417,11 @@ test('copied user extensions resolve slopq and pi-ai from the source package', (
   mkdirSync(directory, { recursive: true });
   for (const name of ['anthropic', 'combo', 'inferhub', 'mistral', 'opencode']) {
     copyFileSync(
-      new URL(`../../extensions/providers/${name}.ts`, import.meta.url),
+      new URL(`../extensions/providers/${name}.ts`, import.meta.url),
       join(directory, `${name}.ts`),
     );
   }
-  copyFileSync(new URL('../../extensions/plan.ts', import.meta.url), join(directory, 'plan.ts'));
+  copyFileSync(new URL('../extensions/plan.ts', import.meta.url), join(directory, 'plan.ts'));
   h.preload(noFetch);
   const result = h.cli(['models', 'mistral']);
   assert.equal(result.status, 0, result.stderr);
@@ -456,4 +456,57 @@ test('a user extension cannot borrow other packages from slopq', (t) => {
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /^mistral\//m);
   assert.match(result.stderr, /bad.mjs.*Cannot find package 'commander'/);
+});
+
+function worker(task: string, agent?: string) {
+  return call('worker', agent === undefined ? { task } : { task, agent });
+}
+
+test('XDG tools register, but project extensions and unlisted tools stay unavailable', (t) => {
+  const { env, agentDir, cli, ok, extension } = toolHome(t);
+  extension(
+    'where.mjs',
+    `export default api => api.registerTool({
+    name: 'where', label: 'Where', description: 'Show agent and cwd', parameters: { type: 'object', properties: {} },
+    async execute(_id, _args, _signal, _update, ctx) { return { content: [{ type: 'text', text: ctx.session.agent + ':' + ctx.cwd }] }; }
+  })`,
+  );
+  writeFileSync(join(agentDir, 'tester.md'), '---\ntools: [where]\n---\nTest');
+  assert.equal(
+    ok(['run', call('where', {}), '--agent', 'tester', '--model', 'faux/faux-1']),
+    `tester:${env.HOME}\n`,
+  );
+  assert.match(
+    ok(['run', call('where', {}), '--agent', 'default', '--model', 'faux/faux-1']),
+    /Tool where not found/,
+  );
+  assert.match(
+    ok([
+      'run',
+      call('web_search', { query: 'x' }),
+      '--agent',
+      'orchestrator',
+      '--model',
+      'faux/faux-1',
+    ]),
+    /Tool web_search not found/,
+  );
+  assert.match(
+    ok(['run', worker('work'), '--agent', 'worker', '--model', 'faux/faux-1']),
+    /Tool worker not found/,
+  );
+  assert.match(
+    ok(['run', worker('work'), '--agent', 'orchestrator', '--model', 'faux/faux-1']),
+    /requires a persistent session/,
+  );
+  assert.equal(ok(['ls']), '');
+  mkdirSync(join(env.HOME, 'extensions'));
+  writeFileSync(join(env.HOME, 'extensions/local.mjs'), 'throw new Error("project code ran")');
+  writeFileSync(join(agentDir, 'tester.md'), '---\ntools: [local]\n---');
+  assert.match(
+    cli(['run', 'x', '--agent', 'tester', '--model', 'faux/faux-1']).stderr,
+    /Unknown tool: local/,
+  );
+  writeFileSync(join(agentDir, 'tester.md'), '---\ntools: [../local]\n---');
+  assert.match(cli(['new', '--agent', 'tester', '--model', 'faux/faux-1']).stderr, /Agent tools/);
 });

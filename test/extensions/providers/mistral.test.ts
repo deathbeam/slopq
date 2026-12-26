@@ -1,19 +1,32 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { arch, platform, release } from 'node:os';
+import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 
 import {
   type Api,
+  getSupportedThinkingLevels,
   type Model,
   normalizeContext,
   type Provider,
   type StreamOptions,
 } from '@earendil-works/pi-ai';
 
-import { createRuntime } from '../../src/extensions.ts';
-import { createSession } from '../../src/session.ts';
-import { localHome, runChild } from '../home.ts';
+import { run } from '../../../src/agent.ts';
+import { createRuntime } from '../../../src/extensions.ts';
+import { createRegistry, loadCachedModels } from '../../../src/models.ts';
+import { createSession, sessionConfig } from '../../../src/session.ts';
+import { freshAgent } from '../../support/agent.ts';
+import { localHome, runChild } from '../../support/home.ts';
+import {
+  cacheDirectory,
+  cacheFile,
+  json,
+  listFreshModels,
+  mistralCard,
+  mockFetch as mockModelFetch,
+} from '../../support/model-helpers.ts';
 
 function chunk(delta: Record<string, unknown>, finishReason: string | null = null) {
   return `data: ${JSON.stringify({
@@ -249,7 +262,7 @@ test('named sessions persist Mistral affinity across fresh runtimes and processe
   const affinity = requests[0].headers['x-affinity'];
   assert.equal(affinity, (requests[0].body.metadata as Record<string, string>).session_id);
 
-  const source = import.meta.resolve('../../src/extensions.ts');
+  const source = import.meta.resolve('../../../src/extensions.ts');
   const script = `
     import { createRuntime } from ${JSON.stringify(source)};
     globalThis.fetch = async (_input, init) => {
@@ -299,7 +312,7 @@ test('one-off Mistral affinity is process-local and rotates in a fresh process',
   );
   assert.equal(existsSync(h.env.XDG_STATE_HOME), false);
 
-  const source = import.meta.resolve('../../src/extensions.ts');
+  const source = import.meta.resolve('../../../src/extensions.ts');
   const output = await runChild(
     h.env,
     `
@@ -363,4 +376,130 @@ test('combo routing keeps provider-injected headers while shaping Mistral reques
   assert.equal(request.headers['x-affinity'], metadata.session_id);
   assert.notEqual(request.headers['x-affinity'], 'member-affinity');
   assert.equal(request.headers.authorization, 'Bearer mistral-key');
+});
+
+test('Mistral refresh adds only new chat models and preserves known cards offline', async (t) => {
+  const h = localHome(t);
+  h.env.MISTRAL_API_KEY = 'fake-mistral-secret';
+  const before = createRegistry().getModel('mistral', 'mistral-large-latest');
+  assert.ok(before);
+  let offline = false;
+  const fetchMock = mockModelFetch(t, (url, init) => {
+    if (offline) throw new Error(`Unexpected offline fetch: ${url}`);
+    assert.equal(url, 'https://api.mistral.ai/v1/models');
+    assert.equal(init.headers.authorization, 'Bearer fake-mistral-secret');
+    assert.equal(init.headers.accept, 'application/json');
+    return json({
+      data: [
+        mistralCard('mistral-large-latest', {
+          name: 'Hacked',
+          max_context_length: 1,
+          aliases: ['mistral-known-alias'],
+        }),
+        mistralCard('mistral-new-vision', {
+          name: 'Mistral New Vision',
+          aliases: ['mistral-new-alias', 'mistral-new-other-alias'],
+          max_context_length: 262144,
+          capabilities: { completion_chat: true, reasoning: true, vision: true },
+        }),
+        mistralCard('mistral-new-alias', { max_context_length: 1000 }),
+        mistralCard('mistral-known-alias', { max_context_length: 1000 }),
+        mistralCard('mistral-embed', {
+          max_context_length: 8192,
+          capabilities: { completion_chat: false },
+        }),
+        mistralCard('mistral-text', { max_context_length: 1000000 }),
+        { id: 'mistral-bad', name: 'Bad', capabilities: { completion_chat: true } },
+      ],
+    });
+  });
+
+  const ids = await listFreshModels('mistral', { refresh: true });
+  assert.equal(fetchMock.calls, 1);
+  for (const id of [
+    'mistral/mistral-large-latest',
+    'mistral/mistral-new-vision',
+    'mistral/mistral-text',
+  ])
+    assert.ok(ids.includes(id), id);
+  for (const id of [
+    'mistral/mistral-new-alias',
+    'mistral/mistral-known-alias',
+    'mistral/mistral-new-other-alias',
+    'mistral/mistral-embed',
+    'mistral/mistral-bad',
+  ])
+    assert.ok(!ids.includes(id), id);
+
+  const { registry } = await createRuntime();
+  await loadCachedModels(registry);
+  const known = registry.getModel('mistral', 'mistral-large-latest');
+  assert.ok(known);
+  assert.equal(known.name, before.name);
+  assert.deepEqual(known.cost, before.cost);
+  const vision = registry.getModel('mistral', 'mistral-new-vision');
+  assert.ok(vision);
+  assert.equal(vision.name, 'Mistral New Vision');
+  assert.equal(vision.api, 'mistral-conversations');
+  assert.equal(vision.provider, 'mistral');
+  assert.equal(vision.baseUrl, 'https://api.mistral.ai');
+  assert.deepEqual(vision.input, ['text', 'image']);
+  assert.deepEqual(vision.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+  assert.equal(vision.reasoning, true);
+  assert.deepEqual(vision.thinkingLevelMap, { off: 'none', low: 'low', high: 'high', max: 'max' });
+  assert.equal(vision.contextWindow, 262144);
+  assert.equal(vision.maxTokens, 131072);
+  assert.ok(getSupportedThinkingLevels(vision).includes('max'));
+  const text = registry.getModel('mistral', 'mistral-text');
+  assert.ok(text);
+  assert.deepEqual(text.input, ['text']);
+  assert.equal(text.reasoning, false);
+  assert.equal(text.thinkingLevelMap, undefined);
+  assert.equal(text.maxTokens, 131072);
+
+  const path = cacheFile(h.env, 'mistral');
+  const parsed = JSON.parse(readFileSync(path, 'utf8')) as {
+    models: { id: string; provider: string; baseUrl: string; api: string }[];
+  };
+  assert.deepEqual(
+    parsed.models.map((model) => model.id),
+    ['mistral-new-vision', 'mistral-text'],
+  );
+  for (const model of parsed.models) {
+    assert.equal(model.provider, 'mistral');
+    assert.equal(model.baseUrl, 'https://api.mistral.ai');
+    assert.equal(model.api, 'mistral-conversations');
+  }
+  assert.equal(statSync(path).mode & 0o777, 0o600);
+  assert.equal(statSync(join(h.env.XDG_CACHE_HOME, 'slopq')).mode & 0o777, 0o700);
+  assert.equal(statSync(cacheDirectory(h.env)).mode & 0o777, 0o700);
+  for (const name of readdirSync(cacheDirectory(h.env))) {
+    assert.ok(!name.endsWith('.tmp'));
+    assert.doesNotMatch(
+      readFileSync(join(cacheDirectory(h.env), name), 'utf8'),
+      /fake-mistral-secret/,
+    );
+  }
+
+  delete h.env.MISTRAL_API_KEY;
+  offline = true;
+  assert.ok((await listFreshModels('mistral')).includes('mistral/mistral-new-vision'));
+  assert.equal(fetchMock.calls, 1);
+  const agent = await freshAgent(sessionConfig({ model: 'mistral/mistral-new-vision' }));
+  assert.equal(agent.state.model?.id, 'mistral-new-vision');
+
+  h.extension(
+    'override.mjs',
+    `import { fauxProvider, fauxAssistantMessage } from '${import.meta.resolve('@earendil-works/pi-ai')}';
+    export default api => {
+      const faux = fauxProvider({ provider: 'mistral', models: [{ id: 'override-model' }] });
+      faux.setResponses([fauxAssistantMessage('override')]);
+      api.registerProvider(faux.provider);
+    };`,
+  );
+  assert.equal(
+    await run(sessionConfig({ model: 'mistral/override-model' }), 'hello', await createRuntime()),
+    'override',
+  );
+  assert.equal(fetchMock.calls, 1);
 });

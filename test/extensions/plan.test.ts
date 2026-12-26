@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import test, { type TestContext } from 'node:test';
+import test from 'node:test';
 
 import {
   contentText,
@@ -18,47 +18,9 @@ import {
   type JsonObject,
 } from '@earendil-works/pi-ai';
 
-import { listAgents } from '../../src/project.ts';
-import { sessionConfig } from '../../src/session.ts';
-import { home, localHome, runChild } from '../home.ts';
-import { emptyPlan, writePlan } from '../plan-fixture.ts';
-import { directTools, runTool } from '../tool-helpers.ts';
-
-async function planTools(t: TestContext) {
-  const h = localHome(t);
-  const project = join(h.env.HOME, 'project');
-  mkdirSync(project);
-  const tools = await directTools(
-    sessionConfig({ model: 'faux/faux-1', agent: 'orchestrator', cwd: project }),
-  );
-  return { ...h, project, tools };
-}
-
-test('bundled agents expose their tool inventories', async (t) => {
-  const { env, ok, json, project, tools } = await planTools(t);
-  const agents = listAgents(env.HOME);
-  assert.deepEqual(
-    agents.map(({ id }) => id),
-    ['default', 'explorer', 'orchestrator', 'researcher', 'reviewer', 'worker'],
-  );
-  assert.ok(!existsSync(join(project, '.pi')));
-  const plans = ['plan', 'plan_task', 'plan_update', 'plan_get', 'plan_list'];
-  for (const [agent, expected] of [
-    ['default', []],
-    ['explorer', ['bash']],
-    ['orchestrator', ['bash', 'worker', 'worker_list', 'worker_cancel', ...plans]],
-    ['researcher', ['bash', 'web_search', 'web_fetch']],
-    ['reviewer', ['bash']],
-    ['worker', ['bash', 'plan_get']],
-  ] as const) {
-    assert.deepEqual(agents.find((entry) => entry.id === agent)?.tools, expected);
-    const args = agent === 'default' ? [] : ['--agent', agent];
-    const id = ok(['new', ...args, '--cwd', project, '--model', 'faux/faux-1']).trim();
-    assert.deepEqual(json(id, 'meta').tools, expected);
-  }
-  for (const name of plans) assert.ok(tools.has(name), name);
-  assert.ok(!existsSync(join(project, '.pi')));
-});
+import { home, runChild } from '../support/home.ts';
+import { emptyPlan, planTools, writePlan } from '../support/plan-fixture.ts';
+import { runTool } from '../support/tool-helpers.ts';
 
 test('five plan tools run through a faux agent under the git root and keep Pi file shape', async (t) => {
   const { env, agentDir, fake, ok, idle, messages } = home(t);

@@ -34,9 +34,15 @@ import {
   type SessionMessage,
   sessionDir,
 } from '../src/session.ts';
-import { freshAgent } from './agent.ts';
-import { until } from './home.ts';
-import { type Call, earlyError, generatedStream, script, streamHome } from './stream-fixture.ts';
+import { freshAgent } from './support/agent.ts';
+import { until } from './support/home.ts';
+import {
+  type Call,
+  earlyError,
+  generatedStream,
+  script,
+  streamHome,
+} from './support/stream-fixture.ts';
 
 function user(text: string, timestamp = 1): SessionMessage {
   return {

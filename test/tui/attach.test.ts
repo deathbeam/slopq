@@ -17,12 +17,12 @@ import { Text, visibleWidth } from '@earendil-works/pi-tui';
 import { Command } from 'commander';
 import { slopq } from 'slopq';
 
-import { createSlopq } from '../src/api.ts';
-import { builtinCommands, installCommand } from '../src/commands.ts';
-import { createSession, type Session, type SessionState } from '../src/session.ts';
-import { sessionSubject } from '../src/text.ts';
-import { PendingInputs, renderFooter } from '../src/tui/attach.ts';
-import { Transcript } from '../src/tui/transcript.ts';
+import { createSlopq } from '../../src/api.ts';
+import { builtinCommands, installCommand } from '../../src/commands.ts';
+import { createSession, type Session, type SessionState } from '../../src/session.ts';
+import { sessionSubject } from '../../src/text.ts';
+import { PendingInputs, renderFooter } from '../../src/tui/attach.ts';
+import { Transcript } from '../../src/tui/transcript.ts';
 import {
   attached,
   attachFixture,
@@ -36,8 +36,8 @@ import {
   tty,
   userTexts,
   wrapFlock,
-} from './attach-helpers.ts';
-import { authPath, readAuth } from './auth-fixture.ts';
+} from '../support/attach-helpers.ts';
+import { authPath, readAuth } from '../support/auth-fixture.ts';
 import {
   createdSession,
   holdRunnerLock,
@@ -47,8 +47,8 @@ import {
   writeAgent,
   writeAgents,
   writeSkill,
-} from './home.ts';
-import { emptyPlan, writePlan } from './plan-fixture.ts';
+} from '../support/home.ts';
+import { emptyPlan, writePlan } from '../support/plan-fixture.ts';
 import {
   assistant,
   assistantUsage,
@@ -58,7 +58,7 @@ import {
   result,
   start,
   usage,
-} from './transcript-fixture.ts';
+} from '../support/transcript-fixture.ts';
 
 async function waitFooter(
   screen: Awaited<ReturnType<typeof attached>>,
@@ -377,7 +377,7 @@ test('PTY batches sorted sanitized previews into separate transcript entries', a
   const h = home(t);
   const { env, ok, path, idle } = h;
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  env.NODE_OPTIONS = `--import=${new URL('./runner-fixture.ts', import.meta.url).href}`;
+  env.NODE_OPTIONS = `--import=${new URL('../support/runner-fixture.ts', import.meta.url).href}`;
   const gate = join(env.HOME, 'tool');
   writeFileSync(gate, '');
   t.after(() => rmSync(gate, { force: true }));
@@ -512,7 +512,7 @@ test('PTY footer follows a normal run from running back to idle', async (t) => {
   const h = home(t);
   const { env, ok, idle } = h;
   h.fake();
-  env.NODE_OPTIONS = `${env.NODE_OPTIONS} --import=${new URL('./runner-fixture.ts', import.meta.url).href}`;
+  env.NODE_OPTIONS = `${env.NODE_OPTIONS} --import=${new URL('../support/runner-fixture.ts', import.meta.url).href}`;
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const gate = join(env.HOME, 'tool');
   writeFileSync(gate, '');
@@ -1046,7 +1046,7 @@ test('PTY streams while editing, expands offscreen details, and detaches without
       result('x', '1\n2\n3\n4\n5\nhidden detail', 2500),
     ),
   );
-  env.NODE_OPTIONS = `--import=${new URL('./runner-fixture.ts', import.meta.url)}`;
+  env.NODE_OPTIONS = `--import=${new URL('../support/runner-fixture.ts', import.meta.url)}`;
   const screen = tty(t, env, id);
   await until(() => screen.text().includes('Took 2.5s'));
   assert.ok(!screen.text().includes('hidden detail'));
@@ -1103,7 +1103,7 @@ test('PTY shows all live thinking above the editor until the answer starts', asy
   const h = home(t);
   const { env, ok, path, idle } = h;
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  env.NODE_OPTIONS = `--import=${new URL('./runner-fixture.ts', import.meta.url).href}`;
+  env.NODE_OPTIONS = `--import=${new URL('../support/runner-fixture.ts', import.meta.url).href}`;
   function gate(name: string) {
     return join(env.HOME, name);
   }
@@ -1601,7 +1601,7 @@ test('PTY interrupt and clear use the attached session without entering chat', a
   h.fake();
   attachFixture(h);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  env.NODE_OPTIONS = `${env.NODE_OPTIONS} --import=${new URL('./runner-fixture.ts', import.meta.url).href}`;
+  env.NODE_OPTIONS = `${env.NODE_OPTIONS} --import=${new URL('../support/runner-fixture.ts', import.meta.url).href}`;
   const gate = join(env.HOME, 'tool');
   writeFileSync(gate, '');
   const screen = tty(t, env, id);
@@ -1643,7 +1643,7 @@ test('PTY interrupt and clear use the attached session without entering chat', a
 
 test('PTY switches sessions while the first keeps working and leaks no listeners', async (t) => {
   const { env, ok, path, messages, idle, json } = home(t);
-  env.NODE_OPTIONS = `--import=${new URL('./runner-fixture.ts', import.meta.url)}`;
+  env.NODE_OPTIONS = `--import=${new URL('../support/runner-fixture.ts', import.meta.url)}`;
   const first = ok(['new', '--model', 'faux/faux-1']).trim();
   const second = ok(['new', '--model', 'faux/faux-1']).trim();
   appendFileSync(path(second, 'events.jsonl'), lines({ type: 'user', text: 'second log' }));

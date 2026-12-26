@@ -31,16 +31,16 @@ import {
   sessionDir,
 } from '../src/session.ts';
 import { Transcript } from '../src/tui/transcript.ts';
-import { freshAgent } from './agent.ts';
-import { bin, holdRunnerLock, home, localHome, runChild, until, withEnv } from './home.ts';
+import { freshAgent } from './support/agent.ts';
+import { bin, holdRunnerLock, home, localHome, runChild, until, withEnv } from './support/home.ts';
 
-const gate = `--import=${new URL('./gate-fixture.ts', import.meta.url)}`;
+const gate = `--import=${new URL('./support/gate-fixture.ts', import.meta.url)}`;
 
 function session(t: TestContext, agent = 'default') {
   const h = home(t);
   const { env, ok } = h;
   const id = ok(['new', '--agent', agent, '--model', 'faux/faux-1']).trim();
-  env.NODE_OPTIONS = `--import=${new URL('./runner-fixture.ts', import.meta.url)}`;
+  env.NODE_OPTIONS = `--import=${new URL('./support/runner-fixture.ts', import.meta.url)}`;
   function file(name: string) {
     return join(env.HOME, name);
   }
@@ -416,7 +416,7 @@ test('assistant_end uses the stream model window after a prepareRequest switch',
 
 test('assistant_end omits non-finite combo context windows', async (t) => {
   const h = home(t);
-  h.env.NODE_OPTIONS = `--import=${new URL('./runner-fixture.ts', import.meta.url).href}`;
+  h.env.NODE_OPTIONS = `--import=${new URL('./support/runner-fixture.ts', import.meta.url).href}`;
   h.settings({ combo: { empty: ['missing/a'] } });
   const id = h.ok(['new', '--model', 'combo/empty']).trim();
   h.ok(['send', id, 'goal']);
@@ -888,7 +888,7 @@ test('a probe surviving SIGKILL of the observer keeps send behind the directory 
 
 test('an idle parent waiter stays for a future worker report', async (t) => {
   const s = session(t, 'orchestrator');
-  s.env.NODE_OPTIONS = `${gate} --import=${new URL('./tools-fixture.ts', import.meta.url)}`;
+  s.env.NODE_OPTIONS = `${gate} --import=${new URL('./support/tools-fixture.ts', import.meta.url)}`;
   const first = s.send(
     JSON.stringify(fauxToolCall('worker', { task: 'assigned task', model: 'faux/faux-1' })),
   );
@@ -962,7 +962,7 @@ test('readSessionState follows worker links, skips dangling links and honors par
 test('wait includes active workers for CLI and client until the parent handles the report', async (t) => {
   const s = session(t, 'orchestrator');
   withEnv(t, s.env);
-  s.env.NODE_OPTIONS = `${gate} --import=${new URL('./tools-fixture.ts', import.meta.url)}`;
+  s.env.NODE_OPTIONS = `${gate} --import=${new URL('./support/tools-fixture.ts', import.meta.url)}`;
   s.send(JSON.stringify(fauxToolCall('worker', { task: 'assigned task', model: 'faux/faux-1' })));
   await s.idle();
   await s.wait('ready');
@@ -993,7 +993,7 @@ test('wait includes active workers for CLI and client until the parent handles t
 test('wait and ls include a running grandchild below an idle worker', async (t) => {
   const s = session(t);
   withEnv(t, s.env);
-  s.env.NODE_OPTIONS = `${gate} --import=${new URL('./tools-fixture.ts', import.meta.url)}`;
+  s.env.NODE_OPTIONS = `${gate} --import=${new URL('./support/tools-fixture.ts', import.meta.url)}`;
   const parent = createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
   const worker = createSession({}, loadSession(parent.id));
   const grandchild = createSession({}, loadSession(worker.id));

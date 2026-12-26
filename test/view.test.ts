@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 
 import type { SessionEvent } from '../src/session.ts';
-import { bin, home, until } from './home.ts';
+import { bin, home, until } from './support/home.ts';
 
 function viewer(t: TestContext, env: ReturnType<typeof home>['env'], ...args: string[]) {
   const child = spawn(process.execPath, [bin, ...args], { env, cwd: env.HOME, timeout: 15000 });
@@ -96,7 +96,7 @@ test('EOF detaches the last viewer without cancelling an active tool or its runn
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const gate = join(env.HOME, 'tool');
   const attached = viewer(t, env, 'attach', id);
-  env.NODE_OPTIONS = `--import=${new URL('./runner-fixture.ts', import.meta.url)}`;
+  env.NODE_OPTIONS = `--import=${new URL('./support/runner-fixture.ts', import.meta.url)}`;
   writeFileSync(gate, '');
   try {
     ok(['send', id, 'tool']);

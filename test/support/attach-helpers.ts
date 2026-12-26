@@ -7,7 +7,7 @@ import type { TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { stripVTControlCharacters as plain } from 'node:util';
 
-import type { SessionMessage } from '../src/session.ts';
+import type { SessionMessage } from '../../src/session.ts';
 import { bin, holdRunnerLock, home, until } from './home.ts';
 
 export { plain };

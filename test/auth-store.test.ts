@@ -30,8 +30,8 @@ import { FileCredentialStore } from '../src/auth-store.ts';
 import { stateDir } from '../src/config.ts';
 import { withFileLock } from '../src/lock.ts';
 import { createRegistry } from '../src/models.ts';
-import { authPath, fakeProvider, writeAuth } from './auth-fixture.ts';
-import { home, localHome, runChild, withEnv } from './home.ts';
+import { authPath, fakeProvider, writeAuth } from './support/auth-fixture.ts';
+import { home, localHome, runChild, withEnv } from './support/home.ts';
 
 const pi = import.meta.resolve('@earendil-works/pi-ai');
 const authUrl = new URL('../src/auth-store.ts', import.meta.url).href;

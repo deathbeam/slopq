@@ -5,11 +5,11 @@ import test, { type TestContext } from 'node:test';
 
 import { slopq } from 'slopq';
 
-import { login as authLogin } from '../../src/auth.ts';
-import { createRuntime } from '../../src/extensions.ts';
-import { readAuth, scriptedInteraction, writeAuth } from '../auth-fixture.ts';
-import { home, localHome, runChild, until } from '../home.ts';
-import { emptyPlan, writePlan } from '../plan-fixture.ts';
+import { login as authLogin } from '../src/auth.ts';
+import { createRuntime } from '../src/extensions.ts';
+import { readAuth, scriptedInteraction, writeAuth } from './support/auth-fixture.ts';
+import { home, localHome, runChild, until } from './support/home.ts';
+import { emptyPlan, writePlan } from './support/plan-fixture.ts';
 
 const pi = import.meta.resolve('@earendil-works/pi-ai');
 

@@ -21,13 +21,13 @@ import {
   type StreamOptions,
 } from '@earendil-works/pi-ai';
 
-import { run } from '../../src/agent.ts';
-import { createRuntime } from '../../src/extensions.ts';
-import { type createRegistry, FileModelsStore, loadCachedModels } from '../../src/models.ts';
-import { createSession, loadSession, sessionConfig } from '../../src/session.ts';
-import { freshAgent } from '../agent.ts';
-import { home, until, writeAgent } from '../home.ts';
-import { earlyError, generatedStream, script, streamHome } from '../stream-fixture.ts';
+import { run } from '../../../src/agent.ts';
+import { createRuntime } from '../../../src/extensions.ts';
+import { type createRegistry, FileModelsStore, loadCachedModels } from '../../../src/models.ts';
+import { createSession, loadSession, sessionConfig } from '../../../src/session.ts';
+import { freshAgent } from '../../support/agent.ts';
+import { home, until, writeAgent } from '../../support/home.ts';
+import { earlyError, generatedStream, script, streamHome } from '../../support/stream-fixture.ts';
 
 function settings(...members: string[]) {
   return { combo: { cheap: members } };

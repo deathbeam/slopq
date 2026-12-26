@@ -6,7 +6,7 @@ import type {
   Usage,
 } from '@earendil-works/pi-ai';
 
-import type { SessionEvent, SessionMessage } from '../src/session.ts';
+import type { SessionEvent, SessionMessage } from '../../src/session.ts';
 
 export type EventFixture = Partial<SessionEvent> & { type: SessionEvent['type']; text?: string };
 

@@ -22,8 +22,8 @@ import { createSlopq } from '../src/api.ts';
 import { createEventWriter, lastRecord } from '../src/log.ts';
 import { listSessions } from '../src/runner.ts';
 import { createSession, cwdKey, loadSession, sessionDir } from '../src/session.ts';
-import { bin, holdRunnerLock, home, localHome, scriptSync } from './home.ts';
-import { assistantUsage, lines } from './transcript-fixture.ts';
+import { bin, holdRunnerLock, home, localHome, scriptSync } from './support/home.ts';
+import { assistantUsage, lines } from './support/transcript-fixture.ts';
 
 function createUsedSession(...args: Parameters<typeof createSession>) {
   const session = createSession(...args);

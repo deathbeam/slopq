@@ -9,8 +9,8 @@ import { fauxToolCall, type JsonObject, validateToolArguments } from '@earendil-
 
 import { sessionConfig } from '../../src/session.ts';
 import { capToolResult } from '../../src/truncate.ts';
-import { localHome } from '../home.ts';
-import { cap, directTools, savedPath, suffix } from '../tool-helpers.ts';
+import { localHome } from '../support/home.ts';
+import { cap, directTools, savedPath, suffix } from '../support/tool-helpers.ts';
 
 const base = 'https://api.keenable.ai/v1';
 const publicHeaders = { 'Content-Type': 'application/json', 'X-Keenable-Title': 'pi-keenable' };

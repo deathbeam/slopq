@@ -21,18 +21,20 @@ import test, { type TestContext } from 'node:test';
 import { fauxAssistantMessage, fauxToolCall, type TranscriptContext } from '@earendil-works/pi-ai';
 import { slopq } from 'slopq';
 
-import { createSession, sessionConfig } from '../../src/session.ts';
+import { createSession, type SessionMessage, sessionConfig } from '../../src/session.ts';
 import { capToolResult } from '../../src/truncate.ts';
-import { freshAgent } from '../agent.ts';
-import { localHome, until } from '../home.ts';
+import { freshAgent } from '../support/agent.ts';
+import { localHome, until } from '../support/home.ts';
 import {
+  call,
   cap,
   directTools,
   imageLimit,
   runTool,
   runToolResult,
   savedPath,
-} from '../tool-helpers.ts';
+  toolHome,
+} from '../support/tool-helpers.ts';
 
 const png =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEX/AAAZ4gk3AAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==';
@@ -565,7 +567,7 @@ test('the next faux request retains a bash image while messages.jsonl stores a f
   mkdirSync(cwd);
   writeFileSync(join(cwd, 'pixel.txt'), Buffer.from(png, 'base64'));
   const session = createSession({ model: 'faux/faux-1', agent: 'worker', cwd });
-  const { faux } = await import('../faux.ts');
+  const { faux } = await import('../support/faux.ts');
   const requests: TranscriptContext[] = [];
   faux.setResponses([
     fauxAssistantMessage(
@@ -608,4 +610,95 @@ test('the next faux request retains a bash image while messages.jsonl stores a f
   );
   assert.ok(restored?.role === 'toolResult');
   assert.deepEqual(restored.content, expected);
+});
+
+function bash(command: string) {
+  return call('bash', { command });
+}
+
+function text(message: SessionMessage | undefined) {
+  assert.ok(message && typeof message.content !== 'string');
+  const block = message.content[0];
+  assert.equal(block.type, 'text');
+  return block.text;
+}
+
+test('orchestrator selects bash while the default agent denies it', (t) => {
+  const { env, ok } = toolHome(t);
+  const cwd = join(env.HOME, 'session');
+  mkdirSync(cwd);
+  writeFileSync(join(cwd, 'file.txt'), 'content\n');
+  const input = bash('cat file.txt');
+  const selected = ok([
+    'run',
+    input,
+    '--agent',
+    'orchestrator',
+    '--cwd',
+    cwd,
+    '--model',
+    'faux/faux-1',
+  ]);
+  assert.ok(selected.includes('content'), selected);
+  assert.match(
+    ok(['run', input, '--agent', 'default', '--cwd', cwd, '--model', 'faux/faux-1']),
+    /Tool bash not found/,
+  );
+});
+
+test('worker bash forwards the environment, disables prompts, caps output, respects cwd and surfaces errors', (t) => {
+  const { env, ok } = toolHome(t);
+  env.CUSTOM = 'forwarded';
+  env.EDITOR = 'nvim';
+  const result = ok([
+    'run',
+    '--agent',
+    'worker',
+    '--cwd',
+    'config',
+    bash('pwd; env'),
+    '--model',
+    'faux/faux-1',
+  ]);
+  assert.equal(result.split('\n')[0], env.XDG_CONFIG_HOME);
+  for (const line of ['CUSTOM=forwarded', `HOME=${env.HOME}`, 'EDITOR=true', 'GIT_PAGER=cat'])
+    assert.ok(result.split('\n').includes(line), line);
+  const failed = ok([
+    'run',
+    '--agent',
+    'worker',
+    bash("printf '%60000s' x >&2; exit 23"),
+    '--model',
+    'faux/faux-1',
+  ]);
+  assert.match(failed, /^Bash exited with 23\n\[output truncated; full output: [^\n]+\]\n +x\n?$/);
+  assert.equal(failed.split('[output truncated').length - 1, 1);
+  assert.ok(Buffer.byteLength(failed) <= 50 * 1024 + 2048 + 1);
+});
+
+test('interrupt kills the bash group even after the shell exits with a child holding pipes', async (t) => {
+  const { env, ok, idle, events, messages } = toolHome(t);
+  const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
+  const pidFile = join(env.HOME, 'pids');
+  const task = bash(`(trap '' TERM; exec sleep 15) & echo "$$ $!" > pids; exit 0`);
+  ok(['send', parent, call('worker', { task, model: 'faux/faux-1' })]);
+  await idle(parent);
+  const id = text(messages(parent).at(-1));
+  await until(() => existsSync(pidFile) && readFileSync(pidFile, 'utf8').includes('\n'));
+  const [shell, child] = readFileSync(pidFile, 'utf8').trim().split(' ');
+  await until(() => !existsSync(`/proc/${shell}`));
+  assert.ok(existsSync(`/proc/${child}`));
+  ok(['interrupt', id]);
+  await idle(id);
+  await until(() => !existsSync(`/proc/${child}`));
+  const end = events(id).find((event) => event.type === 'tool_execution_end');
+  assert.ok(end);
+  assert.equal(end.isError, true);
+  assert.ok(end.error);
+  assert.match(end.error, /cancelled/);
+  const last = events(id).at(-1);
+  assert.equal(last?.type, 'run_end');
+  assert.equal(last.stopReason, 'aborted');
+  await idle(parent);
+  assert.equal(text(messages(parent).at(-2)), `[worker ${id} aborted]`);
 });

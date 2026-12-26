@@ -14,8 +14,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { createSession } from '../src/session.ts';
-import { tokenize } from '../src/tui/completion.ts';
+import { createSession } from '../../src/session.ts';
+import { tokenize } from '../../src/tui/completion.ts';
 import {
   attached,
   attachFixture,
@@ -26,10 +26,10 @@ import {
   tty,
   userTexts,
   wrapFlock,
-} from './attach-helpers.ts';
-import { authPath } from './auth-fixture.ts';
-import { createdSession, home, localHome, until, writeAgent } from './home.ts';
-import { lines } from './transcript-fixture.ts';
+} from '../support/attach-helpers.ts';
+import { authPath } from '../support/auth-fixture.ts';
+import { createdSession, home, localHome, until, writeAgent } from '../support/home.ts';
+import { lines } from '../support/transcript-fixture.ts';
 
 type EditorInputEvent = {
   key: string;
@@ -88,7 +88,7 @@ function holdEditorRefresh(h: ReturnType<typeof home>, match: { text?: string; l
   h.env.EDITOR_REFRESH_TEXT = match.text ?? '';
   h.env.EDITOR_REFRESH_LINE = String(match.line ?? -1);
   h.env.EDITOR_REFRESH_TUI = new URL(
-    '../node_modules/@earendil-works/pi-tui/dist/index.js',
+    '../../node_modules/@earendil-works/pi-tui/dist/index.js',
     import.meta.url,
   ).href;
   writeFileSync(gate, '');
@@ -128,7 +128,7 @@ function holdRefreshOutcome(h: ReturnType<typeof home>, outcome: 'fail' | 'abort
     OUTCOME_REFRESH_ARM: refreshArm,
     OUTCOME_READY: outcomeReady,
     OUTCOME_REFRESH_READY: refreshReady,
-    OUTCOME_TUI: new URL('../node_modules/@earendil-works/pi-tui/dist/index.js', import.meta.url)
+    OUTCOME_TUI: new URL('../../node_modules/@earendil-works/pi-tui/dist/index.js', import.meta.url)
       .href,
   });
   writeFileSync(outcomeGate, '');
@@ -1151,7 +1151,7 @@ test('PTY retries a failed session listing after metadata is repaired', async (t
   env.RETRY_REQUESTS = requests;
   env.RETRY_READY = ready;
   env.RETRY_TUI = new URL(
-    '../node_modules/@earendil-works/pi-tui/dist/index.js',
+    '../../node_modules/@earendil-works/pi-tui/dist/index.js',
     import.meta.url,
   ).href;
   h.preload(`import { appendFileSync, existsSync, writeFileSync } from 'node:fs';

@@ -32,10 +32,10 @@ import {
   sessionConfig,
   sessionsDir,
 } from '../src/session.ts';
-import { freshAgent } from './agent.ts';
-import { faux } from './faux.ts';
-import { gitProject, home, localHome, withEnvironment, writeAgent } from './home.ts';
-import { script } from './stream-fixture.ts';
+import { freshAgent } from './support/agent.ts';
+import { faux } from './support/faux.ts';
+import { gitProject, home, localHome, withEnvironment, writeAgent } from './support/home.ts';
+import { script } from './support/stream-fixture.ts';
 
 test('new creates independent private sessions, not keyed by cwd', (t) => {
   const { env, ok, path, markUsed } = home(t);

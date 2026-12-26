@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { home } from './home.ts';
+import { home } from './support/home.ts';
 
 const source = fileURLToPath(new URL('../scripts/sandbox', import.meta.url));
 

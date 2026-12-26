@@ -37,6 +37,7 @@ A change is done when `npm run check` and `npm test` both pass. Do not format or
 - Tests run offline: use the faux provider and mocked `fetch`.
 - Give each test a temporary `HOME` and XDG directories, so it never reads real credentials or sessions.
 - Test through the CLI or client where possible. A bug fix starts with a test that fails without it.
+- Test files mirror the source path (`src/tui/attach.ts` -> `test/tui/attach.test.ts`); split a large one as `<source>-<topic>.test.ts`. Shared helpers live in `test/support/`.
 
 ## Docs
 

@@ -27,8 +27,8 @@ import {
   runAuth,
   scriptedInteraction,
   writeAuth,
-} from './auth-fixture.ts';
-import { bin, home, localHome, runChild, until } from './home.ts';
+} from './support/auth-fixture.ts';
+import { bin, home, localHome, runChild, until } from './support/home.ts';
 
 const modelsUrl = new URL('../src/models.ts', import.meta.url).href;
 
@@ -53,7 +53,7 @@ function setup(t: TestContext, providers: Provider[]) {
 
 function setupCli(t: TestContext) {
   const h = home(t);
-  h.env.NODE_OPTIONS = `--import=${new URL('./auth-preload.ts', import.meta.url)}`;
+  h.env.NODE_OPTIONS = `--import=${new URL('./support/auth-preload.ts', import.meta.url)}`;
   return h;
 }
 
@@ -878,7 +878,7 @@ test('providers API and CLI list configured auth without refreshing tokens or le
 
   const h = home(t);
   h.env.TEST_API_KEY = 'SECRET-ENV-KEY';
-  const fixture = new URL('./auth-fixture.ts', import.meta.url).href;
+  const fixture = new URL('./support/auth-fixture.ts', import.meta.url).href;
   const models = new URL('../src/models.ts', import.meta.url).href;
   h.preload(`import { builtins } from ${JSON.stringify(models)};
     import { fakeProvider } from ${JSON.stringify(fixture)};
@@ -920,7 +920,7 @@ test('providers API and CLI list configured auth without refreshing tokens or le
 
 test('providers CLI aligns columns in a PTY without tabs or secrets', async (t) => {
   const h = setupCli(t);
-  const fixture = new URL('./auth-fixture.ts', import.meta.url).href;
+  const fixture = new URL('./support/auth-fixture.ts', import.meta.url).href;
   const models = new URL('../src/models.ts', import.meta.url).href;
   h.preload(`import { builtins } from ${JSON.stringify(models)};
     import { fakeProvider } from ${JSON.stringify(fixture)};

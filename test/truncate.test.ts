@@ -10,10 +10,10 @@ import { fauxAssistantMessage, fauxToolCall, type JsonObject } from '@earendil-w
 
 import { sessionConfig } from '../src/session.ts';
 import { capText, capToolResult, createOutputCollector } from '../src/truncate.ts';
-import { freshAgent } from './agent.ts';
-import { faux } from './faux.ts';
-import { localHome } from './home.ts';
-import { cap as limit, savedPath } from './tool-helpers.ts';
+import { freshAgent } from './support/agent.ts';
+import { faux } from './support/faux.ts';
+import { localHome } from './support/home.ts';
+import { cap as limit, savedPath } from './support/tool-helpers.ts';
 
 const extension = `
 import { createOutputCollector } from 'slopq';

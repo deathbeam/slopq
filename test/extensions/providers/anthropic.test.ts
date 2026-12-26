@@ -28,10 +28,10 @@ import {
   resolveClaudeCodeVersion,
   shapeAnthropicOAuthPayload,
   withBillingBlockOnContinuation,
-} from '../../extensions/providers/anthropic.ts';
-import { createRuntime } from '../../src/extensions.ts';
-import { builtins } from '../../src/models.ts';
-import { localHome, noFetch } from '../home.ts';
+} from '../../../extensions/providers/anthropic.ts';
+import { createRuntime } from '../../../src/extensions.ts';
+import { builtins } from '../../../src/models.ts';
+import { localHome, noFetch } from '../../support/home.ts';
 
 const OAUTH_TOKEN = 'sk-ant-oat01-example-access-token';
 const API_KEY = 'sk-ant-api03-example-key';

@@ -13,13 +13,13 @@ import {
   type TranscriptContext,
 } from '@earendil-works/pi-ai';
 
-import { run } from '../../src/agent.ts';
-import { createRuntime } from '../../src/extensions.ts';
-import { builtins, FileModelsStore, listModels, loadCachedModels } from '../../src/models.ts';
-import { createSession, loadSession, sessionConfig } from '../../src/session.ts';
-import { freshAgent } from '../agent.ts';
-import { home, localHome, withEnv } from '../home.ts';
-import { generatedStream } from '../stream-fixture.ts';
+import { run } from '../../../src/agent.ts';
+import { createRuntime } from '../../../src/extensions.ts';
+import { builtins, FileModelsStore, listModels, loadCachedModels } from '../../../src/models.ts';
+import { createSession, loadSession, sessionConfig } from '../../../src/session.ts';
+import { freshAgent } from '../../support/agent.ts';
+import { home, localHome, withEnv } from '../../support/home.ts';
+import { generatedStream } from '../../support/stream-fixture.ts';
 
 const SESSION_ID = /^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/;
 const REQUEST_ID = /^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$/;

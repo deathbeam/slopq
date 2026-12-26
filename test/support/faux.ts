@@ -7,7 +7,7 @@ import {
   fauxThinking,
 } from '@earendil-works/pi-ai';
 
-import { builtins } from '../src/models.ts';
+import { builtins } from '../../src/models.ts';
 
 export const faux = fauxProvider({
   models: [
