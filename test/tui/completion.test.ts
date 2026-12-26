@@ -21,13 +21,11 @@ import {
   erase,
   holdDirectoryGate,
   listedIds,
-  plain,
-  tty,
   userTexts,
   wrapFlock,
 } from '../support/attach-helpers.ts';
 import { authPath } from '../support/auth-fixture.ts';
-import { createdSession, home, localHome, until, writeAgent } from '../support/home.ts';
+import { createdSession, happens, home, localHome, until, writeAgent } from '../support/home.ts';
 import { lines } from '../support/transcript-fixture.ts';
 
 type EditorInputEvent = {
@@ -167,6 +165,7 @@ async function runs(screen: Awaited<ReturnType<typeof attached>>, input: string,
   const before = screen.text().length;
   screen.type(input);
   await until(() => screen.text().slice(before).includes(input.trimEnd()));
+  // Complete input and literal `--` open no menu, so let completion settle before Enter.
   await sleep(100);
   screen.type('\r');
   await until(() => screen.text().slice(before).includes(output));
@@ -234,27 +233,19 @@ test('PTY lists project files, completes commands and keeps // literal', async (
     '---\nname: tidy\ndescription: Tidy up\n---\nTidy.',
   );
   const id = ok(['new', '--model', 'faux/faux-1', '--cwd', cwd]).trim();
-  const screen = tty(t, env, id);
-  function text() {
-    return plain(screen.text());
-  }
-  await until(() => text().includes('Ctrl+C detach'));
-  async function shows(input: string, output: string) {
-    const before = text().length;
-    screen.type(input);
-    await until(() => text().slice(before).includes(output));
-  }
-  await shows('/agents\r', 'orchestrator');
-  await shows('/skills\r', 'tidy/SKILL.md');
-  await shows('/instructions\r', 'project/AGENTS.md');
-  await shows('/pla', 'List and read plans');
-  await shows('\t', '/plans ');
-  await shows('\r', 'No plans in');
-  await shows('/instr', 'List AGENTS.md files');
-  await shows('\r', 'project/AGENTS.md');
+  const screen = await attached(t, env, id);
+  await screen.shows('/agents\r', 'orchestrator');
+  await screen.shows('/skills\r', 'tidy/SKILL.md');
+  await screen.shows('/instructions\r', 'project/AGENTS.md');
+  await screen.shows('/pla', 'List and read plans');
+  await screen.shows('\t', '/plans ');
+  await screen.shows('\r', 'No plans in');
+  await screen.shows('/instr', 'List AGENTS.md files');
+  await screen.shows('\r', 'project/AGENTS.md');
   assert.deepEqual(userTexts(messages(id)), []);
 
   screen.type('//ls');
+  // A literal // command opens no menu; let completion settle before Enter.
   await sleep(200);
   screen.type('\r');
   await until(() => userTexts(messages(id)).length === 1);
@@ -296,24 +287,18 @@ test('PTY completes arguments without changing what Enter runs', async (t) => {
     return events(session).filter((event) => event.type === 'clear').length;
   }
   const screen = await attached(t, env, id);
-  async function erase() {
-    // Escape closes the menu, Ctrl+U clears the line.
-    for (const key of ['\x1b', '\x15']) {
-      screen.type(key);
-      await sleep(50);
-    }
-  }
 
   for (const name of ['login', 'logout', 'models']) {
     await screen.shows(`/${name} fak`, 'Fake');
     await screen.shows('\t', `/${name} fake`);
-    await erase();
+    await erase(screen);
   }
   await screen.shows('/ext ', 'Read a thing');
-  await erase();
+  await erase(screen);
   await screen.shows('/ext l', 'List things');
   // The argument is complete, so one Enter runs it.
   screen.type('s');
+  // A complete subcommand closes the menu; let completion settle before Enter.
   await sleep(100);
   await screen.shows('\r', 'listed');
 
@@ -321,12 +306,14 @@ test('PTY completes arguments without changing what Enter runs', async (t) => {
   await screen.shows('/clea', 'Clear model history');
   await screen.shows('\t', '/clear ');
   screen.type('\t');
+  // Let the optional-ID completion request finish before Enter.
   await sleep(100);
   screen.type('\r');
   await until(() => cleared(id) === 1);
   await idle(id);
   await screen.shows('/clear', 'Clear model history');
   screen.type(' ');
+  // Let the optional-ID completion request finish before Enter.
   await sleep(100);
   screen.type('\r');
   await until(() => cleared(id) === 2);
@@ -340,20 +327,21 @@ test('PTY completes arguments without changing what Enter runs', async (t) => {
     screen.type(`/${name} ${unrelated.slice(0, 8)}`);
     await sleep(150);
     assert.ok(!screen.text().slice(before).includes('unrelated subject'), name);
-    await erase();
+    await erase(screen);
   }
   await screen.shows(`/ls --parent ${unrelated.slice(0, 8)}`, 'unrelated subject');
-  await erase();
+  await erase(screen);
 
   await screen.shows('/att', 'Attach to a session');
   await screen.shows('\t', '/attach ');
   await screen.shows('\t', 'other subject');
-  await erase();
+  await erase(screen);
   for (const name of ['clear', 'compact', 'interrupt', 'last', 'attach']) {
     await screen.shows(`/${name} ${other.slice(0, 8)}`, 'other subject');
     await screen.shows('\t', `/${name} ${other}`);
-    if (name !== 'attach') await erase();
+    if (name !== 'attach') await erase(screen);
   }
+  // A completed ID closes the menu; let completion settle before Enter.
   await sleep(100);
   await screen.switches('\r', 'other subject');
   assert.ok(!existsSync(join(env.HOME, 'fetch-log')));
@@ -366,19 +354,20 @@ test('PTY completes arguments without changing what Enter runs', async (t) => {
     // The transcript has the subject too, but only the menu puts two spaces before it.
     await screen.shows(prefix, '  other subject');
     await screen.shows('\t', `/${name} ${other}`);
-    await erase();
+    await erase(screen);
     await screen.shows(`/${name} ${id.slice(0, 8)}`, id);
-    await erase();
+    await erase(screen);
   }
   const before = screen.text().length;
   screen.type(`/attach ${unrelated.slice(0, 8)}`);
   await sleep(150);
   assert.ok(!screen.text().slice(before).includes('unrelated subject'));
-  await erase();
+  await erase(screen);
 
   // An unreadable session must not end attach.
   writeFileSync(path(id, 'meta.json'), 'broken');
   screen.type('/attach 0');
+  // Let the broken-metadata completion run before detaching.
   await sleep(100);
   screen.type('\x03');
   await screen.done();
@@ -487,14 +476,12 @@ test('PTY Enter submits a complete directory option', async (t) => {
   h.markUsed(id);
   const known = new Set([id]);
   const screen = await attached(t, env, id);
-  const before = screen.text().length;
-  screen.type('/new --cwd alpha');
-  await until(() => screen.text().slice(before).includes('/new --cwd alpha'));
+  await screen.shows('/new --cwd alpha', '/new --cwd alpha');
+  // A complete directory closes the menu; let completion settle before Enter.
   await sleep(100);
   await screen.switches('\r');
   const created = createdSession(h, known);
   assert.equal(h.json(created, 'meta').cwd, join(cwd, 'alpha'));
-  await sleep(100);
   screen.type('\x03');
   await screen.done();
 });
@@ -597,6 +584,7 @@ test('PTY quoted trailing whitespace stays in the directory argument', async (t)
   const known = new Set([id]);
   const screen = await attached(t, env, id);
   await screen.shows('/new --cwd "foo "', '/new --cwd "foo "');
+  // Let the quoted directory completion finish before Enter.
   await sleep(100);
   await screen.switches('\r');
   const created = createdSession(h, known);
@@ -813,6 +801,7 @@ test('PTY Enter prefers the fully typed name', async (t) => {
   await screen.shows('/appl', 'about applepie.');
   await screen.shows('\r', 'ran applepie.');
   screen.type('/run');
+  // A shell command name opens no menu; let completion settle before Enter.
   await sleep(100);
   await screen.shows('\r', '/run only works in the shell');
   assert.deepEqual(messages(id), []);
@@ -837,10 +826,8 @@ test('PTY Enter submits input that is newer than the open menu', async (t) => {
   await screen.shows('s\r', id);
   await screen.shows('/ext ', 'List things');
   await screen.shows('l\r', "unknown command 'l'");
-  await sleep(100);
   await screen.shows('/i', 'Interrupt the active run');
   screen.type('nterrupt\r');
-  await sleep(100);
   await screen.shows('/c', 'Clear model history');
   screen.type('x\r');
   await until(() => userTexts(messages(id)).length === 1);
@@ -874,10 +861,7 @@ test('PTY Enter submits while async argument completion is pending', async (t) =
   screen.type(' ');
   await until(() => existsSync(join(env.HOME, 'stale-menu-ready')));
   screen.type(`${target.id}\r`);
-  const switched = await until(() => screen.text().includes('stale menu switched')).then(
-    () => true,
-    () => false,
-  );
+  const switched = await happens(() => screen.text().includes('stale menu switched'));
   await held.release();
   screen.type('\x03');
   await screen.done();
@@ -1004,10 +988,7 @@ for (const key of ['\r', '\t'])
       await refresh.input.waitFor((event) => event.key === '\t');
       screen.type('\r');
     } else screen.type('\r');
-    const switched = await until(() => screen.text().includes('stale menu switched')).then(
-      () => true,
-      () => false,
-    );
+    const switched = await happens(() => screen.text().includes('stale menu switched'));
     rmSync(refresh.gate, { force: true });
     screen.type('\x03');
     await screen.done();
@@ -1039,10 +1020,7 @@ for (const outcome of ['fail', 'abort', 'null'] as const)
     if (outcome !== 'abort') rmSync(refresh.outcomeGate, { force: true });
     await until(() => existsSync(refresh.refreshReady));
     screen.type('\r');
-    const sent = await until(() => userTexts(messages(id)).length === 1).then(
-      () => true,
-      () => false,
-    );
+    const sent = await happens(() => userTexts(messages(id)).length === 1);
     rmSync(refresh.outcomeGate, { force: true });
     rmSync(refresh.refreshGate, { force: true });
     screen.type('\x03');
@@ -1087,10 +1065,7 @@ test('PTY Enter submits identical text on a newer line', async (t) => {
     (event) => event.key === '\x05' && event.line === 1 && event.col === 2,
   );
   screen.type('\r');
-  const sent = await until(() => userTexts(messages(id)).length === 1).then(
-    () => true,
-    () => false,
-  );
+  const sent = await happens(() => userTexts(messages(id)).length === 1);
   rmSync(refresh.gate, { force: true });
   screen.type('\x03');
   await screen.done();
@@ -1150,10 +1125,7 @@ test('PTY retries a failed session listing after metadata is repaired', async (t
       existsSync(requests) &&
       readFileSync(requests, 'utf8').split('\n').includes(`/attach ${other[0]}`),
   );
-  const recovered = await until(() => screen.text().includes('recovered subject')).then(
-    () => true,
-    () => false,
-  );
+  const recovered = await happens(() => screen.text().includes('recovered subject'));
   screen.type('\x03');
   await screen.done();
   assert.ok(recovered, 'the failed lookup remained cached until submit');

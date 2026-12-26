@@ -510,6 +510,7 @@ test('PTY split CSI, SS3 and bracketed-paste markers never enter values', async 
   const { env } = setupCli(t);
   const screen = pty(t, env, sttyLogin('login markers'));
   await until(() => screen.text().includes('Visible value: '));
+  // Split escape sequences across PTY writes so the parser sees each fragment.
   screen.write('\x1b[');
   await sleep(30);
   screen.write('200~Pasted');

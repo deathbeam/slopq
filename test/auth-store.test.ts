@@ -146,6 +146,7 @@ test('concurrent processes refresh one fake expiring credential exactly once', a
           login: async () => { throw new Error('unused'); },
           refresh: async (credential) => {
             appendFileSync(${JSON.stringify(counter)}, process.pid + '\\n');
+            // Keep the refresh in flight so the other processes contend for the lock.
             await sleep(250);
             return {
               ...credential,
@@ -196,6 +197,7 @@ test('parallel different-provider writes preserve every entry', async (t) => {
 ${barrierScript(index, ids.length, ready)}
     for (let round = 0; round < 3; round++) {
       await store.modify(${JSON.stringify(id)}, async (current) => {
+        // Keep the write open so the other processes contend for the lock.
         await sleep(10);
         if (current && current.type !== 'api_key') throw new Error('wrong type');
         return { type: 'api_key', key: ${JSON.stringify(id)} + '-' + round };
@@ -232,6 +234,7 @@ test('login and logout serialize without losing or resurrecting credentials', as
   const logout = store.delete('race').then(() => {
     logoutDone = true;
   });
+  // Logout must wait while the login write holds the lock.
   await sleep(60);
   assert.equal(logoutDone, false);
   release();
@@ -336,6 +339,7 @@ test('cancellation stops a waiting lock but keeps a rotation that already starte
   await lockStarted;
   const waitingController = new AbortController();
   const waiting = models.getAuth('fake', { signal: waitingController.signal });
+  // Let getAuth reach the lock wait before aborting.
   await sleep(100);
   waitingController.abort();
   try {
@@ -419,6 +423,7 @@ test('logout waits for an active OAuth refresh and removes the rotated credentia
   const logout = models.logout('fake').then(() => {
     logoutDone = true;
   });
+  // Logout must wait for the active refresh.
   await sleep(60);
   try {
     assert.equal(logoutDone, false);
@@ -459,6 +464,7 @@ test('logout first makes an in-flight OAuth refresh write nothing', async (t) =>
     const logout = models.logout('fake');
     await writing;
     const refresh = models.getAuth('fake');
+    // Let the refresh run while logout holds the write.
     await sleep(60);
     releaseLogout();
     await logout;
@@ -533,6 +539,7 @@ test('failed flock helpers and aborted waits clean up descriptors', async (t) =>
     },
     { signal: controller.signal },
   );
+  // Let the waiting lock request block before aborting.
   await sleep(80);
   controller.abort();
   await assert.rejects(waiting, aborted);

@@ -61,6 +61,7 @@ const callback: OAuthAuth = {
         (error) => ({ type: 'manual-error', error }),
       );
     const result = await Promise.race([
+      // Delay the callback while the manual prompt is pending.
       sleep(80, { type: 'callback', value: 'callback' }),
       pending,
     ]);
@@ -93,6 +94,7 @@ const delayed: OAuthAuth = {
   async login(interaction) {
     const first = await interaction.prompt({ type: 'secret', message: 'First secret' });
     interaction.notify({ type: 'progress', message: 'Waiting between prompts' });
+    // Give the test time to type between the two prompts.
     await sleep(400);
     const second = await interaction.prompt({ type: 'secret', message: 'Second secret' });
     return token(`first-${first}-second-${second}`);
@@ -153,6 +155,7 @@ const undo: OAuthAuth = {
         (value) => ({ type: 'value', value }),
         (error) => ({ type: 'error', error }),
       );
+    // Give the input time to reach the masked prompt before cancelling it.
     await sleep(400);
     manual.abort();
     const result = await pending;

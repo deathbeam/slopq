@@ -168,6 +168,7 @@ test('1. parallel runs both use a first member known only from the saved catalog
   await new FileModelsStore().write('first', { models: first.models, checkedAt: 1 });
   const { read } = FileModelsStore.prototype;
   t.mock.method(FileModelsStore.prototype, 'read', async (id: string) => {
+    // Hold the catalog read open so both runs start before it completes.
     await sleep(100);
     return read(id);
   });

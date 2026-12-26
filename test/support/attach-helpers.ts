@@ -70,8 +70,24 @@ export function tty(
   child.stdout.setEncoding('utf8').on('data', (chunk) => {
     output += chunk;
   });
+  async function shows(input: string, expected: string) {
+    const before = plain(output).length;
+    child.stdin.write(input);
+    await until(() => plain(output).slice(before).includes(expected));
+  }
+  // Input typed between two screens is lost, so wait for output after the new one enables paste mode.
+  async function switches(input: string, expected = 'Ctrl+C detach') {
+    const before = output.length;
+    child.stdin.write(input);
+    await until(() => {
+      const start = output.indexOf('\x1b[?2004h', before);
+      return start >= 0 && plain(output.slice(start)).includes(expected);
+    });
+  }
   return {
     text: () => output,
+    shows,
+    switches,
     frame: () => {
       const start = output.lastIndexOf(fullRedraw);
       return plain(output.slice(start < 0 ? 0 : start + fullRedraw.length));
@@ -81,6 +97,11 @@ export function tty(
       return output.slice(start < 0 ? 0 : start + fullRedraw.length);
     },
     type: (text: string) => child.stdin.write(text),
+    // Let Escape render before forcing a full redraw.
+    async pressEscape() {
+      child.stdin.write('\x1b');
+      await sleep(100);
+    },
     async resize(rows: number, columns: number) {
       const before = output.length;
       const pid = Number(readFileSync(join(env.HOME, 'pid'), 'utf8'));
@@ -166,25 +187,8 @@ export function wrapFlock(h: ReturnType<typeof home>, name: string, probe: strin
 
 export async function attached(t: TestContext, env: ReturnType<typeof home>['env'], id: string) {
   const screen = tty(t, env, id);
-  function text() {
-    return plain(screen.text());
-  }
-  async function shows(input: string, output: string) {
-    const before = text().length;
-    screen.type(input);
-    await until(() => text().slice(before).includes(output));
-  }
-  // Input typed between two screens is lost, so wait for output after the new one enables paste mode.
-  async function switches(input: string, output = 'Ctrl+C detach') {
-    const before = screen.text().length;
-    screen.type(input);
-    await until(() => {
-      const start = screen.text().indexOf('\x1b[?2004h', before);
-      return start >= 0 && plain(screen.text().slice(start)).includes(output);
-    });
-  }
-  await shows('', 'Ctrl+C detach');
-  return { ...screen, text, shows, switches };
+  await screen.shows('', 'Ctrl+C detach');
+  return { ...screen, text: () => plain(screen.text()) };
 }
 
 export async function erase(screen: Awaited<ReturnType<typeof attached>>) {

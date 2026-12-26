@@ -638,6 +638,7 @@ test('PTY command output is replaced, survives model output, and clears when emp
   assert.match(screen.frame(), /outside/);
 
   screen.type('/empty\r');
+  // Let the empty command clear the panel before forcing a full redraw.
   await sleep(100);
   await screen.resize(10, 70);
   assert.doesNotMatch(screen.frame(), /note-second/);
@@ -732,6 +733,7 @@ test('PTY shows a pending command while it runs, replaces it, and clears it when
   screen.type('/slow\r');
   await until(() => text().slice(escaped).includes('… /slow'));
   screen.type('\x1b');
+  // Let Escape clear the pending panel before forcing a full redraw.
   await sleep(50);
   await screen.resize(10, 70);
   assert.doesNotMatch(screen.frame(), /… \/slow/);
@@ -789,14 +791,12 @@ test('PTY Esc closes autocomplete before clearing command output', async (t) => 
   const screen = await attached(t, env, id);
   await screen.shows('/output\r', 'escape-note');
   await screen.shows('/pla', 'List and read plans');
-  screen.type('\x1b');
-  await sleep(100);
+  await screen.pressEscape();
   await screen.resize(10, 71);
   assert.match(screen.frame(), /escape-note/);
   assert.doesNotMatch(screen.frame(), /List and read plans/);
 
-  screen.type('\x1b');
-  await sleep(100);
+  await screen.pressEscape();
   await screen.resize(10, 70);
   assert.doesNotMatch(screen.frame(), /escape-note/);
   assert.doesNotMatch(screen.frame(), /\/output/);
@@ -825,8 +825,7 @@ test('PTY command output and thrown errors share a transient error-styled panel'
   assert.match(frame, /Error:.*panel boom/);
   assert.match(screen.rawFrame(), /\x1b\[38;5;1m.*Error:/);
 
-  screen.type('\x1b');
-  await sleep(100);
+  await screen.pressEscape();
   await screen.resize(10, 70);
   assert.doesNotMatch(screen.frame(), /printed-before-failure|panel boom/);
   screen.type('\x03');
@@ -856,8 +855,7 @@ test('PTY failed sends clear the panel but stay in the transcript', async (t) =>
   assert.match(screen.frame(), /Select a model/);
   assert.doesNotMatch(screen.frame(), /before-failed-send/);
 
-  screen.type('\x1b');
-  await sleep(100);
+  await screen.pressEscape();
   await screen.resize(10, 70);
   assert.match(screen.frame(), /Select a model/);
   screen.type('\x03');
@@ -884,8 +882,7 @@ test('PTY trailing ANSI text does not add a pinned row', async (t) => {
   const editor = pinnedRows.findIndex((row) => row.includes('─'));
   assert.equal(pinnedRows[editor - 1]?.trim(), '');
 
-  screen.type('\x1b');
-  await sleep(100);
+  await screen.pressEscape();
   await screen.resize(10, 70);
   assert.doesNotMatch(screen.frame(), /boundary-[1-5]/);
   assert.equal(
@@ -898,6 +895,7 @@ test('PTY trailing ANSI text does not add a pinned row', async (t) => {
 
   await screen.shows('/boundary\r', 'boundary-5');
   screen.type('/ansi-empty\r');
+  // Let the empty command clear the boundary panel before forcing a full redraw.
   await sleep(100);
   await screen.resize(10, 71);
   assert.doesNotMatch(screen.frame(), /boundary-[1-5]/);
@@ -943,8 +941,7 @@ test('PTY output taller than the terminal stays pinned and Esc restores the edit
   assert.match(rows.at(-2) ?? '', /─/);
   assert.match(rows.at(-1) ?? '', /Ctrl\+C detach/);
 
-  screen.type('\x1b');
-  await sleep(100);
+  await screen.pressEscape();
   await screen.resize(10, 73);
   rows = screen.frame().trimEnd().split('\n');
   assert.doesNotMatch(screen.frame(), /tall-[\d]+/);
@@ -976,14 +973,12 @@ test('PTY command output and error stay pinned until Esc', async (t) => {
   const screen = await attached(t, env, id);
 
   await screen.shows('/five\r', 'five-5');
-  screen.type('\x1b');
-  await sleep(100);
+  await screen.pressEscape();
   await screen.resize(10, 71);
   assert.doesNotMatch(screen.frame(), /five-[1-5]/);
 
   await screen.shows('/error\r', 'combined-error');
-  screen.type('\x1b');
-  await sleep(100);
+  await screen.pressEscape();
   await screen.resize(10, 70);
   assert.doesNotMatch(screen.frame(), /combined-error/);
 
@@ -991,8 +986,7 @@ test('PTY command output and error stay pinned until Esc', async (t) => {
   await screen.resize(10, 71);
   assert.match(screen.frame(), /five-5/);
   assert.match(screen.frame().replace(/\s+/g, ' '), /combined-error/);
-  screen.type('\x1b');
-  await sleep(100);
+  await screen.pressEscape();
   await screen.resize(10, 70);
   assert.doesNotMatch(screen.frame(), /five-5|combined-error/);
   screen.type('\x03');
@@ -1018,6 +1012,7 @@ test('PTY command output rerenders after the terminal shrinks', async (t) => {
   assert.doesNotMatch(screen.frame(), /Rendered line|exceeds terminal width/);
 
   screen.type('/empty\r');
+  // Let the empty command clear the panel before forcing a full redraw.
   await sleep(100);
   await screen.resize(10, 70);
   assert.doesNotMatch(screen.frame(), /resize-/);
@@ -1604,6 +1599,7 @@ test('PTY login failures and cancellation are ephemeral and restore the editor',
   screen.type('/login fake --api-key\r');
   await until(() => text().slice(before).includes('Enter fake API key'));
   screen.type('CANCEL-SECRET');
+  // Let the secret reach the prompt before cancelling without Enter.
   await sleep(50);
   screen.type('\x03');
   await until(() => text().slice(before).includes('Login cancelled'));
@@ -1889,6 +1885,7 @@ test('PTY detaches while a footer directory gate is held', async (t) => {
   let done: Promise<void> | undefined;
   try {
     await until(() => existsSync(held.ready));
+    // Let the attach loop poll the held directory gate before detaching.
     await sleep(1200);
     screen.type('\x03');
     done = screen.done();
@@ -2136,6 +2133,7 @@ test('PTY help lists the attach commands', async (t) => {
   }
   const beforeCompletion = screen.text().length;
   screen.type('/help n');
+  // /help does not complete another command's help.
   await sleep(200);
   assert.doesNotMatch(screen.text().slice(beforeCompletion), /Create a session|Usage:/);
   await erase(screen);

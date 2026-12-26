@@ -164,6 +164,13 @@ export async function until(check: () => boolean | number, timeout = 30000) {
   }
 }
 
+export function happens(check: () => boolean | number) {
+  return until(check).then(
+    () => true,
+    () => false,
+  );
+}
+
 export function freshRuntime() {
   return createRuntime();
 }

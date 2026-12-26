@@ -217,6 +217,7 @@ test('concurrent explicit refreshes leave one complete cache file', async (t) =>
       if (String(url) !== 'https://api.mistral.ai/v1/models') throw new Error('unexpected fetch ' + String(url));
       if (init?.headers?.Authorization !== 'Bearer fake-mistral-secret') throw new Error('bad authorization');
       appendFileSync(${JSON.stringify(counter)}, process.pid + '\\n');
+      // Hold each fetch open so both cache writes overlap.
       await sleep(50);
       return new Response(JSON.stringify({ data: [{ id: 'mistral-concurrent', name: 'Concurrent', max_context_length: 128000, capabilities: { completion_chat: true } }] }), { status: 200, headers: { 'content-type': 'application/json' } });
     };
