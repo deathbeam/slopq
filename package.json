@@ -2,14 +2,13 @@
   "name": "slopq",
   "version": "0.1.0",
   "private": true,
-  "description": "tmux for agent sessions: start from a shell, detach, and come back later from any terminal, script or another agent",
+  "description": "Scriptable agent sessions that live in files: drive them from a shell, a script or another agent, with no daemon",
   "keywords": [
     "agent",
     "ai",
     "cli",
     "llm",
-    "sessions",
-    "tmux"
+    "sessions"
   ],
   "license": "MIT",
   "repository": {

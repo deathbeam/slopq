@@ -1,20 +1,31 @@
 # slopq
 
-tmux for agent sessions. start a conversation from a shell, detach, and the work keeps going. come back to it later from any terminal, script or another agent.
+scriptable agent sessions that live in files. drive them from your shell, a script or another agent, with no daemon.
+
+```sh
+id=$(slopq new --agent worker)
+slopq send "$id" 'fix the failing tests'
+slopq wait "$id"     # until the session and its workers finish
+slopq last "$id"     # print the latest answer
+slopq attach "$id"   # or open it as a chat, ctrl+c detaches
+```
 
 By default, tools run as your user with your whole environment and no sandbox. Use at your own risk.
 
 ## why
 
-- **sessions live on disk** - nothing stays running while idle, the next message wakes the session up
+most agent harnesses are an app that owns the conversation. in slopq, a session is a directory of files, and small commands work on it.
+
+- **sessions are files** - messages and events are NDJSON logs you can read, follow or grep
+- **no daemon** - a process runs only while an agent is working, and it keeps going after you close the terminal
+- **every step is a command** - nothing needs a terminal UI, and you, your scripts and other agents use the same commands
 - **plays well with pipes** - pipe a diff in, get an answer out
-- **same commands for everyone** - you, your scripts and other agents drive sessions the same way
 - **agents are markdown** - a prompt and a list of tools, override any of them with your own file
 - **extensible** - tools, commands and providers are small extensions you can read or replace
 
 ## install
 
-needs linux, node `^22.19.0 || >=24.3.0`, bash, and flock.
+needs node `^22.19.0 || >=24.3.0`, bash, and flock.
 
 ```sh
 npm install -g slopq
@@ -54,25 +65,11 @@ to run from a clone instead: `npm ci && npm link`
 
 put that to `settings.json` and then `slopq login anthropic`
 
-every field is optional:
-
-- `bash.wrapper` - command that wraps every bash call
-- `combo` - named model lists, used as `combo/<name>`; if a model fails before answering, the next one is tried
-- `compaction.model` - model that writes summaries, defaults to the session's model
-- `compaction.threshold` - when to compact automatically, as a fraction of the context window (default `0.9`) or a token count
-- `retry.maxRetries` - default `3`, `0` turns retries off
-- `retry.baseDelayMs`, `retry.maxDelayMs` - first and longest delay between retries, default `2000` and `60000`
-
 ## use
 
-```sh
-id=$(slopq new --agent worker)
-slopq send "$id" 'fix the failing tests'
-slopq attach "$id"   # ctrl+c detaches, /help lists commands
-slopq last "$id"     # print the latest answer
-```
+`slopq send <id> --image shot.png "what is wrong here?"` attaches an image to a prompt, and Ctrl+V in `slopq attach` pastes an image or text from the clipboard.
 
-`slopq send "$id" --image shot.png "what is wrong here?"` attaches an image, and Ctrl+V in `slopq attach` pastes an image or text from the clipboard.
+In `slopq attach`, `/help` lists commands.
 
 `slopq events "$id"` and `slopq messages "$id"` print the event and message logs as raw NDJSON. Both accept `--follow` to keep reading.
 
@@ -103,9 +100,9 @@ pick from the sessions that need attention:
 
 ```sh
 sqp() {
-  slopq ls --active --cwd . | fzf \
+  slopq ls --active | fzf \
     --bind 'enter:become(slopq attach {1})' \
-    --bind 'ctrl-r:become(tuicr -w --stdout | slopq send {1})'
+    --bind 'ctrl-r:become(cd {5} && tuicr -w --stdout | slopq send {1})'
 }
 
 sqp
