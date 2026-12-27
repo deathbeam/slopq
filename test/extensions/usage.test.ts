@@ -113,6 +113,14 @@ test('usage CLI defaults to local today, supports filters and keeps pipes raw', 
   assert.match(output, /faux\/faux-1\s+\$0\.0042\s+1\.6k\s+24M\s+1\.2B\s+0/);
   assert.match(output, /total\s+\$0\.0042\s+1\.6k\s+24M\s+1\.2B\s+0/);
   assert.ok(!output.includes('\t'));
+
+  const empty = scriptSync('exec "$NODE" "$BIN" usage --before 24h', {
+    ...env,
+    NODE: process.execPath,
+    BIN: bin,
+  });
+  assert.equal(empty.status, 0, empty.stderr || empty.stdout);
+  assert.match(empty.stdout.replace(/\r\n/g, '\n'), /No usage\n/);
 });
 
 test('usage after includes a call when status and events follow its request timestamp', async (t) => {

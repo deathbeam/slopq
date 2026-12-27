@@ -74,10 +74,10 @@ function usageFields(row: UsageRow) {
   return [row.model, row.cost, row.input, row.output, row.cache, row.errors].map(String);
 }
 
-function usageRows(rows: readonly UsageRow[]) {
+function usageRows(rows: readonly UsageRow[], scoped: boolean) {
   const columns = ['model', 'cost', 'in', 'out', 'cache', 'errors'];
   if (!process.stdout.isTTY) return table(columns, rows.map(usageFields));
-  if (!rows.length) return [];
+  if (!rows.length) return [scoped ? 'No usage in this session or its workers' : 'No usage'];
   const total: UsageRow = { model: 'total', cost: 0, input: 0, output: 0, cache: 0, errors: 0 };
   for (const row of rows) {
     total.cost += row.cost;
@@ -112,7 +112,7 @@ export default function register(api: ExtensionAPI) {
           after === undefined ? undefined : await parseWhen(after, reference),
           before === undefined ? undefined : await parseWhen(before, reference),
         );
-        for (const row of usageRows(rows)) ctx.print(row);
+        for (const row of usageRows(rows, ctx.session !== undefined)) ctx.print(row);
       });
   });
 }

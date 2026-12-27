@@ -868,6 +868,29 @@ test('PTY usage reports the attached tree without including unrelated sessions',
   await screen.done();
 });
 
+test('PTY usage reports an empty attached tree with a scoped message', async (t) => {
+  const { env, ok, path, markUsed } = localHome(t);
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  markUsed(id);
+  const midnight = new Date().setHours(0, 0, 0, 0);
+  writeFileSync(
+    path(id, 'messages.jsonl'),
+    lines(assistantUsage(midnight, { model: 'faux/today', cost: 1 })),
+  );
+  const screen = await attached(t, env, id);
+  const before = screen.text().length;
+  screen.type('/usage --before today\r');
+  await until(
+    () => plain(screen.text()).slice(before).includes('No usage in this session or its workers'),
+    10000,
+  );
+  await screen.resize(10, 71);
+  assert.match(screen.frame(), /\/usage --before today/);
+  assert.match(screen.frame(), /No usage in this session or its workers/);
+  screen.type('\x03');
+  await screen.done();
+});
+
 test('PTY help lists the attach commands', async (t) => {
   const { env, fake, ok, extension, messages } = home(t);
   fake();
