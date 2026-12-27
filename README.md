@@ -12,6 +12,8 @@ slopq attach "$id"   # or open it as a chat, ctrl+c detaches
 
 By default, tools run as your user with your whole environment and no sandbox. Use at your own risk.
 
+<img width="2557" height="1549" alt="image" src="https://github.com/user-attachments/assets/da859470-b7e4-4c1e-88f3-4ea7d0ad4ddf" />
+
 ## why
 
 most agent harnesses are an app that owns the conversation. in slopq, a session is a directory of files, and small commands work on it.
