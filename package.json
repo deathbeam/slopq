@@ -1,7 +1,6 @@
 {
   "name": "slopq",
   "version": "0.0.1",
-  "private": true,
   "description": "Scriptable agent sessions that live in files: drive them from a shell, a script or another agent, with no daemon",
   "keywords": [
     "agent",
