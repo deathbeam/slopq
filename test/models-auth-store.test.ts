@@ -27,10 +27,9 @@ import {
   type OAuthAuth,
 } from '@earendil-works/pi-ai';
 
-import { FileCredentialStore } from '../src/auth-store.ts';
 import { stateDir } from '../src/config.ts';
 import { withFileLock } from '../src/lock.ts';
-import { createRegistry } from '../src/models.ts';
+import { createRegistry, FileCredentialStore } from '../src/models.ts';
 import { authPath, fakeProvider, writeAuth } from './support/auth-fixture.ts';
 import {
   barrierScript,
@@ -43,7 +42,7 @@ import {
 } from './support/home.ts';
 
 const pi = import.meta.resolve('@earendil-works/pi-ai');
-const authUrl = new URL('../src/auth-store.ts', import.meta.url).href;
+const authUrl = new URL('../src/models.ts', import.meta.url).href;
 
 function lockPath(env: NodeJS.ProcessEnv) {
   return `${authPath(env)}.lock`;

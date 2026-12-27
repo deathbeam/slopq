@@ -19,7 +19,7 @@ import {
 test('InferHub maps verified metadata, aliases, limits and reasoning with stored keys', async (t) => {
   const h = localHome(t);
   h.env.INFERHUB_API_KEY = 'env-inferhub-secret';
-  const { FileCredentialStore } = await import('../../../src/auth-store.ts');
+  const { FileCredentialStore } = await import('../../../src/models.ts');
   await new FileCredentialStore().modify('inferhub', async () => ({
     type: 'api_key',
     key: 'stored-inferhub-secret',

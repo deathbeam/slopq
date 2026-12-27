@@ -16,12 +16,12 @@ import { pathToFileURL } from 'node:url';
 import { createProvider, fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai';
 
 import { run } from '../src/agent.ts';
-import { FileCredentialStore } from '../src/auth-store.ts';
 import { cacheDir, stateDir } from '../src/config.ts';
 import { createRuntime } from '../src/extensions.ts';
 import {
   builtins,
   createRegistry,
+  FileCredentialStore,
   FileModelsStore,
   listModels,
   loadCachedModels,
