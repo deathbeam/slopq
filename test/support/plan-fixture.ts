@@ -16,7 +16,7 @@ export const emptyPlan = {
 };
 
 export function writePlan(cwd: string, plan: { id: string } & Record<string, unknown>) {
-  const dir = join(cwd, '.pi', 'plans');
+  const dir = join(cwd, '.slopq', 'plans');
   mkdirSync(dir, { recursive: true });
   const file = join(dir, `${plan.id}.json`);
   writeFileSync(file, `${JSON.stringify(plan, null, 2)}\n`);

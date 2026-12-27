@@ -1278,12 +1278,23 @@ test('bundled agents expose their tool inventories', async (t) => {
     agents.map(({ id }) => id),
     ['default', 'explorer', 'orchestrator', 'researcher', 'reviewer', 'worker'],
   );
-  assert.ok(!existsSync(join(project, '.pi')));
+  assert.ok(!existsSync(join(project, '.slopq')));
   const plans = ['plan', 'plan_task', 'plan_update', 'plan_get', 'plan_list'];
   for (const [agent, expected] of [
     ['default', []],
     ['explorer', ['bash']],
-    ['orchestrator', ['bash', 'worker', 'worker_list', 'worker_cancel', ...plans]],
+    [
+      'orchestrator',
+      [
+        'bash',
+        'worker',
+        'worker_list',
+        'worker_cancel',
+        'worker_apply',
+        'worker_discard',
+        ...plans,
+      ],
+    ],
     ['researcher', ['bash', 'web_search', 'web_fetch']],
     ['reviewer', ['bash']],
     ['worker', ['bash', 'plan_get']],
@@ -1294,5 +1305,5 @@ test('bundled agents expose their tool inventories', async (t) => {
     assert.deepEqual(json(id, 'meta').tools, expected);
   }
   for (const name of plans) assert.ok(tools.has(name), name);
-  assert.ok(!existsSync(join(project, '.pi')));
+  assert.ok(!existsSync(join(project, '.slopq')));
 });

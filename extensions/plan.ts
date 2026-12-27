@@ -9,7 +9,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 import { type ExtensionAPI, isMissing, table, withCompletion, withFileLock } from 'slopq';
 
@@ -76,23 +76,27 @@ type PlanList = {
   unreadable: string[];
 };
 
-/** The git toplevel; outside git, the session cwd. */
+/** The git toplevel; an isolated worker copy maps to its main tree; outside git, the session cwd. */
 function repoRoot(cwd: string): string {
   try {
-    return (
+    const root =
       execFileSync('git', ['rev-parse', '--show-toplevel'], {
         cwd,
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'ignore'],
-      }).trim() || cwd
-    );
+      }).trim() || cwd;
+    const worktrees = dirname(root);
+    const parent = dirname(worktrees);
+    return basename(worktrees) === 'worktrees' && basename(parent) === '.slopq'
+      ? dirname(parent)
+      : root;
   } catch {
     return cwd;
   }
 }
 
 function plansDir(root: string): string {
-  return join(root, '.pi', 'plans');
+  return join(root, '.slopq', 'plans');
 }
 
 function planPath(root: string, id: unknown): string {
@@ -419,7 +423,7 @@ export default function register(api: ExtensionAPI) {
     name: 'plan',
     label: 'Plan',
     description:
-      'Create a plan in .pi/plans/<id>.json. In the same message, follow it with one plan_task call per verifiable step.',
+      'Create a plan in .slopq/plans/<id>.json. In the same message, follow it with one plan_task call per verifiable step.',
     parameters: {
       type: 'object',
       properties: {

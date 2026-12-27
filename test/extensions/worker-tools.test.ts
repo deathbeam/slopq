@@ -354,7 +354,7 @@ test('bare model names fail and id rejects every creation option without changin
   ] as JsonObject[]) {
     await assert.rejects(
       runTool(h.tools, 'worker', { task: 'steer', id, ...options }),
-      /Cannot use agent, model or cwd with id/,
+      /Cannot use agent, model, cwd or isolated with id/,
     );
   }
   assert.deepEqual(loadSession(id), before);

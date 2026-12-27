@@ -84,16 +84,18 @@ test('failed launch after a crash marks dead calls and clears reasoning', async 
   process.kill(pid, 'SIGKILL');
   await until(() => s.unlocked(s.id));
 
-  rmSync(cwd, { recursive: true });
+  const log = s.path('runner.log');
+  rmSync(log, { force: true });
+  mkdirSync(log);
   const failed = s.cli(['send', s.id, 'failed']);
   assert.equal(failed.status, 1);
   const failure = s.events().at(-1);
   assert.ok(failure?.type === 'error');
-  assert.match(failure.message ?? '', /spawn.*ENOENT/);
+  assert.match(failure.message ?? '', /EISDIR/);
   assert.equal(failure.runId, runId);
   assert.equal(existsSync(s.path('thinking.json')), false);
 
-  mkdirSync(cwd);
+  rmSync(log, { recursive: true });
   rmSync(s.file('tool-ready'));
   s.send('tool');
   await s.wait('tool-ready');
@@ -117,15 +119,15 @@ test('launch failure preserves the original error when status is unreadable', as
   mkdirSync(cwd);
   writeFileSync(s.path('meta.json'), JSON.stringify({ ...s.json(s.id, 'meta'), cwd }));
   writeFileSync(s.path('status.json'), '{');
-  rmSync(cwd, { recursive: true });
+  mkdirSync(s.path('runner.log'));
   s.cli(['send', s.id, 'failed']);
   const failure = s.events().at(-1);
   assert.ok(failure?.type === 'error');
-  assert.match(failure.message ?? '', /spawn.*ENOENT/);
+  assert.match(failure.message ?? '', /EISDIR/);
   assert.equal(failure.runId, undefined);
 });
 
-test('spawn, model and runner startup failures are visible and release ownership', async (t) => {
+test('missing cwd, model and runner startup failures are visible and release ownership', async (t) => {
   const s = session(t);
   s.send('success');
   await s.idle();
@@ -141,8 +143,10 @@ test('spawn, model and runner startup failures are visible and release ownership
   rmSync(cwd, { recursive: true });
   const failed = s.cli(['send', gone, 'fail']);
   assert.equal(failed.status, 1);
-  assert.match(failed.stderr, /spawn.*ENOENT/);
-  rejects(s, /spawn.*ENOENT/, gone);
+  assert.match(failed.stderr, /ENOENT.*work/);
+  assert.deepEqual(s.pending(gone), []);
+  assert.deepEqual(s.json(gone, 'status'), { state: 'idle' });
+  assert.equal(s.ok(['wait', gone]), '');
   s.fake();
   const bad = s.ok(['new', '--model', 'unknown/model']).trim();
   s.ok(['send', bad, 'fail']);

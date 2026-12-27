@@ -60,7 +60,7 @@ test('startup failure ignores direct sends and reports a delegated retry once wi
   assert.equal(h.unlocked(worker.id), true);
 });
 
-test('a failed worker spawn returns a tool error without a separate report', async (t) => {
+test('a failed worker launch returns a tool error without a separate report', async (t) => {
   const h = toolHome(t);
   withEnv(t, h.env);
   const parent = await createSession({
@@ -74,9 +74,9 @@ test('a failed worker spawn returns a tool error without a separate report', asy
     { agent: 'worker', model: 'faux/faux-1', cwd },
     loadSession(parent.id),
   );
-  rmSync(cwd, { recursive: true });
+  mkdirSync(h.path(worker.id, 'runner.log'));
 
-  h.ok(['send', parent.id, workerById(worker.id, 'retry after spawn failure')]);
+  h.ok(['send', parent.id, workerById(worker.id, 'retry after launch failure')]);
   await until(() => h.json(worker.id, 'status').state === 'error');
   await h.idle(parent.id);
 
@@ -85,7 +85,7 @@ test('a failed worker spawn returns a tool error without a separate report', asy
     .findLast((event) => event.type === 'tool_execution_end' && event.toolName === 'worker');
   assert.ok(end?.type === 'tool_execution_end');
   assert.equal(end.isError, true);
-  assert.match(toolText(h.messages(parent.id), 'worker'), /spawn.*ENOENT/);
+  assert.match(toolText(h.messages(parent.id), 'worker'), /EISDIR/);
   assert.deepEqual(reports(h.messages(parent.id), worker.id), []);
   assert.equal(h.pending(worker.id).length, 1);
   assert.deepEqual(h.messages(worker.id), []);
@@ -394,7 +394,7 @@ test('worker with id rejects creation options, unknown ids and another parent', 
   ] as ToolCall['arguments'][]) {
     assert.match(
       await attempt({ task: 'x', id: worker, ...options }),
-      /Cannot use agent, model or cwd with id/,
+      /Cannot use agent, model, cwd or isolated with id/,
     );
   }
   assert.match(

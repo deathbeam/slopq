@@ -275,6 +275,7 @@ export function createSlopq(session?: SessionConfig | Session) {
       { images }: SendOptions = {},
     ): Promise<string | undefined> {
       const parentId = persistentParent()?.id;
+      requireDirectory(loadSession(id, parentId).cwd);
       return send(id, text, parentId, await loadPromptImages(text, images));
     },
     async wait(id: string): Promise<void> {

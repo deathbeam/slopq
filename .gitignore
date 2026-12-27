@@ -1,4 +1,5 @@
 # Local tooling
+.slopq
 .pi
 
 # Dependencies and build output

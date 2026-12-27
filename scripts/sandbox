@@ -45,8 +45,32 @@ function check_dir() {
     return 0
 }
 
+function clone_root() {
+    local dir
+    dir="$(realpath "$1")"
+    [[ $dir/ =~ ^(.*/\.slopq/worktrees/[^/]+)/ ]] || return 1
+    dir="${BASH_REMATCH[1]}"
+    [[ -d "$dir/.git" && ! -L "$dir/.git" ]] || return 1
+    printf '%s\n' "$dir"
+}
+
 function mount_project() {
-    bwrap_args+=(--bind "$1" "$1" --ro-bind-try "$1/.git" "$1/.git")
+    local dir=$1 clone
+    if clone="$(clone_root "$dir")"; then
+        check_dir "$clone"
+        dir=$clone
+    fi
+    if (( read_only )); then
+        bwrap_args+=(--ro-bind "$dir" "$dir")
+    elif [[ -n ${clone:-} ]]; then
+        bwrap_args+=(
+            --bind "$dir" "$dir"
+            --ro-bind "$dir/.git/config" "$dir/.git/config"
+            --ro-bind-try "$dir/.git/hooks" "$dir/.git/hooks"
+        )
+    else
+        bwrap_args+=(--bind "$dir" "$dir" --ro-bind-try "$dir/.git" "$dir/.git")
+    fi
 }
 
 while [[ ${1:-} == --bind || ${1:-} == --allow || ${1:-} == --protect ]]; do
@@ -74,11 +98,7 @@ read_only=0
 case ${SLOPQ_AGENT:-} in explorer|researcher|reviewer|orchestrator) read_only=1 ;; esac
 for dir in "$HERE" "${extra_dirs[@]}"; do
     check_dir "$dir"
-    if (( read_only )); then
-        bwrap_args+=(--ro-bind "$dir" "$dir")
-    else
-        mount_project "$dir"
-    fi
+    mount_project "$dir"
 done
 
 for dir in "${protected_dirs[@]}"; do

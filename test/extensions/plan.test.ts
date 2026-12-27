@@ -18,9 +18,10 @@ import {
   type JsonObject,
 } from '@earendil-works/pi-ai';
 
-import { barrierScript, home, runChild } from '../support/home.ts';
+import { sessionConfig } from '../../src/session.ts';
+import { barrierScript, home, localHome, runChild } from '../support/home.ts';
 import { emptyPlan, planTools, writePlan } from '../support/plan-fixture.ts';
-import { runTool } from '../support/tool-helpers.ts';
+import { directTools, runTool } from '../support/tool-helpers.ts';
 
 test('five plan tools run through a faux agent under the git root and keep Pi file shape', async (t) => {
   const { env, agentDir, fake, ok, idle, messages } = home(t);
@@ -139,12 +140,12 @@ test('five plan tools run through a faux agent under the git root and keep Pi fi
       },
     ],
   };
-  const plansDir = join(project, '.pi', 'plans');
+  const plansDir = join(project, '.slopq', 'plans');
   assert.equal(
     readFileSync(join(plansDir, 'demo-plan.json'), 'utf8'),
     `${JSON.stringify(plan, null, 2)}\n`,
   );
-  assert.ok(!existsSync(join(nested, '.pi')));
+  assert.ok(!existsSync(join(nested, '.slopq')));
   assert.deepEqual(
     readdirSync(plansDir).filter((name) => name.endsWith('.json')),
     ['demo-plan.json'],
@@ -154,7 +155,7 @@ test('five plan tools run through a faux agent under the git root and keep Pi fi
     [],
   );
   const exclude = join(project, '.git', 'info', 'exclude');
-  if (existsSync(exclude)) assert.doesNotMatch(readFileSync(exclude, 'utf8'), /\.pi\/plans/);
+  if (existsSync(exclude)) assert.doesNotMatch(readFileSync(exclude, 'utf8'), /\.slopq\/plans/);
 
   fake([
     fauxAssistantMessage(fauxToolCall('plan_get', { plan: 'demo-plan', task: 't1' }), {
@@ -282,9 +283,9 @@ test('portable Pi plan fixture reads, lists and appends notes without changing i
 
 test('reads leave no state and unreadable plans are reported without overwriting files', async (t) => {
   const { project, tools } = await planTools(t);
-  const plansDir = join(project, '.pi', 'plans');
+  const plansDir = join(project, '.slopq', 'plans');
   assert.equal(await runTool(tools, 'plan_list', {}), `No plans in ${plansDir}.`);
-  assert.ok(!existsSync(join(project, '.pi')));
+  assert.ok(!existsSync(join(project, '.slopq')));
   const missing = `No plan missing in ${plansDir}.`;
   function rejectsMissing(error: unknown) {
     return error instanceof Error && error.message === missing;
@@ -294,7 +295,7 @@ test('reads leave no state and unreadable plans are reported without overwriting
       error instanceof Error && error.message === `Plan ${id} is unreadable.`;
   }
   await assert.rejects(runTool(tools, 'plan_get', { plan: 'missing' }), rejectsMissing);
-  assert.ok(!existsSync(join(project, '.pi')));
+  assert.ok(!existsSync(join(project, '.slopq')));
 
   const dir = plansDir;
   const valid = { ...emptyPlan, id: 'ok-plan', title: 'OK plan' };
@@ -404,7 +405,7 @@ test('reads leave no state and unreadable plans are reported without overwriting
 
 test('the filename determines the plan id and where updates are written', async (t) => {
   const { project, tools } = await planTools(t);
-  const dir = join(project, '.pi', 'plans');
+  const dir = join(project, '.slopq', 'plans');
   const other = { ...emptyPlan, id: 'other-plan', title: 'Other plan' };
   const otherPath = writePlan(project, other);
   const fooPath = join(dir, 'foo.json');
@@ -423,7 +424,7 @@ test('the filename determines the plan id and where updates are written', async 
 
 test('mutations validate ids, text, statuses, dependencies and cycles and preserve existing files', async (t) => {
   const { project, tools } = await planTools(t);
-  const file = join(project, '.pi', 'plans', 'good-plan.json');
+  const file = join(project, '.slopq', 'plans', 'good-plan.json');
   assert.equal(
     await runTool(tools, 'plan', {
       plan: 'good-plan',
@@ -530,7 +531,7 @@ test('mutations validate ids, text, statuses, dependencies and cycles and preser
     await unchanged(name, args, pattern);
   }
   assert.deepEqual(
-    readdirSync(join(project, '.pi', 'plans')).filter((name) => name.endsWith('.json')),
+    readdirSync(join(project, '.slopq', 'plans')).filter((name) => name.endsWith('.json')),
     ['good-plan.json'],
   );
   await runTool(tools, 'plan_update', { plan: 'good-plan', task: 't1', note: 'one' });
@@ -616,7 +617,7 @@ test('concurrent writers serialize task ids and atomic writes across processes',
       runChild({ ...env, TITLE: `task-${index}` }, script(index), project),
     ),
   );
-  const dir = join(project, '.pi', 'plans');
+  const dir = join(project, '.slopq', 'plans');
   const plan = JSON.parse(readFileSync(join(dir, 'race-plan.json'), 'utf8'));
   const ids = plan.tasks.map((task: { id: string }) => task.id);
   assert.deepEqual(
@@ -630,5 +631,59 @@ test('concurrent writers serialize task ids and atomic writes across processes',
   assert.deepEqual(
     readdirSync(dir).filter((name) => name.endsWith('.tmp')),
     [],
+  );
+});
+
+test('plan_get in an isolated worker copy reads the main tree plans and a worktrees folder elsewhere does not redirect', async (t) => {
+  const h = localHome(t);
+  const main = join(h.env.HOME, 'main');
+  mkdirSync(main);
+  assert.equal(spawnSync('git', ['init', '-q', main]).status, 0);
+  writePlan(main, { ...emptyPlan, id: 'main-plan', title: 'Main plan' });
+  const copy = join(main, '.slopq', 'worktrees', 'copy-1');
+  mkdirSync(join(copy, 'sub'), { recursive: true });
+  assert.equal(spawnSync('git', ['init', '-q', copy]).status, 0);
+  const expected = [
+    '# Plan main-plan: Main plan (0/0 closed)',
+    '',
+    '## Goal',
+    'Goal',
+    '',
+    '## Detail',
+    'Detail',
+  ].join('\n');
+  for (const cwd of [copy, join(copy, 'sub')]) {
+    const tools = await directTools(
+      await sessionConfig({ model: 'faux/faux-1', agent: 'orchestrator', cwd }),
+    );
+    assert.equal(await runTool(tools, 'plan_get', { plan: 'main-plan' }), expected);
+  }
+
+  const normal = join(h.env.HOME, 'normal');
+  mkdirSync(join(normal, 'nested'), { recursive: true });
+  assert.equal(spawnSync('git', ['init', '-q', normal]).status, 0);
+  writePlan(normal, { ...emptyPlan, id: 'normal-plan', title: 'Normal plan' });
+  const normalTools = await directTools(
+    await sessionConfig({
+      model: 'faux/faux-1',
+      agent: 'orchestrator',
+      cwd: join(normal, 'nested'),
+    }),
+  );
+  assert.equal(
+    await runTool(normalTools, 'plan_get', { plan: 'normal-plan' }),
+    expected.replace('main-plan', 'normal-plan').replace('Main plan', 'Normal plan'),
+  );
+
+  const other = join(h.env.HOME, 'worktrees', 'repo');
+  mkdirSync(other, { recursive: true });
+  assert.equal(spawnSync('git', ['init', '-q', other]).status, 0);
+  writePlan(other, { ...emptyPlan, id: 'other-plan', title: 'Other plan' });
+  const otherTools = await directTools(
+    await sessionConfig({ model: 'faux/faux-1', agent: 'orchestrator', cwd: other }),
+  );
+  assert.equal(
+    await runTool(otherTools, 'plan_get', { plan: 'other-plan' }),
+    expected.replace('main-plan', 'other-plan').replace('Main plan', 'Other plan'),
   );
 });

@@ -230,6 +230,100 @@ test('sandbox confines optional paths and mounts protected directories last', as
   assert.equal(findMount(result.argv, '--ro-bind-try', missing), -1);
 });
 
+test('sandbox mounts an isolated clone writable except git config and hooks', async (t) => {
+  const { env } = home(t);
+  const fakeBin = join(env.HOME, 'bin');
+  const main = join(env.HOME, 'project');
+  const clone = join(main, '.slopq', 'worktrees', 'copy-id');
+  const sub = join(clone, 'sub');
+  const worktreeFile = join(main, '.slopq', 'worktrees', 'linked');
+  const normal = join(env.HOME, 'normal');
+  const other = join(env.HOME, 'other');
+  for (const dir of [fakeBin, sub, join(clone, '.git'), worktreeFile, normal, other])
+    mkdirSync(dir, { recursive: true });
+  mkdirSync(join(normal, '.git'), { recursive: true });
+  writeFileSync(join(clone, '.git', 'config'), '[core]\n');
+  writeFileSync(join(worktreeFile, '.git'), 'gitdir: /elsewhere\n');
+  copyFileSync(source, join(fakeBin, 'sandbox'));
+  chmodSync(join(fakeBin, 'sandbox'), 0o755);
+  writeFileSync(
+    join(fakeBin, 'bwrap'),
+    `#!${process.execPath}\nimport { existsSync } from 'node:fs';\nconst args = process.argv.slice(2);\nprocess.stdout.write(JSON.stringify(args));\nfor (let i = 0; i < args.length; i++) if (args[i] === '--ro-bind' && !existsSync(args[i + 1])) process.exit(1);\n`,
+    { mode: 0o755 },
+  );
+  env.PATH = `${fakeBin}:${env.PATH}`;
+  env.SHELL = '/bin/bash';
+
+  function run(cwd: string, agent: string | undefined, args: readonly string[] = []) {
+    const childEnv: NodeJS.ProcessEnv = { ...env };
+    if (agent === undefined) delete childEnv.SLOPQ_AGENT;
+    else childEnv.SLOPQ_AGENT = agent;
+    const result = spawnSync('sandbox', args, { cwd, env: childEnv, encoding: 'utf8' });
+    assert.equal(result.error, undefined);
+    return {
+      status: result.status,
+      stderr: result.stderr,
+      argv: result.stdout ? (JSON.parse(result.stdout) as string[]) : [],
+    };
+  }
+
+  let result = run(clone, 'worker');
+  assert.equal(result.status, 0, result.stderr);
+  let bind = mountIndex(result.argv, '--bind', clone);
+  assert.equal(findMount(result.argv, '--ro-bind-try', join(clone, '.git')), -1);
+  assert.ok(mountIndex(result.argv, '--ro-bind', join(clone, '.git', 'config')) > bind);
+  assert.ok(mountIndex(result.argv, '--ro-bind-try', join(clone, '.git', 'hooks')) > bind);
+
+  result = run(sub, 'worker', ['--allow', main]);
+  assert.equal(result.status, 0, result.stderr);
+  bind = mountIndex(result.argv, '--bind', clone);
+  assert.equal(findMount(result.argv, '--bind', sub), -1);
+  assert.ok(mountIndex(result.argv, '--ro-bind', join(clone, '.git', 'config')) > bind);
+  assert.ok(mountIndex(result.argv, '--ro-bind-try', join(clone, '.git', 'hooks')) > bind);
+
+  result = run(normal, 'worker');
+  assert.equal(result.status, 0, result.stderr);
+  const index = mountIndex(result.argv, '--bind', normal);
+  assert.deepEqual(result.argv.slice(index, index + 6), [
+    '--bind',
+    normal,
+    normal,
+    '--ro-bind-try',
+    join(normal, '.git'),
+    join(normal, '.git'),
+  ]);
+  assert.equal(findMount(result.argv, '--ro-bind', join(normal, '.git', 'config')), -1);
+
+  result = run(worktreeFile, 'worker', ['--allow', main]);
+  assert.equal(result.status, 0, result.stderr);
+  bind = mountIndex(result.argv, '--bind', worktreeFile);
+  assert.ok(mountIndex(result.argv, '--ro-bind-try', join(worktreeFile, '.git')) > bind);
+
+  result = run(clone, 'researcher');
+  assert.equal(result.status, 0, result.stderr);
+  mountIndex(result.argv, '--ro-bind', clone);
+  assert.equal(findMount(result.argv, '--bind', clone), -1);
+  assert.equal(findMount(result.argv, '--ro-bind', join(clone, '.git', 'config')), -1);
+
+  result = run(clone, 'worker', ['--allow', main, '--protect', main]);
+  assert.equal(result.status, 0, result.stderr);
+  const protectedMain = mountIndex(result.argv, '--ro-bind', main);
+  assert.ok(protectedMain > mountIndex(result.argv, '--bind', clone));
+  assert.ok(protectedMain > mountIndex(result.argv, '--ro-bind', join(clone, '.git', 'config')));
+  assert.ok(protectedMain > mountIndex(result.argv, '--ro-bind-try', join(clone, '.git', 'hooks')));
+
+  for (const [cwd, args] of [
+    [clone, ['--allow', other]],
+    [sub, ['--allow', clone]],
+    [clone, ['--allow', main, '--bind', other]],
+  ] as const) {
+    result = run(cwd, 'worker', args);
+    assert.notEqual(result.status, 0, `${cwd} ${args.join(' ')}`);
+    assert.match(result.stderr, /refusing path/);
+    assert.deepEqual(result.argv, []);
+  }
+});
+
 test('sandbox masks slopq credentials after every mount', async (t) => {
   const { env } = home(t);
   const fakeBin = join(env.HOME, 'bin');
