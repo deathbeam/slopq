@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { home } from './support/home.ts';
+import { home } from '../support/home.ts';
 
-const source = fileURLToPath(new URL('../scripts/sandbox', import.meta.url));
+const source = fileURLToPath(new URL('../../scripts/sandbox', import.meta.url));
 
 function findMount(argv: string[], flag: string, dir: string) {
   return argv.findIndex(
@@ -67,7 +67,7 @@ test('sandbox confines optional paths and mounts protected directories last', as
   env.SHELL = '/bin/bash';
 
   function run(cwd: string, agent: string | undefined, args: readonly string[] = []) {
-    const childEnv = { ...env };
+    const childEnv: NodeJS.ProcessEnv = { ...env };
     if (agent === undefined) delete childEnv.SLOPQ_AGENT;
     else childEnv.SLOPQ_AGENT = agent;
     const result = spawnSync('sandbox', args, { cwd, env: childEnv, encoding: 'utf8' });
@@ -228,4 +228,79 @@ test('sandbox confines optional paths and mounts protected directories last', as
   const missing = join(env.HOME, 'missing');
   mountIndex(result.argv, '--ro-bind', missing);
   assert.equal(findMount(result.argv, '--ro-bind-try', missing), -1);
+});
+
+test('sandbox masks slopq credentials after every mount', async (t) => {
+  const { env } = home(t);
+  const fakeBin = join(env.HOME, 'bin');
+  const work = join(env.HOME, 'work');
+  const protectedDir = join(env.HOME, 'protected');
+  for (const dir of [fakeBin, work, protectedDir]) mkdirSync(dir, { recursive: true });
+  copyFileSync(source, join(fakeBin, 'sandbox'));
+  chmodSync(join(fakeBin, 'sandbox'), 0o755);
+  writeFileSync(
+    join(fakeBin, 'bwrap'),
+    `#!${process.execPath}\n` +
+      `import { existsSync, readFileSync } from 'node:fs';\n` +
+      `const args = process.argv.slice(2);\n` +
+      `for (let i = 0; i < args.length; i++) {\n` +
+      `  if (args[i] === '--ro-bind' && !existsSync(args[i + 1])) process.exit(1);\n` +
+      `  if (args[i] === '--ro-bind-data' && readFileSync(Number(args[i + 1]), 'utf8').trim() !== '{}') process.exit(2);\n` +
+      `}\n` +
+      `process.stdout.write(JSON.stringify(args));\n`,
+    { mode: 0o755 },
+  );
+  env.PATH = `${fakeBin}:${env.PATH}`;
+  env.SHELL = '/bin/bash';
+
+  function run(cwd: string, args: readonly string[], extra: NodeJS.ProcessEnv = env) {
+    const result = spawnSync('sandbox', args, { cwd, env: extra, encoding: 'utf8' });
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout) as string[];
+  }
+
+  function maskIndex(argv: string[], path: string) {
+    const index = argv.findIndex((arg, i) => arg === '--ro-bind-data' && argv[i + 2] === path);
+    assert.notEqual(index, -1, `Missing credential mask for ${path} in ${argv.join(' ')}`);
+    assert.deepEqual(argv.slice(index - 2, index), ['--perms', '0600']);
+    assert.match(argv[index + 1] as string, /^\d+$/);
+    return index;
+  }
+
+  const authPath = join(env.XDG_STATE_HOME, 'slopq/auth.json');
+  mkdirSync(dirname(authPath), { recursive: true });
+  writeFileSync(authPath, '{"provider":"secret-token"}');
+
+  const masked = run(work, [
+    '--allow',
+    env.HOME,
+    '--bind',
+    env.XDG_STATE_HOME,
+    '--protect',
+    protectedDir,
+    '--protect',
+    env.XDG_STATE_HOME,
+  ]);
+  const index = maskIndex(masked, authPath);
+  for (const mount of [
+    mountIndex(masked, '--bind', work),
+    mountIndex(masked, '--ro-bind-try', join(work, '.git')),
+    mountIndex(masked, '--bind', env.XDG_STATE_HOME),
+    mountIndex(masked, '--ro-bind', protectedDir),
+    mountIndex(masked, '--ro-bind', env.XDG_STATE_HOME),
+  ]) {
+    assert.ok(index > mount, `${index} must come after ${mount}: ${masked.join(' ')}`);
+  }
+
+  rmSync(authPath);
+  assert.equal(run(work, ['--allow', env.HOME]).includes('--ro-bind-data'), false);
+
+  const fallback = join(env.HOME, '.local/state/slopq/auth.json');
+  mkdirSync(dirname(fallback), { recursive: true });
+  writeFileSync(fallback, '{"provider":"secret-token"}');
+  const childEnv: NodeJS.ProcessEnv = { ...env };
+  delete childEnv.XDG_STATE_HOME;
+  const defaultPath = run(work, ['--allow', env.HOME], childEnv);
+  assert.ok(maskIndex(defaultPath, fallback) > mountIndex(defaultPath, '--bind', work));
 });

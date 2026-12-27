@@ -13,7 +13,12 @@ import { capText, capToolResult, createOutputCollector } from '../src/truncate.t
 import { freshAgent } from './support/agent.ts';
 import { faux } from './support/faux.ts';
 import { localHome } from './support/home.ts';
-import { cap as limit, savedPath } from './support/tool-helpers.ts';
+import { cap as limit, keptTail as sharedKeptTail, savedPath } from './support/tool-helpers.ts';
+
+function keptTail(text: string) {
+  assert.ok(text.startsWith('[output truncated'), text.slice(0, 300));
+  return sharedKeptTail(text);
+}
 
 const extension = `
 import { createOutputCollector } from 'slopq';
@@ -109,12 +114,6 @@ function resultText(result: AgentToolResult<unknown>) {
 function head(text: string) {
   const index = text.lastIndexOf('\n[output truncated');
   return index < 0 ? text : text.slice(0, index);
-}
-
-function keptTail(text: string) {
-  const end = text.indexOf('\n');
-  assert.ok(text.startsWith('[output truncated') && end >= 0, text.slice(0, 300));
-  return text.slice(end + 1);
 }
 
 function assertSaved(text: string, fullText: string, spill: string) {

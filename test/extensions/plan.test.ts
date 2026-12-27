@@ -18,7 +18,7 @@ import {
   type JsonObject,
 } from '@earendil-works/pi-ai';
 
-import { home, runChild } from '../support/home.ts';
+import { barrierScript, home, runChild } from '../support/home.ts';
 import { emptyPlan, planTools, writePlan } from '../support/plan-fixture.ts';
 import { runTool } from '../support/tool-helpers.ts';
 
@@ -589,7 +589,11 @@ test('concurrent writers serialize task ids and atomic writes across processes',
     'race-plan Race plan 0/0',
   );
   const extensionUrl = new URL('../../extensions/plan.ts', import.meta.url).href;
-  const script = `
+  const ready = join(env.HOME, 'race-ready');
+  function script(index: number) {
+    return `
+    import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+    import { setTimeout as sleep } from 'node:timers/promises';
     import { fauxToolCall, validateToolArguments } from ${JSON.stringify(import.meta.resolve('@earendil-works/pi-ai'))};
     const tools = new Map();
     const { default: register } = await import(${JSON.stringify(extensionUrl)});
@@ -602,14 +606,14 @@ test('concurrent writers serialize task ids and atomic writes across processes',
       detail: 'Detail',
     });
     const args = validateToolArguments(tool, call);
-    await new Promise((resolve) => setTimeout(resolve, Math.max(0, Number(process.env.START_AT) - Date.now())));
+    ${barrierScript(index, writers, ready)}
     await tool.execute(call.id, args, undefined, undefined, { cwd: process.cwd() });
   `;
+  }
   const writers = 12;
-  const startAt = Date.now() + 500;
   await Promise.all(
     Array.from({ length: writers }, (_, index) =>
-      runChild({ ...env, TITLE: `task-${index}`, START_AT: String(startAt) }, script, project),
+      runChild({ ...env, TITLE: `task-${index}` }, script(index), project),
     ),
   );
   const dir = join(project, '.pi', 'plans');

@@ -11,18 +11,11 @@ import {
   home,
   localHome,
   reverseReadDir,
+  skillAt,
   skillsFromPrompt,
   writeAgent,
   writeSkill,
 } from '../support/home.ts';
-
-function skillAt(root: string, folder: string, id: string, description = id) {
-  const dir = join(root, '.agents', 'skills', folder);
-  mkdirSync(dir, { recursive: true });
-  const path = join(dir, 'SKILL.md');
-  writeFileSync(path, `---\nname: ${id}\ndescription: ${description}\n---\nSECRET`);
-  return path;
-}
 
 async function skillsInPrompt(agentDir: string, cwd: string) {
   writeFileSync(join(agentDir, 'probe.md'), '---\ntools: [bash]\n---\nProbe');

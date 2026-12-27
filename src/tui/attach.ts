@@ -467,7 +467,8 @@ export async function attach(
         return;
       }
       if (typeof content === 'string') {
-        editor.handleInput(`\x1b[200~${content.replaceAll('\x1b', '')}\x1b[201~`);
+        const text = sanitizeText(content.replaceAll('\r\n', '\n').replaceAll('\r', '\n'));
+        editor.handleInput(`\x1b[200~${text}\x1b[201~`);
       } else {
         await loadImage(content, { name: 'on the clipboard', signal });
         if (!running || signal.aborted) return;

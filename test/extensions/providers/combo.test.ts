@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
-import { setTimeout as sleep } from 'node:timers/promises';
 
 import {
   type AssistantMessageEvent,
@@ -166,13 +165,23 @@ test('1. parallel runs both use a first member known only from the saved catalog
     settings('first/one', 'backup/two'),
   );
   await new FileModelsStore().write('first', { models: first.models, checkedAt: 1 });
+  const runtime = await createRuntime();
+  const refresh = runtime.registry.refresh;
+  let refreshCalls = 0;
+  let releaseReads!: () => void;
+  const bothStarted = new Promise<void>((resolve) => {
+    releaseReads = resolve;
+  });
+  runtime.registry.refresh = (options) => {
+    if (++refreshCalls === 2) releaseReads();
+    return refresh(options);
+  };
   const { read } = FileModelsStore.prototype;
   t.mock.method(FileModelsStore.prototype, 'read', async (id: string) => {
-    // Hold the catalog read open so both runs start before it completes.
-    await sleep(100);
+    // Hold the catalog read open until both runs have started.
+    await bothStarted;
     return read(id);
   });
-  const runtime = await createRuntime();
   const config = await sessionConfig({ model: 'combo/cheap', cwd: h.env.HOME });
   const answers = await Promise.all([run(config, 'a', runtime), run(config, 'b', runtime)]);
   assert.deepEqual(answers, ['first', 'first']);

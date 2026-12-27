@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { stripVTControlCharacters as plain } from 'node:util';
 
 import type { SessionMessage } from '../../src/session.ts';
@@ -53,8 +52,17 @@ export function tty(t: TestContext, env: ReturnType<typeof home>['env'], id: str
   const command = `stty rows ${rows} cols 70; before=$(stty -g)
     sh -c 'echo $$ > pid; exec "$NODE" "$BIN" attach ${id}'; code=$?
     test "$(stty -g)" = "$before" || exit 99; exit "$code"`;
+  const inputLog = join(env.HOME, 'tty-input.jsonl');
+  const inputFixture = new URL('./tty-input-fixture.ts', import.meta.url).href;
   const child = spawn('script', ['-qec', command, '/dev/null'], {
-    env: { ...env, NODE: process.execPath, BIN: bin, PI_HYPERLINKS: '1' },
+    env: {
+      ...env,
+      NODE_OPTIONS: `${env.NODE_OPTIONS ?? ''} --import=${inputFixture}`.trim(),
+      TTY_INPUT_LOG: inputLog,
+      NODE: process.execPath,
+      BIN: bin,
+      PI_HYPERLINKS: '1',
+    },
     cwd: env.HOME,
     timeout: 60000,
   });
@@ -64,6 +72,31 @@ export function tty(t: TestContext, env: ReturnType<typeof home>['env'], id: str
   child.stdout.setEncoding('utf8').on('data', (chunk) => {
     output += chunk;
   });
+  function inputEvents() {
+    return existsSync(inputLog)
+      ? readFileSync(inputLog, 'utf8')
+          .split('\n')
+          .filter((line) => line.endsWith('}'))
+          .map((line) => JSON.parse(line) as { key: string; text: string; menu: boolean })
+      : [];
+  }
+  async function waitForInput(
+    predicate: (event: { key: string; text: string; menu: boolean }) => boolean,
+    after = 0,
+  ) {
+    let match: { key: string; text: string; menu: boolean } | undefined;
+    await until(() => {
+      match = inputEvents().slice(after).find(predicate);
+      return match !== undefined;
+    });
+    if (!match) throw new Error('Missing input event');
+    return match;
+  }
+  async function press(key: string) {
+    const after = inputEvents().length;
+    child.stdin.write(key);
+    await waitForInput((event) => event.key === key, after);
+  }
   async function shows(input: string, expected: string) {
     const before = plain(output).length;
     child.stdin.write(input);
@@ -91,11 +124,10 @@ export function tty(t: TestContext, env: ReturnType<typeof home>['env'], id: str
       return output.slice(start < 0 ? 0 : start + fullRedraw.length);
     },
     type: (text: string) => child.stdin.write(text),
-    // Let Escape render before forcing a full redraw.
-    async pressEscape() {
-      child.stdin.write('\x1b');
-      await sleep(100);
-    },
+    press,
+    waitForInput,
+    inputCount: () => inputEvents().length,
+    pressEscape: () => press('\x1b'),
     async resize(rows: number, columns: number) {
       const before = output.length;
       const pid = Number(readFileSync(join(env.HOME, 'pid'), 'utf8'));
@@ -168,16 +200,6 @@ export function holdDirectoryGate(t: TestContext, dir: string, cwd: string) {
   };
 }
 
-export function wrapFlock(h: ReturnType<typeof home>, name: string, probe: string) {
-  const dir = join(h.env.HOME, `${name}-bin`);
-  mkdirSync(dir);
-  const real = execFileSync('sh', ['-c', 'command -v flock'], { encoding: 'utf8' }).trim();
-  writeFileSync(join(dir, 'flock'), `#!/bin/sh\n${probe}\nexec ${JSON.stringify(real)} "$@"\n`, {
-    mode: 0o755,
-  });
-  h.env.PATH = `${dir}:${h.env.PATH}`;
-}
-
 export async function attached(t: TestContext, env: ReturnType<typeof home>['env'], id: string) {
   const screen = tty(t, env, id);
   await screen.shows('', 'Ctrl+C detach');
@@ -185,10 +207,8 @@ export async function attached(t: TestContext, env: ReturnType<typeof home>['env
 }
 
 export async function erase(screen: Awaited<ReturnType<typeof attached>>) {
-  for (const key of ['\x1b', '\x15']) {
-    screen.type(key);
-    await sleep(50);
-  }
+  await screen.press('\x1b');
+  await screen.press('\x15');
 }
 
 export function attachFixture(h: ReturnType<typeof home>) {

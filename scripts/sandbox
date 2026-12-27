@@ -85,6 +85,13 @@ for dir in "${protected_dirs[@]}"; do
     bwrap_args+=(--ro-bind "$dir" "$dir")
 done
 
+auth_file="${XDG_STATE_HOME:-$HOME/.local/state}/slopq/auth.json"
+# Last, so no bind above can expose saved credentials.
+if [[ -e $auth_file ]]; then
+    exec 3<<<'{}'
+    bwrap_args+=(--perms 0600 --ro-bind-data 3 "$auth_file")
+fi
+
 bwrap_args+=(
     --proc /proc --dev /dev --dev-bind /dev/null /dev/console
     --unshare-all --unshare-user --share-net --disable-userns

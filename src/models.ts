@@ -107,6 +107,16 @@ export function createRegistry() {
       get refreshModelsAuth() {
         return provider.refreshModelsAuth;
       },
+      get chatApis() {
+        return provider.chatApis;
+      },
+      get imageApis() {
+        return provider.imageApis;
+      },
+      get classifierApis() {
+        return provider.classifierApis;
+      },
+      getDefaultModelId: provider.getDefaultModelId?.bind(provider),
       getModels: checked('getModels'),
       getAllModels: provider.getAllModels && checked('getAllModels'),
       filterModels: provider.filterModels && checked('filterModels'),

@@ -1,5 +1,4 @@
 import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { open } from 'node:fs/promises';
 
 export interface FileLockOptions {
@@ -9,16 +8,6 @@ export interface FileLockOptions {
 export type DirLockOptions = { nonblocking?: boolean; signal?: AbortSignal };
 
 export type Lock = (fd: number, flag: '-n' | '-u') => Promise<boolean>;
-
-async function acquire(fd: number, signal?: AbortSignal) {
-  const child = spawn('flock', ['-x', '3'], {
-    stdio: ['ignore', 'ignore', 'ignore', fd],
-    signal,
-    killSignal: 'SIGKILL',
-  });
-  const [code, name] = await once(child, 'close');
-  if (code !== 0) throw new Error(`flock failed: ${name ?? code}`);
-}
 
 async function flock(flag: '-x' | '-n' | '-u', signal: AbortSignal | undefined, ...fds: number[]) {
   signal?.throwIfAborted();
@@ -55,7 +44,7 @@ export async function withFileLock<T>(
   const file = await open(path, 'a', 0o600);
   try {
     signal?.throwIfAborted();
-    await acquire(file.fd, signal);
+    await flock('-x', signal, file.fd);
     signal?.throwIfAborted();
     return await fn();
   } finally {

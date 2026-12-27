@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import fs, {
   closeSync,
   mkdirSync,
@@ -56,6 +56,28 @@ export async function runChild(env: NodeJS.ProcessEnv, script: string, cwd = env
   return (await child).stdout;
 }
 
+export function barrierScript(index: number, count: number, dir: string) {
+  return `
+    mkdirSync(${JSON.stringify(dir)}, { recursive: true });
+    writeFileSync(${JSON.stringify(dir)} + '/' + ${index}, '');
+    const barrierDeadline = Date.now() + 10000;
+    while (!Array.from({ length: ${count} }, (_, i) => existsSync(${JSON.stringify(dir)} + '/' + i)).every(Boolean)) {
+      if (Date.now() >= barrierDeadline) throw new Error('barrier timeout waiting for ${count} workers');
+      await sleep(10);
+    }
+  `;
+}
+
+export function wrapFlock(h: ReturnType<typeof home>, name: string, probe: string) {
+  const dir = join(h.env.HOME, `${name}-bin`);
+  mkdirSync(dir);
+  const real = execFileSync('sh', ['-c', 'command -v flock'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(dir, 'flock'), `#!/bin/sh\n${probe}\nexec ${JSON.stringify(real)} "$@"\n`, {
+    mode: 0o755,
+  });
+  h.env.PATH = `${dir}:${h.env.PATH}`;
+}
+
 export function holdRunnerLock(t: TestContext, path: string) {
   const fd = openSync(path, 'a', 0o600);
   function flock(flag: '-x' | '-u') {
@@ -104,6 +126,14 @@ export function writeSkill(root: string, id: string, source: string) {
   return path;
 }
 
+export function skillAt(root: string, folder: string, id: string, description = id) {
+  const dir = join(root, '.agents', 'skills', folder);
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, 'SKILL.md');
+  writeFileSync(path, `---\nname: ${id}\ndescription: ${description}\n---\nSECRET`);
+  return path;
+}
+
 export function writeAgent(root: string, id: string, source: string) {
   const dir = join(root, '.agents', 'agents');
   mkdirSync(dir, { recursive: true });
@@ -134,6 +164,13 @@ export function reverseReadDir(t: TestContext, onRead?: (dir: unknown) => void) 
     t.mock.restoreAll();
     syncBuiltinESMExports();
   });
+}
+
+export function firstText(message: SessionMessage | undefined) {
+  assert.ok(message);
+  const [block] = message.content;
+  assert.ok(block && typeof block !== 'string' && block.type === 'text');
+  return block.text;
 }
 
 export function skillsFromPrompt(prompt: string) {

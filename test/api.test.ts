@@ -11,6 +11,7 @@ import { createSlopq } from '../src/api.ts';
 import { createSession, loadSession, sessionConfig } from '../src/session.ts';
 import { bin, localHome, until, withEnv, writeAgent } from './support/home.ts';
 import { call, toolHome } from './support/tool-helpers.ts';
+import { assistantUsage, lines } from './support/transcript-fixture.ts';
 
 test('package and CLI share sessions, but only a scoped send requests a worker report', async (t) => {
   const { env, fake, messages, ok, events } = localHome(t);
@@ -95,6 +96,26 @@ test('child scope checks every target before reading or writing; run has no pers
   assert.ok(existsSync(path(foreign)));
   assert.deepEqual(pending(foreign), []);
   assert.ok(!existsSync(path(foreign, 'lock')));
+});
+
+test('messages reads saved records and enforces the client parent scope', async (t) => {
+  const { path } = localHome(t);
+  const parent = await createSession({ model: 'faux/faux-1' });
+  const child = await createSession({}, loadSession(parent.id));
+  const grandchild = await createSession({}, loadSession(child.id));
+  const other = await createSession({ model: 'faux/faux-1' });
+  const first = assistantUsage(1000, { model: 'anthropic/a', cost: 1 });
+  const second = assistantUsage(2000, { model: 'anthropic/a', cost: 2 });
+  writeFileSync(path(child.id, 'messages.jsonl'), lines(first, second));
+  writeFileSync(path(grandchild.id, 'messages.jsonl'), lines(assistantUsage(3000)));
+  writeFileSync(path(other.id, 'messages.jsonl'), lines(assistantUsage(4000)));
+
+  assert.deepEqual(await Array.fromAsync(slopq.messages(child.id)), [first, second]);
+  const bound = createSlopq(loadSession(parent.id));
+  assert.deepEqual(await Array.fromAsync(bound.messages(child.id)), [first, second]);
+  await assert.rejects(Array.fromAsync(bound.messages(parent.id)), /Not a child/);
+  await assert.rejects(Array.fromAsync(bound.messages(grandchild.id)), /Not a child/);
+  assert.equal((await Array.fromAsync(slopq.messages(other.id))).length, 1);
 });
 
 test('invalid models, prompts and IDs fail', async (t) => {

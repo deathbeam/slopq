@@ -52,8 +52,10 @@ import { freshAgent } from '../support/agent.ts';
 import { freshRuntime, holdRunnerLock, until } from '../support/home.ts';
 import {
   type Call,
+  captureWarnings,
   earlyError,
   generatedStream,
+  mockBackoff,
   script,
   streamHome,
 } from '../support/stream-fixture.ts';
@@ -212,24 +214,6 @@ function manualHistory(): SessionMessage[] {
     user('latest question', 3),
     fauxAssistantMessage('latest answer', { timestamp: 4 }),
   ];
-}
-
-function captureWarnings(t: TestContext) {
-  const lines: string[] = [];
-  t.mock.method(console, 'error', (...parts: unknown[]) => lines.push(parts.join(' ')));
-  return lines;
-}
-
-// Records each backoff. It ends at once, or never when `hang` is set.
-function mockBackoff(t: TestContext, hang = false) {
-  const delays: number[] = [];
-  const real = globalThis.setTimeout;
-  t.mock.method(globalThis, 'setTimeout', (callback: () => void, ms = 0) => {
-    if (ms < 1000) return real(callback, ms);
-    delays.push(ms);
-    if (!hang) return real(callback, 0);
-  });
-  return delays;
 }
 
 test('compacts content, preserves raw logs, and reuses then extends the private cache after restart', async (t) => {

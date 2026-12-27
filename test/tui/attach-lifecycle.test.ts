@@ -1,0 +1,985 @@
+import assert from 'node:assert/strict';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import test from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+import { Command } from 'commander';
+
+import { createSlopq } from '../../src/api.ts';
+import { builtinCommands, installCommand } from '../../src/commands.ts';
+import { createSession, type Session } from '../../src/session.ts';
+import {
+  attached,
+  attachFixture,
+  erase,
+  holdDirectoryGate,
+  listedIds,
+  plain,
+  tty,
+  userTexts,
+} from '../support/attach-helpers.ts';
+import { authPath, readAuth } from '../support/auth-fixture.ts';
+import {
+  createdSession,
+  holdRunnerLock,
+  home,
+  localHome,
+  until,
+  wrapFlock,
+  writeAgent,
+  writeAgents,
+  writeSkill,
+} from '../support/home.ts';
+import { emptyPlan, writePlan } from '../support/plan-fixture.ts';
+import { assistantUsage, lines } from '../support/transcript-fixture.ts';
+
+async function lsThroughCommandContext(session: Session, args: string[] = []) {
+  let output = '';
+  const parser = new Command().name('slopq').enablePositionalOptions().exitOverride();
+  installCommand(parser, 'ls', builtinCommands.ls, {
+    slopq: createSlopq(),
+    cwd: session.cwd,
+    session,
+    signal: undefined,
+    print: (text) => {
+      output += `${text}\n`;
+    },
+    login: () => Promise.resolve(),
+    attach: () => Promise.resolve(),
+  });
+  await parser.parseAsync(['ls', ...args], { from: 'user' });
+  return output;
+}
+
+test('attached ls lists the session and its direct workers by default', async (t) => {
+  const { env, markUsed } = localHome(t);
+  const parent = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const worker = await createSession({ cwd: env.HOME }, parent);
+  const grandchild = await createSession({ cwd: env.HOME }, worker);
+  const otherParent = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const otherWorker = await createSession({ cwd: env.HOME }, otherParent);
+  for (const session of [parent, worker, grandchild, otherParent, otherWorker])
+    markUsed(session.id);
+
+  const direct = await lsThroughCommandContext(parent);
+  assert.deepEqual(listedIds(direct), [parent.id, worker.id].sort());
+  assert.doesNotMatch(direct, new RegExp(grandchild.id));
+  assert.deepEqual(listedIds(await lsThroughCommandContext(grandchild)), [grandchild.id]);
+
+  const explicit = await lsThroughCommandContext(parent, ['--parent', otherParent.id]);
+  assert.deepEqual(listedIds(explicit), [otherParent.id, otherWorker.id].sort());
+  assert.deepEqual(
+    listedIds(await lsThroughCommandContext(parent, ['--cwd', env.HOME])),
+    [parent.id, worker.id].sort(),
+  );
+  assert.equal(await lsThroughCommandContext(parent, ['--cwd', join(env.HOME, 'missing')]), '');
+  assert.deepEqual(
+    listedIds(await lsThroughCommandContext(parent, ['--state', 'idle'])),
+    [parent.id, worker.id].sort(),
+  );
+  assert.equal(await lsThroughCommandContext(parent, ['--state', 'pending']), '');
+});
+
+test('PTY commands reuse CLI operations and preserve literal slash prompts', async (t) => {
+  const h = home(t);
+  const { env, ok, fail, messages, events, idle } = h;
+  h.fake();
+  attachFixture(h);
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const other = ok(['new', '--model', 'faux/faux-1']).trim();
+  h.setParent(other, id);
+  ok(['send', id, 'final-answer']);
+  await idle(id);
+  assert.match(
+    fail(['attach', other], '/clear\n/login fake --api-key\n'),
+    /attach requires an interactive terminal/,
+  );
+  assert.deepEqual(messages(other), []);
+  assert.deepEqual(events(other), []);
+  assert.ok(!existsSync(authPath(env)));
+  writeFileSync(h.path(other, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
+
+  const fetchMode = join(env.HOME, 'fetch-mode');
+  const fetchLog = join(env.HOME, 'fetch-log');
+  writeFileSync(fetchMode, 'fail');
+  const screen = tty(t, env, id);
+  function text() {
+    return plain(screen.text());
+  }
+  await until(() => text().includes('idle · default · faux/faux-1'));
+  let before = text().length;
+  screen.type('/models mistral --refresh\r');
+  await until(() => text().slice(before).includes('HTTP 401'));
+  assert.doesNotMatch(screen.text(), /fake-mistral-secret|401 body echoes/);
+
+  before = text().length;
+  writeFileSync(fetchMode, 'ok');
+  screen.type('/models mistral --refresh\r');
+  await until(() => text().slice(before).includes('mistral/pty-new'));
+  assert.equal(readFileSync(fetchLog, 'utf8').trim().split('\n').length, 2);
+
+  before = text().length;
+  screen.type('/last\r');
+  // The transcript has the same text, so wait for the finished panel and not a redraw.
+  await until(() => /^ \/last\s+final-answer/m.test(text().slice(before)));
+  before = text().length;
+  screen.type('/ls\r');
+  await until(() => text().slice(before).includes(other));
+  const listing = text().slice(before);
+  assert.match(listing, /id\s+agent\s+state\s+age\s+cwd\s+prompt/);
+  assert.match(listing, new RegExp(other));
+  assert.match(listing, new RegExp(id));
+  assert.match(listing, /└─/);
+  before = text().length;
+  screen.type('/last one two\r');
+  await until(() => text().slice(before).includes('too many arguments'));
+
+  screen.type('/unknown literal\r/constructor\r/toString\rafter\r');
+  await until(() => {
+    const prompts = userTexts(messages(id));
+    return prompts.includes('/unknown literal') && prompts.includes('after');
+  });
+  screen.type('//ls\r');
+  await until(() => userTexts(messages(id)).includes('/ls'));
+  await idle(id);
+  assert.deepEqual(userTexts(messages(id)), [
+    'final-answer',
+    '/unknown literal',
+    '/constructor',
+    '/toString',
+    'after',
+    '/ls',
+  ]);
+  const saved =
+    readFileSync(h.path(id, 'events.jsonl'), 'utf8') +
+    readFileSync(h.path(id, 'messages.jsonl'), 'utf8');
+  assert.doesNotMatch(
+    saved,
+    /\/models|\/last one two|too many arguments|HTTP 401|fake-mistral-secret/,
+  );
+
+  for (const expected of [
+    '//ls',
+    'after',
+    '/toString',
+    '/constructor',
+    '/unknown literal',
+    '/last one two',
+    '/ls',
+    '/last',
+    '/models mistral --refresh',
+  ]) {
+    before = text().length;
+    screen.type('\x1b[A');
+    await until(() => text().slice(before).includes(expected));
+  }
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY plans command survives a broken extension', async (t) => {
+  const h = home(t);
+  const { env, ok, messages } = h;
+  h.fake();
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  writePlan(env.HOME, emptyPlan);
+  h.extension('pty-broken.mjs', `export default () => { throw new Error('pty broken'); };`);
+  const screen = tty(t, env, id);
+  function text() {
+    return plain(screen.text());
+  }
+  await until(
+    () =>
+      text().includes('Ctrl+C detach') &&
+      text().includes('Error:') &&
+      text().includes('pty broken'),
+  );
+  const before = text().length;
+  screen.type('/plans\r');
+  await until(() => {
+    const output = text().slice(before);
+    return output.includes('progress') && output.includes('Demo plan');
+  });
+  const list = text().slice(before);
+  assert.match(list, /plan\s+title\s+progress/);
+  assert.match(list, /demo\s+Demo plan\s+0\/0/);
+  const documentBefore = text().length;
+  screen.type('/plans demo\r');
+  await until(() => {
+    const output = text().slice(documentBefore);
+    return output.includes('# Plan demo: Demo plan (0/0 closed)') && output.includes('## Goal');
+  });
+  assert.deepEqual(userTexts(messages(id)), []);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY attach survives subcommand help and argument errors', async (t) => {
+  const h = home(t);
+  const { env, ok, messages, idle } = h;
+  h.fake();
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  h.extension(
+    'subcommand.mjs',
+    `export default api => api.registerCommand('ext', command => {
+       command.command('get').argument('<id>').action(() => {});
+     })`,
+  );
+  const screen = tty(t, env, id);
+  function text() {
+    return plain(screen.text());
+  }
+  await until(() => text().includes('Ctrl+C detach'));
+  for (const [input, output] of [
+    ['/ext get', "missing required argument 'id'"],
+    ['/ext get --help', 'Usage: slopq ext get'],
+    ['/ext nope', "unknown command 'nope'"],
+  ]) {
+    const before = text().length;
+    screen.type(`${input}\r`);
+    await until(() => text().slice(before).includes(output));
+  }
+  const beforeMessage = messages(id).length;
+  screen.type('after command errors\r');
+  await until(() =>
+    messages(id)
+      .slice(beforeMessage)
+      .some((message) => message.role === 'assistant'),
+  );
+  await idle(id);
+  assert.deepEqual(userTexts(messages(id)), ['after command errors']);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY rebuilds extension commands and contains callback failures', async (t) => {
+  const h = home(t);
+  const { env, ok, messages } = h;
+  h.fake();
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  h.extension(
+    'state.mjs',
+    `export default api => {
+       api.registerCommand('state', (command, ctx) => {
+         command.option('--value <value>').option('--hold <ms>').action(async options => {
+           const value = options.value ?? 'unset';
+           const hold = Number(options.hold ?? 0);
+           if (hold) await new Promise(resolve => setTimeout(resolve, hold));
+           ctx.print('now-' + value);
+           if (!hold) setTimeout(() => ctx.print('late-' + value), 100);
+         });
+       });
+       api.registerCommand('explode', (command, ctx) => {
+         if (ctx.session) throw new Error('attach callback boom');
+         command.action(() => ctx.print('must not run'));
+       });
+     }`,
+  );
+  const screen = tty(t, env, id);
+  function text() {
+    return plain(screen.text());
+  }
+  await until(() => text().includes('Ctrl+C detach'));
+  let before = text().length;
+  screen.type('/state --value first\r');
+  await until(() => text().slice(before).includes('now-first'));
+  before = text().length;
+  screen.type('/state --value second\r');
+  await until(() => text().slice(before).includes('now-second'));
+  before = text().length;
+  screen.type('/state --hold 200\r');
+  await until(() => text().slice(before).includes('now-'));
+  const isolated = text().slice(before);
+  assert.match(isolated, /now-unset/);
+  assert.doesNotMatch(isolated, /late-first|late-second|now-second/);
+  before = text().length;
+  screen.type('/explode\r');
+  await until(() => /attach\s+callback boom/.test(text().slice(before)));
+  assert.deepEqual(userTexts(messages(id)), []);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY isolates extension callback failures to the requested command', async (t) => {
+  const h = home(t);
+  const { env, ok, messages } = h;
+  h.fake();
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const worker = ok(['new', '--model', 'faux/faux-1']).trim();
+  h.setParent(worker, id);
+  h.markUsed(id);
+  h.markUsed(worker);
+  h.extension(
+    'a-bad.mjs',
+    `export default api => api.registerCommand('bad', (command, ctx) => {
+       if (ctx.session?.id) throw new Error('bad attach callback');
+       command.action(() => ctx.print('bad action'));
+     });`,
+  );
+  h.extension(
+    'z-good.mjs',
+    `export default api => api.registerCommand('good', (command, ctx) => {
+       command.action(() => ctx.print('good ' + ctx.session?.id));
+     });`,
+  );
+  const screen = tty(t, env, id);
+  function text() {
+    return plain(screen.text());
+  }
+  await until(() => text().includes('Ctrl+C detach'));
+  let before = text().length;
+  screen.type('/bad\r');
+  await until(() => /bad\s+attach\s+callback/.test(text().slice(before)));
+  before = text().length;
+  screen.type('/ls\r');
+  await until(() => text().slice(before).includes(worker));
+  const listing = text().slice(before);
+  assert.match(listing, /default/);
+  assert.match(listing, new RegExp(id));
+  assert.match(listing, /└─/);
+  before = text().length;
+  screen.type('/good\r');
+  await until(() => text().slice(before).includes(`good ${id}`));
+  assert.deepEqual(userTexts(messages(id)), []);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY sends commands that failed CLI installation as literal prompts', async (t) => {
+  const h = home(t);
+  const { env, ok, messages, idle } = h;
+  h.fake();
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  h.extension(
+    'bad.mjs',
+    `export default api => api.registerCommand('bad', () => {
+       throw new Error('CLI callback boom');
+     });`,
+  );
+  const screen = tty(t, env, id);
+  await until(() => plain(screen.text()).includes('Ctrl+C detach'));
+  screen.type('/bad\r');
+  await until(() => userTexts(messages(id)).includes('/bad'));
+  await idle(id);
+  assert.deepEqual(userTexts(messages(id)), ['/bad']);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY login failures and cancellation are ephemeral and restore the editor', async (t) => {
+  const h = home(t);
+  const { env, ok, path, messages, idle } = h;
+  h.fake();
+  attachFixture(h);
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = tty(t, env, id, 20);
+  function text() {
+    return plain(screen.text());
+  }
+  await until(() => text().includes('Ctrl+C detach'));
+  screen.type('before\r');
+  await until(() => userTexts(messages(id)).includes('before'));
+  await idle(id);
+
+  let before = text().length;
+  screen.type('/login fake --api-key\r');
+  await until(() => text().slice(before).includes('Enter fake API key'));
+  assert.doesNotMatch(screen.text(), /… \/login/);
+  screen.type('FAIL-SECRET\r');
+  await until(() => text().slice(before).includes('Fake login rejected [redacted]'));
+  assert.doesNotMatch(screen.text(), /FAIL-SECRET|… \/login/);
+
+  before = text().length;
+  screen.type('/login fake --api-key\r');
+  await until(() => text().slice(before).includes('Enter fake API key'));
+  screen.type('SUCCESS-SECRET\r');
+  await until(() => text().slice(before).includes('Logged in to fake'));
+  assert.doesNotMatch(screen.text(), /… \/login/);
+  assert.deepEqual(readAuth(env), {
+    fake: { type: 'api_key', key: 'SUCCESS-SECRET' },
+  });
+  before = text().length;
+  screen.type('/logout fake\r');
+  await until(() => text().slice(before).includes('Logged out of fake'));
+  assert.deepEqual(readAuth(env), {});
+
+  before = text().length;
+  screen.type('/login fake --api-key\r');
+  await until(() => text().slice(before).includes('Enter fake API key'));
+  screen.type('CANCEL-SECRET');
+  // Let the secret reach the prompt before cancelling without Enter.
+  await sleep(50);
+  screen.type('\x03');
+  await until(() => text().slice(before).includes('Login cancelled'));
+  await until(() => text().slice(before).includes('idle · default'));
+  assert.doesNotMatch(screen.text(), /CANCEL-SECRET|SUCCESS-SECRET/);
+  assert.deepEqual(readAuth(env), {});
+
+  screen.type('after\r');
+  await until(() => userTexts(messages(id)).includes('after'));
+  await idle(id);
+  assert.deepEqual(userTexts(messages(id)), ['before', 'after']);
+  const saved = ['events.jsonl', 'messages.jsonl', 'runner.log']
+    .map((name) => (existsSync(path(id, name)) ? readFileSync(path(id, name), 'utf8') : ''))
+    .join('\n');
+  assert.doesNotMatch(saved, /\/login|\/logout|SECRET|Fake login rejected/);
+
+  for (const expected of ['after', '/login fake --api-key', '/logout fake', 'before']) {
+    before = text().length;
+    screen.type('\x1b[A');
+    await until(() => text().slice(before).includes(expected));
+  }
+  assert.doesNotMatch(text().slice(before), /SECRET/);
+  assert.doesNotMatch(screen.text(), /\x1b\[3J/);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY login discards command typeahead without leaking it into the editor', async (t) => {
+  const h = home(t);
+  const { env, ok, path, messages, idle } = h;
+  h.fake();
+  attachFixture(h);
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = tty(t, env, id, 20);
+  function text() {
+    return plain(screen.text());
+  }
+  await until(() => text().includes('Ctrl+C detach'));
+  writeFileSync(
+    path(id, 'status.json'),
+    JSON.stringify({ state: 'running', runId: 'held', pid: process.pid }),
+  );
+  writeFileSync(
+    path(id, 'thinking.json'),
+    JSON.stringify({ runId: 'held', text: 'pinned-reasoning' }),
+  );
+  writeFileSync(path(id, 'inbox/queued'), JSON.stringify({ text: 'pinned-queued' }));
+  const release = holdRunnerLock(t, path(id, 'lock'));
+  await until(() => text().includes('pinned-reasoning') && text().includes('… pinned-queued'));
+
+  const typeahead = 'PTY-FAKE-SECRET';
+  const visible = 'VISIBLE-FAKE-SECRET';
+  screen.type(`/login fake --api-key\r${typeahead}\r`);
+  await until(() => text().includes('Enter fake API key'));
+  await sleep(50);
+  assert.doesNotMatch(text(), /PTY-FAKE-SECRET|Logged in to fake/);
+  assert.ok(!existsSync(authPath(env)));
+
+  const resumed = text().length;
+  screen.type(`${visible}\r`);
+  await until(() => {
+    const output = text().slice(resumed);
+    return output.includes('Logged in to fake') && output.includes('Ctrl+C detach');
+  });
+  assert.deepEqual(readAuth(env), {
+    fake: { type: 'api_key', key: visible },
+  });
+  assert.doesNotMatch(screen.text(), /PTY-FAKE-SECRET|VISIBLE-FAKE-SECRET/);
+  await screen.resize(20, 71);
+  const frame = screen.frame();
+  assert.ok(frame.indexOf('pinned-reasoning') < frame.indexOf('… pinned-queued'));
+  assert.ok(frame.indexOf('… pinned-queued') < frame.indexOf('Logged in to fake'));
+  assert.match(frame, /Ctrl\+C detach/);
+  release();
+  writeFileSync(path(id, 'status.json'), JSON.stringify({ state: 'idle' }));
+  rmSync(path(id, 'thinking.json'));
+  rmSync(path(id, 'inbox/queued'));
+
+  screen.type('after\r');
+  await until(() => userTexts(messages(id)).length === 1);
+  await idle(id);
+  assert.deepEqual(userTexts(messages(id)), ['after']);
+  const saved = ['events.jsonl', 'messages.jsonl', 'runner.log']
+    .map((name) => (existsSync(path(id, name)) ? readFileSync(path(id, name), 'utf8') : ''))
+    .join('\n');
+  assert.doesNotMatch(saved, /\/login|PTY-FAKE-SECRET|VISIBLE-FAKE-SECRET/);
+
+  const before = text().length;
+  screen.type('\x1b[A');
+  await until(() => text().slice(before).includes('after'));
+  assert.doesNotMatch(screen.text(), /PTY-FAKE-SECRET|VISIBLE-FAKE-SECRET/);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY interrupt and clear use the attached session without entering chat', async (t) => {
+  const h = home(t);
+  const { env, ok, path, messages, events, idle } = h;
+  h.fake();
+  attachFixture(h);
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  env.NODE_OPTIONS = `${env.NODE_OPTIONS} --import=${new URL('../support/runner-fixture.ts', import.meta.url).href}`;
+  const gate = join(env.HOME, 'tool');
+  writeFileSync(gate, '');
+  const screen = tty(t, env, id);
+  function text() {
+    return plain(screen.text());
+  }
+  await until(() => text().includes('Ctrl+C detach'));
+  screen.type('tool\r');
+  await until(() => existsSync(join(env.HOME, 'tool-ready')) && text().includes('gate …'));
+  await screen.resize(10, 71);
+  const running = screen
+    .rawFrame()
+    .split('\n')
+    .find((line) => plain(line).includes('gate …'));
+  assert.ok(running?.includes('\x1b[38;5;3m'), running);
+  screen.type('/interrupt\r');
+  await until(() => existsSync(join(env.HOME, 'aborted')));
+  assert.deepEqual(userTexts(messages(id)), ['tool']);
+  rmSync(gate);
+  await idle(id);
+  await until(() => text().includes('gate failed'));
+  await screen.resize(10, 72);
+  const interrupted = screen
+    .rawFrame()
+    .split('\n')
+    .find((line) => plain(line).includes('gate failed'));
+  assert.ok(interrupted?.includes('\x1b[38;5;1m'), interrupted);
+
+  screen.type('/clear\r');
+  await until(() => events(id).some((event) => event.type === 'clear'));
+  await idle(id);
+  assert.deepEqual(messages(id), []);
+  const prompts = events(id).flatMap((event) => (event.type === 'user' ? [event.text] : []));
+  assert.deepEqual(prompts, ['tool']);
+  assert.doesNotMatch(readFileSync(path(id, 'events.jsonl'), 'utf8'), /\/interrupt|\/clear/);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY switches sessions while the first keeps working and leaks no listeners', async (t) => {
+  const { env, ok, path, messages, idle, json } = home(t);
+  env.NODE_OPTIONS = `--import=${new URL('../support/runner-fixture.ts', import.meta.url)}`;
+  const first = ok(['new', '--model', 'faux/faux-1']).trim();
+  const second = ok(['new', '--model', 'faux/faux-1']).trim();
+  appendFileSync(path(second, 'events.jsonl'), lines({ type: 'user', text: 'second log' }));
+  const gate = join(env.HOME, 'tool');
+  writeFileSync(gate, '');
+  const screen = await attached(t, env, first);
+  try {
+    screen.type('tool\r');
+    await until(() => existsSync(join(env.HOME, 'tool-ready')));
+    await screen.shows(`/attach ${first.replace(/^.{8}/, '00000000')}\r`, 'Unknown session');
+    await screen.shows(`/attach ${second}\r`, 'second log');
+    assert.equal(json(first, 'status').state, 'running');
+    await screen.shows('hello\r', '> hello');
+    await idle(second);
+  } finally {
+    rmSync(gate);
+  }
+  await idle(first);
+  assert.ok(!existsSync(join(env.HOME, 'aborted')));
+  assert.deepEqual(userTexts(messages(first)), ['tool']);
+  assert.deepEqual(userTexts(messages(second)), ['hello']);
+  // More switches than Node's default limit of ten listeners per event.
+  for (let i = 0; i < 6; i++) {
+    await screen.shows(`/attach ${first}\r`, 'Took');
+    await screen.shows(`/attach ${second}\r`, 'second log');
+  }
+  assert.doesNotMatch(screen.text(), /MaxListeners/);
+  process.kill(Number(readFileSync(join(env.HOME, 'pid'), 'utf8')), 'SIGTERM');
+  await screen.done();
+});
+
+test('PTY new inherits the session settings and lets options win', async (t) => {
+  const h = home(t);
+  const { env, fake, ok, json, messages, idle } = h;
+  fake();
+  const cwd = join(env.HOME, 'project');
+  mkdirSync(cwd);
+  writeAgent(env.HOME, 'one', '---\nmodel: faux/faux-1:low\n---\nOne.');
+  writeAgent(env.HOME, 'two', '---\nmodel: faux/faux-1:medium\n---\nTwo.');
+  writeAgent(env.HOME, 'bare', 'Bare.');
+  const options = ['--agent', 'one', '--model', 'faux/faux-2:high'];
+  const id = ok(['new', ...options, '--cwd', cwd]).trim();
+  const original = json(id, 'meta');
+  const parentId = ok(['new', ...options]).trim();
+  h.setParent(id, parentId);
+  const known = new Set([id, parentId]);
+  function created() {
+    return createdSession(h, known);
+  }
+  const screen = await attached(t, env, id);
+  await until(() => screen.text().includes('faux/faux-2:high'));
+
+  await screen.switches('/new\r');
+  const copy = created();
+  assert.deepEqual(json(copy, 'meta'), original);
+  screen.type('hello\r');
+  await until(() => messages(copy).some((message) => message.role === 'assistant'));
+  await idle(copy);
+  assert.deepEqual(messages(id), []);
+
+  await screen.shows('/new --agent bare\r', 'Select a model');
+  const beforeOff = screen.text().length;
+  await screen.switches('/new --model faux/faux-2\r');
+  const offFrame = screen.text().slice(beforeOff);
+  assert.ok(offFrame.includes('faux/faux-2'));
+  assert.ok(!offFrame.includes('faux/faux-2:off'));
+  assert.deepEqual(json(created(), 'meta'), { ...original, thinking: 'off' });
+  await screen.shows('/new --agent two\r', 'faux/faux-1:medium');
+  const { agent, cwd: newCwd } = json(created(), 'meta');
+  assert.deepEqual({ agent, newCwd }, { agent: 'two', newCwd: cwd });
+  // Naming the current agent still selects that agent's own model.
+  await screen.shows(`/attach ${id}\r`, 'faux/faux-2:high');
+  await screen.shows('/new --agent one\r', 'faux/faux-1:low');
+
+  const beforeHelp = screen.text().length;
+  await screen.shows('/new --help\r', '--model <provider/model[:thinking]>');
+  assert.doesNotMatch(screen.text().slice(beforeHelp), /--dir|--thinking/);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY attach exits when the attached session directory is removed', async (t) => {
+  const { env, ok, path } = home(t);
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+  rmSync(path(id), { recursive: true, force: true });
+  await screen.done();
+  assert.ok(screen.text().includes(`Session deleted: ${id}`));
+  assert.ok(!existsSync(path(id)));
+});
+
+test('PTY shell-only commands show an error instead of reaching the model', async (t) => {
+  const { env, fake, ok, messages, idle } = home(t);
+  fake();
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+  for (const name of ['send', 'wait', 'events', 'run'])
+    await screen.shows(`/${name} ${id} text\r`, `/${name} only works in the shell`);
+  const beforeMessage = messages(id).length;
+  screen.type('after shell-only errors\r');
+  await until(() =>
+    messages(id)
+      .slice(beforeMessage)
+      .some((message) => message.role === 'assistant'),
+  );
+  await idle(id);
+  assert.deepEqual(userTexts(messages(id)), ['after shell-only errors']);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY switches and detaches without waiting for the next log poll', async (t) => {
+  const { env, fake, ok, path, preload, messages } = home(t);
+  fake();
+  const first = ok(['new', '--model', 'faux/faux-1']).trim();
+  const second = ok(['new', '--model', 'faux/faux-1']).trim();
+  appendFileSync(path(second, 'events.jsonl'), lines({ type: 'user', text: 'second log' }));
+  // Attach drops input until the poll ends, so a poll that never ends makes the loss certain.
+  preload(`import timers from 'node:timers/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    const { setTimeout } = timers;
+    if (process.argv[2] === 'attach')
+      timers.setTimeout = (ms, ...args) => setTimeout(ms === 50 ? 60000 : ms, ...args);
+    syncBuiltinESMExports();`);
+  const screen = await attached(t, env, first);
+  await screen.shows(`/attach ${second}\r`, 'second log');
+  screen.type('do not delete files\r');
+  await until(() => userTexts(messages(second)).length === 1);
+  assert.deepEqual(userTexts(messages(second)), ['do not delete files']);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY detaches while a footer directory gate is held', async (t) => {
+  const h = localHome(t);
+  const { env, path } = h;
+  const parent = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const worker = await createSession({ cwd: env.HOME }, parent);
+  const ready = join(env.HOME, 'directory-gate-ready');
+  const polled = join(env.HOME, 'footer-polled');
+  wrapFlock(
+    h,
+    'footer-poll',
+    `if test "$1" = "-n" && test -e ${JSON.stringify(ready)} && test "$(readlink /proc/self/fd/3)" = ${JSON.stringify(path(worker.id))}; then : > ${JSON.stringify(polled)}; fi`,
+  );
+  const screen = await attached(t, env, parent.id);
+  const held = holdDirectoryGate(t, path(worker.id), env.HOME);
+  let done: Promise<void> | undefined;
+  try {
+    await until(() => existsSync(held.ready));
+    writeFileSync(
+      path(worker.id, 'status.json'),
+      JSON.stringify({ state: 'running', runId: 'held', pid: process.pid }),
+    );
+    await until(() => existsSync(polled));
+    screen.type('\x03');
+    done = screen.done();
+    const detached = await Promise.race([done.then(() => true), sleep(500).then(() => false)]);
+    assert.ok(detached, 'Ctrl+C did not detach before the directory gate was released');
+  } finally {
+    await held.release();
+    await done;
+  }
+});
+
+test('PTY Ctrl+C detaches from an extension command that never settles', async (t) => {
+  const h = home(t);
+  const { env, ok } = h;
+  h.extension(
+    'stuck.mjs',
+    `import { writeFileSync } from 'node:fs';
+     export default api => api.registerCommand('stuck', command => {
+       command.action(() => {
+         writeFileSync(process.env.HOME + '/stuck-ready', '');
+         return new Promise(() => {});
+       });
+     });`,
+  );
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+  screen.type('/stuck\r');
+  await until(() => existsSync(join(env.HOME, 'stuck-ready')));
+  screen.type('\x03');
+  const done = screen.done();
+  const detached = await Promise.race([done.then(() => true), sleep(500).then(() => false)]);
+  assert.ok(detached, 'Ctrl+C waited for the extension command');
+  await done;
+});
+
+test('PTY detach cancels an abort-time extension switch', async (t) => {
+  const h = home(t);
+  const { env, ok } = h;
+  h.extension(
+    'late-switch.mjs',
+    `import { writeFileSync } from 'node:fs';
+     export default api => api.registerCommand('late-switch', (command, ctx) => {
+       command.argument('<id>').action(async id => {
+         writeFileSync(process.env.HOME + '/late-switch-ready', '');
+         await new Promise(resolve => ctx.signal.addEventListener('abort', resolve, { once: true }));
+         await ctx.attach(id);
+       });
+     });`,
+  );
+  const first = ok(['new', '--model', 'faux/faux-1']).trim();
+  const second = ok(['new', '--model', 'faux/faux-2']).trim();
+  const screen = await attached(t, env, first);
+  screen.type(`/late-switch ${second}\r`);
+  await until(() => existsSync(join(env.HOME, 'late-switch-ready')));
+  screen.type('\x03');
+  const done = screen.done();
+  const detached = await Promise.race([done.then(() => true), sleep(300).then(() => false)]);
+  if (!detached) screen.type('\x03');
+  await done;
+  assert.ok(detached, 'Ctrl+C switched sessions instead of detaching');
+});
+
+test('PTY resolves relative paths from the session directory', async (t) => {
+  const h = home(t);
+  const { env, fake, ok, json } = h;
+  fake();
+  const cwd = join(env.HOME, 'project');
+  const sub = join(cwd, 'sub');
+  writeAgents(sub, 'Rules');
+  writeAgent(sub, 'local', 'Local.');
+  writeSkill(sub, 'tidy', '---\nname: tidy\ndescription: Tidy up\n---\nTidy.');
+  const id = ok(['new', '--model', 'faux/faux-1', '--cwd', cwd]).trim();
+  const parent = ok(['new', '--model', 'faux/faux-1']).trim();
+  h.setParent(id, parent);
+  h.markUsed(id);
+  const known = new Set([id, parent]);
+  const screen = await attached(t, env, id);
+  await screen.shows(`/ls --parent ${parent} --cwd .\r`, id);
+  let before = screen.text().length;
+  await screen.shows('/agents --cwd sub\r', 'sub/.agents/agents/local.md');
+  assert.match(screen.text().slice(before), /agent\s+path/);
+  before = screen.text().length;
+  await screen.shows('/skills --cwd sub\r', 'sub/.agents/skills/tidy/SKILL.md');
+  assert.match(screen.text().slice(before), /skill\s+path/);
+  await screen.shows('/instructions --cwd sub\r', 'sub/AGENTS.md');
+  await screen.switches('/new --cwd sub\r');
+  screen.type('\x03');
+  await screen.done();
+  const created = createdSession(h, known);
+  assert.ok(created);
+  assert.equal(json(created, 'meta').cwd, sub);
+});
+
+test('PTY prompt prints the saved prompt unless options request a rebuild', async (t) => {
+  const { env, ok } = home(t);
+  const cwd = join(env.HOME, 'project');
+  const sub = join(cwd, 'sub');
+  mkdirSync(sub, { recursive: true });
+  const original = writeAgent(
+    env.HOME,
+    'original',
+    '---\nmodel: faux/faux-1\ntools: []\n---\nSaved prompt',
+  );
+  writeAgent(cwd, 'other', '---\ntools: []\n---\nOther prompt');
+  const id = ok(['new', '--agent', 'original', '--cwd', cwd, '--model', 'faux/faux-1']).trim();
+  writeFileSync(original, '---\nmodel: faux/faux-1\ntools: []\n---\nChanged prompt');
+  writeAgents(sub, 'Subdirectory rules');
+
+  const screen = await attached(t, env, id);
+  let before = screen.text().length;
+  await screen.shows('/prompt\r', 'Saved prompt');
+  assert.ok(!screen.text().slice(before).includes('Changed prompt'));
+
+  before = screen.text().length;
+  await screen.shows('/prompt --agent other\r', 'Other prompt');
+  assert.ok(!screen.text().slice(before).includes('Saved prompt'));
+
+  before = screen.text().length;
+  screen.type('/prompt --cwd sub\r');
+  await until(() => {
+    const output = screen.text().slice(before);
+    return output.includes('Changed prompt') && output.includes('Subdirectory rules');
+  });
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY usage reports the attached tree without including unrelated sessions', async (t) => {
+  const { env, ok, path, markUsed } = localHome(t);
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const other = ok(['new', '--model', 'faux/faux-1']).trim();
+  markUsed(id);
+  markUsed(other);
+  const timestamp = new Date().setHours(0, 0, 0, 0);
+  const options = { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 };
+  writeFileSync(
+    path(id, 'messages.jsonl'),
+    lines(assistantUsage(timestamp, { ...options, model: 'anthropic/attached', cost: 1.25 })),
+  );
+  writeFileSync(
+    path(other, 'messages.jsonl'),
+    lines(assistantUsage(timestamp, { ...options, model: 'other/secret', cost: 99 })),
+  );
+  const screen = await attached(t, env, id);
+  const before = screen.text().length;
+  await screen.shows('/usage\r', 'anthropic/attached');
+  const output = screen.text().slice(before);
+  assert.match(output, /model\s+cost\s+in\s+out\s+cache\s+errors/);
+  assert.match(output, /\$1\.25/);
+  assert.doesNotMatch(output, /other\/secret/);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY help lists the attach commands', async (t) => {
+  const { env, fake, ok, extension, messages } = home(t);
+  fake();
+  extension(
+    'greet.mjs',
+    `export default api => {
+       api.registerCommand('greet', (command) => {
+         command.description('Print a greeting').argument('<name>').action(() => {});
+         command.addHelpText('after', 'Greet help extra');
+       });
+       api.registerCommand('custom', (command) => {
+         command.description('Print a custom line').helpGroup('Custom:').action(() => {});
+       });
+     };`,
+  );
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+  await screen.shows('/hel', 'List commands');
+  const before = screen.text().length;
+  await screen.shows('\r', 'estimates from saved replies');
+  const help = screen.text().slice(before);
+  const sessionsAt = help.indexOf('Sessions:');
+  const agentsAt = help.indexOf('Agents and models:');
+  const extensionsAt = help.indexOf('Extensions:');
+  const customAt = help.indexOf('Custom:');
+  const commandsAt = help.indexOf('Commands:');
+  assert.ok(
+    sessionsAt >= 0 &&
+      agentsAt > sessionsAt &&
+      extensionsAt > agentsAt &&
+      customAt > extensionsAt &&
+      commandsAt > customAt,
+    help,
+  );
+  const sessions = help.slice(sessionsAt, agentsAt);
+  const agents = help.slice(agentsAt, extensionsAt);
+  const extensions = help.slice(extensionsAt, customAt);
+  const custom = help.slice(customAt, commandsAt);
+  const commands = help.slice(commandsAt);
+  assert.match(sessions, /\/attach <id> +Attach to a session/);
+  assert.match(sessions, /\/clear \[id\] +Clear model history/);
+  assert.match(sessions, /\/new \[options\] +Create a session/);
+  assert.doesNotMatch(sessions, /\/login|\/agents/);
+  assert.match(agents, /\/agents \[options\] +List effective agents/);
+  assert.match(agents, /\/login \[options\] <provider> +Sign in to a provider/);
+  assert.doesNotMatch(agents, /\/attach|\/greet/);
+  assert.match(extensions, /\/greet <name> +Print a greeting/);
+  assert.match(extensions, /\/usage \[options\] +Show per-model usage/);
+  assert.doesNotMatch(extensions, /\/custom|\/help \[command\]/);
+  assert.match(custom, /\/custom +Print a custom line/);
+  assert.match(commands, /\/help \[command\] +List commands/);
+  assert.doesNotMatch(help, /\/\/text/);
+  assert.doesNotMatch(help, /only works in the shell|\/send/);
+
+  for (const [command, usage, description] of [
+    ['new', 'Usage: slopq new [options]', 'Create a session'],
+    ['greet', 'Usage: slopq greet [options] <name>', 'Print a greeting'],
+  ]) {
+    const beforeHelp = screen.text().length;
+    await screen.shows(`/help ${command}\r`, usage);
+    const output = screen.text().slice(beforeHelp);
+    assert.ok(output.includes(description), output);
+  }
+  function helpBody(output: string) {
+    const start = output.lastIndexOf('Usage:');
+    const end = output.indexOf('Greet help extra', start) + 'Greet help extra'.length;
+    return output
+      .slice(start, end)
+      .replace(/\r/g, '')
+      .split('\n')
+      .map((line) => line.trimEnd())
+      .filter(Boolean)
+      .join('\n');
+  }
+  await erase(screen);
+  const beforeHelpGreet = screen.text().length;
+  await screen.shows('/help greet\r', 'Greet help extra');
+  const fromHelp = helpBody(screen.text().slice(beforeHelpGreet));
+  await erase(screen);
+  const beforeFlagGreet = screen.text().length;
+  await screen.shows('/greet --help\r', 'Greet help extra');
+  assert.equal(helpBody(screen.text().slice(beforeFlagGreet)), fromHelp);
+  await erase(screen);
+  await screen.shows('/help h', 'List commands');
+  await erase(screen);
+  await screen.shows('/help help\r', 'Usage: slopq help');
+  await erase(screen);
+  await screen.shows('/help n', 'Create a session');
+  await erase(screen);
+  await screen.shows('/help send\r', '/send only works in the shell');
+  await screen.shows('/help missing\r', "Unknown command 'missing'");
+  assert.deepEqual(messages(id), []);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY extension help command wins in attach', async (t) => {
+  const h = home(t);
+  const { env, ok } = h;
+  h.fake();
+  h.extension(
+    'help.mjs',
+    `export default api => api.registerCommand('help', (command, ctx) => {
+       command.description('Extension help').action(() => ctx.print('extension help'));
+     });`,
+  );
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+  await screen.shows('/help\r', 'extension help');
+  assert.match(screen.text(), /cannot\s+add command 'help'/);
+  await erase(screen);
+  await screen.shows('/new --help\r', 'Usage: slopq new');
+  screen.type('\x03');
+  await screen.done();
+});

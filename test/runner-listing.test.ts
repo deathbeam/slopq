@@ -72,7 +72,7 @@ test('ls reads workers before parents at every depth and computes waiting before
   const child = await createUsedSession({}, loadSession(parent.id));
   const worker = await createUsedSession({}, loadSession(child.id));
   const order: string[] = [];
-  const readFile = fsp.readFile;
+  const readFile = fs.readFileSync;
   const readDir = fsp.readdir;
   const sessions = join(env.XDG_STATE_HOME, 'slopq', 'sessions');
   const labels = new Map([
@@ -80,13 +80,13 @@ test('ls reads workers before parents at every depth and computes waiting before
     [path(child.id, 'status.json'), 'child'],
     [path(worker.id, 'status.json'), 'worker'],
   ]);
-  t.mock.method(fsp, 'readFile', ((file: unknown, options?: unknown) => {
+  t.mock.method(fs, 'readFileSync', ((file: unknown, options?: unknown) => {
     if (typeof file === 'string') {
       const label = labels.get(file);
       if (label) order.push(label);
     }
     return (readFile as (...args: unknown[]) => unknown)(file, options);
-  }) as typeof fsp.readFile);
+  }) as typeof fs.readFileSync);
   t.mock.method(fsp, 'readdir', (async (dir: string) =>
     dir === sessions ? [parent.id, child.id, worker.id] : readDir(dir)) as typeof fsp.readdir);
   syncBuiltinESMExports();

@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 
 import type { SessionEvent } from '../src/session.ts';
-import { bin, home, until } from './support/home.ts';
+import { bin, home, scriptSync, until } from './support/home.ts';
 
 function viewer(t: TestContext, env: ReturnType<typeof home>['env'], ...args: string[]) {
   const child = spawn(process.execPath, [bin, ...args], { env, cwd: env.HOME, timeout: 15000 });
@@ -142,4 +142,27 @@ test('events and messages followers drain records and exit after session deletio
   assert.equal(rawEvents.text(), events[0] + events[1]);
   assert.equal(rawMessages.text(), messages[0] + messages[1]);
   assert.ok(!existsSync(path(id)));
+});
+
+test('TTY log output strips control and bidi characters while pipes stay byte-for-byte', async (t) => {
+  const { env, ok, path } = home(t);
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const raw = '\x1b[31mhello\x1b[0m\x07\x9b2J\u202e';
+  const records = {
+    events: `{"seq":1,"type":"user","text":"${raw}"}\n`,
+    messages: `{"role":"user","content":[{"type":"text","text":"${raw}"}],"timestamp":1}\n`,
+  };
+  for (const [name, record] of Object.entries(records)) {
+    writeFileSync(path(id, `${name}.jsonl`), record);
+    assert.equal(ok([name, id]), record);
+    const tty = scriptSync(
+      `exec "$NODE" "$BIN" ${name} ${id}`,
+      { ...env, NODE: process.execPath, BIN: bin },
+      env.HOME,
+    );
+    if (tty.error) throw tty.error;
+    assert.equal(tty.status, 0, tty.stderr || tty.stdout);
+    const stdout = tty.stdout.replace(/\r/g, '');
+    assert.equal(stdout, record.replace(raw, 'hello'));
+  }
 });

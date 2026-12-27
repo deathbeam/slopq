@@ -100,6 +100,17 @@ export type SessionOperation<T> = (
   nextRequest: NextRequest,
 ) => T | Promise<T>;
 
+type LogRecord = SessionEvent | SessionMessage;
+
+async function* readRecords<T extends LogRecord>(file: string, { follow, signal }: EventsOptions) {
+  for await (const { data } of readBatches(file, { follow, signal })) {
+    for (const record of parseRecords<T>(data)) {
+      if (signal?.aborted) return;
+      yield record;
+    }
+  }
+}
+
 // Importing slopq must not load extensions.
 async function loadRuntime() {
   const { getRuntime } = await import('./extensions.ts');
@@ -296,26 +307,15 @@ export function createSlopq(session?: SessionConfig | Session) {
       options: EventsOptions = {},
     ): AsyncGenerator<SessionMessage, void, void> {
       const dir = sessionDir(loadSession(id, persistentParent()?.id).id);
-      const { follow, signal } = options;
-      for await (const { data } of readBatches(join(dir, 'messages.jsonl'), { follow, signal })) {
-        for (const message of parseRecords<SessionMessage>(data)) {
-          if (signal?.aborted) return;
-          yield loadImages(message);
-        }
-      }
+      for await (const message of readRecords<SessionMessage>(join(dir, 'messages.jsonl'), options))
+        yield loadImages(message);
     },
     async *events(
       id: string,
       options: EventsOptions = {},
     ): AsyncGenerator<SessionEvent, void, void> {
       const dir = sessionDir(loadSession(id, persistentParent()?.id).id);
-      const { follow, signal } = options;
-      for await (const { data } of readBatches(join(dir, 'events.jsonl'), { follow, signal })) {
-        for (const event of parseRecords<SessionEvent>(data)) {
-          if (signal?.aborted) return;
-          yield event;
-        }
-      }
+      yield* readRecords<SessionEvent>(join(dir, 'events.jsonl'), options);
     },
     async run(text: string, options: RunOptions = {}): Promise<string> {
       const { signal } = options;

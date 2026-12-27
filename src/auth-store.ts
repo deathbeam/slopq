@@ -72,7 +72,11 @@ export class FileCredentialStore implements CredentialStore {
         const current = store.get(providerId);
         const next = await fn(current);
         if (next === undefined) return current;
-        if (next.type === 'api_key' && next.key?.trim() === '')
+        if (
+          next.type === 'api_key' &&
+          next.key !== undefined &&
+          (typeof next.key !== 'string' || next.key.trim() === '')
+        )
           throw new Error('API key must not be empty or whitespace-only');
         if (
           next.type === 'oauth' &&

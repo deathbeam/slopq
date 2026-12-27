@@ -30,7 +30,13 @@ import {
 import { createSession } from '../src/session.ts';
 import { freshAgent } from './support/agent.ts';
 import { localHome, until, writeAgent } from './support/home.ts';
-import { earlyError, generatedStream, script } from './support/stream-fixture.ts';
+import {
+  captureWarnings,
+  earlyError,
+  generatedStream,
+  mockBackoff,
+  script,
+} from './support/stream-fixture.ts';
 
 function environment(t: TestContext, retry?: RetrySettings) {
   const faux = fauxProvider({
@@ -44,23 +50,6 @@ function environment(t: TestContext, retry?: RetrySettings) {
     throw new Error('Unexpected network request');
   });
   return { h, faux };
-}
-
-function captureWarnings(t: TestContext) {
-  const lines: string[] = [];
-  t.mock.method(console, 'error', (...parts: unknown[]) => lines.push(parts.join(' ')));
-  return lines;
-}
-
-function mockBackoff(t: TestContext, hang = false, includeZero = false) {
-  const delays: number[] = [];
-  const real = globalThis.setTimeout;
-  t.mock.method(globalThis, 'setTimeout', (callback: () => void, ms = 0) => {
-    if (!includeZero && ms < 1000) return real(callback, ms);
-    delays.push(ms);
-    if (!hang) return real(callback, 0);
-  });
-  return delays;
 }
 
 async function customRetry(

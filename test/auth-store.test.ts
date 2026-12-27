@@ -32,7 +32,15 @@ import { stateDir } from '../src/config.ts';
 import { withFileLock } from '../src/lock.ts';
 import { createRegistry } from '../src/models.ts';
 import { authPath, fakeProvider, writeAuth } from './support/auth-fixture.ts';
-import { home, localHome, runChild, withEnv } from './support/home.ts';
+import {
+  barrierScript,
+  home,
+  localHome,
+  runChild,
+  until,
+  withEnv,
+  wrapFlock,
+} from './support/home.ts';
 
 const pi = import.meta.resolve('@earendil-works/pi-ai');
 const authUrl = new URL('../src/auth-store.ts', import.meta.url).href;
@@ -61,16 +69,16 @@ function asOAuth(credential: Credential | undefined) {
   return credential;
 }
 
-function barrierScript(index: number, count: number, dir: string) {
-  return `
-    mkdirSync(${JSON.stringify(dir)}, { recursive: true });
-    writeFileSync(${JSON.stringify(dir)} + '/' + ${index}, '');
-    const barrierDeadline = Date.now() + 10000;
-    while (!Array.from({ length: ${count} }, (_, i) => existsSync(${JSON.stringify(dir)} + '/' + i)).every(Boolean)) {
-      if (Date.now() >= barrierDeadline) throw new Error('barrier timeout waiting for ${count} workers');
-      await sleep(10);
-    }
-  `;
+function armFlockProbe(h: ReturnType<typeof home>, name: string) {
+  const arm = join(h.env.HOME, `${name}-arm`);
+  const ready = join(h.env.HOME, `${name}-ready`);
+  wrapFlock(
+    h,
+    `${name}-probe`,
+    `if test -e ${JSON.stringify(arm)} && test "$1" = "-x"; then : > ${JSON.stringify(ready)}; fi`,
+  );
+  writeFileSync(arm, '');
+  return ready;
 }
 
 async function rotatingModels(onRefresh: () => void | Promise<void>) {
@@ -213,7 +221,7 @@ ${barrierScript(index, ids.length, ready)}
 });
 
 test('login and logout serialize without losing or resurrecting credentials', async (t) => {
-  localHome(t);
+  const h = localHome(t);
   const store = new FileCredentialStore();
 
   let loginStarted!: () => void;
@@ -230,12 +238,13 @@ test('login and logout serialize without losing or resurrecting credentials', as
     return { type: 'api_key', key: 'logged-in' };
   });
   await started;
+  const ready = armFlockProbe(h, 'logout');
   let logoutDone = false;
   const logout = store.delete('race').then(() => {
     logoutDone = true;
   });
   // Logout must wait while the login write holds the lock.
-  await sleep(60);
+  await until(() => existsSync(ready));
   assert.equal(logoutDone, false);
   release();
   await login;
@@ -337,10 +346,11 @@ test('cancellation stops a waiting lock but keeps a rotation that already starte
     await lockHold;
   });
   await lockStarted;
+  const ready = armFlockProbe(h, 'cancel');
   const waitingController = new AbortController();
   const waiting = models.getAuth('fake', { signal: waitingController.signal });
   // Let getAuth reach the lock wait before aborting.
-  await sleep(100);
+  await until(() => existsSync(ready));
   waitingController.abort();
   try {
     await assert.rejects(waiting, aborted);
@@ -402,7 +412,7 @@ test('cancellation stops a waiting lock but keeps a rotation that already starte
 });
 
 test('logout waits for an active OAuth refresh and removes the rotated credential', async (t) => {
-  localHome(t);
+  const h = localHome(t);
   let refreshCalls = 0;
   let refreshStarted!: () => void;
   const started = new Promise<void>((resolve) => {
@@ -419,12 +429,13 @@ test('logout waits for an active OAuth refresh and removes the rotated credentia
   });
   const refresh = models.getAuth('fake');
   await started;
+  const ready = armFlockProbe(h, 'logout-refresh');
   let logoutDone = false;
   const logout = models.logout('fake').then(() => {
     logoutDone = true;
   });
   // Logout must wait for the active refresh.
-  await sleep(60);
+  await until(() => existsSync(ready));
   try {
     assert.equal(logoutDone, false);
   } finally {
@@ -439,7 +450,7 @@ test('logout waits for an active OAuth refresh and removes the rotated credentia
 });
 
 test('logout first makes an in-flight OAuth refresh write nothing', async (t) => {
-  localHome(t);
+  const h = localHome(t);
   let refreshCalls = 0;
   const { store, models } = await rotatingModels(() => {
     refreshCalls++;
@@ -463,9 +474,10 @@ test('logout first makes an in-flight OAuth refresh write nothing', async (t) =>
   try {
     const logout = models.logout('fake');
     await writing;
+    const ready = armFlockProbe(h, 'logout-write');
     const refresh = models.getAuth('fake');
     // Let the refresh run while logout holds the write.
-    await sleep(60);
+    await until(() => existsSync(ready));
     releaseLogout();
     await logout;
     const result = await refresh;
@@ -481,7 +493,7 @@ test('logout first makes an in-flight OAuth refresh write nothing', async (t) =>
 });
 
 test('failed flock helpers and aborted waits clean up descriptors', async (t) => {
-  const h = home(t);
+  const h = localHome(t);
   const lock = join(h.env.HOME, 'failed.lock');
   const savedPath = process.env.PATH;
   let ran = false;
@@ -491,7 +503,7 @@ test('failed flock helpers and aborted waits clean up descriptors', async (t) =>
       withFileLock(lock, () => {
         ran = true;
       }),
-      /^Error: spawn flock ENOENT$/,
+      /^Error: flock -x: spawn flock ENOENT$/,
     );
     assert.equal(ran, false);
     assert.equal(openFds(lock), 0);
@@ -505,7 +517,7 @@ test('failed flock helpers and aborted waits clean up descriptors', async (t) =>
       withFileLock(lock, () => {
         ran = true;
       }),
-      /^Error: flock failed: 2$/,
+      /^Error: flock: 2$/,
     );
     assert.equal(ran, false);
     assert.equal(openFds(lock), 0);
@@ -531,6 +543,7 @@ test('failed flock helpers and aborted waits clean up descriptors', async (t) =>
     await hold;
   });
   await started;
+  const ready = armFlockProbe(h, 'abort');
   const controller = new AbortController();
   const waiting = withFileLock(
     lock,
@@ -540,7 +553,7 @@ test('failed flock helpers and aborted waits clean up descriptors', async (t) =>
     { signal: controller.signal },
   );
   // Let the waiting lock request block before aborting.
-  await sleep(80);
+  await until(() => existsSync(ready));
   controller.abort();
   await assert.rejects(waiting, aborted);
   assert.equal(openFds(lock), 1);
@@ -795,7 +808,7 @@ test('modify passes current credentials and lists metadata only', async (t) => {
   assert.equal(readFileSync(authPath(h.env), 'utf8'), before);
 });
 
-test('blank API keys are rejected on write only', async (t) => {
+test('blank or non-string API keys are rejected on write only and keyless credentials are kept', async (t) => {
   const h = localHome(t);
   const store = new FileCredentialStore();
   const path = writeAuth(h.env, JSON.stringify({ openai: { type: 'api_key', key: '' } }));
@@ -807,9 +820,9 @@ test('blank API keys are rejected on write only', async (t) => {
 
   await store.modify('openai', async () => ({ type: 'api_key', key: 'saved' }));
   const before = readFileSync(path, 'utf8');
-  for (const key of ['', ' \t\n']) {
+  for (const key of ['', ' \t\n', null, 42, {}]) {
     await assert.rejects(
-      store.modify('openai', async () => ({ type: 'api_key', key })),
+      store.modify('openai', async () => ({ type: 'api_key', key }) as unknown as Credential),
       /API key must not be empty/,
     );
     assert.equal(readFileSync(path, 'utf8'), before);

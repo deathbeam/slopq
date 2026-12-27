@@ -47,6 +47,9 @@ export async function login(
       return answer;
     },
     notify: (event) => interaction.notify(event),
+    ...(typeof interaction.catchRedirect === 'function' && {
+      catchRedirect: interaction.catchRedirect.bind(interaction),
+    }),
   };
   try {
     await registry.login(providerId, type, securedInteraction, { getDeviceId: deviceId });

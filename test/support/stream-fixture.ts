@@ -34,6 +34,24 @@ export function earlyError(message: string) {
   return fauxAssistantMessage([], { stopReason: 'error', errorMessage: message });
 }
 
+export function captureWarnings(t: TestContext) {
+  const lines: string[] = [];
+  t.mock.method(console, 'error', (...parts: unknown[]) => lines.push(parts.join(' ')));
+  return lines;
+}
+
+// Records each backoff. It ends at once, or never when `hang` is set.
+export function mockBackoff(t: TestContext, hang = false, includeZero = false) {
+  const delays: number[] = [];
+  const real = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (callback: () => void, ms = 0) => {
+    if (!includeZero && ms < 1000) return real(callback, ms);
+    delays.push(ms);
+    if (!hang) return real(callback, 0);
+  });
+  return delays;
+}
+
 export function streamHome(t: TestContext, providers: Provider[], settings?: unknown) {
   const h = localHome(t);
   if (settings !== undefined) h.settings(settings);

@@ -181,6 +181,64 @@ test('login selects generic OAuth, API key fallback/flag, and rejects unsupporte
   await assert.rejects(freshLogin('', scriptedInteraction().interaction), /Unknown provider/);
 });
 
+test('login forwards catchRedirect bound to the caller and omits it when absent', async (t) => {
+  const requests: { state?: string }[] = [];
+  class RedirectInteraction implements AuthInteraction {
+    #answer = 'code';
+    async prompt() {
+      return this.#answer;
+    }
+    notify() {}
+    async catchRedirect(request: { state?: string; signal: AbortSignal }) {
+      requests.push({ state: request.state });
+      return {
+        uri: 'http://localhost/callback',
+        wait: async () => `http://localhost/callback?code=${this.#answer}&state=${request.state}`,
+      };
+    }
+  }
+  const provider = fakeProvider('redirect', {
+    oauth: {
+      ...oauthAuth(),
+      async login(interaction) {
+        const redirect = await interaction.catchRedirect?.({
+          accepts: { type: 'loopback' },
+          state: 'state-1',
+          signal: new AbortController().signal,
+        });
+        assert.ok(redirect);
+        const code = new URL(await redirect.wait()).searchParams.get('code');
+        return {
+          type: 'oauth',
+          access: `access-${code}`,
+          refresh: 'refresh',
+          expires: Date.now() + 3_600_000,
+        };
+      },
+    },
+  });
+  const { env } = setup(t, [provider]);
+  await freshLogin('redirect', new RedirectInteraction());
+  assert.deepEqual(requests, [{ state: 'state-1' }]);
+  assert.equal(readAuth(env).redirect?.access, 'access-code');
+
+  const seen: AuthInteraction[] = [];
+  const registry = {
+    getProvider: () => undefined,
+    login: async (_provider: string, _type: string, interaction: AuthInteraction) => {
+      seen.push(interaction);
+    },
+  } as unknown as Parameters<typeof authLogin>[0];
+  await authLogin(registry, 'plain', {
+    async prompt() {
+      return '';
+    },
+    notify() {},
+  });
+  assert.equal(seen.length, 1);
+  assert.equal('catchRedirect' in seen[0], false);
+});
+
 test('login redacts trimmed prompted secrets from API errors, causes and stacks', async (t) => {
   const secret = 'API-FAIL-SECRET';
   const apiKey: ApiKeyAuth = {
@@ -437,32 +495,19 @@ test('PTY OAuth callback cancels the manual prompt and leaves the next prompt wo
 });
 
 test('PTY login cancellation by Ctrl+C, Ctrl+D, SIGTERM and SIGHUP restores the terminal without saving', async (t) => {
-  {
+  const cancellations = [
+    (screen: ReturnType<typeof pty>) => screen.write('\x03'),
+    (screen: ReturnType<typeof pty>) => screen.write('\x04'),
+    async (screen: ReturnType<typeof pty>) =>
+      process.kill(await findLoginPid(screen.child.pid as number), 'SIGTERM'),
+    async (screen: ReturnType<typeof pty>) =>
+      process.kill(await findLoginPid(screen.child.pid as number), 'SIGHUP'),
+  ];
+  for (const cancel of cancellations) {
     const { env } = setupCli(t);
     const screen = pty(t, env, sttyLogin('login both'));
     await until(() => screen.text().includes('Select 1-2: '));
-    screen.write('\x03');
-    const result = await screen.done;
-    assert.equal(result.code, 1, screen.text());
-    assert.match(screen.text(), /Login cancelled/);
-    assert.ok(!existsSync(authPath(env)));
-  }
-  {
-    const { env } = setupCli(t);
-    const screen = pty(t, env, sttyLogin('login both'));
-    await until(() => screen.text().includes('Select 1-2: '));
-    screen.write('\x04');
-    const result = await screen.done;
-    assert.equal(result.code, 1, screen.text());
-    assert.match(screen.text(), /Login cancelled/);
-    assert.ok(!existsSync(authPath(env)));
-  }
-  for (const signal of ['SIGTERM', 'SIGHUP'] as const) {
-    const { env } = setupCli(t);
-    const screen = pty(t, env, sttyLogin('login both'));
-    await until(() => screen.text().includes('Select 1-2: '));
-    const pid = await findLoginPid(screen.child.pid as number);
-    process.kill(pid, signal);
+    await cancel(screen);
     const result = await screen.done;
     assert.equal(result.code, 1, screen.text());
     assert.match(screen.text(), /Login cancelled/);

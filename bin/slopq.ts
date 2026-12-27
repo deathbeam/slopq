@@ -27,9 +27,12 @@ function display(text: string, stream: NodeJS.WriteStream = process.stdout) {
 async function printLog(id: string, name: 'events' | 'messages', follow: boolean) {
   const session = loadSession(id);
   const path = join(sessionDir(session.id), `${name}.jsonl`);
+  const tty = process.stdout.isTTY;
   try {
     await pipeline(async function* ({ signal }: { signal?: AbortSignal } = {}) {
-      for await (const { data } of readBatches(path, { follow, signal })) yield data;
+      for await (const { data } of readBatches(path, { follow, signal })) {
+        yield tty ? sanitizeText(data.toString()) : data;
+      }
     }, process.stdout);
   } catch (error) {
     if (!(error instanceof Error && 'code' in error && error.code === 'EPIPE')) throw error;

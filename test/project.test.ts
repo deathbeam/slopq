@@ -22,6 +22,7 @@ import {
   localHome,
   reverseReadDir,
   scriptSync,
+  skillAt,
   skillsFromPrompt,
   until,
   withEnvironment,
@@ -37,14 +38,6 @@ const guidance = 'Project-specific instructions and guidelines:';
 const agentsGuidance = 'Agents the worker tool can start:';
 
 const skillsGuidance = 'Skills to read when a task matches their description:';
-
-function skillAt(root: string, folder: string, id: string, description = id) {
-  const dir = join(root, '.agents', 'skills', folder);
-  mkdirSync(dir, { recursive: true });
-  const path = join(dir, 'SKILL.md');
-  writeFileSync(path, `---\nname: ${id}\ndescription: ${description}\n---\nSECRET`);
-  return path;
-}
 
 function agentAt(root: string, folder: string, id: string, description = id) {
   const dir = join(root, '.agents', 'agents', folder);

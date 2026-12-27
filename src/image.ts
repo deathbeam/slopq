@@ -3,7 +3,6 @@ import { open } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
 import type { ImageContent } from '@earendil-works/pi-ai';
-import { getImageDimensions } from '@earendil-works/pi-tui';
 
 const maxBase64Size = 4.5 * 1024 * 1024;
 const maxImageSide = 2000;
@@ -46,8 +45,9 @@ function checkedHeader(data: Buffer, size: number, name: string): MimeType {
   return mimeType;
 }
 
-function checkedImage(data: Buffer, mimeType: MimeType, name: string): ImageContent {
+async function checkedImage(data: Buffer, mimeType: MimeType, name: string): Promise<ImageContent> {
   const base64Data = data.toString('base64');
+  const { getImageDimensions } = await import('@earendil-works/pi-tui');
   const dimensions = getImageDimensions(base64Data, mimeType);
   if (dimensions && (dimensions.widthPx > maxImageSide || dimensions.heightPx > maxImageSide))
     throw tooLarge(
@@ -66,7 +66,7 @@ export async function loadImage(
   if (source instanceof Uint8Array) {
     const label = name ?? 'data';
     const data = Buffer.from(source.buffer, source.byteOffset, source.byteLength);
-    return checkedImage(data, checkedHeader(data, data.length, label), label);
+    return await checkedImage(data, checkedHeader(data, data.length, label), label);
   }
   const path = cwd === undefined ? source : resolve(cwd, source);
   const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
@@ -76,7 +76,7 @@ export async function loadImage(
     const header = Buffer.alloc(12);
     const { bytesRead } = await handle.read(header, 0, header.length, 0);
     const mimeType = checkedHeader(header.subarray(0, bytesRead), stats.size, path);
-    return checkedImage(await handle.readFile({ signal }), mimeType, path);
+    return await checkedImage(await handle.readFile({ signal }), mimeType, path);
   } finally {
     await handle.close();
   }

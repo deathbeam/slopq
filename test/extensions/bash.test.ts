@@ -30,6 +30,7 @@ import {
   cap,
   directTools,
   imageLimit,
+  keptTail,
   runTool,
   runToolResult,
   savedPath,
@@ -150,12 +151,6 @@ exec "$@"
     WRAPPER_AGENT: agent,
   });
   return { wrapper, argv, cwd, agent };
-}
-
-function keptTail(text: string) {
-  const match = /\[output truncated[^\n]*\]\n/.exec(text);
-  assert.ok(match, text.slice(0, 300));
-  return text.slice(match.index + match[0].length);
 }
 
 test('bash wrapper gets the exact argv, session cwd and agent before exec', async (t) => {

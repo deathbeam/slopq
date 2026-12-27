@@ -1,7 +1,6 @@
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-import { visibleWidth } from '@earendil-works/pi-tui';
 import { Argument, Command, Option } from 'commander';
 
 import type { PromptOptions } from './api.ts';
@@ -304,15 +303,11 @@ const logoutCommand: CommandRegistrar = (command, context) => {
 function alignedRows(cells: readonly (readonly string[])[]) {
   const columns = Math.max(0, ...cells.map((row) => row.length - 1));
   const widths = Array.from({ length: columns }, (_, column) =>
-    Math.max(0, ...cells.map((row) => visibleWidth(row[column] ?? ''))),
+    Math.max(0, ...cells.map((row) => (row[column] ?? '').length)),
   );
   return cells.map((row) =>
     row
-      .map((cell, column) =>
-        column === row.length - 1
-          ? cell
-          : `${cell}${' '.repeat(widths[column] - visibleWidth(cell) + 2)}`,
-      )
+      .map((cell, column) => (column === row.length - 1 ? cell : cell.padEnd(widths[column] + 2)))
       .join('')
       .trimEnd(),
   );

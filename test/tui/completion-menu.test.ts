@@ -6,7 +6,6 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
-  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -14,87 +13,42 @@ import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { createSession } from '../../src/session.ts';
-import { tokenize } from '../../src/tui/completion.ts';
 import {
   attached,
-  attachFixture,
   erase,
   holdDirectoryGate,
   listedIds,
   userTexts,
-  wrapFlock,
 } from '../support/attach-helpers.ts';
-import { authPath, writeAuth } from '../support/auth-fixture.ts';
-import { createdSession, happens, home, localHome, until, writeAgent } from '../support/home.ts';
+import { writeAuth } from '../support/auth-fixture.ts';
+import { editorInput, runs } from '../support/completion-helpers.ts';
+import {
+  createdSession,
+  happens,
+  home,
+  localHome,
+  until,
+  wrapFlock,
+  writeAgent,
+} from '../support/home.ts';
 import { emptyPlan, writePlan } from '../support/plan-fixture.ts';
 import { lines } from '../support/transcript-fixture.ts';
 
-type EditorInputEvent = {
-  key: string;
-  text: string;
-  line: number;
-  col: number;
-  token: number;
-  menu: boolean;
-};
-
-function recordEditorInput(h: ReturnType<typeof home>) {
-  const path = join(h.env.HOME, 'editor-input.jsonl');
-  h.env.EDITOR_INPUT_LOG = path;
-  function events(): EditorInputEvent[] {
-    return existsSync(path)
-      ? readFileSync(path, 'utf8')
-          .split('\n')
-          .filter((line) => line.endsWith('}'))
-          .map((line) => JSON.parse(line) as EditorInputEvent)
-      : [];
-  }
-  return {
-    source: `const originalHandleInput = Editor.prototype.handleInput;
-    Editor.prototype.handleInput = function (data) {
-      const result = originalHandleInput.call(this, data);
-      appendFileSync(process.env.EDITOR_INPUT_LOG, JSON.stringify({
-        key: data,
-        text: this.getText(),
-        line: this.state.cursorLine,
-        col: this.state.cursorCol,
-        token: this.autocompleteStartToken,
-        menu: this.isShowingAutocomplete(),
-      }) + '\\n');
-      return result;
-    };`,
-    async waitFor(predicate: (event: EditorInputEvent) => boolean) {
-      let match: EditorInputEvent | undefined;
-      await until(() => {
-        match = events().find(predicate);
-        return match !== undefined;
-      });
-      if (!match) throw new Error('Missing editor input event');
-      return match;
-    },
-  };
-}
-
 function holdEditorRefresh(h: ReturnType<typeof home>, match: { text?: string; line?: number }) {
-  const input = recordEditorInput(h);
   const gate = join(h.env.HOME, 'editor-refresh-gate');
   const ready = join(h.env.HOME, 'editor-refresh-ready');
   const arm = join(h.env.HOME, 'editor-refresh-arm');
-  h.env.EDITOR_REFRESH_GATE = gate;
-  h.env.EDITOR_REFRESH_READY = ready;
-  h.env.EDITOR_REFRESH_ARM = arm;
-  h.env.EDITOR_REFRESH_TEXT = match.text ?? '';
-  h.env.EDITOR_REFRESH_LINE = String(match.line ?? -1);
-  h.env.EDITOR_REFRESH_TUI = new URL(
-    '../../node_modules/@earendil-works/pi-tui/dist/index.js',
-    import.meta.url,
-  ).href;
+  Object.assign(h.env, {
+    EDITOR_REFRESH_GATE: gate,
+    EDITOR_REFRESH_READY: ready,
+    EDITOR_REFRESH_ARM: arm,
+    EDITOR_REFRESH_TEXT: match.text ?? '',
+    EDITOR_REFRESH_LINE: String(match.line ?? -1),
+  });
   writeFileSync(gate, '');
-  h.preload(`import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
-    import { setTimeout as sleep } from 'node:timers/promises';
-    const { Editor } = await import(process.env.EDITOR_REFRESH_TUI);
-    ${input.source}
-    const original = Editor.prototype.runAutocompleteRequest;
+  const input = editorInput(
+    h,
+    `const originalRefresh = Editor.prototype.runAutocompleteRequest;
     Editor.prototype.runAutocompleteRequest = async function (
       requestId, controller, snapshotText, snapshotLine, snapshotCol, options
     ) {
@@ -105,13 +59,15 @@ function holdEditorRefresh(h: ReturnType<typeof home>, match: { text?: string; l
         writeFileSync(process.env.EDITOR_REFRESH_READY, '');
         while (existsSync(process.env.EDITOR_REFRESH_GATE)) await sleep(10);
       }
-      return original.call(this, requestId, controller, snapshotText, snapshotLine, snapshotCol, options);
-    };`);
+      return originalRefresh.call(
+        this, requestId, controller, snapshotText, snapshotLine, snapshotCol, options
+      );
+    };`,
+  );
   return { gate, ready, arm, input };
 }
 
 function holdRefreshOutcome(h: ReturnType<typeof home>, outcome: 'fail' | 'abort' | 'null') {
-  const input = recordEditorInput(h);
   const outcomeGate = join(h.env.HOME, 'outcome-gate');
   const refreshGate = join(h.env.HOME, 'outcome-refresh-gate');
   const outcomeArm = join(h.env.HOME, 'outcome-arm');
@@ -126,16 +82,12 @@ function holdRefreshOutcome(h: ReturnType<typeof home>, outcome: 'fail' | 'abort
     OUTCOME_REFRESH_ARM: refreshArm,
     OUTCOME_READY: outcomeReady,
     OUTCOME_REFRESH_READY: refreshReady,
-    OUTCOME_TUI: new URL('../../node_modules/@earendil-works/pi-tui/dist/index.js', import.meta.url)
-      .href,
   });
   writeFileSync(outcomeGate, '');
   writeFileSync(refreshGate, '');
-  h.preload(`import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
-    import { setTimeout as sleep } from 'node:timers/promises';
-    const { Editor, CombinedAutocompleteProvider } = await import(process.env.OUTCOME_TUI);
-    ${input.source}
-    const originalRequest = Editor.prototype.runAutocompleteRequest;
+  const input = editorInput(
+    h,
+    `const originalRequest = Editor.prototype.runAutocompleteRequest;
     Editor.prototype.runAutocompleteRequest = async function (
       requestId, controller, snapshotText, snapshotLine, snapshotCol, options
     ) {
@@ -143,10 +95,14 @@ function holdRefreshOutcome(h: ReturnType<typeof home>, outcome: 'fail' | 'abort
         writeFileSync(process.env.OUTCOME_REFRESH_READY, '');
         while (existsSync(process.env.OUTCOME_REFRESH_GATE)) await sleep(10);
       }
-      return originalRequest.call(this, requestId, controller, snapshotText, snapshotLine, snapshotCol, options);
+      return originalRequest.call(
+        this, requestId, controller, snapshotText, snapshotLine, snapshotCol, options
+      );
     };
     const originalSuggestions = CombinedAutocompleteProvider.prototype.getSuggestions;
-    CombinedAutocompleteProvider.prototype.getSuggestions = async function (lines, row, column, options) {
+    CombinedAutocompleteProvider.prototype.getSuggestions = async function (
+      lines, row, column, options
+    ) {
       if (lines[row].slice(0, column) === '/ab' && existsSync(process.env.OUTCOME_ARM)) {
         writeFileSync(process.env.OUTCOME_READY, '');
         if (process.env.OUTCOME === 'abort') {
@@ -158,467 +114,10 @@ function holdRefreshOutcome(h: ReturnType<typeof home>, outcome: 'fail' | 'abort
         return null;
       }
       return originalSuggestions.call(this, lines, row, column, options);
-    };`);
+    };`,
+  );
   return { outcomeGate, refreshGate, outcomeArm, refreshArm, outcomeReady, refreshReady, input };
 }
-
-async function runs(screen: Awaited<ReturnType<typeof attached>>, input: string, output: string) {
-  const before = screen.text().length;
-  screen.type(input);
-  await until(() => screen.text().slice(before).includes(input.trimEnd()));
-  // Complete input and literal `--` open no menu, so let completion settle before Enter.
-  await sleep(100);
-  screen.type('\r');
-  await until(() => screen.text().slice(before).includes(output));
-}
-
-test('slash command tokenizer handles quotes and raw words', () => {
-  const cases = [
-    {
-      input: 'plain  words',
-      values: ['plain', 'words'],
-      raw: ['plain', 'words'],
-      open: false,
-      inWord: true,
-    },
-    {
-      input: '"double quoted" \'single quoted\'',
-      values: ['double quoted', 'single quoted'],
-      raw: ['"double quoted"', "'single quoted'"],
-      open: false,
-      inWord: true,
-    },
-    {
-      input: `"it's" 'say "hi"'`,
-      values: ["it's", 'say "hi"'],
-      raw: [`"it's"`, `'say "hi"'`],
-      open: false,
-      inWord: true,
-    },
-    {
-      input: 'pre"mid dle"post "" $HOME',
-      values: ['premid dlepost', '', '$HOME'],
-      raw: ['pre"mid dle"post', '""', '$HOME'],
-      open: false,
-      inWord: true,
-    },
-    { input: '"open', values: ['open'], raw: ['"open'], open: true, inWord: true },
-    { input: "'open", values: ['open'], raw: ["'open"], open: true, inWord: true },
-    {
-      input: 'my\\ dir',
-      values: ['my\\', 'dir'],
-      raw: ['my\\', 'dir'],
-      open: false,
-      inWord: true,
-    },
-    { input: 'foo ', values: ['foo'], raw: ['foo'], open: false, inWord: false },
-  ];
-  for (const { input, values, raw, open, inWord } of cases) {
-    assert.deepEqual(
-      tokenize(input),
-      { words: values.map((value, index) => ({ value, raw: raw[index] })), open, inWord },
-      input,
-    );
-  }
-});
-
-test('PTY lists project files, completes commands and keeps // literal', async (t) => {
-  const h = home(t);
-  const { env, ok, messages, idle } = h;
-  h.fake();
-  const cwd = join(env.HOME, 'project');
-  mkdirSync(join(cwd, '.agents/skills/tidy'), { recursive: true });
-  writeFileSync(join(cwd, 'AGENTS.md'), 'Rules');
-  writeFileSync(
-    join(cwd, '.agents/skills/tidy/SKILL.md'),
-    '---\nname: tidy\ndescription: Tidy up\n---\nTidy.',
-  );
-  const id = ok(['new', '--model', 'faux/faux-1', '--cwd', cwd]).trim();
-  const screen = await attached(t, env, id);
-  await screen.shows('/agents\r', 'orchestrator');
-  await screen.shows('/skills\r', 'tidy/SKILL.md');
-  await screen.shows('/instructions\r', 'project/AGENTS.md');
-  await screen.shows('/pla', 'List and read plans');
-  await screen.shows('\t', '/plans ');
-  await screen.shows('\r', 'No plans in');
-  await screen.shows('/instr', 'List AGENTS.md files');
-  await screen.shows('\r', 'project/AGENTS.md');
-  assert.deepEqual(userTexts(messages(id)), []);
-
-  for (const command of ['//ls', '//help']) {
-    screen.type(command);
-    // A literal // command opens no menu; let completion settle before Enter.
-    await sleep(200);
-    screen.type('\r');
-    await until(() => userTexts(messages(id)).length === (command === '//ls' ? 1 : 2));
-    await idle(id);
-  }
-  assert.deepEqual(userTexts(messages(id)), ['/ls', '/help']);
-  screen.type('\x03');
-  await screen.done();
-});
-
-test('PTY completes arguments without changing what Enter runs', async (t) => {
-  const h = home(t);
-  const { env, ok, path, messages, events, idle } = h;
-  h.fake();
-  attachFixture(h);
-  h.extension(
-    'subcommand.mjs',
-    `export default api => api.registerCommand('ext', (command, ctx) => {
-       command.command('get').description('Read a thing').argument('<id>').action(() => {});
-       command.command('ls').description('List things').action(() => ctx.print('listed'));
-     })`,
-  );
-  const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  const other = ok(['new', '--model', 'faux/faux-1']).trim();
-  h.setParent(id, other);
-  ok(['send', other, 'other subject']);
-  await idle(other);
-  const unrelated = ok(['new', '--model', 'faux/faux-1']).trim();
-  ok(['send', unrelated, 'unrelated subject']);
-  await idle(unrelated);
-  const now = Date.now() / 1000;
-  for (const [session, seconds] of [
-    [other, 100],
-    [id, 50],
-  ] as const) {
-    const time = now - seconds;
-    for (const name of ['status.json', 'events.jsonl']) utimesSync(path(session, name), time, time);
-  }
-  function cleared(session: string) {
-    return events(session).filter((event) => event.type === 'clear').length;
-  }
-  const screen = await attached(t, env, id);
-
-  for (const name of ['login', 'logout', 'models']) {
-    await screen.shows(`/${name} fak`, 'Fake');
-    await screen.shows('\t', `/${name} fake`);
-    await erase(screen);
-  }
-  await screen.shows('/ext ', 'Read a thing');
-  await erase(screen);
-  await screen.shows('/ext l', 'List things');
-  // The argument is complete, so one Enter runs it.
-  screen.type('s');
-  // A complete subcommand closes the menu; let completion settle before Enter.
-  await sleep(100);
-  await screen.shows('\r', 'listed');
-
-  // A space opens the menu for the next optional argument, with the attached session first.
-  await screen.shows('/clear ', 'other subject');
-  screen.type('\r');
-  await sleep(150);
-  assert.equal(cleared(id), 0);
-  screen.type('\r');
-  await until(() => cleared(id) === 1);
-  assert.equal(cleared(other), 0);
-  await idle(id);
-
-  // A second Tab opens the same menu after Tab completed the command name.
-  await erase(screen);
-  await screen.shows('/clea', 'Clear model history');
-  await screen.shows('\t', '/clear ');
-  await screen.shows('\t', 'other subject');
-  screen.type('\r');
-  await sleep(150);
-  assert.equal(cleared(id), 1);
-  screen.type('\r');
-  await until(() => cleared(id) === 2);
-  assert.equal(cleared(other), 0);
-  await idle(id);
-
-  // Esc closes the menu, so Enter runs the command with its default attached session.
-  await erase(screen);
-  await screen.shows('/clear ', 'other subject');
-  screen.type('\x1b');
-  await sleep(100);
-  screen.type('\r');
-  await until(() => cleared(id) === 3);
-  assert.equal(cleared(other), 0);
-  await idle(id);
-
-  // The same default keeps the parent uncompacted from a worker session.
-  await erase(screen);
-  await screen.shows('/compac', 'Compact session history');
-  await screen.shows('\t', '/compact ');
-  await screen.shows('\t', 'other subject');
-  screen.type('\r');
-  await sleep(150);
-  assert.equal(existsSync(path(other, 'extension-data/compaction.json')), false);
-  await screen.shows('\r', `Nothing to compact in ${id}`);
-  assert.equal(existsSync(path(other, 'extension-data/compaction.json')), false);
-
-  for (const name of ['attach', 'last', 'clear', 'compact']) {
-    const before = screen.text().length;
-    screen.type(`/${name} ${unrelated.slice(0, 8)}`);
-    await sleep(150);
-    assert.ok(!screen.text().slice(before).includes('unrelated subject'), name);
-    await erase(screen);
-  }
-  await screen.shows(`/ls --parent ${unrelated.slice(0, 8)}`, 'unrelated subject');
-  await erase(screen);
-
-  await screen.shows('/att', 'Attach to a session');
-  await screen.shows('\t', '/attach ');
-  await screen.shows('\t', 'other subject');
-  await erase(screen);
-  for (const name of ['clear', 'compact', 'interrupt', 'last', 'attach']) {
-    await screen.shows(`/${name} ${other.slice(0, 8)}`, 'other subject');
-    await screen.shows('\t', `/${name} ${other}`);
-    if (name !== 'attach') await erase(screen);
-  }
-  // A completed ID closes the menu; let completion settle before Enter.
-  await sleep(100);
-  await screen.switches('\r', 'other subject');
-  assert.ok(!existsSync(join(env.HOME, 'fetch-log')));
-  assert.ok(!existsSync(authPath(env)));
-  assert.deepEqual(messages(id), []);
-
-  // From the parent, both commands offer the parent first and then its worker.
-  for (const name of ['attach', 'last']) {
-    const prefix = name === 'attach' ? `/${name} ` : `/${name} ${other.slice(0, 8)}`;
-    // The transcript has the subject too, but only the menu puts two spaces before it.
-    await screen.shows(prefix, '  other subject');
-    await screen.shows('\t', `/${name} ${other}`);
-    await erase(screen);
-    await screen.shows(`/${name} ${id.slice(0, 8)}`, id);
-    await erase(screen);
-  }
-  const before = screen.text().length;
-  screen.type(`/attach ${unrelated.slice(0, 8)}`);
-  await sleep(150);
-  assert.ok(!screen.text().slice(before).includes('unrelated subject'));
-  await erase(screen);
-
-  // An unreadable session must not end attach.
-  writeFileSync(path(id, 'meta.json'), 'broken');
-  screen.type('/attach 0');
-  // Let the broken-metadata completion run before detaching.
-  await sleep(100);
-  screen.type('\x03');
-  await screen.done();
-});
-
-test('PTY does not treat an extension id argument as a session completion', async (t) => {
-  const h = home(t);
-  const { env, ok, extension } = h;
-  const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(id);
-  extension(
-    'id.mjs',
-    `export default api => api.registerCommand('ext', command => {
-       command.argument('<id>', 'session ID').action(() => {});
-     })`,
-  );
-  const screen = await attached(t, env, id);
-  await screen.shows(`/attach ${id.slice(0, 8)}`, id);
-  await erase(screen);
-  const before = screen.text().length;
-  screen.type(`/ext ${id.slice(0, 8)}`);
-  await sleep(200);
-  assert.ok(!screen.text().slice(before).includes(id));
-  screen.type('\x03');
-  await screen.done();
-});
-
-test('PTY completes option names, option values, and positionals', async (t) => {
-  const h = home(t);
-  const { env, fake, ok, idle, messages } = h;
-  fake();
-  const cwd = join(env.HOME, 'project');
-  mkdirSync(join(cwd, 'alpha'), { recursive: true });
-  writeAgent(env.HOME, 'custom', '---\ndescription: Custom agent description\n---\nCustom.');
-  h.extension(
-    'options.mjs',
-    `export default api => api.registerCommand('ext', command => {
-       command.description('Extension options');
-       command.option('--visible <value>', 'visible option description');
-       command.addOption(command.createOption('--hidden', 'hidden option description').hideHelp());
-       command.command('child').option('--child-option <value>', 'child option description');
-     })`,
-  );
-  const id = ok(['new', '--model', 'faux/faux-1', '--cwd', cwd]).trim();
-  const other = ok(['new', '--model', 'faux/faux-1']).trim();
-  ok(['send', other, 'parent subject']);
-  await idle(other);
-  const screen = await attached(t, env, id);
-
-  await screen.shows('/ls --p', 'match parent and direct workers');
-  await erase(screen);
-  await screen.shows('/ls --h', 'display help for command');
-  await erase(screen);
-  const before = screen.text().length;
-  await screen.shows('/ext --', 'visible option description');
-  assert.doesNotMatch(screen.text().slice(before), /hidden option description/);
-  await erase(screen);
-  await screen.shows('/ext child --c', 'child option description');
-  await erase(screen);
-  await screen.shows('/new --a', 'agent to use');
-  await erase(screen);
-
-  await screen.shows('/ls --state i', '→ idle');
-  await erase(screen);
-  await screen.shows('/ls --state idle w', 'waiting');
-  await erase(screen);
-  await screen.shows(`/ls --parent ${other.slice(0, 8)}`, 'parent subject');
-  await erase(screen);
-  await screen.shows('/new --agent cust', 'Custom agent description');
-  await erase(screen);
-  await screen.shows('/new --cwd al', 'alpha/');
-  await erase(screen);
-  await screen.shows('/models --refresh fau', '→ faux');
-  await erase(screen);
-
-  assert.deepEqual(messages(id), []);
-  screen.type('\x03');
-  await screen.done();
-});
-
-test('PTY Enter submits complete option input on the first press', async (t) => {
-  const h = home(t);
-  const { env, fake, ok } = h;
-  fake();
-  const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  const worker = ok(['new', '--model', 'faux/faux-1']).trim();
-  h.setParent(worker, id);
-  h.markUsed(id);
-  h.markUsed(worker);
-  const screen = await attached(t, env, id);
-
-  await runs(screen, '/ls --state idle', worker);
-  await runs(screen, '/ls --all-typed-option', "unknown option '--all-typed-option'");
-  await runs(screen, '/ls ', worker);
-  screen.type('\x03');
-  await screen.done();
-});
-
-test('PTY Enter submits a complete directory option', async (t) => {
-  const h = home(t);
-  const { env, fake, ok } = h;
-  fake();
-  const cwd = join(env.HOME, 'project');
-  mkdirSync(join(cwd, 'alpha'), { recursive: true });
-  const id = ok(['new', '--model', 'faux/faux-1', '--cwd', cwd]).trim();
-  h.markUsed(id);
-  const known = new Set([id]);
-  const screen = await attached(t, env, id);
-  await screen.shows('/new --cwd alpha', '/new --cwd alpha');
-  // A complete directory closes the menu; let completion settle before Enter.
-  await sleep(100);
-  await screen.switches('\r');
-  const created = createdSession(h, known);
-  assert.equal(h.json(created, 'meta').cwd, join(cwd, 'alpha'));
-  screen.type('\x03');
-  await screen.done();
-});
-
-test('PTY submit trims ordinary trailing whitespace', async (t) => {
-  const h = home(t);
-  const { env, fake, ok, messages, idle } = h;
-  fake();
-  const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  const screen = await attached(t, env, id);
-  screen.type("don't \r");
-  await until(() => userTexts(messages(id)).includes("don't"));
-  await idle(id);
-  assert.deepEqual(userTexts(messages(id)), ["don't"]);
-  screen.type('\x03');
-  await screen.done();
-});
-
-test('PTY command names are matched literally', async (t) => {
-  const h = home(t);
-  const { env, fake, ok, messages, idle } = h;
-  fake();
-  const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  const screen = await attached(t, env, id);
-  const prompts: string[] = [];
-  for (const command of [String.raw`/l\s`, '/"ls"']) {
-    const other = ok(['new', '--model', 'faux/faux-1']).trim();
-    const prompt = `${command} ${other}`;
-    prompts.push(prompt);
-    screen.type(`${prompt}\r`);
-    await until(() => userTexts(messages(id)).includes(prompt));
-    await idle(id);
-    assert.ok(existsSync(h.path(other)), prompt);
-  }
-  assert.deepEqual(userTexts(messages(id)), prompts);
-  screen.type('\x03');
-  await screen.done();
-});
-
-test('PTY slash commands accept quoted arguments and reject unmatched quotes', async (t) => {
-  const h = home(t);
-  const { env, fake, ok, messages, idle } = h;
-  fake();
-  const cwd = join(env.HOME, 'project');
-  const spaced = join(cwd, 'dir with space');
-  mkdirSync(spaced, { recursive: true });
-  const id = ok(['new', '--model', 'faux/faux-1', '--cwd', cwd]).trim();
-  h.markUsed(id);
-  const known = new Set([id]);
-  const screen = await attached(t, env, id);
-  await screen.switches('/new --cwd "dir with space" --model faux/faux-1\r');
-  const created = createdSession(h, known);
-  assert.ok(created);
-  assert.equal(h.json(created, 'meta').cwd, spaced);
-  assert.equal(h.json(created, 'meta').model, 'faux/faux-1');
-
-  const count = listedIds(ok(['ls'])).length;
-  await screen.shows('/new --cwd "x\r', 'Unmatched quote');
-  assert.equal(listedIds(ok(['ls'])).length, count);
-  assert.deepEqual(messages(created), []);
-
-  const prompt = "/etc/foo doesn't work";
-  screen.type(`${prompt}\r`);
-  await until(() => userTexts(messages(created)).includes(prompt));
-  await idle(created);
-  assert.deepEqual(userTexts(messages(created)), [prompt]);
-  screen.type('\x03');
-  await screen.done();
-});
-
-test('PTY completes and runs a quoted directory containing spaces', async (t) => {
-  const h = home(t);
-  const { env, fake, ok } = h;
-  fake();
-  const cwd = join(env.HOME, 'project');
-  const spaced = join(cwd, 'dir with space');
-  mkdirSync(spaced, { recursive: true });
-  const id = ok(['new', '--model', 'faux/faux-1', '--cwd', cwd]).trim();
-  h.markUsed(id);
-  const known = new Set([id]);
-  const screen = await attached(t, env, id);
-  await screen.shows('/new --cwd "dir with', 'dir with space/');
-  await screen.shows('\t', '/new --cwd "dir with space/"');
-  await screen.switches('\r');
-  const created = createdSession(h, known);
-  assert.equal(h.json(created, 'meta').cwd, spaced);
-  screen.type('\x03');
-  await screen.done();
-});
-
-test('PTY quoted trailing whitespace stays in the directory argument', async (t) => {
-  const h = home(t);
-  const { env, fake, ok } = h;
-  fake();
-  const cwd = join(env.HOME, 'project');
-  const spaced = join(cwd, 'foo ');
-  mkdirSync(spaced, { recursive: true });
-  const id = ok(['new', '--model', 'faux/faux-1', '--cwd', cwd]).trim();
-  h.markUsed(id);
-  const known = new Set([id]);
-  const screen = await attached(t, env, id);
-  await screen.shows('/new --cwd "foo "', '/new --cwd "foo "');
-  // Let the quoted directory completion finish before Enter.
-  await sleep(100);
-  await screen.switches('\r');
-  const created = createdSession(h, known);
-  assert.equal(h.json(created, 'meta').cwd, spaced);
-  screen.type('\x03');
-  await screen.done();
-});
 
 for (const name of ['with space', 'quote"dir', "it's", 'back\\slash'])
   test(`PTY directory completion round-trips ${JSON.stringify(name)} and a nested child`, async (t) => {
@@ -760,8 +259,9 @@ test('PTY literal double dash prevents subcommand option completion', async (t) 
      })`,
   );
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const editor = editorInput(h);
   const screen = await attached(t, env, id);
-  await runs(screen, '/ext -- child --', 'child ran --');
+  await runs(screen, editor, '/ext -- child --', 'child ran --');
   screen.type('\x03');
   await screen.done();
 });
@@ -808,7 +308,8 @@ test('PTY new completes attached project agents after cwd', async (t) => {
 });
 
 test('PTY Enter prefers the fully typed name', async (t) => {
-  const { env, fake, ok, extension, messages } = home(t);
+  const h = home(t);
+  const { env, fake, ok, extension, messages } = h;
   fake();
   extension(
     'names.mjs',
@@ -820,6 +321,7 @@ test('PTY Enter prefers the fully typed name', async (t) => {
      }`,
   );
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const editor = editorInput(h);
   const screen = await attached(t, env, id);
   for (const name of ['apple', 'pear']) {
     await screen.shows(`/${name}`, `about ${name}.`);
@@ -827,9 +329,11 @@ test('PTY Enter prefers the fully typed name', async (t) => {
   }
   await screen.shows('/appl', 'about applepie.');
   await screen.shows('\r', 'ran applepie.');
+  const seq = editor.lastSeq();
   screen.type('/run');
-  // A shell command name opens no menu; let completion settle before Enter.
-  await sleep(100);
+  // A shell command name opens no menu; wait for completion to settle before Enter.
+  const idleEvent = await editor.waitIdle(seq);
+  assert.equal(idleEvent.menu, false);
   await screen.shows('\r', '/run only works in the shell');
   assert.deepEqual(messages(id), []);
   screen.type('\x03');
@@ -1114,31 +618,24 @@ test('PTY retries a failed session listing after metadata is repaired', async (t
     `${JSON.stringify({ role: 'user', content: [{ type: 'text', text: 'recovered subject' }] })}\n`,
   );
   const meta = readFileSync(path(other, 'meta.json'), 'utf8');
-  const input = recordEditorInput(h);
   const arm = join(env.HOME, 'retry-arm');
   const ready = join(env.HOME, 'retry-ready');
-  const requests = join(env.HOME, 'retry-requests');
   env.RETRY_ARM = arm;
-  env.RETRY_REQUESTS = requests;
   env.RETRY_READY = ready;
-  env.RETRY_TUI = new URL(
-    '../../node_modules/@earendil-works/pi-tui/dist/index.js',
-    import.meta.url,
-  ).href;
-  h.preload(`import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
-    const { Editor } = await import(process.env.RETRY_TUI);
-    ${input.source}
-    const original = Editor.prototype.runAutocompleteRequest;
+  const input = editorInput(
+    h,
+    `const originalRetry = Editor.prototype.runAutocompleteRequest;
     Editor.prototype.runAutocompleteRequest = async function (
       requestId, controller, snapshotText, snapshotLine, snapshotCol, options
     ) {
-      const result = await original.call(this, requestId, controller, snapshotText, snapshotLine, snapshotCol, options);
-      if (snapshotText.startsWith('/attach ') && existsSync(process.env.RETRY_ARM)) {
-        appendFileSync(process.env.RETRY_REQUESTS, snapshotText + '\\n');
-        if (snapshotText === '/attach ') writeFileSync(process.env.RETRY_READY, '');
-      }
+      const result = await originalRetry.call(
+        this, requestId, controller, snapshotText, snapshotLine, snapshotCol, options
+      );
+      if (snapshotText === '/attach ' && existsSync(process.env.RETRY_ARM))
+        writeFileSync(process.env.RETRY_READY, '');
       return result;
-    };`);
+    };`,
+  );
   const screen = await attached(t, env, id);
   writeFileSync(path(other, 'meta.json'), 'broken');
   writeFileSync(arm, '');
@@ -1147,11 +644,7 @@ test('PTY retries a failed session listing after metadata is repaired', async (t
   writeFileSync(path(other, 'meta.json'), meta);
   screen.type(other[0]);
   await input.waitFor((event) => event.key === other[0] && event.text === `/attach ${other[0]}`);
-  await until(
-    () =>
-      existsSync(requests) &&
-      readFileSync(requests, 'utf8').split('\n').includes(`/attach ${other[0]}`),
-  );
+  await until(() => input.requests().some((request) => request.text === `/attach ${other[0]}`));
   const recovered = await happens(() => screen.text().includes('recovered subject'));
   screen.type('\x03');
   await screen.done();
@@ -1286,12 +779,20 @@ test('PTY completion functions that throw or hang do not end or block attach', a
      };`,
   );
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const editor = editorInput(h);
   const screen = await attached(t, env, id);
+  let seq = editor.lastSeq();
   screen.type('/boom ');
-  await sleep(150);
+  assert.equal((await editor.waitIdle(seq)).menu, false);
   await erase(screen);
+  const requests = editor.requests().length;
   screen.type('/hang ');
-  await sleep(150);
+  await until(() =>
+    editor
+      .requests()
+      .slice(requests)
+      .some((request) => request.text === '/hang '),
+  );
   await erase(screen);
   await screen.shows('/help\r', 'List commands');
   screen.type('\x03');
@@ -1327,6 +828,7 @@ test('PTY --model completes credentialed models with fuzzy matches', async (t) =
      };`,
   );
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const editor = editorInput(h);
   const screen = await attached(t, env, id);
   const before = screen.text().length;
   screen.type('/new --model opus');
@@ -1336,8 +838,10 @@ test('PTY --model completes credentialed models with fuzzy matches', async (t) =
   await erase(screen);
 
   const beforeFull = screen.text().length;
+  const seq = editor.lastSeq();
   screen.type('/new --model anthropic/claude-opus-4:high');
-  await sleep(150);
+  const idleEvent = await editor.waitIdle(seq);
+  assert.equal(idleEvent.menu, false);
   assert.ok(!screen.text().slice(beforeFull).includes('Claude Opus 4'));
   screen.type('\x03');
   await screen.done();
@@ -1429,6 +933,7 @@ test('PTY caches completion function results until submit', async (t) => {
      });`,
   );
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const editor = editorInput(h);
   const screen = await attached(t, env, id);
   function calls() {
     return readFileSync(log, 'utf8').trim().split('\n');
@@ -1442,8 +947,11 @@ test('PTY caches completion function results until submit', async (t) => {
   await erase(screen);
   await screen.shows('/pick a ', 'Second completion');
   assert.deepEqual(calls(), ['first', 'second:a']);
+  const seq = editor.lastSeq();
   screen.type('\r');
-  await sleep(100);
+  const enter = await editor.waitFor((event) => event.key === '\r', seq);
+  assert.equal(enter.text, '/pick a b');
+  assert.equal(enter.menu, false);
   screen.type('\r');
   await until(() => screen.text().includes('ran'));
   await erase(screen);

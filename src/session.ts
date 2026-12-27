@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 
 import type {
   AssistantMessage,
@@ -213,34 +213,24 @@ export function writeJsonAtomic(dir: string, name: string, value: unknown) {
  * saved session directory keep values in process memory per ID and never touch disk. `clear` removes the store.
  */
 export function sessionData(sessionId?: string): ExtensionData {
-  const directory =
-    sessionId !== undefined && idPattern.test(sessionId) && existsSync(sessionDir(sessionId))
-      ? join(sessionDir(sessionId), dataDir)
-      : undefined;
-  function validate(key: string) {
-    if (typeof key !== 'string' || !dataKey.test(key))
-      throw new Error('Invalid extension data key');
-    return key;
-  }
-  function path(key: string) {
-    if (!directory) throw new Error('Extension data requires a saved session');
-    return join(directory, `${validate(key)}.json`);
-  }
+  const saved =
+    sessionId !== undefined && idPattern.test(sessionId) ? sessionDir(sessionId) : undefined;
+  const directory = saved !== undefined && existsSync(saved) ? join(saved, dataDir) : undefined;
   return {
     get<T = unknown>(key: string): T | undefined {
-      if (!directory) {
-        validate(key);
-        return memory.get(sessionId)?.get(key) as T | undefined;
-      }
+      if (typeof key !== 'string' || !dataKey.test(key))
+        throw new Error('Invalid extension data key');
+      if (!directory) return memory.get(sessionId)?.get(key) as T | undefined;
       try {
-        return JSON.parse(readFileSync(path(key), 'utf8')) as T;
+        return JSON.parse(readFileSync(join(directory, `${key}.json`), 'utf8')) as T;
       } catch (error) {
         if (!isMissing(error) && !(error instanceof SyntaxError)) throw error;
         return undefined;
       }
     },
     set(key: string, value: unknown): void {
-      validate(key);
+      if (typeof key !== 'string' || !dataKey.test(key))
+        throw new Error('Invalid extension data key');
       const data = JSON.stringify(value);
       if (data === undefined) throw new Error('Expected a JSON value');
       if (!directory) {
@@ -252,9 +242,8 @@ export function sessionData(sessionId?: string): ExtensionData {
         values.set(key, JSON.parse(data));
         return;
       }
-      const file = path(key);
-      mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-      writeJsonAtomic(dirname(file), `${validate(key)}.json`, value);
+      mkdirSync(directory, { recursive: true, mode: 0o700 });
+      writeJsonAtomic(directory, `${key}.json`, value);
     },
   };
 }

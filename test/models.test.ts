@@ -28,7 +28,7 @@ import {
 } from '../src/models.ts';
 import { sessionConfig } from '../src/session.ts';
 import { freshAgent } from './support/agent.ts';
-import { home, localHome, noFetch, runChild, until } from './support/home.ts';
+import { barrierScript, home, localHome, noFetch, runChild, until } from './support/home.ts';
 import {
   cacheDirectory,
   cacheFile,
@@ -205,14 +205,7 @@ test('concurrent explicit refreshes leave one complete cache file', async (t) =>
     return `
     import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
     import { setTimeout as sleep } from 'node:timers/promises';
-    const barrier = ${JSON.stringify(ready)};
-    mkdirSync(barrier, { recursive: true });
-    writeFileSync(barrier + '/' + ${index}, '');
-    const deadline = Date.now() + 10000;
-    while (!Array.from({ length: 2 }, (_, i) => existsSync(barrier + '/' + i)).every(Boolean)) {
-      if (Date.now() >= deadline) throw new Error('barrier timeout');
-      await sleep(10);
-    }
+    ${barrierScript(index, 2, ready)}
     globalThis.fetch = async (url, init) => {
       if (String(url) !== 'https://api.mistral.ai/v1/models') throw new Error('unexpected fetch ' + String(url));
       if (init?.headers?.Authorization !== 'Bearer fake-mistral-secret') throw new Error('bad authorization');
@@ -376,6 +369,28 @@ test('the generic store restores pi-ai dynamic model types', async (t) => {
     );
   }
   assert.equal(fetchMock.calls, 0);
+});
+
+test('provider API capabilities and default model id survive registry wrapping', async (t) => {
+  localHome(t);
+  const base = fauxProvider({ provider: 'meta', models: [{ id: 'm' }] }).provider;
+  const provider = {
+    ...base,
+    chatApis: ['openai-completions'],
+    imageApis: ['pi-image'],
+    classifierApis: ['pi-decision'],
+    defaultId: 'm',
+    getDefaultModelId() {
+      return this.defaultId;
+    },
+  };
+  const registry = createRegistry();
+  registry.setProvider(provider);
+  const wrapped = registry.getProvider('meta');
+  assert.deepEqual(wrapped?.chatApis, ['openai-completions']);
+  assert.deepEqual(wrapped?.imageApis, ['pi-image']);
+  assert.deepEqual(wrapped?.classifierApis, ['pi-decision']);
+  assert.equal(wrapped?.getDefaultModelId?.(), 'm');
 });
 
 test('file store encodes provider names and ignores missing or malformed caches', async (t) => {

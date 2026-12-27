@@ -10,7 +10,7 @@ import {
   rmSync,
   unlinkSync,
 } from 'node:fs';
-import { open, readdir, readFile, stat } from 'node:fs/promises';
+import { open, readdir, stat } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -53,14 +53,6 @@ function inbox(dir: string) {
   return readdirSync(join(dir, 'inbox')).sort();
 }
 
-async function readInbox(dir: string) {
-  return (await readdir(join(dir, 'inbox'))).sort();
-}
-
-async function status(dir: string, signal?: AbortSignal): Promise<SessionStatus> {
-  return JSON.parse(await readFile(join(dir, 'status.json'), { encoding: 'utf8', signal }));
-}
-
 async function openLock(dir: string) {
   try {
     return await open(join(dir, 'lock'), 'r');
@@ -68,6 +60,16 @@ async function openLock(dir: string) {
     // Fresh sessions have no lock.
     if (isMissing(error)) return undefined;
     throw error;
+  }
+}
+
+// Close the probe while the caller still holds the gate.
+async function ownerHeld(dir: string, lock: Lock) {
+  const probe = await openLock(dir);
+  try {
+    return probe !== undefined && !(await lock(probe.fd, '-n'));
+  } finally {
+    await probe?.close();
   }
 }
 
@@ -81,26 +83,22 @@ function observe(dir: string, signal?: AbortSignal, expected?: string) {
   return withDirLock(
     dir,
     async (lock) => {
-      const probe = await openLock(dir);
-      try {
-        if (probe && !(await lock(probe.fd, '-n'))) return false;
-        const current = await status(dir, signal);
-        if (current.state === 'error') throw new Error(current.message || 'Runner failed');
-        if (current.state === 'running') throw new Error('Runner stopped unexpectedly');
-        if ((await readInbox(dir)).length) throw new Error('Pending requests without a runner');
-        if (expected && (await marker(dir, current.state, [])) !== expected) return false;
-        const { record, torn } = await lastMessage(join(dir, 'messages.jsonl'), signal);
-        if (torn || (record && record.role !== 'assistant'))
-          throw new Error('Incomplete conversation');
-        if (!record) return;
-        if (record.stopReason === 'error') throw new Error(record.errorMessage || 'Model failed');
-        if (record.stopReason === 'aborted') throw new Error('Run interrupted');
-        if (record.stopReason !== 'stop' && record.stopReason !== 'length')
-          throw new Error('Incomplete answer');
-        return record;
-      } finally {
-        await probe?.close();
-      }
+      if (await ownerHeld(dir, lock)) return false;
+      signal?.throwIfAborted();
+      const current = readStatus(dir);
+      if (current.state === 'error') throw new Error(current.message || 'Runner failed');
+      if (current.state === 'running') throw new Error('Runner stopped unexpectedly');
+      if (inbox(dir).length) throw new Error('Pending requests without a runner');
+      if (expected && (await marker(dir, current.state, [])) !== expected) return false;
+      const { record, torn } = await lastMessage(join(dir, 'messages.jsonl'), signal);
+      if (torn || (record && record.role !== 'assistant'))
+        throw new Error('Incomplete conversation');
+      if (!record) return;
+      if (record.stopReason === 'error') throw new Error(record.errorMessage || 'Model failed');
+      if (record.stopReason === 'aborted') throw new Error('Run interrupted');
+      if (record.stopReason !== 'stop' && record.stopReason !== 'length')
+        throw new Error('Incomplete answer');
+      return record;
     },
     { signal },
   );
@@ -117,24 +115,21 @@ function deriveWaiting(state: SessionState, workersActive: boolean): SessionStat
 // Probe running sessions and non-empty inboxes, and close the probe before releasing the gate.
 async function readState(dir: string, options: DirLockOptions): Promise<StateReading | undefined> {
   // Inbox before status, here and below: a run marks itself running before it consumes a request.
-  const pending = (await readInbox(dir)).length > 0;
-  const initial = await status(dir, options.signal);
+  const pending = inbox(dir).length > 0;
+  options.signal?.throwIfAborted();
+  const initial = readStatus(dir);
   if (initial.state !== 'running' && (!pending || initial.state === 'error'))
     return { state: deriveState(initial, pending), pending, owned: false };
   return withDirLock(
     dir,
     async (lock): Promise<StateReading> => {
-      const pending = (await readInbox(dir)).length > 0;
-      const current = await status(dir, options.signal);
+      const pending = inbox(dir).length > 0;
+      options.signal?.throwIfAborted();
+      const current = readStatus(dir);
       const state = deriveState(current, pending);
       if (state === 'idle' || state === 'error') return { state, pending, owned: false };
-      const probe = await openLock(dir);
-      try {
-        const owned = probe !== undefined && !(await lock(probe.fd, '-n'));
-        return { state: current.state === 'running' && !owned ? 'error' : state, pending, owned };
-      } finally {
-        await probe?.close();
-      }
+      const owned = await ownerHeld(dir, lock);
+      return { state: current.state === 'running' && !owned ? 'error' : state, pending, owned };
     },
     options,
   );
@@ -233,7 +228,7 @@ async function snapshot(root: Session) {
       const dir = sessionDir(row.session.id);
       markers.push({
         id: row.session.id,
-        marker: await marker(dir, row.state, await readInbox(dir)),
+        marker: await marker(dir, row.state, inbox(dir)),
       });
     }
     markers.sort((a, b) => a.id.localeCompare(b.id));
@@ -432,6 +427,10 @@ async function drain(session: Session, dir: string) {
       }
     }
     writeJsonAtomic(dir, 'status.json', { state: 'running', runId, pid: process.pid });
+    for (const name of readdirSync(dir)) {
+      if (name.startsWith('interrupt-') && name !== `interrupt-${runId}`)
+        rmSync(join(dir, name), { force: true });
+    }
     emit({ type: 'run_start', runId });
     reportTo = undefined;
     const unsubscribe = agent.subscribe(({ type }) => {

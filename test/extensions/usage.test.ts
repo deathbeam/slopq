@@ -2,9 +2,6 @@ import assert from 'node:assert/strict';
 import { utimesSync, writeFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { slopq } from 'slopq';
-
-import { createSlopq } from '../../src/api.ts';
 import { createSession, loadSession } from '../../src/session.ts';
 import { bin, home, localHome, scriptSync } from '../support/home.ts';
 import { assistantUsage, lines } from '../support/transcript-fixture.ts';
@@ -116,26 +113,6 @@ test('usage CLI defaults to local today, supports filters and keeps pipes raw', 
   assert.match(output, /faux\/faux-1\s+\$0\.0042\s+1\.6k\s+24M\s+1\.2B\s+0/);
   assert.match(output, /total\s+\$0\.0042\s+1\.6k\s+24M\s+1\.2B\s+0/);
   assert.ok(!output.includes('\t'));
-});
-
-test('messages reads saved records and enforces the client parent scope', async (t) => {
-  const { path } = localHome(t);
-  const parent = await createSession({ model: 'faux/faux-1' });
-  const child = await createSession({}, loadSession(parent.id));
-  const grandchild = await createSession({}, loadSession(child.id));
-  const other = await createSession({ model: 'faux/faux-1' });
-  const first = assistantUsage(1000, { model: 'anthropic/a', cost: 1 });
-  const second = assistantUsage(2000, { model: 'anthropic/a', cost: 2 });
-  writeFileSync(path(child.id, 'messages.jsonl'), lines(first, second));
-  writeFileSync(path(grandchild.id, 'messages.jsonl'), lines(assistantUsage(3000)));
-  writeFileSync(path(other.id, 'messages.jsonl'), lines(assistantUsage(4000)));
-
-  assert.deepEqual(await Array.fromAsync(slopq.messages(child.id)), [first, second]);
-  const bound = createSlopq(loadSession(parent.id));
-  assert.deepEqual(await Array.fromAsync(bound.messages(child.id)), [first, second]);
-  await assert.rejects(Array.fromAsync(bound.messages(parent.id)), /Not a child/);
-  await assert.rejects(Array.fromAsync(bound.messages(grandchild.id)), /Not a child/);
-  assert.equal((await Array.fromAsync(slopq.messages(other.id))).length, 1);
 });
 
 test('usage after includes a call when status and events follow its request timestamp', async (t) => {
