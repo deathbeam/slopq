@@ -2,8 +2,18 @@ import assert from 'node:assert/strict';
 import { utimesSync, writeFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { createSession, loadSession } from '../../src/session.ts';
+import {
+  type AssistantMessage,
+  type AssistantMessageEvent,
+  fauxAssistantMessage,
+  fauxProvider,
+  type Provider,
+} from '@earendil-works/pi-ai';
+
+import { createSession, loadSession, type Notice } from '../../src/session.ts';
+import { freshAgent } from '../support/agent.ts';
 import { bin, home, localHome, scriptSync } from '../support/home.ts';
+import { generatedStream, streamHome } from '../support/stream-fixture.ts';
 import { assistantUsage, lines } from '../support/transcript-fixture.ts';
 
 test('usage CLI aggregates calls by model and applies exact boundaries', async (t) => {
@@ -140,3 +150,185 @@ test('usage after includes a call when status and events follow its request time
     'faux/faux-1\t1\t1\t0\t0\t0\n',
   );
 });
+
+function cacheProvider(responses: AssistantMessage[]): Provider {
+  const faux = fauxProvider({ provider: 'cache', models: [{ id: 'm1' }, { id: 'm2' }] });
+  let index = 0;
+  return {
+    ...faux.provider,
+    streamSimple: (model, _context, options) =>
+      generatedStream(model, options, async function* (): AsyncGenerator<AssistantMessageEvent> {
+        const message = responses[index++];
+        const partial: AssistantMessage = { ...message, content: [], stopReason: 'pending' };
+        yield { type: 'start', partial };
+        if (message.stopReason === 'error' || message.stopReason === 'aborted')
+          yield { type: 'error', reason: message.stopReason, error: message };
+        else yield { type: 'done', reason: 'stop', message };
+      }),
+  };
+}
+
+function usageMessage(
+  options: {
+    provider?: string;
+    model?: string;
+    input?: number;
+    cacheRead?: number;
+    cacheWrite?: number;
+    costInput?: number;
+    costOutput?: number;
+    costCacheRead?: number;
+    costCacheWrite?: number;
+    stopReason?: 'stop' | 'error' | 'aborted';
+  } = {},
+): AssistantMessage {
+  const {
+    provider = 'cache',
+    model = 'm1',
+    input = 0,
+    cacheRead = 0,
+    cacheWrite = 0,
+    costInput = 0,
+    costOutput = 0,
+    costCacheRead = 0,
+    costCacheWrite = 0,
+    stopReason = 'stop',
+  } = options;
+  return {
+    ...fauxAssistantMessage('answer', { stopReason }),
+    provider,
+    model,
+    usage: {
+      input,
+      output: 0,
+      cacheRead,
+      cacheWrite,
+      totalTokens: input + cacheRead + cacheWrite,
+      cost: {
+        input: costInput,
+        output: costOutput,
+        cacheRead: costCacheRead,
+        cacheWrite: costCacheWrite,
+        total: costInput + costOutput + costCacheRead + costCacheWrite,
+      },
+    },
+  };
+}
+
+const cacheMissCases: [string, AssistantMessage[], string[]][] = [
+  [
+    'reports a miss with tokens and cost',
+    [
+      usageMessage({ input: 20_000, cacheRead: 80_000 }),
+      usageMessage({
+        input: 60_000,
+        cacheRead: 8_000,
+        cacheWrite: 2_000,
+        costInput: 1.5,
+        costOutput: 0.75,
+        costCacheRead: 0.5,
+        costCacheWrite: 0.41,
+      }),
+    ],
+    ['~62k tokens re-read, $1.91'],
+  ],
+  [
+    'reports a miss without cost at exactly 70% of the previous prompt',
+    [usageMessage({ input: 20_000, cacheRead: 80_000 }), usageMessage({ input: 70_000 })],
+    ['~70k tokens re-read'],
+  ],
+  [
+    'says nothing when cacheRead is exactly half of the previous prompt',
+    [
+      usageMessage({ input: 20_000, cacheRead: 80_000 }),
+      usageMessage({ input: 45_000, cacheRead: 50_000, cacheWrite: 5_000 }),
+    ],
+    [],
+  ],
+  [
+    'says nothing when the cache hits',
+    [
+      usageMessage({ input: 20_000, cacheRead: 80_000 }),
+      usageMessage({ input: 1_000, cacheRead: 99_000 }),
+    ],
+    [],
+  ],
+  [
+    'says nothing for a small context',
+    [usageMessage({ cacheRead: 19_000, cacheWrite: 1_000 }), usageMessage({ input: 19_000 })],
+    [],
+  ],
+  [
+    'says nothing after the model changes',
+    [
+      usageMessage({ input: 20_000, cacheRead: 80_000 }),
+      usageMessage({ model: 'm2', input: 60_000, cacheWrite: 2_000 }),
+    ],
+    [],
+  ],
+  [
+    'says nothing after the provider changes',
+    [
+      usageMessage({ input: 20_000, cacheRead: 80_000 }),
+      usageMessage({ provider: 'other', input: 60_000, cacheWrite: 2_000 }),
+    ],
+    [],
+  ],
+  [
+    'says nothing after a large drop',
+    [
+      usageMessage({ input: 20_000, cacheRead: 80_000 }),
+      usageMessage({ input: 60_000, cacheWrite: 1_000 }),
+    ],
+    [],
+  ],
+  [
+    'says nothing when the previous provider had no cache activity',
+    [usageMessage({ input: 100_000 }), usageMessage({ input: 60_000, cacheWrite: 2_000 })],
+    [],
+  ],
+  [
+    'ignores a failed current reply',
+    [
+      usageMessage({ input: 20_000, cacheRead: 80_000 }),
+      usageMessage({ input: 60_000, cacheWrite: 2_000, stopReason: 'error' }),
+    ],
+    [],
+  ],
+  [
+    'ignores an aborted current reply',
+    [
+      usageMessage({ input: 20_000, cacheRead: 80_000 }),
+      usageMessage({ input: 60_000, cacheWrite: 2_000, stopReason: 'aborted' }),
+    ],
+    [],
+  ],
+  [
+    'ignores a failed previous reply',
+    [
+      usageMessage({ cacheRead: 500, cacheWrite: 500 }),
+      usageMessage({ cacheWrite: 100_000, stopReason: 'error' }),
+      usageMessage({ input: 100_000 }),
+    ],
+    [],
+  ],
+];
+
+for (const [name, responses, expected] of cacheMissCases) {
+  test(`cache miss notice ${name}`, async (t) => {
+    const h = streamHome(t, [cacheProvider(responses)], {
+      retry: { maxRetries: 0, baseDelayMs: 0, maxDelayMs: 0 },
+    });
+    const notices: Notice[] = [];
+    const agent = await freshAgent(
+      await createSession({ model: 'cache/m1', cwd: h.env.HOME }),
+      undefined,
+      (notice) => notices.push(notice),
+    );
+    for (let i = 0; i < responses.length; i++) await agent.prompt(`prompt ${i}`);
+    assert.deepEqual(
+      notices.map((notice) => ({ ...notice })),
+      expected.map((text) => ({ title: 'Cache miss', text, state: 'done' })),
+    );
+  });
+}

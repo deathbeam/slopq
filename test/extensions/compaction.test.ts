@@ -44,6 +44,7 @@ import { send } from '../../src/runner.ts';
 import {
   createSession,
   loadSession,
+  type Notice,
   type SessionConfig,
   type SessionMessage,
   sessionDir,
@@ -979,15 +980,84 @@ test('summary retries an unknown error with the configured backoff', async (t) =
 test('an empty summary for a request that still fits sends the raw history', async (t) => {
   const { faux, config } = environment(t);
   const warnings = captureWarnings(t);
+  const notices: Notice[] = [];
   const calls = script(faux, (call) => fauxAssistantMessage(isSummary(call) ? ' ' : 'answer'));
   const session = await save(config, largeHistory());
-  await (await freshAgent(session)).prompt('goal');
+  await (await freshAgent(session, undefined, (notice) => notices.push(notice))).prompt('goal');
   assert.equal(summaryCalls(calls).length, 1);
   assert.equal(mainCalls(calls).length, 1);
   assert.match(requestText(mainCalls(calls)[0]), /old goal u{400}\nold answer a{400}\ngoal/);
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /the model returned an empty summary/);
+  assert.deepEqual(
+    notices.map((notice) => [notice.title, notice.state]),
+    [
+      ['Compaction', 'running'],
+      ['Compaction', 'failed'],
+    ],
+  );
+  assert.match(
+    notices[1].text,
+    /^sending the request without a new summary: Compaction summary failed: the model returned an empty summary$/,
+  );
   assert.equal(existsSync(join(sessionDir(session.id), 'extension-data/compaction.json')), false);
+});
+
+test('reusing a cached summary sends no compaction notice', async (t) => {
+  const { faux, config } = environment(t);
+  script(faux, (call) => fauxAssistantMessage(isSummary(call) ? 'summary' : 'answer'));
+  const session = await save(config, largeHistory());
+  const first: Notice[] = [];
+  await (await freshAgent(session, undefined, (notice) => first.push(notice))).prompt('first');
+  assert.deepEqual(
+    first.map((notice) => notice.state),
+    ['running', 'done'],
+  );
+  const reused: Notice[] = [];
+  await (
+    await freshAgent(loadSession(session.id), undefined, (notice) => reused.push(notice))
+  ).prompt('second');
+  assert.deepEqual(reused, []);
+});
+
+test('runner compaction writes the running notice before the summary resolves and done after', async (t) => {
+  const { h, config } = environment(t);
+  config.model = 'faux/faux-1';
+  h.settings({ compaction: { threshold: 150 }, retry: { maxRetries: 0 } });
+  const session = await save(config, largeHistory());
+  const started = join(h.env.HOME, 'summary-started');
+  const release = join(h.env.HOME, 'summary-release');
+  h.preload(`import { existsSync, writeFileSync } from 'node:fs';
+    import { setTimeout as sleep } from 'node:timers/promises';
+    import { faux } from ${JSON.stringify(new URL('../support/faux.ts', import.meta.url).href)};
+    import { contentText, fauxAssistantMessage } from ${JSON.stringify(import.meta.resolve('@earendil-works/pi-ai'))};
+    faux.setResponses([async (context) => {
+      if (!contentText(context.messages[0].content).startsWith('Summarize these')) {
+        return fauxAssistantMessage('answer');
+      }
+      writeFileSync(${JSON.stringify(started)}, '');
+      while (!existsSync(${JSON.stringify(release)})) await sleep(10);
+      return fauxAssistantMessage('runner summary');
+    }]);`);
+  const request = await send(session.id, 'goal');
+  assert.ok(request);
+  await until(() => existsSync(started));
+  const running = h.events(session.id).filter((event) => event.type === 'notice');
+  assert.equal(running.length, 1);
+  assert.equal(running[0].title, 'Compaction');
+  assert.equal(running[0].state, 'running');
+  assert.match(running[0].text, /^~\d+ tokens$/);
+  writeFileSync(release, '');
+  await h.idle(session.id);
+  const notices = h.events(session.id).filter((event) => event.type === 'notice');
+  assert.deepEqual(
+    notices.map((event) => [event.title, event.state]),
+    [
+      ['Compaction', 'running'],
+      ['Compaction', 'done'],
+    ],
+  );
+  assert.match(notices[1].text, /^~\d+ to ~\d+ tokens$/);
 });
 
 test('a failed summary in a forced overflow retry ends with the summary error', async (t) => {
@@ -1012,9 +1082,10 @@ test('a failed cache write ends the turn instead of falling back', async (t) => 
   if (process.getuid?.() === 0) return;
   const { faux, config } = environment(t);
   const warnings = captureWarnings(t);
+  const notices: Notice[] = [];
   const calls = script(faux, () => fauxAssistantMessage('summary'));
   const session = await save(config, largeHistory());
-  const agent = await freshAgent(session);
+  const agent = await freshAgent(session, undefined, (notice) => notices.push(notice));
   const dir = join(sessionDir(session.id), 'extension-data');
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'compaction.json'), '{broken');
@@ -1026,6 +1097,10 @@ test('a failed cache write ends the turn instead of falling back', async (t) => 
     assert.equal(last.stopReason, 'error');
     assert.equal(summaryCalls(calls).length, 1);
     assert.equal(mainCalls(calls).length, 0);
+    assert.deepEqual(
+      notices.map((notice) => notice.state),
+      ['running'],
+    );
     assert.deepEqual(warnings, []);
   } finally {
     chmodSync(dir, 0o700);

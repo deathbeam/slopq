@@ -317,9 +317,16 @@ async function drain(session: Session, dir: string) {
   }
   let reportTo: string | undefined;
   let contextWindow: number | undefined;
-  const agent = await createAgent(session, runtime, onEvent, (window) => {
-    contextWindow = Number.isFinite(window) ? window : undefined;
-  });
+  const agent = await createAgent(
+    session,
+    runtime,
+    onEvent,
+    (window) => {
+      contextWindow = Number.isFinite(window) ? window : undefined;
+    },
+    undefined,
+    (notice) => emit({ type: 'notice', ...notice }),
+  );
   function path(id: string) {
     return join(dir, 'inbox', id);
   }

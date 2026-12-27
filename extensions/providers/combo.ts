@@ -88,6 +88,29 @@ export default function register(api: ExtensionAPI) {
     };
   }
 
+  api.on('messageEnd', ({ message }, ctx) => {
+    if (
+      message.role !== 'assistant' ||
+      message.stopReason === 'error' ||
+      message.stopReason === 'aborted' ||
+      !ctx.session.model.startsWith('combo/')
+    )
+      return;
+    const previous = ctx.messages
+      .slice(0, -1)
+      .findLast(
+        (older) =>
+          older.role === 'assistant' &&
+          older.stopReason !== 'error' &&
+          older.stopReason !== 'aborted',
+      );
+    const used = `${message.provider}/${message.model}`;
+    const before =
+      previous?.role === 'assistant' ? `${previous.provider}/${previous.model}` : undefined;
+    if (before === used) return;
+    ctx.notify({ title: 'Model', text: before ? `${before} → ${used}` : used, state: 'done' });
+  });
+
   async function* dispatch(
     model: Model<Api>,
     context: TranscriptContext,

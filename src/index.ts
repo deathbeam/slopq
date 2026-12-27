@@ -54,6 +54,7 @@ export type { AttemptEnd } from './retry.ts';
 export { attemptStream, streamWithRetry } from './retry.ts';
 
 export type {
+  Notice,
   Session,
   SessionConfig,
   SessionEvent,

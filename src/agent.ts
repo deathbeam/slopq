@@ -19,6 +19,7 @@ import { loadCachedModels } from './models.ts';
 import { readRetrySettings, streamWithRetry } from './retry.ts';
 import {
   forgetSessionData,
+  type Notice,
   type Session,
   type SessionConfig,
   type SessionMessage,
@@ -34,6 +35,7 @@ async function buildAgent(
   onEvent?: Parameters<Agent['subscribe']>[0],
   onContextWindow?: (contextWindow: number) => void,
   signal?: AbortSignal,
+  notify: (notice: Notice) => void = () => {},
   sessionId = 'id' in session ? session.id : randomUUID(),
 ) {
   if (runtime.errors[0]) throw runtime.errors[0];
@@ -47,6 +49,7 @@ async function buildAgent(
     slopq: createSlopq(session),
     registry,
     data: sessionData(sessionId),
+    notify,
     get messages() {
       return agent.state.messages;
     },
@@ -239,8 +242,9 @@ export async function createAgent(
   onEvent?: Parameters<Agent['subscribe']>[0],
   onContextWindow?: (contextWindow: number) => void,
   signal?: AbortSignal,
+  notify?: (notice: Notice) => void,
 ): Promise<Agent> {
-  return (await buildAgent(session, runtime, onEvent, onContextWindow, signal)).agent;
+  return (await buildAgent(session, runtime, onEvent, onContextWindow, signal, notify)).agent;
 }
 
 export async function createAgentContext(session: Session, runtime: Runtime, signal?: AbortSignal) {
@@ -258,8 +262,9 @@ export async function run(
   signal?.throwIfAborted();
   const sessionId = randomUUID();
   try {
-    const agent = (await buildAgent(config, runtime, undefined, undefined, undefined, sessionId))
-      .agent;
+    const agent = (
+      await buildAgent(config, runtime, undefined, undefined, undefined, undefined, sessionId)
+    ).agent;
     signal?.throwIfAborted();
     function cancel() {
       return agent.abort();

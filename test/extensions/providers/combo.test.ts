@@ -23,7 +23,7 @@ import {
 import { run } from '../../../src/agent.ts';
 import { createRuntime } from '../../../src/extensions.ts';
 import { type createRegistry, FileModelsStore, loadCachedModels } from '../../../src/models.ts';
-import { createSession, loadSession, sessionConfig } from '../../../src/session.ts';
+import { createSession, loadSession, type Notice, sessionConfig } from '../../../src/session.ts';
 import { freshAgent } from '../../support/agent.ts';
 import { home, until, writeAgent } from '../../support/home.ts';
 import { earlyError, generatedStream, script, streamHome } from '../../support/stream-fixture.ts';
@@ -1179,4 +1179,44 @@ test('7. models lists combo IDs and combo models never implicitly select a model
     assert.equal(result.status, 1);
     assert.match(result.stderr, /Select a model with --model provider\/model/);
   }
+});
+
+test('8. combo notifies the first member, a fallback, and ignores failed and repeated replies', async (t) => {
+  const first = fauxProvider({ provider: 'notify-a', models: [{ id: 'one' }] });
+  const second = fauxProvider({ provider: 'notify-b', models: [{ id: 'two' }] });
+  const h = streamHome(t, [first.provider, second.provider], {
+    ...settings('notify-a/one', 'notify-b/two'),
+    retry: { maxRetries: 0, baseDelayMs: 0, maxDelayMs: 0 },
+  });
+  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  let firstCalls = 0;
+  script(first, () =>
+    ++firstCalls === 1 || firstCalls === 4 ? fauxAssistantMessage('a') : earlyError('a down'),
+  );
+  let secondCalls = 0;
+  script(second, () => (++secondCalls === 3 ? earlyError('b down') : fauxAssistantMessage('b')));
+  const notices: Notice[] = [];
+  const agent = await freshAgent(
+    await createSession({ model: 'combo/cheap', cwd: h.env.HOME }),
+    undefined,
+    (notice) => notices.push(notice),
+  );
+  await agent.prompt('one');
+  assert.deepEqual(notices, [{ title: 'Model', text: 'notify-a/one', state: 'done' }]);
+  await agent.prompt('two');
+  assert.deepEqual(notices.at(-1), {
+    title: 'Model',
+    text: 'notify-a/one → notify-b/two',
+    state: 'done',
+  });
+  const afterFallback = notices.length;
+  await agent.prompt('three');
+  assert.equal(notices.length, afterFallback);
+  await agent.prompt('four');
+  assert.equal(notices.length, afterFallback);
+  await agent.prompt('five');
+  assert.deepEqual(notices.slice(-1), [
+    { title: 'Model', text: 'notify-b/two → notify-a/one', state: 'done' },
+  ]);
+  assert.equal(notices.length, afterFallback + 1);
 });

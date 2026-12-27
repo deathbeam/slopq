@@ -379,6 +379,11 @@ async function prepare(
     throw new Error(`Latest input cannot fit the ${modelKey(model)} context budget with a summary`);
   }
 
+  ctx.notify({
+    title: 'Compaction',
+    text: `~${formatTokens(currentTokens)} tokens`,
+    state: 'running',
+  });
   let summary: string;
   let compacted: Prepared;
   let compactedTokens: number;
@@ -404,6 +409,11 @@ async function prepare(
   } catch (error) {
     if (force || signal?.aborted || currentTokens > window - reserve / 2) throw error;
     const message = oneLine(error instanceof Error ? error.message : String(error));
+    ctx.notify({
+      title: 'Compaction',
+      text: `sending the request without a new summary: ${message}`,
+      state: 'failed',
+    });
     console.error(
       'slopq: compaction: sending the request without a new summary:',
       process.stderr.isTTY ? sanitizeText(message) : message,
@@ -417,6 +427,11 @@ async function prepare(
     summary,
     time: Date.now(),
   } satisfies Cache);
+  ctx.notify({
+    title: 'Compaction',
+    text: `~${formatTokens(currentTokens)} to ~${formatTokens(compactedTokens)} tokens`,
+    state: 'done',
+  });
   return { ...compacted, saved: { before: currentTokens, after: compactedTokens } };
 }
 

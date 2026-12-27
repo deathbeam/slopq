@@ -226,6 +226,7 @@ export class Transcript extends Container {
   committed = new Set<string>();
   tools = new Map<string, ToolGroup>();
   pending = new Set<Detail>();
+  notices = new Map<string, Detail>();
   answer?: Markdown;
   text = '';
   expanded = false;
@@ -258,6 +259,17 @@ export class Transcript extends Container {
     this.add(new Panel(this.theme.failure, 'Error:', errorText(message)));
   }
 
+  settleNotices() {
+    for (const block of this.notices.values())
+      block.update({
+        tone: this.theme.failure,
+        running: false,
+        failed: true,
+        expanded: this.expanded,
+      });
+    this.notices.clear();
+  }
+
   toggle() {
     this.expanded = !this.expanded;
     for (const block of this.children) {
@@ -286,7 +298,7 @@ export class Transcript extends Container {
       this.answer.setText(this.text.trimEnd());
       return;
     }
-    this.answer = undefined;
+    if (event.type !== 'notice') this.answer = undefined;
     switch (event.type) {
       case 'user': {
         const text = sanitizeText(event.text);
@@ -325,9 +337,11 @@ export class Transcript extends Container {
             for (const block of blocks)
               if (block.running)
                 block.update({ running: false, failed: true, tone: this.theme.failure });
+        this.settleNotices();
         this.error(event.message);
         break;
       case 'assistant_end': {
+        if (event.stopReason === 'error' || event.stopReason === 'aborted') this.settleNotices();
         const { usage } = event;
         if (!usage || promptTokens(usage) <= 0) break;
         this.latest = { usage, contextWindow: event.contextWindow };
@@ -337,9 +351,37 @@ export class Transcript extends Container {
         break;
       }
       case 'interrupt':
+        this.settleNotices();
         this.add(new Text(dim('[interrupted]'), 1, 0));
         break;
+      case 'notice': {
+        const title = sanitizeText(event.title);
+        let block = this.notices.get(title);
+        if (event.state !== 'running') this.notices.delete(title);
+        if (!block) {
+          block = new Detail();
+          this.add(block);
+          if (event.state === 'running') this.notices.set(title, block);
+        }
+        block.update({
+          tone: {
+            running: this.theme.pending,
+            done: this.theme.report,
+            failed: this.theme.failure,
+          }[event.state],
+          name: title,
+          output: sanitizeText(event.text),
+          running: event.state === 'running',
+          failed: event.state === 'failed',
+          expanded: this.expanded,
+        });
+        break;
+      }
+      case 'run_start':
+        this.settleNotices();
+        break;
       case 'clear':
+        this.settleNotices();
         this.committed.clear();
         this.latest = undefined;
         this.session = { input: 0, cacheRead: 0, cacheWrite: 0 };

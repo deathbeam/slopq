@@ -100,6 +100,47 @@ function usageRows(rows: readonly UsageRow[], scoped: boolean) {
 }
 
 export default function register(api: ExtensionAPI) {
+  api.on('messageEnd', ({ message }, ctx) => {
+    if (
+      message.role !== 'assistant' ||
+      message.stopReason === 'error' ||
+      message.stopReason === 'aborted'
+    )
+      return;
+    const previous = ctx.messages
+      .slice(0, -1)
+      .findLast(
+        (older) =>
+          older.role === 'assistant' &&
+          older.stopReason !== 'error' &&
+          older.stopReason !== 'aborted',
+      );
+    if (
+      previous?.role !== 'assistant' ||
+      previous.provider !== message.provider ||
+      previous.model !== message.model
+    )
+      return;
+    const previousPrompt =
+      previous.usage.input + previous.usage.cacheRead + previous.usage.cacheWrite;
+    if (
+      previousPrompt <= 20_000 ||
+      previous.usage.cacheRead + previous.usage.cacheWrite === 0 ||
+      message.usage.cacheRead * 2 >= previousPrompt ||
+      // shortcut: a compaction that removes under 30% still reports a miss; check the compaction time if that misleads.
+      (message.usage.input + message.usage.cacheRead + message.usage.cacheWrite) * 10 <
+        previousPrompt * 7
+    )
+      return;
+    const tokens = message.usage.input + message.usage.cacheWrite;
+    const cost = message.usage.cost.input + message.usage.cost.cacheWrite;
+    ctx.notify({
+      title: 'Cache miss',
+      text: `~${formatTokens(tokens)} tokens re-read${cost === 0 ? '' : `, ${formatCost(cost)}`}`,
+      state: 'done',
+    });
+  });
+
   api.registerCommand('usage', (command, ctx) => {
     command
       .description('Show per-model usage and list-price cost estimates from saved replies')

@@ -446,6 +446,119 @@ test('usage replay sums cache tokens, ignores empty responses and resets on clea
   assert.deepEqual(transcript.usageStats, { context: undefined, cache: undefined, cacheTokens: 0 });
 });
 
+test('notice blocks update in place with pending, report and failure tones', () => {
+  function lineWith(transcript: Transcript, text: string) {
+    const line = transcript.render(100).find((line) => plain(line).includes(text));
+    assert.ok(line, text);
+    return line;
+  }
+  function tone(line: string) {
+    return line.match(/\x1b\[38;5;(\d+)m/)?.[1];
+  }
+  const running: EventFixture = {
+    type: 'notice',
+    title: 'Compaction',
+    text: '~240k tokens',
+    state: 'running',
+  };
+
+  const completed = new Transcript();
+  replay(completed, running);
+  assert.equal(tone(lineWith(completed, 'Compaction')), '3');
+  assert.match(plain(lineWith(completed, 'Compaction')), /Compaction …/);
+  replay(completed, {
+    type: 'notice',
+    title: 'Compaction',
+    text: '~240k to ~40k tokens',
+    state: 'done',
+  });
+  const doneRows = completed.render(100).map(plain);
+  assert.equal(doneRows.filter((line) => line.includes('Compaction')).length, 1);
+  assert.equal(tone(lineWith(completed, 'Compaction')), '5');
+  assert.match(plain(lineWith(completed, 'Compaction')).trim(), /Compaction$/);
+  assert.match(doneRows.join('\n'), /~240k to ~40k tokens/);
+  assert.doesNotMatch(doneRows.join('\n'), /~240k tokens/);
+
+  const failed = new Transcript();
+  replay(failed, running);
+  replay(failed, {
+    type: 'notice',
+    title: 'Compaction',
+    text: 'sending the request without a new summary: boom',
+    state: 'failed',
+  });
+  assert.equal(failed.render(100).filter((line) => plain(line).includes('Compaction')).length, 1);
+  assert.equal(tone(lineWith(failed, 'Compaction')), '1');
+  assert.match(plain(lineWith(failed, 'Compaction')), /Compaction failed/);
+  assert.match(
+    plain(failed.render(100).join('\n')),
+    /sending the request without a new summary: boom/,
+  );
+
+  const standalone = new Transcript();
+  replay(
+    standalone,
+    { type: 'notice', title: 'Solo done', text: 'first', state: 'done' },
+    { type: 'notice', title: 'Solo failed', text: 'second', state: 'failed' },
+  );
+  assert.equal(tone(lineWith(standalone, 'Solo done')), '5');
+  assert.equal(tone(lineWith(standalone, 'Solo failed')), '1');
+  assert.match(plain(standalone.render(100).join('\n')), /first/);
+  assert.match(plain(standalone.render(100).join('\n')), /second/);
+});
+
+test('interrupt, errors, clear and run start settle a running notice as failed', () => {
+  const settleEvents: EventFixture[] = [
+    { type: 'interrupt', runId: 'run' },
+    { type: 'error', message: 'boom' },
+    { type: 'assistant_end', stopReason: 'error' },
+    { type: 'assistant_end', stopReason: 'aborted' },
+    { type: 'clear' },
+    { type: 'run_start', runId: 'next' },
+  ];
+  for (const settle of settleEvents) {
+    const transcript = new Transcript();
+    replay(
+      transcript,
+      { type: 'notice', title: 'Compaction', text: '~240k tokens', state: 'running' },
+      settle,
+    );
+    const line = transcript.render(100).find((row) => plain(row).includes('Compaction'));
+    assert.ok(line, settle.type);
+    assert.equal(line.match(/\x1b\[38;5;(\d+)m/)?.[1], '1', settle.type);
+    assert.match(plain(line), /Compaction failed/, settle.type);
+    assert.doesNotMatch(plain(line), /…/, settle.type);
+  }
+});
+
+test('a notice between text deltas keeps one streamed answer block', () => {
+  const transcript = new Transcript();
+  replay(
+    transcript,
+    { type: 'text_delta', delta: 'first ' },
+    { type: 'notice', title: 'Compaction', text: '~240k tokens', state: 'running' },
+    { type: 'text_delta', delta: 'second' },
+  );
+  assert.equal(transcript.children.length, 4);
+  const output = plain(transcript.render(100).join('\n'));
+  assert.match(output, /first second/);
+  assert.match(output, /Compaction …/);
+});
+
+test('notice titles and text are sanitized', () => {
+  const transcript = new Transcript();
+  replay(transcript, {
+    type: 'notice',
+    title: 'Comp\x1b]52;c;secret\x07action\u202e',
+    text: '~240k\x1b[3J tokens\u202e\x07',
+    state: 'running',
+  });
+  const output = transcript.render(100).join('\n');
+  assert.doesNotMatch(output, /secret|\x1b\]|\x1b\[3J|\u202e|\x07/);
+  assert.match(plain(output), /Compaction …/);
+  assert.match(plain(output), /~240k tokens/);
+});
+
 test('missing tool names and errors use the same defaults as plain attach', () => {
   const transcript = new Transcript();
   replay(

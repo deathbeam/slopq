@@ -55,6 +55,7 @@ export async function directTools(
     slopq,
     registry,
     data: sessionData(session.id),
+    notify: () => {},
     messages: [],
     signal: undefined,
   });

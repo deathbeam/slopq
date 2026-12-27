@@ -102,6 +102,14 @@ export type SessionMessage =
   | AssistantMessage
   | ToolResultMessage;
 
+/** Attach identifies notice blocks by `title`: a later notice with the same title updates the running block,
+ * and a block still running is shown as failed once an error, interrupt, clear or new run is logged. */
+export interface Notice {
+  title: string;
+  text: string;
+  state: 'running' | 'done' | 'failed';
+}
+
 export type EventInput =
   | { type: 'user'; requestId: string; text: string }
   | { type: 'text_delta'; delta: string }
@@ -123,6 +131,7 @@ export type EventInput =
   | { type: 'run_end'; runId: string; stopReason?: StopReason }
   | { type: 'interrupt'; runId: string }
   | { type: 'error'; message?: string; runId?: string }
+  | ({ type: 'notice' } & Notice)
   | { type: 'clear' };
 
 export type SessionEvent = { seq: number } & EventInput;

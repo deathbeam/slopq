@@ -16,6 +16,7 @@ import {
   createSession,
   type ExtensionData,
   loadSession,
+  type Notice,
   type Session,
   type SessionConfig,
   type SessionEvent,
@@ -83,6 +84,11 @@ export interface ExtensionContext extends SlopqContext {
    * without its suffix).
    */
   readonly data: ExtensionData;
+  /**
+   * Appends a `notice` event to the running session's event log, which attach shows and `slopq events`
+   * prints. Does nothing outside a runner, i.e. for one-off `run` and in `withSession`.
+   */
+  notify(notice: Notice): void;
 }
 
 /** Next model request for the owned session. Valid only while a `SessionOperation` runs. */
