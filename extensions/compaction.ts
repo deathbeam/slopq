@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 
 import {
   type Api,
-  type AssistantMessage,
   contentText,
   type Message,
   type Model,
@@ -254,7 +253,7 @@ function compactionSettings(models: Models, fallback: Model<Api>) {
     (threshold > 1 && !Number.isInteger(threshold))
   )
     throw new Error(
-      "Invalid settings: compaction.threshold must be a number greater than 0 and at most 1 for a fraction of the main model's context window, or an integer greater than 1 for an absolute token count",
+      'Invalid settings: compaction.threshold must be a fraction up to 1 or a whole token count',
     );
   const reference = compaction.model;
   if (reference === undefined) return { model: fallback, thinking: undefined, threshold };
@@ -297,40 +296,31 @@ async function summarize({
   const output = Math.floor(Math.min(maxTokens, selected.maxTokens));
   if (input >= selected.contextWindow || output < 1) {
     throw new Error(
-      `Compaction summary input for ${modelKey(selected)} cannot fit with output: ${input} input tokens, ${selected.contextWindow} window, ${Math.floor(maxTokens)} main allowance`,
+      `History too long to summarize with ${modelKey(selected)} (~${formatTokens(input)} of ~${formatTokens(selected.contextWindow)} tokens)`,
     );
   }
   signal?.throwIfAborted();
-  let message: AssistantMessage;
-  try {
-    message = await streamWithRetry(
-      selected,
-      {
-        reasoning: thinking === 'off' ? undefined : thinking,
-        signal,
-        toolChoice: 'none',
-        maxTokens: output,
-        sessionId,
-        disableContinuation: true,
-        cacheRetention: 'none',
-      },
-      (options) => ctx.registry.streamSimple(selected, summaryContext, options),
-    ).result();
-  } catch (error) {
-    throw new Error(
-      `Compaction summary failed: ${error instanceof Error ? error.message : error}`,
-      {
-        cause: error,
-      },
-    );
-  }
+  const message = await streamWithRetry(
+    selected,
+    {
+      reasoning: thinking === 'off' ? undefined : thinking,
+      signal,
+      toolChoice: 'none',
+      maxTokens: output,
+      sessionId,
+      disableContinuation: true,
+      cacheRetention: 'none',
+    },
+    (options) => ctx.registry.streamSimple(selected, summaryContext, options),
+  ).result();
   signal?.throwIfAborted();
   if (message.stopReason !== 'stop') {
-    const detail = message.errorMessage ? `: ${message.errorMessage}` : '';
-    throw new Error(`Compaction summary failed: stopReason ${message.stopReason}${detail}`);
+    throw new Error(
+      message.errorMessage || `Compaction summary stopped early: ${message.stopReason}`,
+    );
   }
   const summary = contentText(message.content).trim();
-  if (!summary) throw new Error('Compaction summary failed: the model returned an empty summary');
+  if (!summary) throw new Error('Model returned an empty compaction summary');
   return summary;
 }
 
@@ -362,7 +352,7 @@ async function prepare(
   const fixed = tokens([...mandatory].map((index) => messages[index]));
   if (fixed > budget) {
     throw new Error(
-      `Latest input cannot fit the ${modelKey(model)} context budget with the system prompt and active input (${fixed} > ${budget} tokens)`,
+      `Latest message and tool output too large for ${modelKey(model)} (~${formatTokens(fixed)} of ~${formatTokens(budget)} tokens)`,
     );
   }
   const allowance = Math.floor((budget - fixed) / 2);
@@ -376,7 +366,7 @@ async function prepare(
   const summaryAllowance =
     budget - requestTokens(compactedRequest(messages, indices, '', goal).context);
   if (summaryAllowance <= 0) {
-    throw new Error(`Latest input cannot fit the ${modelKey(model)} context budget with a summary`);
+    throw new Error(`No room for a compaction summary (limit ~${formatTokens(budget)} tokens)`);
   }
 
   ctx.notify({
@@ -403,21 +393,14 @@ async function prepare(
     compactedTokens = requestTokens(compacted.context);
     if (compactedTokens > budget) {
       throw new Error(
-        `Compacted request for ${modelKey(model)} still exceeds its ${budget}-token budget; the summary or latest input is too large`,
+        `Conversation still too large after compaction (~${formatTokens(compactedTokens)} of ~${formatTokens(budget)} tokens)`,
       );
     }
   } catch (error) {
     if (force || signal?.aborted || currentTokens > window - reserve / 2) throw error;
     const message = oneLine(error instanceof Error ? error.message : String(error));
-    ctx.notify({
-      title: 'Compaction',
-      text: `sending the request without a new summary: ${message}`,
-      state: 'failed',
-    });
-    console.error(
-      'slopq: compaction: sending the request without a new summary:',
-      process.stderr.isTTY ? sanitizeText(message) : message,
-    );
+    ctx.notify({ title: 'Compaction', text: message, state: 'failed' });
+    console.error('slopq: compaction:', process.stderr.isTTY ? sanitizeText(message) : message);
     return current;
   }
   ctx.data.set(KEY, {

@@ -87,7 +87,7 @@ async function readStore(options?: AuthOperationOptions) {
     throw new Error('Invalid credential store: malformed JSON');
   }
   if (!data || typeof data !== 'object' || Array.isArray(data))
-    throw new Error('Invalid credential store');
+    throw new Error('Invalid credential store: expected an object');
   return new Map(Object.entries(data));
 }
 

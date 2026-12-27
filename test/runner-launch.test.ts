@@ -33,14 +33,14 @@ test('crash during tool: repair torn logs, skip committed IDs, preserve unconsum
   const waiter = assert.rejects(s.start('wait', s.id), {
     code: 1,
     stdout: '',
-    stderr: /stopped unexpectedly/,
+    stderr: /Previous run crashed/,
   });
   await s.wait('wait-busy');
   process.kill(running(s.status()).pid, 'SIGKILL');
   await waiter;
   await until(() => s.unlocked(s.id));
   s.release('tool');
-  rejects(s, /stopped unexpectedly/, s.id, ['last']);
+  rejects(s, /Previous run crashed/, s.id, ['last']);
   assert.deepEqual(s.pending(), [queued]);
   // Also simulate a crash between the history append and inbox unlink.
   writeFileSync(s.path(`inbox/${first}`), JSON.stringify({ text: 'tool' }));
@@ -56,7 +56,7 @@ test('crash during tool: repair torn logs, skip committed IDs, preserve unconsum
       .map((m) => m.requestId),
     [first, queued, next],
   );
-  assert.match(s.events().find((e) => e.type === 'error')?.message ?? '', /uncertain/);
+  assert.match(s.events().find((e) => e.type === 'error')?.message ?? '', /Previous run crashed/);
   assert.deepEqual(
     s.events().map((e) => e.seq),
     s.events().map((_, i) => i + 1),

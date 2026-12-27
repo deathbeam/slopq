@@ -293,14 +293,14 @@ test('PTY failed sends clear the panel but stay in the transcript', async (t) =>
   await screen.shows('/output\r', 'before-failed-send');
   const before = screen.text().length;
   screen.type('cannot send\r');
-  await until(() => screen.text().slice(before).includes('Select a model'));
+  await until(() => screen.text().slice(before).includes('Session has no model'));
   await screen.resize(10, 71);
-  assert.match(screen.frame(), /Select a model/);
+  assert.match(screen.frame(), /Session has no model/);
   assert.doesNotMatch(screen.frame(), /before-failed-send/);
 
   await screen.pressEscape();
   await screen.resize(10, 70);
-  assert.match(screen.frame(), /Select a model/);
+  assert.match(screen.frame(), /Session has no model/);
   screen.type('\x03');
   await screen.done();
 });
@@ -718,7 +718,7 @@ test('PTY restores terminal settings after log errors', async (t) => {
   const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
   delete meta.model;
   writeFileSync(metaPath, JSON.stringify(meta));
-  await assert.rejects(slopq.send(id, 'direct'), /Select a model/);
+  await assert.rejects(slopq.send(id, 'direct'), /Session has no model/);
   assert.deepEqual(pending(id), []);
   assert.ok(!existsSync(path(id, 'lock')));
   assert.ok(!existsSync(path(id, 'runner.log')));
@@ -728,7 +728,7 @@ test('PTY restores terminal settings after log errors', async (t) => {
   appendFileSync(log, lines({ type: 'text_delta', delta: '**first' }));
   await until(() => screen.text().includes('first'));
   screen.type('no model\r');
-  await until(() => screen.text().includes('Select a model'));
+  await until(() => screen.text().includes('Session has no model'));
   appendFileSync(log, lines({ type: 'text_delta', delta: ' answer**' }));
   await until(() => screen.text().includes('\x1b[1mfirst answer'));
   assert.deepEqual(pending(id), []);

@@ -700,7 +700,10 @@ test('apply and discard reject non-isolated workers and directories that are not
   s.h.markUsed(normal);
   await assert.rejects(runTool(s.tools, 'worker_apply', { id: normal }), /not isolated/);
   await assert.rejects(runTool(s.tools, 'worker_discard', { id: normal }), /not isolated/);
-  await assert.rejects(runTool(s.tools, 'worker_apply', { id: 'unknown' }), /Not a child session/);
+  await assert.rejects(
+    runTool(s.tools, 'worker_apply', { id: 'unknown' }),
+    /Not a worker of this session/,
+  );
 
   const fake = join(s.project, '.slopq', 'worktrees', 'fake');
   mkdirSync(join(fake, '.git'), { recursive: true });

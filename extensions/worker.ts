@@ -116,7 +116,7 @@ async function withCopy<T>(
   fn: (copy: string) => Promise<T>,
 ) {
   const worker = (await ctx.slopq.ls({ signal })).find((row) => row.id === id);
-  if (!worker) throw new Error(`Not a child session: ${id}`);
+  if (!worker) throw new Error(`Not a worker of this session: ${id}`);
   const copy = await findCopy(worker.cwd);
   if (!copy) throw new Error(`Worker ${id} is not isolated.`);
   return withFileLock(

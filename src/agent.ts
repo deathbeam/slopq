@@ -201,7 +201,7 @@ async function buildAgent(
       } catch (error) {
         const message = error instanceof Error ? error.message : error;
         console.error(
-          'slopq: message_end:',
+          'slopq: messageEnd:',
           process.stderr.isTTY ? sanitizeText(String(message)) : message,
         );
       }

@@ -401,7 +401,7 @@ test('worker with id rejects creation options, unknown ids and another parent', 
     await attempt({ task: 'x', id: '00000000-0000-0000-0000-000000000000' }),
     /Unknown session: 00000000-0000-0000-0000-000000000000/,
   );
-  assert.match(await attempt({ task: 'x', id: worker }), /Not a child session/);
+  assert.match(await attempt({ task: 'x', id: worker }), /Not a worker of this session/);
 });
 
 test('worker tool resolves the worker agent from inherited session cwd and passes it to the child', async (t) => {

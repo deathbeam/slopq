@@ -451,14 +451,14 @@ test('throwing message observers cannot undo a commit, lose a worker report or c
   const run = cli(['run', 'answer', '--model', 'faux/faux-1']);
   assert.equal(run.status, 0);
   assert.equal(run.stdout, 'answer\n');
-  assert.ok(run.stderr.includes(`message_end: ${raw}`));
+  assert.ok(run.stderr.includes(`messageEnd: ${raw}`));
   const tty = scriptSync(
     'exec "$NODE" "$BIN" run answer --model faux/faux-1 >/dev/null',
     { ...env, NODE: process.execPath, BIN: bin },
     env.HOME,
   );
   assert.equal(tty.status, 0, tty.stderr);
-  assert.equal(tty.stdout, 'slopq: message_end: observer failed\r\n'.repeat(2));
+  assert.equal(tty.stdout, 'slopq: messageEnd: observer failed\r\n'.repeat(2));
   const parent = ok(['new', '--model', 'faux/faux-1']).trim();
   ok(['send', parent, 'start']);
   await idle(parent);
@@ -684,7 +684,7 @@ test('XDG tools register, but project extensions and unlisted tools stay unavail
   );
   assert.match(
     ok(['run', worker('work'), '--agent', 'orchestrator', '--model', 'faux/faux-1']),
-    /requires a persistent session/,
+    /Workers need a saved session/,
   );
   assert.equal(ok(['ls']), '');
   mkdirSync(join(env.HOME, 'extensions'));

@@ -345,7 +345,7 @@ test('crash errors fail running calls without affecting the next run', async (t)
   const crash: EventFixture = {
     type: 'error',
     runId: 'crashed',
-    message: 'Runner stopped unexpectedly',
+    message: 'Previous run crashed',
   };
   const nextRun: EventFixture[] = [
     { type: 'run_start', runId: 'next' },
@@ -361,7 +361,7 @@ test('crash errors fail running calls without affecting the next run', async (t)
   assert.deepEqual([tone('first'), tone('second')], ['3', '3']);
   replay(transcript, crash);
   assert.deepEqual([tone('first'), tone('second')], ['1', '1']);
-  assert.match(plain(transcript.render(100).join(' ')), /Error: Runner stopped unexpectedly/);
+  assert.match(plain(transcript.render(100).join(' ')), /Error: Previous run crashed/);
   replay(transcript, ...nextRun);
   assert.equal(tone('next'), '3');
 
@@ -465,7 +465,7 @@ test('notice blocks update in place with pending, report and failure tones', () 
   const completed = new Transcript();
   replay(completed, running);
   assert.equal(tone(lineWith(completed, 'Compaction')), '3');
-  assert.match(plain(lineWith(completed, 'Compaction')), /Compaction …/);
+  assert.equal(plain(lineWith(completed, 'Compaction')).trim(), 'Compaction … ~240k tokens');
   replay(completed, {
     type: 'notice',
     title: 'Compaction',
@@ -475,36 +475,35 @@ test('notice blocks update in place with pending, report and failure tones', () 
   const doneRows = completed.render(100).map(plain);
   assert.equal(doneRows.filter((line) => line.includes('Compaction')).length, 1);
   assert.equal(tone(lineWith(completed, 'Compaction')), '5');
-  assert.match(plain(lineWith(completed, 'Compaction')).trim(), /Compaction$/);
-  assert.match(doneRows.join('\n'), /~240k to ~40k tokens/);
+  assert.equal(plain(lineWith(completed, 'Compaction')).trim(), 'Compaction ~240k to ~40k tokens');
   assert.doesNotMatch(doneRows.join('\n'), /~240k tokens/);
 
+  const reason = 'Model returned an empty compaction summary ' + 'boom '.repeat(20);
   const failed = new Transcript();
   replay(failed, running);
   replay(failed, {
     type: 'notice',
     title: 'Compaction',
-    text: 'sending the request without a new summary: boom',
+    text: reason,
     state: 'failed',
   });
   assert.equal(failed.render(100).filter((line) => plain(line).includes('Compaction')).length, 1);
   assert.equal(tone(lineWith(failed, 'Compaction')), '1');
-  assert.match(plain(lineWith(failed, 'Compaction')), /Compaction failed/);
-  assert.match(
-    plain(failed.render(100).join('\n')),
-    /sending the request without a new summary: boom/,
-  );
+  assert.match(plain(lineWith(failed, 'Compaction')).trim(), /^Compaction failed .*…$/);
+  assert.ok(!plain(failed.render(100).join('\n')).includes(reason.trim()));
+  failed.toggle();
+  assert.ok(plain(failed.render(100).join(' ')).replaceAll(/\s+/g, ' ').includes(reason.trim()));
 
   const standalone = new Transcript();
   replay(
     standalone,
     { type: 'notice', title: 'Solo done', text: 'first', state: 'done' },
-    { type: 'notice', title: 'Solo failed', text: 'second', state: 'failed' },
+    { type: 'notice', title: 'Solo two', text: 'second', state: 'failed' },
   );
   assert.equal(tone(lineWith(standalone, 'Solo done')), '5');
-  assert.equal(tone(lineWith(standalone, 'Solo failed')), '1');
-  assert.match(plain(standalone.render(100).join('\n')), /first/);
-  assert.match(plain(standalone.render(100).join('\n')), /second/);
+  assert.equal(tone(lineWith(standalone, 'Solo two')), '1');
+  assert.equal(plain(lineWith(standalone, 'Solo done')).trim(), 'Solo done first');
+  assert.equal(plain(lineWith(standalone, 'Solo two')).trim(), 'Solo two failed second');
 });
 
 test('interrupt, errors, clear and run start settle a running notice as failed', () => {

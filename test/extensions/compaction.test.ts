@@ -757,7 +757,7 @@ test('compaction threshold rejects invalid settings before dispatch', async (t) 
     assert.equal(last.stopReason, 'error');
     assert.match(
       last.errorMessage ?? '',
-      /Invalid settings: compaction\.threshold must be a number greater than 0 and at most 1 for a fraction of the main model's context window, or an integer greater than 1 for an absolute token count/,
+      /Invalid settings: compaction\.threshold must be a fraction up to 1 or a whole token count/,
     );
   }
   assert.equal(faux.state.callCount, 0);
@@ -777,10 +777,7 @@ test('summary failure and oversized latest input fail clearly before a main requ
     const last = agent.state.messages.at(-1);
     assert.ok(last?.role === 'assistant');
     assert.equal(last.stopReason, 'error');
-    assert.match(
-      last.errorMessage ?? '',
-      /Compaction summary failed: stopReason error: summary broken/,
-    );
+    assert.match(last.errorMessage ?? '', /summary broken/);
     assert.equal(mainCalls(calls).length, 0);
   });
 
@@ -791,7 +788,7 @@ test('summary failure and oversized latest input fail clearly before a main requ
     await agent.prompt('x'.repeat(2000));
     const last = agent.state.messages.at(-1);
     assert.ok(last?.role === 'assistant');
-    assert.match(last.errorMessage ?? '', /Latest input cannot fit/);
+    assert.match(last.errorMessage ?? '', /Latest message and tool output too large/);
     assert.equal(calls.length, 0);
   });
 });
@@ -944,7 +941,7 @@ for (const [size, fits] of [
       assert.match(requestText(mainCalls(calls)[1]), /saved summary\nfirst\na{760}\nsecond/);
     } else {
       assert.equal(last.stopReason, 'error');
-      assert.match(last.errorMessage ?? '', /Compaction summary failed.*503/);
+      assert.match(last.errorMessage ?? '', /503 service unavailable/);
     }
   });
 }
@@ -988,7 +985,7 @@ test('an empty summary for a request that still fits sends the raw history', asy
   assert.equal(mainCalls(calls).length, 1);
   assert.match(requestText(mainCalls(calls)[0]), /old goal u{400}\nold answer a{400}\ngoal/);
   assert.equal(warnings.length, 1);
-  assert.match(warnings[0], /the model returned an empty summary/);
+  assert.match(warnings[0], /Model returned an empty compaction summary/);
   assert.deepEqual(
     notices.map((notice) => [notice.title, notice.state]),
     [
@@ -996,10 +993,7 @@ test('an empty summary for a request that still fits sends the raw history', asy
       ['Compaction', 'failed'],
     ],
   );
-  assert.match(
-    notices[1].text,
-    /^sending the request without a new summary: Compaction summary failed: the model returned an empty summary$/,
-  );
+  assert.match(notices[1].text, /^Model returned an empty compaction summary$/);
   assert.equal(existsSync(join(sessionDir(session.id), 'extension-data/compaction.json')), false);
 });
 
@@ -1072,7 +1066,7 @@ test('a failed summary in a forced overflow retry ends with the summary error', 
   await agent.prompt('goal');
   const last = agent.state.messages.at(-1);
   assert.ok(last?.role === 'assistant');
-  assert.match(last.errorMessage ?? '', /Compaction summary failed.*summary broken/);
+  assert.match(last.errorMessage ?? '', /^summary broken$/);
   assert.equal(summaryCalls(calls).length, 1);
   assert.equal(mainCalls(calls).length, 1);
   assert.deepEqual(warnings, []);
@@ -1616,7 +1610,7 @@ test('a tiny summary window uses the real clamp and rejects a truncated response
   assert.equal(mainCalls(calls).length, 0);
   const last = agent.state.messages.at(-1);
   assert.ok(last?.role === 'assistant');
-  assert.match(last.errorMessage ?? '', /stopReason length/);
+  assert.match(last.errorMessage ?? '', /stopped early: length/);
 });
 
 test('summary prompts skip aborted tool calls and errored assistant output', async (t) => {
@@ -1734,16 +1728,16 @@ test('oversized summary prompt fails before dispatch', async (t) => {
   await agent.prompt('goal');
   const last = agent.state.messages.at(-1);
   assert.ok(last?.role === 'assistant');
-  assert.match(last.errorMessage ?? '', /summary.*fit/i);
+  assert.match(last.errorMessage ?? '', /History too long to summarize/);
   assert.equal(calls.length, 0);
 });
 
 for (const [kind, response, expected] of [
-  ['overlong', fauxAssistantMessage('x'.repeat(2000)), /still exceeds/],
+  ['overlong', fauxAssistantMessage('x'.repeat(2000)), /still too large after compaction/],
   [
     'truncated',
     fauxAssistantMessage('truncated summary', { stopReason: 'length' }),
-    /stopReason length/,
+    /stopped early: length/,
   ],
 ] as const) {
   test(`the ${kind} update preserves the valid sidecar and recovers after restart`, async (t) => {
@@ -2025,7 +2019,7 @@ test('an oversized active tool exchange fails preflight before dispatch', async 
   await agent.continue();
   const last = agent.state.messages.at(-1);
   assert.ok(last?.role === 'assistant');
-  assert.match(last.errorMessage ?? '', /Latest input cannot fit/);
+  assert.match(last.errorMessage ?? '', /Latest message and tool output too large/);
   assert.equal(calls.length, 0);
 });
 
@@ -2133,7 +2127,7 @@ test('batch compaction keeps the newest inputs that fit', async (t) => {
   const last = agent.state.messages.at(-1);
   assert.ok(last?.role === 'assistant');
   assert.equal(last.stopReason, 'stop');
-  assert.doesNotMatch(last.errorMessage ?? '', /Latest input cannot fit/);
+  assert.doesNotMatch(last.errorMessage ?? '', /Latest message and tool output too large/);
   assert.equal(mainCalls(calls).length, 2);
   const retry = requestText(mainCalls(calls)[1]);
   assert.ok(!retry.includes(first), 'the oldest oversized input is summarized');
@@ -2496,7 +2490,7 @@ for (const [part, text] of [
     ]);
     await assert.rejects(
       compactSession(session.id, undefined, undefined, await createRuntime()),
-      /Latest input cannot fit/,
+      /Latest message and tool output too large/,
     );
     assert.equal(calls.length, 0);
   });
@@ -2659,7 +2653,7 @@ test('a failed manual summary preserves history, cache, events and status', asyn
 
   await assert.rejects(
     compactSession(session.id, undefined, undefined, await createRuntime()),
-    /Compaction summary failed: stopReason error: summary broken/,
+    /summary broken$/,
   );
   assert.deepEqual(
     paths.map((path) => readFileSync(path)),
@@ -2783,7 +2777,7 @@ test('manual compaction ignores stale running status and hands off arriving send
   fail = true;
   gate = Promise.withResolvers<void>();
   const failed = compactSession(session.id);
-  const rejection = assert.rejects(failed, /Compaction summary failed.*summary broken/);
+  const rejection = assert.rejects(failed, /summary broken$/);
   await until(() => summaryCalls(calls).length === 2);
   const afterFailure = await send(session.id, 'after failure');
   assert.ok(afterFailure);

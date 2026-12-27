@@ -101,15 +101,15 @@ test('worker uses a static description and accepts described or worker targets u
     await assert.rejects(run(agent), /Agent not available for delegation/);
   }
   for (const agent of ['reviewer', 'default', 'delegator', 'worker']) {
-    await assert.rejects(run(agent), /requires a persistent session/);
+    await assert.rejects(run(agent), /Workers need a saved session/);
   }
-  await assert.rejects(run(), /requires a persistent session/);
+  await assert.rejects(run(), /Workers need a saved session/);
   writeAgent(
     env.HOME,
     'reviewer',
     '---\nname: reviewer\ndescription: Reviews code changes\ntools: [worker]\n---\nSECRET',
   );
-  await assert.rejects(run('reviewer'), /requires a persistent session/);
+  await assert.rejects(run('reviewer'), /Workers need a saved session/);
   writeAgent(env.HOME, 'reviewer', '---\nname: reviewer\ntools: [bash]\n---\nSECRET');
   await assert.rejects(run('reviewer'), /Agent not available for delegation/);
   writeAgent(
@@ -117,11 +117,11 @@ test('worker uses a static description and accepts described or worker targets u
     'worker',
     '---\ndescription: Worker with worker tool\ntools: [worker]\n---\nSECRET',
   );
-  await assert.rejects(run('worker'), /requires a persistent session/);
-  await assert.rejects(run(), /requires a persistent session/);
+  await assert.rejects(run('worker'), /Workers need a saved session/);
+  await assert.rejects(run(), /Workers need a saved session/);
   writeAgent(env.HOME, 'worker', '---\ntools: [bash]\n---\nSECRET');
-  await assert.rejects(run('worker'), /requires a persistent session/);
-  await assert.rejects(run(), /requires a persistent session/);
+  await assert.rejects(run('worker'), /Workers need a saved session/);
+  await assert.rejects(run(), /Workers need a saved session/);
 });
 
 test('the orchestrator delegates to bundled agents, but not to an override without a description', async (t) => {
@@ -191,7 +191,7 @@ test('worker rejects self even when the current agent can delegate', async (t) =
   );
   await assert.rejects(
     runTool(tools, 'worker', { task: 'work', agent: 'reviewer' }),
-    /requires a persistent session/,
+    /Workers need a saved session/,
   );
 });
 
@@ -233,7 +233,7 @@ test('worker discovery and revalidation use session cwd instead of process cwd',
   assert.match(tool.description ?? '', /agent defaults to worker/);
   await assert.rejects(
     runTool(tools, 'worker', { task: 'work', agent: 'reviewer' }),
-    /requires a persistent session/,
+    /Workers need a saved session/,
   );
   writeFileSync(local, '---\nname: wrong\n---\nBroken');
   await assert.rejects(
@@ -341,7 +341,7 @@ test('bare model names fail and id rejects every creation option without changin
   const h = await workerTools(t, {});
   await assert.rejects(
     runTool(h.tools, 'worker', { task: 'work', model: 'cheap' }),
-    /Expected model as provider\/model/,
+    /Invalid model "cheap", expected provider\/model/,
   );
   assert.equal((await h.slopq.ls()).length, 0);
 
@@ -411,7 +411,7 @@ test('worker_list is child-scoped and worker_cancel preserves queued input', asy
   );
   assert.ok(rejected?.type === 'tool_execution_end');
   assert.equal(rejected.isError, true);
-  assert.match(rejected.error ?? '', /Not a child session/);
+  assert.match(rejected.error ?? '', /Not a worker of this session/);
 
   ok(['send', parent, call('worker_cancel', { id: worker })]);
   await idle(parent);

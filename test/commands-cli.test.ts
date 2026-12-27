@@ -54,9 +54,9 @@ test('invalid models and removed --thinking fail before creating state', async (
   const { env, agentDir, fail } = home(t);
   writeFileSync(join(agentDir, 'bad-model.md'), '---\nmodel: missing-provider\n---\nTest');
   for (const [args, message] of [
-    [['new', '--agent', 'bad-model'], /Expected model as provider\/model/],
+    [['new', '--agent', 'bad-model'], /Invalid model/],
     [['new', '--thinking', 'high', '--model', 'faux/faux-1'], /unknown option '--thinking'/],
-    [['new', '--model', 'missing-provider'], /^slopq: Expected model as provider\/model/],
+    [['new', '--model', 'missing-provider'], /^slopq: Invalid model/],
     [
       ['run', '--thinking', 'high', '--model', 'faux/faux-1', 'text'],
       /unknown option '--thinking'/,

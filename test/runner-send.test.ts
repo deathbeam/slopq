@@ -80,11 +80,11 @@ test('direct and CLI send reject saved sessions without a model before starting 
   delete meta.model;
   writeFileSync(metaPath, JSON.stringify(meta));
   withEnv(t, s.env);
-  await assert.rejects(send(s.id, 'hello'), /Select a model/);
+  await assert.rejects(send(s.id, 'hello'), /Session has no model/);
   const rejected = s.cli(['send', s.id, 'hello']);
   assert.equal(rejected.status, 1);
   assert.equal(rejected.stdout, '');
-  assert.match(rejected.stderr, /Select a model/);
+  assert.match(rejected.stderr, /Session has no model/);
   assert.deepEqual(s.pending(), []);
   assert.ok(!existsSync(s.path('lock')));
   assert.ok(!existsSync(s.path('runner.log')));
@@ -128,12 +128,12 @@ test('a newer incomplete, thinking-only or torn record hides a previous answer w
     fauxAssistantMessage([fauxThinking('hidden')]),
   ]) {
     append(newer);
-    rejects(s, /Incomplete|No final answer/, s.id, ['last']);
+    rejects(s, /Last run did not finish|Last answer is incomplete|No final answer/, s.id, ['last']);
   }
   append(fauxAssistantMessage('old'));
   appendFileSync(history, '{"newer":');
   const before = readFileSync(history);
-  rejects(s, /Incomplete/);
+  rejects(s, /Last run did not finish/);
   assert.deepEqual(readFileSync(history), before);
 });
 
@@ -142,7 +142,7 @@ test('observers never wake abandoned requests, even when an old answer exists', 
   delete s.env.NODE_OPTIONS;
   writeFileSync(s.path('messages.jsonl'), `${JSON.stringify(fauxAssistantMessage('old'))}\n`);
   writeFileSync(s.path('inbox/left'), JSON.stringify({ text: 'not consumed' }));
-  rejects(s, /Pending requests/);
+  rejects(s, /Queued messages are not being processed/);
   assert.deepEqual(s.pending(), ['left']);
   assert.deepEqual(s.events(), []);
   assert.ok(!existsSync(s.path('lock')) && !existsSync(s.path('runner.log')));

@@ -475,7 +475,7 @@ test('compact CLI prints results and preserves state when a summary fails', asyn
   ].map((name) => path(id, name));
   const before = paths.map((file) => readFileSync(file));
   fake([fauxAssistantMessage([], { stopReason: 'error', errorMessage: 'cli summary broken' })]);
-  assert.match(fail(['compact', id]), /Compaction summary failed.*cli summary broken/);
+  assert.match(fail(['compact', id]), /cli summary broken/);
   assert.deepEqual(
     paths.map((file) => readFileSync(file)),
     before,

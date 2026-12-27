@@ -87,17 +87,17 @@ function observe(dir: string, signal?: AbortSignal, expected?: string) {
       signal?.throwIfAborted();
       const current = readStatus(dir);
       if (current.state === 'error') throw new Error(current.message || 'Runner failed');
-      if (current.state === 'running') throw new Error('Runner stopped unexpectedly');
-      if (inbox(dir).length) throw new Error('Pending requests without a runner');
+      if (current.state === 'running') throw new Error('Previous run crashed');
+      if (inbox(dir).length) throw new Error('Queued messages are not being processed');
       if (expected && (await marker(dir, current.state, [])) !== expected) return false;
       const { record, torn } = await lastMessage(join(dir, 'messages.jsonl'), signal);
       if (torn || (record && record.role !== 'assistant'))
-        throw new Error('Incomplete conversation');
+        throw new Error('Last run did not finish');
       if (!record) return;
       if (record.stopReason === 'error') throw new Error(record.errorMessage || 'Model failed');
       if (record.stopReason === 'aborted') throw new Error('Run interrupted');
       if (record.stopReason !== 'stop' && record.stopReason !== 'length')
-        throw new Error('Incomplete answer');
+        throw new Error('Last answer is incomplete');
       return record;
     },
     { signal },
@@ -298,7 +298,7 @@ async function drain(session: Session, dir: string) {
     emit({
       type: 'error',
       runId: previous.runId,
-      message: 'Runner stopped unexpectedly; previous effects are uncertain',
+      message: 'Previous run crashed',
     });
   }
   const { createAgent } = await import('./agent.ts');
@@ -591,7 +591,7 @@ export async function send(id: string, text: string, parentId?: string, images?:
   const session = loadSession(id, parentId);
   if (typeof text !== 'string') throw new TypeError('Expected prompt text');
   if (!text.trim()) return;
-  if (!session.model) throw new Error('Select a model when creating the session');
+  if (!session.model) throw new Error('Session has no model');
   const saved = images?.length
     ? saveImages({ role: 'user', content: images, timestamp: Date.now() }).content
     : undefined;

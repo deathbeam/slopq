@@ -370,7 +370,7 @@ export class Transcript extends Container {
             failed: this.theme.failure,
           }[event.state],
           name: title,
-          output: sanitizeText(event.text),
+          args: { text: sanitizeText(event.text) },
           running: event.state === 'running',
           failed: event.state === 'failed',
           expanded: this.expanded,

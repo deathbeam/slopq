@@ -210,8 +210,7 @@ export function createSlopq(session?: SessionConfig | Session) {
   const parent = session && { ...session };
   function persistentParent(): Session | undefined {
     if (!parent) return;
-    if (!('id' in parent) || !parent.id)
-      throw new Error('Delegation requires a persistent session');
+    if (!('id' in parent) || !parent.id) throw new Error('Workers need a saved session');
     return parent;
   }
 

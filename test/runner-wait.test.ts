@@ -313,7 +313,7 @@ test('wait ignores an orphaned worker inbox but the worker itself still fails', 
   assert.equal(states.get(worker.id), 'pending');
   assert.equal(states.get(parent.id), 'idle');
   await client.wait(parent.id);
-  await assert.rejects(client.wait(worker.id), /Pending requests without a runner/);
+  await assert.rejects(client.wait(worker.id), /Queued messages are not being processed/);
 });
 
 test('wait carries a live grandchild through an orphaned pending worker', async (t) => {

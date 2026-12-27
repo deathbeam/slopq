@@ -75,11 +75,11 @@ test('child scope checks every target before reading or writing; run has no pers
     [child],
   );
   const stateless = createSlopq(await sessionConfig({ model: 'faux/faux-1' }));
-  const missing = /requires a persistent session/;
+  const missing = /Workers need a saved session/;
   await assert.rejects(stateless.new(), missing);
   await assert.rejects(stateless.ls(), missing);
   for (const [scope, error] of [
-    [children, /Not a child/],
+    [children, /Not a worker of this session/],
     [stateless, missing],
   ] as const) {
     await assert.rejects(scope.last(foreign), error);
@@ -113,8 +113,11 @@ test('messages reads saved records and enforces the client parent scope', async 
   assert.deepEqual(await Array.fromAsync(slopq.messages(child.id)), [first, second]);
   const bound = createSlopq(loadSession(parent.id));
   assert.deepEqual(await Array.fromAsync(bound.messages(child.id)), [first, second]);
-  await assert.rejects(Array.fromAsync(bound.messages(parent.id)), /Not a child/);
-  await assert.rejects(Array.fromAsync(bound.messages(grandchild.id)), /Not a child/);
+  await assert.rejects(Array.fromAsync(bound.messages(parent.id)), /Not a worker of this session/);
+  await assert.rejects(
+    Array.fromAsync(bound.messages(grandchild.id)),
+    /Not a worker of this session/,
+  );
   assert.equal((await Array.fromAsync(slopq.messages(other.id))).length, 1);
 });
 
@@ -122,9 +125,9 @@ test('invalid models, prompts and IDs fail', async (t) => {
   const { env, pending } = localHome(t);
   for (const options of [{ model: 1 }, { model: 'missing-provider' }] as const) {
     // @ts-expect-error Exercise malformed JS model options.
-    await assert.rejects(slopq.new(options), /Expected model as provider\/model/);
+    await assert.rejects(slopq.new(options), /Invalid model/);
     // @ts-expect-error The same validation applies to sessionConfig.
-    await assert.rejects(sessionConfig(options), /Expected model as provider\/model/);
+    await assert.rejects(sessionConfig(options), /Invalid model/);
   }
   await assert.rejects(slopq.run('  '), /prompt text/);
   assert.ok(!existsSync(env.XDG_STATE_HOME));

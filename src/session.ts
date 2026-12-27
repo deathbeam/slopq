@@ -138,7 +138,8 @@ export type SessionEvent = { seq: number } & EventInput;
 
 function parseSession(data: string, id: string, parentId?: string): Session {
   const meta: SessionMeta = JSON.parse(data);
-  if (parentId && meta.parentId !== parentId) throw new Error(`Not a child session: ${id}`);
+  if (parentId && meta.parentId !== parentId)
+    throw new Error(`Not a worker of this session: ${id}`);
   return { ...meta, id };
 }
 
@@ -152,7 +153,8 @@ export function unknownSession(id: string) {
 }
 
 export function parseModel(value: unknown) {
-  if (typeof value !== 'string') throw new Error('Expected model as provider/model');
+  if (typeof value !== 'string')
+    throw new Error(`Invalid model ${JSON.stringify(value)}, expected provider/model`);
   const slash = value.indexOf('/');
   const colon = value.lastIndexOf(':');
   const candidate = value.slice(colon + 1);
@@ -160,7 +162,7 @@ export function parseModel(value: unknown) {
   const hasThinking = colon > slash && level !== undefined;
   const model = hasThinking ? value.slice(0, colon) : value;
   if (!/^[\w.-]+\/[^\s/][^\s]*$/.test(model)) {
-    throw new Error('Expected model as provider/model');
+    throw new Error(`Invalid model ${JSON.stringify(value)}, expected provider/model`);
   }
   return { model, thinking: hasThinking ? level : undefined };
 }
