@@ -5,6 +5,9 @@ import { resolve } from 'node:path';
 import type { ImageContent, TextContent } from '@earendil-works/pi-ai';
 import { createOutputCollector, type ExtensionAPI, loadImage, readSettings } from '@slopq/cli';
 
+const defaultTimeout = 300;
+const maxTimeout = 86400;
+
 // Nobody can answer a prompt, close an editor or quit a pager here.
 const nonInteractive = {
   EDITOR: 'true',
@@ -29,14 +32,15 @@ const nonInteractive = {
   npm_config_yes: 'true',
 };
 
-function bashArgv(command: string): [string, string[]] {
+function readBashSettings() {
   const { bash } = readSettings();
   if (bash !== undefined && (!bash || typeof bash !== 'object' || Array.isArray(bash)))
     throw new Error('Invalid settings: bash must be an object');
-  const wrapper =
-    bash && typeof bash === 'object' && !Array.isArray(bash)
-      ? (bash as Record<string, unknown>).wrapper
-      : undefined;
+  return (bash ?? {}) as Record<string, unknown>;
+}
+
+function bashArgv(command: string, bash: Record<string, unknown>): [string, string[]] {
+  const { wrapper } = bash;
   if (wrapper === undefined) return ['/bin/bash', ['--noprofile', '--norc', '-c', command]];
   if (
     !Array.isArray(wrapper) ||
@@ -49,8 +53,21 @@ function bashArgv(command: string): [string, string[]] {
   return [wrapper[0], [...wrapper.slice(1), '/bin/bash', '--noprofile', '--norc', '-c', command]];
 }
 
+function resolveTimeout(bash: Record<string, unknown>, timeout: number | undefined) {
+  const configured = bash.timeout;
+  if (
+    configured !== undefined &&
+    (typeof configured !== 'number' ||
+      !Number.isInteger(configured) ||
+      configured < 1 ||
+      configured > maxTimeout)
+  )
+    throw new Error(`Invalid settings: bash.timeout must be an integer from 1 to ${maxTimeout}`);
+  return timeout ?? configured ?? defaultTimeout;
+}
+
 export default function register(api: ExtensionAPI) {
-  api.registerTool<{ command: string; images?: string[] }>({
+  api.registerTool<{ command: string; images?: string[]; timeout?: number }>({
     name: 'bash',
     label: 'Bash',
     description: 'Run a Bash command in the session directory.',
@@ -65,13 +82,21 @@ export default function register(api: ExtensionAPI) {
           description:
             'PNG, JPEG, GIF or WebP paths with base64 data below 4.5 MiB and each side at most 2000 px per image, attached after the command succeeds.',
         },
+        timeout: {
+          type: 'integer',
+          minimum: 1,
+          maximum: maxTimeout,
+          description: `Timeout in seconds, from 1 to ${maxTimeout}. Defaults to the bash.timeout setting, or ${defaultTimeout} if that is not set. Long commands need a larger value.`,
+        },
       },
       required: ['command'],
       additionalProperties: false,
     },
-    async execute(_toolCallId, { command, images }, signal, _onUpdate, ctx) {
+    async execute(_toolCallId, { command, images, timeout }, signal, _onUpdate, ctx) {
       signal?.throwIfAborted();
-      const [executable, args] = bashArgv(command);
+      const bash = readBashSettings();
+      const [executable, args] = bashArgv(command, bash);
+      const limit = resolveTimeout(bash, timeout);
       const child = spawn(executable, args, {
         cwd: ctx.cwd,
         env: { ...process.env, ...nonInteractive, SLOPQ_AGENT: ctx.session.agent },
@@ -95,13 +120,24 @@ export default function register(api: ExtensionAPI) {
         child.stdout.destroy();
         child.stderr.destroy();
       }
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        cancel();
+      }, limit * 1000);
       signal?.addEventListener('abort', cancel, { once: true });
       try {
         const [code, killed] = await once(child, 'close').finally(() => {
+          clearTimeout(timer);
           signal?.removeEventListener('abort', cancel);
         });
         if (signal?.aborted) throw new Error('Bash cancelled');
         const text = output.text();
+        if (timedOut) {
+          throw new Error(
+            `Bash timed out after ${limit} seconds. Use a larger timeout if the command needs more time.\n${text}`,
+          );
+        }
         if (code !== 0) {
           const notice =
             images === undefined

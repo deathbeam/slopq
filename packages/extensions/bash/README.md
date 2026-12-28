@@ -17,3 +17,5 @@ slopq install @slopq/bash
   }
 }
 ```
+
+`bash.timeout` sets the time limit for each `bash` command in seconds. The default is 300, and the allowed range is 1 to 86400. A `timeout` tool argument overrides the setting for one call.

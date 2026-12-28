@@ -126,6 +126,8 @@ async function setup(t: TestContext) {
     mockedTemp,
     tools,
     bash: (command: string, signal?: AbortSignal) => runTool(tools, 'bash', { command }, signal),
+    bashTimeout: (command: string, timeout: number, signal?: AbortSignal) =>
+      runTool(tools, 'bash', { command, timeout }, signal),
     bashImages: (command: string, images: string[], signal?: AbortSignal) =>
       runTool(tools, 'bash', args(command, images), signal),
     bashResult: (command: string, images?: string[], signal?: AbortSignal) =>
@@ -216,6 +218,141 @@ test('bash cancellation kills a wrapped command', async (t) => {
   await until(() => existsSync(fake.argv) && existsSync(pidFile) && statSync(pidFile).size);
   controller.abort();
   await assert.rejects(pending, /Bash cancelled/);
+  const pid = Number(readFileSync(pidFile, 'utf8'));
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+});
+
+test('bash timeout argument stops the command and keeps partial output', async (t) => {
+  const { env, bashTimeout } = await setup(t);
+  const pidFile = join(env.HOME, 'pid');
+  const started = Date.now();
+  await assert.rejects(
+    bashTimeout(`echo $$ > ${pidFile}; printf 'partial\\n'; sleep 30`, 1),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal(
+        error.message,
+        'Bash timed out after 1 seconds. Use a larger timeout if the command needs more time.\npartial\n',
+      );
+      return true;
+    },
+  );
+  assert.ok(Date.now() - started < 4000);
+  const pid = Number(readFileSync(pidFile, 'utf8'));
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+});
+
+test('bash timeout setting applies without an argument', async (t) => {
+  const { settings, bash } = await setup(t);
+  settings({ bash: { timeout: 1 } });
+  await assert.rejects(bash("printf 'partial\\n'; sleep 30"), (error: unknown) => {
+    assert.ok(error instanceof Error);
+    assert.equal(
+      error.message,
+      'Bash timed out after 1 seconds. Use a larger timeout if the command needs more time.\npartial\n',
+    );
+    return true;
+  });
+});
+
+test('bash timeout argument overrides the setting in both directions', async (t) => {
+  const { settings, bashTimeout } = await setup(t);
+  settings({ bash: { timeout: 10 } });
+  await assert.rejects(bashTimeout("printf 'partial\\n'; sleep 30", 1), (error: unknown) => {
+    assert.ok(error instanceof Error);
+    assert.match(
+      error.message,
+      /^Bash timed out after 1 seconds\. Use a larger timeout if the command needs more time\./,
+    );
+    return true;
+  });
+  settings({ bash: { timeout: 1 } });
+  assert.equal(await bashTimeout("printf 'done'; sleep 1.3", 2), 'done');
+});
+
+test('bash timeout kills a background child that holds the pipes', async (t) => {
+  const { env, bashTimeout } = await setup(t);
+  const pidFile = join(env.HOME, 'pid');
+  const started = Date.now();
+  await assert.rejects(
+    bashTimeout(`( printf 'held\\n'; sleep 30 ) & echo $! > ${pidFile}`, 1),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(
+        error.message,
+        /^Bash timed out after 1 seconds\. Use a larger timeout if the command needs more time\./,
+      );
+      assert.ok(error.message.endsWith('\nheld\n'), error.message);
+      return true;
+    },
+  );
+  assert.ok(Date.now() - started < 4000);
+  const pid = Number(readFileSync(pidFile, 'utf8'));
+  await until(() => {
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch (error) {
+      return error instanceof Error && 'code' in error && error.code === 'ESRCH';
+    }
+  });
+});
+
+test('bash rejects malformed timeout settings without running the command', async (t) => {
+  const { env, settings, bash } = await setup(t);
+  const sideEffect = join(env.HOME, 'unexpected');
+  for (const timeout of [0, 86401, 1.5, '30', null, true, [], {}]) {
+    settings({ bash: { timeout } });
+    await assert.rejects(
+      bash(`touch ${sideEffect}`),
+      /Invalid settings: bash\.timeout must be an integer from 1 to 86400/,
+    );
+    assert.equal(existsSync(sideEffect), false);
+  }
+});
+
+test('bash timeout schema accepts 1 to 86400 and describes the default', async (t) => {
+  const { env, tools } = await setup(t);
+  const tool = tools.get('bash');
+  assert.ok(tool);
+  const parameters = tool.parameters as {
+    properties: {
+      timeout: { type: string; minimum: number; maximum: number; description: string };
+    };
+  };
+  const schema = parameters.properties.timeout;
+  assert.equal(schema.type, 'integer');
+  assert.equal(schema.minimum, 1);
+  assert.equal(schema.maximum, 86400);
+  assert.match(schema.description, /bash\.timeout/);
+  assert.match(schema.description, /300/);
+  assert.match(schema.description, /larger value/);
+  for (const timeout of [0, 86401]) {
+    await assert.rejects(
+      runTool(tools, 'bash', { command: 'touch unexpected', timeout }),
+      /Validation failed/,
+    );
+  }
+  assert.equal(existsSync(join(env.HOME, 'unexpected')), false);
+});
+
+test('bash user cancellation still reports cancellation when a timeout is set', async (t) => {
+  const { bashTimeout, env } = await setup(t);
+  const pidFile = join(env.HOME, 'pid');
+  const partial = join(env.HOME, 'partial');
+  const controller = new AbortController();
+  const pending = bashTimeout(
+    `echo $$ > ${pidFile}; printf 'partial' > ${partial}; sleep 30`,
+    5,
+    controller.signal,
+  );
+  await until(() => existsSync(partial) && statSync(partial).size === 7);
+  controller.abort();
+  await assert.rejects(pending, (error: unknown) => {
+    assert.ok(error instanceof Error);
+    assert.equal(error.message, 'Bash cancelled');
+    return true;
+  });
   const pid = Number(readFileSync(pidFile, 'utf8'));
   assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
 });
