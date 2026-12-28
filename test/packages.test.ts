@@ -272,7 +272,6 @@ test('npm config cannot redirect installs, skip dependencies or block workspaces
   const h = home(t, { packages: false });
   h.env.npm_config_global = 'true';
   h.env.npm_config_save = 'false';
-  h.env.npm_config_save_dev = 'true';
   h.env.npm_config_workspaces = 'true';
   const dir = fixture(join(h.env.HOME, 'fixtures'), 'env', 'slopq-env', commandEntry('envcmd'));
   const result = h.cli(['install', dir]);

@@ -196,7 +196,7 @@ const ownSpecifier = /^(?:slopq|@earendil-works\/pi-ai)(?:\/|$)/;
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (ownSpecifier.test(specifier)) {
-      if (context.conditions.includes('require'))
+      if ([...context.conditions].includes('require'))
         return { url: import.meta.resolve(specifier), shortCircuit: true };
       return nextResolve(specifier, { ...context, parentURL: import.meta.url });
     }
