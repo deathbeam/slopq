@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { readdirSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { registerHooks } from 'node:module';
-import { extname, join } from 'node:path';
+import { dirname, extname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import type {
@@ -31,8 +31,9 @@ import type { Command } from 'commander';
 
 import type { ExtensionContext, SlopqContext } from './api.ts';
 import type { LoginOptions } from './auth.ts';
-import { configDir, isMissing } from './config.ts';
+import { isMissing } from './config.ts';
 import { createRegistry } from './models.ts';
+import { packageDirs } from './packages.ts';
 import type { AgentInfo } from './project.ts';
 import type { Session } from './session.ts';
 
@@ -148,6 +149,25 @@ function dropNullOptionals(args: unknown, parameters: object): unknown {
   return cleaned ?? args;
 }
 
+export function checkRuntime(
+  target: { agent: string; tools: readonly string[]; model?: string },
+  runtime: Runtime,
+) {
+  if (runtime.errors[0]) throw runtime.errors[0];
+  const missing = target.tools.filter((name) => !runtime.tools.has(name));
+  if (missing.length)
+    throw new Error(
+      `Agent "${target.agent}" is missing tools: ${missing.join(', ')}; install the packages that provide them with slopq install <package>`,
+    );
+  if (target.model) {
+    const provider = target.model.slice(0, target.model.indexOf('/'));
+    if (!runtime.registry.getProvider(provider))
+      throw new Error(
+        `Provider "${provider}" is not registered; install the package that provides it with slopq install <package>`,
+      );
+  }
+}
+
 export function bindTools(tools: ReadonlyMap<string, RegisteredTool>, ctx: ExtensionContext) {
   const bound = new Map<string, AgentTool<object, unknown>>();
   for (const [name, tool] of tools) {
@@ -170,40 +190,59 @@ export function bindTools(tools: ReadonlyMap<string, RegisteredTool>, ctx: Exten
   return bound;
 }
 
-// User extensions live outside this package, so Node cannot find these two packages from there.
+const ownSpecifier = /^(?:slopq|@earendil-works\/pi-ai)(?:\/|$)/;
+
+// Extensions live outside this package, so resolve both slopq packages to the running copies.
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    try {
-      return nextResolve(specifier, context);
-    } catch (error) {
-      if (!/^(slopq|@earendil-works\/pi-ai)(\/|$)/.test(specifier)) throw error;
-      return { url: import.meta.resolve(specifier), shortCircuit: true };
+    if (ownSpecifier.test(specifier)) {
+      if (context.conditions.includes('require'))
+        return { url: import.meta.resolve(specifier), shortCircuit: true };
+      return nextResolve(specifier, { ...context, parentURL: import.meta.url });
     }
+    return nextResolve(specifier, context);
   },
 });
 
-function extensionUrls() {
+function extensionUrls(errors: Error[]) {
   const files = new Map<string, URL>();
-  const bundled = new URL('../extensions/', import.meta.url);
-  const suffixes = [extname(import.meta.filename)];
-  const user = join(configDir(), 'extensions');
-  const dirs: [URL | string, string[]][] = [
-    [bundled, suffixes],
-    [new URL('providers/', bundled), suffixes],
-    [user, ['.mjs', '.ts']],
-    [join(user, 'providers'), ['.mjs', '.ts']],
-  ];
-  for (const [dir, extensions] of dirs) {
+  const suffixes = ['.js', '.mjs', '.ts'];
+  let packages: ReturnType<typeof packageDirs> = [];
+  try {
+    packages = packageDirs('extensions');
+  } catch (error) {
+    errors.push(error instanceof Error ? error : new Error(String(error)));
+  }
+  const installed = new Map<string, string>();
+  for (const { name, dir } of packages) {
+    const packageDir = dirname(dir);
+    if (!existsSync(packageDir)) {
+      errors.push(new Error(`${packageDir}: Cannot find package '${name}'; run \`slopq install\``));
+      continue;
+    }
     try {
       for (const file of readdirSync(dir, { withFileTypes: true })) {
         const suffix = extname(file.name);
-        if (!extensions.includes(suffix) || file.name.endsWith('.d.ts')) continue;
+        if (!suffixes.includes(suffix) || file.name.endsWith('.d.ts')) continue;
         if (!file.isFile() && !file.isSymbolicLink()) continue;
-        const name = file.name.slice(0, -suffix.length);
-        files.set(name, pathToFileURL(join(file.parentPath, file.name)));
+        const extension = file.name.slice(0, -suffix.length);
+        if (installed.has(extension)) {
+          errors.push(
+            new Error(
+              `Installed packages ${installed.get(extension)} and ${name} both provide extension ${extension}`,
+            ),
+          );
+          files.delete(extension);
+          continue;
+        }
+        installed.set(extension, name);
+        files.set(extension, pathToFileURL(join(dir, file.name)));
       }
     } catch (error) {
-      if (!isMissing(error)) throw error;
+      if (isMissing(error)) continue;
+      errors.push(
+        new Error(`${dir}: ${error instanceof Error ? error.message : error}`, { cause: error }),
+      );
     }
   }
   return [...files].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, url]) => url);
@@ -226,7 +265,9 @@ export async function createRuntime(
   const commands: RegisteredCommand[] = [];
   const errors: Error[] = [];
 
-  for (const url of extensionUrls()) {
+  const urls = extensionUrls(errors);
+  for (const error of errors) onError(error);
+  for (const url of urls) {
     const api: ExtensionAPI = {
       registry,
       registerTool(tool) {

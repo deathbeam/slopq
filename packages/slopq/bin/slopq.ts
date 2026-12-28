@@ -67,8 +67,10 @@ async function login(provider: string, options: { apiKey?: boolean }) {
 }
 
 async function main() {
+  const command = process.argv[2];
+  const quiet = command === 'install' || command === 'uninstall';
   const runtime = await getRuntime((error) => {
-    console.error(display(`slopq: warning: ${error.message}`, process.stderr));
+    if (!quiet) console.error(display(`slopq: warning: ${error.message}`, process.stderr));
   });
   const installed = new Map<string, RegisteredCommand>();
   const program = new Command();

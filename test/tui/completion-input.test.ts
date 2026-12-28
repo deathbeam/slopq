@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { tokenize } from '../../src/tui/completion.ts';
+import { tokenize } from '../../packages/slopq/src/tui/completion.ts';
 import { attached, attachFixture, erase, listedIds, userTexts } from '../support/attach-helpers.ts';
 import { authPath } from '../support/auth-fixture.ts';
 import { editorInput, runs } from '../support/completion-helpers.ts';

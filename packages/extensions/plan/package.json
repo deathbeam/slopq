@@ -1,0 +1,35 @@
+{
+  "name": "@slopq/plan",
+  "version": "0.0.1",
+  "description": "Plan tools and plans command for multi-task work",
+  "keywords": [
+    "extension",
+    "slopq"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/deathbeam/slopq.git",
+    "directory": "packages/extensions/plan"
+  },
+  "files": [
+    "extensions",
+    "README.md",
+    "LICENSE"
+  ],
+  "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
+  "peerDependencies": {
+    "slopq": "*"
+  },
+  "peerDependenciesMeta": {
+    "slopq": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24.3.0"
+  }
+}

@@ -15,9 +15,9 @@ import { pathToFileURL } from 'node:url';
 
 import { createProvider, fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai';
 
-import { run } from '../src/agent.ts';
-import { cacheDir, stateDir } from '../src/config.ts';
-import { createRuntime } from '../src/extensions.ts';
+import { run } from '../packages/slopq/src/agent.ts';
+import { cacheDir, stateDir } from '../packages/slopq/src/config.ts';
+import { createRuntime } from '../packages/slopq/src/extensions.ts';
 import {
   builtins,
   createRegistry,
@@ -25,8 +25,8 @@ import {
   FileModelsStore,
   listModels,
   loadCachedModels,
-} from '../src/models.ts';
-import { sessionConfig } from '../src/session.ts';
+} from '../packages/slopq/src/models.ts';
+import { sessionConfig } from '../packages/slopq/src/session.ts';
 import { freshAgent } from './support/agent.ts';
 import { barrierScript, home, localHome, noFetch, runChild, until } from './support/home.ts';
 import {
@@ -200,7 +200,7 @@ test('concurrent explicit refreshes leave one complete cache file', async (t) =>
   const h = home(t);
   const ready = join(h.env.HOME, 'ready');
   const counter = join(h.env.HOME, 'fetch-count');
-  const url = import.meta.resolve('../src/index.ts');
+  const url = import.meta.resolve('../packages/slopq/src/index.ts');
   function script(index: number) {
     return `
     import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -320,14 +320,14 @@ test('restore drops cached copies of built-in model cards', async (t) => {
   assert.equal(registry.getModel('mistral', dynamic.id)?.name, dynamic.id);
 });
 
-test('a user catalog extension overrides the bundled file and CLI IDs are safe', async (t) => {
+test('a package catalog extension overrides a provider and CLI IDs are safe', async (t) => {
   const h = localHome(t);
   const fetchMock = mockFetch(t, (url) => {
     throw new Error(`Unexpected fetch: ${url}`);
   });
   const id = 'user-\x1b[31m\x07override';
   h.extension(
-    'mistral.mjs',
+    'zz-mistral.mjs',
     `import { fauxProvider } from '${import.meta.resolve('@earendil-works/pi-ai')}';
     export default api => {
       const faux = fauxProvider({ provider: 'mistral', models: [{ id: ${JSON.stringify(id)} }] });

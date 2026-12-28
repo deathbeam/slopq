@@ -300,6 +300,27 @@ const logoutCommand: CommandRegistrar = (command, context) => {
     });
 };
 
+function packageCommand(
+  name: 'install' | 'uninstall',
+  description: string,
+  argument: string,
+  argumentDescription: string,
+): CommandRegistrar {
+  return (command, context) => {
+    command
+      .description(description)
+      .argument(argument, argumentDescription)
+      .action(async (values: string[]) => {
+        const output = await context.slopq[name](values, {
+          cwd: context.cwd,
+          signal: context.signal,
+        });
+        if (output.trim()) context.print(output.trimEnd());
+        if (context.session) context.print('Restart attach to use the change');
+      });
+  };
+}
+
 function alignedRows(cells: readonly (readonly string[])[]) {
   const columns = Math.max(0, ...cells.map((row) => row.length - 1));
   const widths = Array.from({ length: columns }, (_, column) =>
@@ -398,11 +419,13 @@ const builtinHelpGroups: Readonly<Record<string, string>> = {
   ls: 'Sessions:',
   new: 'Sessions:',
   agents: 'Agents and models:',
+  install: 'Packages:',
   login: 'Agents and models:',
   logout: 'Agents and models:',
   models: 'Agents and models:',
   prompt: 'Agents and models:',
   providers: 'Agents and models:',
+  uninstall: 'Packages:',
 };
 
 export const builtinCommands: Readonly<Record<string, CommandRegistrar>> = {
@@ -416,6 +439,18 @@ export const builtinCommands: Readonly<Record<string, CommandRegistrar>> = {
   clear: clearCommand,
   login: loginCommand,
   logout: logoutCommand,
+  install: packageCommand(
+    'install',
+    'Install extension packages with npm',
+    '[spec...]',
+    'npm package, tarball, git URL or local path',
+  ),
+  uninstall: packageCommand(
+    'uninstall',
+    'Uninstall extension packages with npm',
+    '<name...>',
+    'package name',
+  ),
   new: newCommand,
   attach: attachCommand,
 };

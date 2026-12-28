@@ -10,7 +10,7 @@ import {
   type Provider,
 } from '@earendil-works/pi-ai';
 
-import { createSession, loadSession, type Notice } from '../../src/session.ts';
+import { createSession, loadSession, type Notice } from '../../packages/slopq/src/session.ts';
 import { freshAgent } from '../support/agent.ts';
 import { bin, home, localHome, scriptSync } from '../support/home.ts';
 import { generatedStream, streamHome } from '../support/stream-fixture.ts';

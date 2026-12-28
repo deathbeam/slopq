@@ -5,8 +5,8 @@ import test, { type TestContext } from 'node:test';
 
 import { slopq } from 'slopq';
 
-import { login as authLogin } from '../src/auth.ts';
-import { createRuntime } from '../src/extensions.ts';
+import { login as authLogin } from '../packages/slopq/src/auth.ts';
+import { createRuntime } from '../packages/slopq/src/extensions.ts';
 import { readAuth, scriptedInteraction, writeAuth } from './support/auth-fixture.ts';
 import { bin, home, localHome, runChild, scriptSync, until } from './support/home.ts';
 import { emptyPlan, writePlan } from './support/plan-fixture.ts';
@@ -225,10 +225,7 @@ test('eager CLI warns once per broken file and keeps built-ins and other command
 });
 
 test('CLI help omits the Extensions heading when no extension command registers', async (t) => {
-  const h = home(t);
-  h.fake();
-  for (const name of ['compaction.mjs', 'instructions.mjs', 'plan.mjs', 'skills.mjs', 'usage.mjs'])
-    h.extension(name, 'export default () => {};');
+  const h = home(t, { packages: false });
   const help = h.ok(['--help']);
   assert.match(help, /^Sessions:$/m);
   assert.match(help, /^Agents and models:$/m);

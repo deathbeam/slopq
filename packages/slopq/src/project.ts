@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { CACHE_RETENTIONS } from '@earendil-works/pi-ai/providers/model-schema';
 import { parse } from 'yaml';
 
+import { packageDirs } from './packages.ts';
+
 export interface AgentInfo {
   readonly id: string;
   readonly description?: string;
@@ -89,7 +91,8 @@ export function agentsDir() {
 
 /**
  * `.agents/<subdir>` directories that apply to `cwd`, nearest first: every directory from `cwd` up to the
- * Git root (or only `cwd` outside Git), then `~/.agents/<subdir>`.
+ * Git root (or only `cwd` outside Git), then `~/.agents/<subdir>`, then every installed package's
+ * `<subdir>` directory.
  */
 export function agentDirs(cwd: string, subdir: string): string[] {
   return [
@@ -97,6 +100,7 @@ export function agentDirs(cwd: string, subdir: string): string[] {
       .reverse()
       .map((dir) => join(dir, '.agents', subdir)),
     join(agentsDir(), subdir),
+    ...packageDirs(subdir).map(({ dir }) => dir),
   ];
 }
 

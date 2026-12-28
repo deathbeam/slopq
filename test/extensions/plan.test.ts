@@ -18,7 +18,7 @@ import {
   type JsonObject,
 } from '@earendil-works/pi-ai';
 
-import { sessionConfig } from '../../src/session.ts';
+import { sessionConfig } from '../../packages/slopq/src/session.ts';
 import { barrierScript, home, localHome, runChild } from '../support/home.ts';
 import { emptyPlan, planTools, writePlan } from '../support/plan-fixture.ts';
 import { directTools, runTool } from '../support/tool-helpers.ts';
@@ -589,7 +589,8 @@ test('concurrent writers serialize task ids and atomic writes across processes',
     }),
     'race-plan Race plan 0/0',
   );
-  const extensionUrl = new URL('../../extensions/plan.ts', import.meta.url).href;
+  const extensionUrl = new URL('../../packages/extensions/plan/extensions/plan.ts', import.meta.url)
+    .href;
   const ready = join(env.HOME, 'race-ready');
   function script(index: number) {
     return `

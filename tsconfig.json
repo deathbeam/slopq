@@ -13,5 +13,5 @@
     "noEmit": true,
     "noEmitOnError": true
   },
-  "include": ["bin", "extensions", "scripts", "src", "test"]
+  "include": ["packages", "scripts", "test"]
 }

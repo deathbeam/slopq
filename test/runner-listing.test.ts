@@ -18,10 +18,10 @@ import test from 'node:test';
 
 import { type ListSessionsOptions, slopq } from 'slopq';
 
-import { createSlopq } from '../src/api.ts';
-import { createEventWriter, lastRecord } from '../src/log.ts';
-import { listSessions } from '../src/runner.ts';
-import { createSession, cwdKey, loadSession, sessionDir } from '../src/session.ts';
+import { createSlopq } from '../packages/slopq/src/api.ts';
+import { createEventWriter, lastRecord } from '../packages/slopq/src/log.ts';
+import { listSessions } from '../packages/slopq/src/runner.ts';
+import { createSession, cwdKey, loadSession, sessionDir } from '../packages/slopq/src/session.ts';
 import { bin, holdRunnerLock, home, localHome, scriptSync } from './support/home.ts';
 import { assistantUsage, lines } from './support/transcript-fixture.ts';
 

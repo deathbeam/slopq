@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import fs, {
   closeSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -13,7 +14,7 @@ import fs, {
 } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -21,14 +22,14 @@ import { promisify } from 'node:util';
 
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 
-import { createRuntime } from '../../src/extensions.ts';
-import { createEventWriter } from '../../src/log.ts';
+import { createRuntime } from '../../packages/slopq/src/extensions.ts';
+import { createEventWriter } from '../../packages/slopq/src/log.ts';
 import type {
   SessionEvent,
   SessionMessage,
   SessionMeta,
   SessionStatus,
-} from '../../src/session.ts';
+} from '../../packages/slopq/src/session.ts';
 
 interface SessionFiles {
   meta: SessionMeta;
@@ -41,7 +42,8 @@ interface Logs {
 }
 
 export const noFetch = `globalThis.fetch = async (url) => { throw new Error('unexpected fetch ' + String(url)); };`;
-export const bin = fileURLToPath(new URL('../../bin/slopq.ts', import.meta.url));
+export const bin = fileURLToPath(new URL('../../packages/slopq/bin/slopq.ts', import.meta.url));
+const workspacePackages = fileURLToPath(new URL('../../packages/extensions/', import.meta.url));
 
 const exec = promisify(execFile);
 
@@ -213,7 +215,7 @@ export function freshRuntime() {
   return createRuntime();
 }
 
-export function home(t: TestContext) {
+export function home(t: TestContext, options: { packages?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'slopq-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const env: NodeJS.ProcessEnv & {
@@ -232,17 +234,62 @@ export function home(t: TestContext) {
   const agentDir = join(root, '.agents', 'agents');
   mkdirSync(agentDir, { recursive: true });
   mkdirSync(join(env.XDG_CONFIG_HOME, 'slopq'), { recursive: true });
+  if (options.packages !== false) {
+    const packageRoot = join(env.XDG_CONFIG_HOME, 'slopq', 'packages');
+    const modules = join(packageRoot, 'node_modules');
+    const dependencies: Record<string, string> = {};
+    mkdirSync(packageRoot, { recursive: true });
+    for (const entry of readdirSync(workspacePackages, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const manifest = JSON.parse(
+        readFileSync(join(workspacePackages, entry.name, 'package.json'), 'utf8'),
+      ) as { name: string; version: string };
+      dependencies[manifest.name] = manifest.version;
+      const link = join(modules, ...manifest.name.split('/'));
+      mkdirSync(dirname(link), { recursive: true });
+      symlinkSync(join(workspacePackages, entry.name), link, 'dir');
+    }
+    writeFileSync(
+      join(packageRoot, 'package.json'),
+      `${JSON.stringify({ private: true, dependencies }, null, 2)}\n`,
+    );
+  }
 
   function settings(value: unknown) {
     writeFileSync(join(env.XDG_CONFIG_HOME, 'slopq/settings.json'), JSON.stringify(value));
   }
 
   function extension(name: string, source: string) {
-    const dir = join(env.XDG_CONFIG_HOME, 'slopq/extensions');
-    mkdirSync(dir, { recursive: true });
-    const file = join(dir, name);
+    const dot = name.lastIndexOf('.');
+    const extension = dot < 0 ? name : name.slice(0, dot);
+    const packageName = `slopq-test-${extension}`;
+    const packageDir = join(root, 'test-packages', packageName);
+    const extensionsDir = join(packageDir, 'extensions');
+    rmSync(extensionsDir, { recursive: true, force: true });
+    mkdirSync(extensionsDir, { recursive: true });
+    writeFileSync(
+      join(packageDir, 'package.json'),
+      JSON.stringify({ name: packageName, version: '1.0.0', type: 'module' }),
+    );
+    const file = join(extensionsDir, name);
     writeFileSync(file, source);
-    return file;
+    const packageRoot = join(env.XDG_CONFIG_HOME, 'slopq', 'packages');
+    const manifestPath = join(packageRoot, 'package.json');
+    const manifest = existsSync(manifestPath)
+      ? (JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+          private?: boolean;
+          dependencies?: Record<string, string>;
+        })
+      : { private: true };
+    manifest.dependencies = { ...manifest.dependencies, [packageName]: '1.0.0' };
+    mkdirSync(packageRoot, { recursive: true });
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+    const link = join(packageRoot, 'node_modules', packageName);
+    if (!existsSync(link)) {
+      mkdirSync(dirname(link), { recursive: true });
+      symlinkSync(packageDir, link, 'dir');
+    }
+    return join(link, 'extensions', name);
   }
 
   function cli(args: readonly string[], input = '') {
@@ -347,8 +394,8 @@ export function createdSession(h: ReturnType<typeof home>, known: Set<string>) {
   return created;
 }
 
-export function localHome(t: TestContext) {
-  const h = home(t);
+export function localHome(t: TestContext, options: { packages?: boolean } = {}) {
+  const h = home(t, options);
   withEnv(t, h.env);
   return h;
 }

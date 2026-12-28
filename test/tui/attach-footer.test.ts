@@ -15,10 +15,10 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { visibleWidth } from '@earendil-works/pi-tui';
 
-import { createSession, type SessionState } from '../../src/session.ts';
-import { sessionSubject } from '../../src/text.ts';
-import { PendingInputs, renderFooter } from '../../src/tui/attach.ts';
-import { Transcript } from '../../src/tui/transcript.ts';
+import { createSession, type SessionState } from '../../packages/slopq/src/session.ts';
+import { sessionSubject } from '../../packages/slopq/src/text.ts';
+import { PendingInputs, renderFooter } from '../../packages/slopq/src/tui/attach.ts';
+import { Transcript } from '../../packages/slopq/src/tui/transcript.ts';
 import { attached, plain, tty, userTexts } from '../support/attach-helpers.ts';
 import { holdRunnerLock, home, localHome, until, wrapFlock } from '../support/home.ts';
 import { lines, usage } from '../support/transcript-fixture.ts';

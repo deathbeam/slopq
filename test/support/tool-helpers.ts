@@ -8,9 +8,9 @@ import {
   validateToolArguments,
 } from '@earendil-works/pi-ai';
 
-import { createSlopq, type ExtensionContext } from '../../src/api.ts';
-import { bindTools, createRuntime } from '../../src/extensions.ts';
-import { type SessionMessage, sessionData } from '../../src/session.ts';
+import { createSlopq, type ExtensionContext } from '../../packages/slopq/src/api.ts';
+import { bindTools, createRuntime } from '../../packages/slopq/src/extensions.ts';
+import { type SessionMessage, sessionData } from '../../packages/slopq/src/session.ts';
 import { home } from './home.ts';
 
 export const cap = 50 * 1024;

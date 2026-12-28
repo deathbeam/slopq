@@ -33,9 +33,9 @@ import {
   parseRecords,
   readBatches,
   saveImages,
-} from '../src/log.ts';
-import { listSessions } from '../src/runner.ts';
-import { createSession, loadSession } from '../src/session.ts';
+} from '../packages/slopq/src/log.ts';
+import { listSessions } from '../packages/slopq/src/runner.ts';
+import { createSession, loadSession } from '../packages/slopq/src/session.ts';
 import { freshAgent } from './support/agent.ts';
 import { faux } from './support/faux.ts';
 import { freshRuntime, localHome } from './support/home.ts';

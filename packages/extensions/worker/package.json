@@ -1,0 +1,35 @@
+{
+  "name": "@slopq/worker",
+  "version": "0.0.1",
+  "description": "Worker tool for delegating tasks to child sessions",
+  "keywords": [
+    "extension",
+    "slopq"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/deathbeam/slopq.git",
+    "directory": "packages/extensions/worker"
+  },
+  "files": [
+    "extensions",
+    "README.md",
+    "LICENSE"
+  ],
+  "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
+  "peerDependencies": {
+    "slopq": "*"
+  },
+  "peerDependenciesMeta": {
+    "slopq": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24.3.0"
+  }
+}

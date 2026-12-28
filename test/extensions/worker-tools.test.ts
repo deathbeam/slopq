@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { runToolCall } from '@earendil-works/pi-agent-core';
 import {
@@ -12,8 +13,8 @@ import {
   type TranscriptContext,
 } from '@earendil-works/pi-ai';
 
-import { createSlopq } from '../../src/api.ts';
-import { createSession, loadSession, sessionConfig } from '../../src/session.ts';
+import { createSlopq } from '../../packages/slopq/src/api.ts';
+import { createSession, loadSession, sessionConfig } from '../../packages/slopq/src/session.ts';
 import { freshAgent } from '../support/agent.ts';
 import { faux } from '../support/faux.ts';
 import { localHome, until, withEnv, writeAgent } from '../support/home.ts';
@@ -379,6 +380,29 @@ test('pi-ai rejects removed worker thinking input before execution', async (t) =
       .map((row) => row.split('\t')[0]),
     [parent],
   );
+});
+
+test('a worker whose agent needs missing tools fails in the worker tool call', async (t) => {
+  const h = toolHome(t);
+  h.ok(['install', fileURLToPath(new URL('../../packages/extensions/worker', import.meta.url))]);
+  writeAgent(
+    h.env.HOME,
+    'parent',
+    '---\nname: parent\ndescription: Parent\nmodel: faux/faux-1\ntools: [worker]\n---\nParent',
+  );
+  writeAgent(
+    h.env.HOME,
+    'child',
+    '---\nname: child\ndescription: Child\ntools: [missing_one, missing_two]\n---\nChild',
+  );
+  const parent = h.ok(['new', '--agent', 'parent']).trim();
+  h.ok(['send', parent, call('worker', { task: 'work', agent: 'child' })]);
+  await h.idle(parent);
+  assert.equal(
+    toolText(h.messages(parent), 'worker'),
+    'Agent "child" is missing tools: missing_one, missing_two; install the packages that provide them with slopq install <package>',
+  );
+  assert.equal(h.ok(['ls']).trim().split('\n').length, 1);
 });
 
 test('worker_list is child-scoped and worker_cancel preserves queued input', async (t) => {

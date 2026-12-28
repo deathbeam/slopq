@@ -184,6 +184,8 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
     'compact',
     'login',
     'logout',
+    'install',
+    'uninstall',
   ];
   const helpCommands = ['new', 'send', 'compact'];
   const captured = new Map<string, string>();
@@ -237,7 +239,8 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
   const extensions = help.slice(extensionsAt);
   const sessionsAt = builtins.indexOf('\nSessions:\n');
   const agentsAt = builtins.indexOf('\nAgents and models:\n');
-  assert.ok(sessionsAt >= 0 && agentsAt > sessionsAt, help);
+  const packagesAt = builtins.indexOf('\nPackages:\n');
+  assert.ok(sessionsAt >= 0 && agentsAt > sessionsAt && packagesAt > agentsAt, help);
   assert.doesNotMatch(builtins, /^Commands:$/m);
   assert.doesNotMatch(help, /^\s+help \[command\]/m);
   function names(text: string) {
@@ -259,13 +262,17 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
     'send',
     'wait',
   ]);
-  assert.deepEqual(names(builtins.slice(agentsAt + '\nAgents and models:\n'.length)), [
+  assert.deepEqual(names(builtins.slice(agentsAt + '\nAgents and models:\n'.length, packagesAt)), [
     'agents',
     'login',
     'logout',
     'models',
     'prompt',
     'providers',
+  ]);
+  assert.deepEqual(names(builtins.slice(packagesAt + '\nPackages:\n'.length)), [
+    'install',
+    'uninstall',
   ]);
   assert.match(extensions, /^\s+compact <id>\s+Compact session history$/m);
   assert.match(extensions, /^\s+plans \[id\] \[task\]\s+List and read plans$/m);
@@ -300,8 +307,8 @@ test('--help and runner imports do not load pi-tui', async (t) => {
   ok(['--help']);
   await runChild(
     env,
-    `await import(${JSON.stringify(new URL('../src/runner.ts', import.meta.url).href)});
-     const { getRuntime } = await import(${JSON.stringify(new URL('../src/extensions.ts', import.meta.url).href)});
+    `await import(${JSON.stringify(new URL('../packages/slopq/src/runner.ts', import.meta.url).href)});
+     const { getRuntime } = await import(${JSON.stringify(new URL('../packages/slopq/src/extensions.ts', import.meta.url).href)});
      await getRuntime();`,
   );
 });

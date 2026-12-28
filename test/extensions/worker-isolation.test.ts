@@ -15,9 +15,9 @@ import {
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 
-import { createSlopq } from '../../src/api.ts';
-import { readAgent } from '../../src/project.ts';
-import { createSession, loadSession } from '../../src/session.ts';
+import { createSlopq } from '../../packages/slopq/src/api.ts';
+import { readAgent } from '../../packages/slopq/src/project.ts';
+import { createSession, loadSession } from '../../packages/slopq/src/session.ts';
 import '../support/faux.ts';
 import { localHome, until, withEnvironment } from '../support/home.ts';
 import { directTools, runTool } from '../support/tool-helpers.ts';

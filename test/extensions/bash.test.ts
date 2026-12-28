@@ -21,8 +21,12 @@ import test, { type TestContext } from 'node:test';
 import { fauxAssistantMessage, fauxToolCall, type TranscriptContext } from '@earendil-works/pi-ai';
 import { slopq } from 'slopq';
 
-import { createSession, type SessionMessage, sessionConfig } from '../../src/session.ts';
-import { capToolResult } from '../../src/truncate.ts';
+import {
+  createSession,
+  type SessionMessage,
+  sessionConfig,
+} from '../../packages/slopq/src/session.ts';
+import { capToolResult } from '../../packages/slopq/src/truncate.ts';
 import { freshAgent } from '../support/agent.ts';
 import { localHome, until } from '../support/home.ts';
 import {

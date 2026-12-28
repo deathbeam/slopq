@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
@@ -10,19 +10,17 @@ import {
   fauxToolCall,
 } from '@earendil-works/pi-ai';
 
-import { run } from '../src/agent.ts';
-import type { Runtime } from '../src/extensions.ts';
-import { builtins } from '../src/models.ts';
-import { createSession, type SessionOptions, sessionConfig, sessionsDir } from '../src/session.ts';
+import { run } from '../packages/slopq/src/agent.ts';
+import type { Runtime } from '../packages/slopq/src/extensions.ts';
+import { builtins } from '../packages/slopq/src/models.ts';
 import {
-  bin,
-  freshRuntime,
-  home,
-  localHome,
-  noFetch,
-  scriptSync,
-  writeAgent,
-} from './support/home.ts';
+  createSession,
+  type SessionOptions,
+  sessionConfig,
+  sessionsDir,
+} from '../packages/slopq/src/session.ts';
+import { bin, freshRuntime, home, localHome, scriptSync, writeAgent } from './support/home.ts';
+import { cliAt } from './support/packages.ts';
 import { call, directTools, runTool, toolHome } from './support/tool-helpers.ts';
 
 const pi = import.meta.resolve('@earendil-works/pi-ai');
@@ -483,33 +481,7 @@ test('throwing message observers cannot undo a commit, lose a worker report or c
   );
 });
 
-test('a typed user extension shadows bundled tools by basename', async (t) => {
-  const { extension, ok } = toolHome(t);
-  extension('ignored.d.ts', `throw Error('declaration')`);
-  extension(
-    'bash.ts',
-    `import type { ExtensionAPI } from 'slopq';
-    export default function register(api: ExtensionAPI) {
-      if ('createChild' in api || 'sendToChild' in api) throw Error('legacy aliases');
-      api.registerTool<{command: string}>({
-        name: 'bash', description: 'Echo',
-        parameters: {type:'object', properties:{command:{type:'string'}}, required:['command']},
-        async execute(_toolCallId, {command}, signal, onUpdate, ctx) {
-          signal?.throwIfAborted();
-          if (signal !== ctx.signal || !onUpdate) throw Error('bad tool context');
-          return {content: [{type:'text', text:ctx.session.agent + ':' + command}]};
-        },
-      });
-    }`,
-  );
-  const call = fauxToolCall('bash', { command: 'hello' });
-  assert.equal(
-    ok(['run', JSON.stringify(call), '--agent', 'worker', '--model', 'faux/faux-1']),
-    'worker:hello\n',
-  );
-});
-
-test('extensions load in basename order and override bundled files', async (t) => {
+test('extensions load in extension name order', async (t) => {
   const { extension, fake, ok } = home(t);
   fake();
   function append(name: string) {
@@ -520,38 +492,11 @@ test('extensions load in basename order and override bundled files', async (t) =
   extension('mock.a.mjs', append('mock.a'));
   extension('mock.mjs', append('mock'));
   extension('mock.n.mjs', append('mock.n'));
-  extension('bash.ts', append('bash'));
-  extension('worker.mjs', append('worker'));
-  assert.equal(
-    ok(['run', 'test', '--model', 'faux/faux-1']),
-    'test-bash-mock-override-mock.a-mock.n-worker\n',
-  );
+  assert.equal(ok(['run', 'test', '--model', 'faux/faux-1']), 'test-mock-override-mock.a-mock.n\n');
 });
-
-test('a user file replaces the bundled compaction extension by basename', async (t) => {
-  const h = home(t);
-  h.extension(
-    'compaction.mjs',
-    `export default api => api.registerCommand('compact', (command, ctx) => {
-       command.description('Replacement command').action(() => ctx.print('replacement'));
-     });`,
-  );
-  assert.equal(h.ok(['compact']), 'replacement\n');
-  assert.match(h.ok(['compact', '--help']), /Replacement command/);
-});
-
-test('XDG filenames shadow bundled tools and management warns while agents fail', async (t) => {
+test('broken package extensions warn while management commands still work', async (t) => {
   const { extension, fake, cli, pending, path } = home(t);
   fake();
-  extension(
-    'bash.mjs',
-    `export default api => api.on('transformContext', () => { throw Error('bad context') })`,
-  );
-  assert.match(
-    cli(['run', 'x', '--agent', 'worker', '--model', 'faux/faux-1']).stderr,
-    /Unknown tool: bash/,
-  );
-  assert.match(cli(['run', 'x', '--model', 'faux/faux-1']).stderr, /bad context/);
   const id = cli(['new', '--model', 'faux/faux-1']).stdout.trim();
   extension('bad.mjs', `export default api => api.on('typo', () => {})`);
   function managed(args: readonly string[]) {
@@ -598,45 +543,7 @@ test('XDG filenames shadow bundled tools and management warns while agents fail'
   assert.match(cli(['run', 'x', '--model', 'faux/faux-1']).stderr, /Duplicate tool: worker/);
 });
 
-test('copied user extensions resolve slopq and pi-ai from the source package', async (t) => {
-  const h = home(t);
-  const directory = join(h.env.XDG_CONFIG_HOME, 'slopq', 'extensions');
-  mkdirSync(directory, { recursive: true });
-  for (const name of ['anthropic', 'combo', 'inferhub', 'mistral', 'opencode']) {
-    copyFileSync(
-      new URL(`../extensions/providers/${name}.ts`, import.meta.url),
-      join(directory, `${name}.ts`),
-    );
-  }
-  copyFileSync(new URL('../extensions/plan.ts', import.meta.url), join(directory, 'plan.ts'));
-  h.preload(noFetch);
-  const result = h.cli(['models', 'mistral']);
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stderr, '');
-  assert.match(result.stdout, /^mistral\/mistral-large-latest$/m);
-  const opencode = h.cli(['models', 'opencode']);
-  assert.equal(opencode.status, 0, opencode.stderr);
-  assert.equal(opencode.stderr, '');
-  assert.match(opencode.stdout, /^opencode\/big-pickle$/m);
-});
-
-test('user config providers subdirectory loads and overrides bundled files by basename', async (t) => {
-  const h = home(t);
-  h.fake();
-  const directory = join(h.env.XDG_CONFIG_HOME, 'slopq', 'extensions', 'providers');
-  mkdirSync(directory, { recursive: true });
-  writeFileSync(
-    join(directory, 'plan.mjs'),
-    `export default api => api.on('transformContext', messages => messages.map(m =>
-      m.role === 'user' ? { ...m, content: [{ type: 'text', text: m.content[0].text + '-providers' }] } : m));`,
-  );
-  assert.equal(h.ok(['run', 'test', '--model', 'faux/faux-1']), 'test-providers\n');
-  const plan = h.cli(['plans']);
-  assert.equal(plan.status, 1);
-  assert.match(plan.stderr, /unknown command 'plans'/);
-});
-
-test('a user extension cannot borrow other packages from slopq', async (t) => {
+test('a package extension cannot borrow other packages from slopq', async (t) => {
   const h = home(t);
   h.extension('bad.mjs', `import 'commander'; export default () => {};`);
   const result = h.cli(['models', 'mistral']);
@@ -649,8 +556,9 @@ function worker(task: string, agent?: string) {
   return call('worker', agent === undefined ? { task } : { task, agent });
 }
 
-test('XDG tools register, but project extensions and unlisted tools stay unavailable', async (t) => {
-  const { env, agentDir, cli, ok, extension } = toolHome(t);
+test('package tools register, but project extensions and unlisted tools stay unavailable', async (t) => {
+  const h = toolHome(t);
+  const { env, agentDir, cli, ok, extension } = h;
   extension(
     'where.mjs',
     `export default api => api.registerTool({
@@ -687,12 +595,19 @@ test('XDG tools register, but project extensions and unlisted tools stay unavail
     /Workers need a saved session/,
   );
   assert.equal(ok(['ls']), '');
-  mkdirSync(join(env.HOME, 'extensions'));
-  writeFileSync(join(env.HOME, 'extensions/local.mjs'), 'throw new Error("project code ran")');
+  const project = join(env.HOME, 'project');
+  for (const dir of [
+    join(project, '.agents', 'extensions'),
+    join(env.HOME, '.agents', 'extensions'),
+    join(env.XDG_CONFIG_HOME, 'slopq', 'extensions'),
+  ]) {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'local.mjs'), 'throw new Error("unlisted extension loaded")');
+  }
   writeFileSync(join(agentDir, 'tester.md'), '---\ntools: [local]\n---');
   assert.match(
-    cli(['run', 'x', '--agent', 'tester', '--model', 'faux/faux-1']).stderr,
-    /Unknown tool: local/,
+    cliAt(h, project, ['run', 'x', '--agent', 'tester', '--model', 'faux/faux-1']).stderr,
+    /Agent "tester" is missing tools: local; install the packages that provide them with slopq install <package>/,
   );
   writeFileSync(join(agentDir, 'tester.md'), '---\ntools: [../local]\n---');
   assert.match(cli(['new', '--agent', 'tester', '--model', 'faux/faux-1']).stderr, /Agent tools/);

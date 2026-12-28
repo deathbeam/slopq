@@ -16,7 +16,7 @@ import {
   fauxToolCall,
 } from '@earendil-works/pi-ai';
 
-import { readStatus } from '../../src/session.ts';
+import { readStatus } from '../../packages/slopq/src/session.ts';
 import { faux } from './faux.ts';
 import { file, mark, pause, waiting } from './gate-fixture.ts';
 

@@ -6,14 +6,14 @@ import test from 'node:test';
 
 import { fauxAssistantMessage } from '@earendil-works/pi-ai';
 
-import { clear } from '../src/api.ts';
+import { clear } from '../packages/slopq/src/api.ts';
 import {
   createSession,
   loadSession,
   sessionData,
   sessionConfig,
   sessionDir,
-} from '../src/session.ts';
+} from '../packages/slopq/src/session.ts';
 import { freshAgent } from './support/agent.ts';
 import { home, runChild, withEnv } from './support/home.ts';
 
@@ -49,7 +49,7 @@ test('saved session data persists per key across processes and preserves meta fi
     [],
   );
   assert.deepEqual(JSON.parse(readFileSync(metaPath, 'utf8')), initialMeta);
-  const source = new URL('../src/session.ts', import.meta.url).href;
+  const source = new URL('../packages/slopq/src/session.ts', import.meta.url).href;
   const output = await runChild(
     h.env,
     `import { sessionData } from ${JSON.stringify(source)};
@@ -68,7 +68,7 @@ test('one-off session data is process-local and never persisted', async (t) => {
   assert.equal(sessionData(undefined).get('opencode'), 'local-two');
   assert.equal(sessionData('external-session').get('mistral'), undefined);
   assert.equal(existsSync(h.env.XDG_STATE_HOME), false);
-  const source = new URL('../src/session.ts', import.meta.url).href;
+  const source = new URL('../packages/slopq/src/session.ts', import.meta.url).href;
   const output = await runChild(
     h.env,
     `import { sessionData } from ${JSON.stringify(source)};
@@ -94,7 +94,7 @@ test('session IDs without a saved directory stay process-local without touching 
   assert.equal(sessionData(other).get('mistral'), undefined);
   assert.equal(sessionData('other-external').get('mistral'), undefined);
   assert.equal(existsSync(h.env.XDG_STATE_HOME), false);
-  const source = new URL('../src/session.ts', import.meta.url).href;
+  const source = new URL('../packages/slopq/src/session.ts', import.meta.url).href;
   for (const id of ['external-session', missing]) {
     const output = await runChild(
       h.env,
@@ -190,7 +190,7 @@ test('clear removes session data before truncating history and keeps meta unchan
   assert.equal(sessionData(created.id).get('mistral'), undefined);
   data.set('mistral', 'new-affinity');
   assert.equal(sessionData(created.id).get('mistral'), 'new-affinity');
-  const source = new URL('../src/session.ts', import.meta.url).href;
+  const source = new URL('../packages/slopq/src/session.ts', import.meta.url).href;
   await runChild(
     h.env,
     `import { clearExtensionData } from ${JSON.stringify(source)};

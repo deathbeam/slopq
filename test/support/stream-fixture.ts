@@ -14,7 +14,7 @@ import {
 } from '@earendil-works/pi-ai';
 import { clampMaxTokensToContext } from '@earendil-works/pi-ai/api/simple-options';
 
-import { builtins } from '../../src/models.ts';
+import { builtins } from '../../packages/slopq/src/models.ts';
 import { localHome } from './home.ts';
 
 export type Call = {

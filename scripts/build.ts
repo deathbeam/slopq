@@ -5,56 +5,77 @@ import {
   existsSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
 
-import pkg from '../package.json' with { type: 'json' };
-
 process.chdir(join(import.meta.dirname, '..'));
 
-if (existsSync('dist') && readdirSync('dist').length) {
-  const previous = JSON.parse(readFileSync('dist/package.json', 'utf8'));
-  if (previous.name !== pkg.name) throw new Error('Not a slopq build: dist');
+function isSlopqBuild(dir: string) {
+  const path = join(dir, 'package.json');
+  return existsSync(path) && JSON.parse(readFileSync(path, 'utf8')).name === 'slopq';
+}
+
+function buildManifest(source: Record<string, unknown>) {
+  const manifest = { ...source };
+  if (typeof manifest.exports === 'string') {
+    const exports = manifest.exports.replace(/\.ts$/, '.js');
+    manifest.exports = exports;
+    manifest.types = exports.replace(/\.js$/, '.d.ts');
+  }
+  if (manifest.bin) {
+    const bin = manifest.bin as Record<string, string>;
+    manifest.bin = Object.fromEntries(
+      Object.entries(bin).map(([name, path]) => [name, path.replace(/\.ts$/, '.js')]),
+    );
+  }
+  return manifest;
+}
+
+if (
+  existsSync('dist') &&
+  readdirSync('dist').length &&
+  !isSlopqBuild('dist') &&
+  !isSlopqBuild(join('dist', 'slopq'))
+) {
+  throw new Error('Not a slopq build: dist');
 }
 
 rmSync('dist', { recursive: true, force: true });
 execFileSync('tsc', ['-p', 'tsconfig.build.json'], { stdio: 'inherit' });
 
-const {
-  name,
-  version,
-  description,
-  license,
-  repository,
-  keywords,
-  type,
-  engines,
-  os,
-  dependencies,
-} = pkg;
+const packageDirs = [
+  join('packages', 'slopq'),
+  ...readdirSync(join('packages', 'extensions'), { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => join('packages', 'extensions', entry.name)),
+];
 
-const manifest = {
-  name,
-  version,
-  description,
-  license,
-  repository,
-  keywords,
-  type,
-  exports: pkg.exports.replace(/\.ts$/, '.js'),
-  types: pkg.exports.replace(/\.ts$/, '.d.ts'),
-  bin: { slopq: pkg.bin.slopq.replace(/\.ts$/, '.js') },
-  engines,
-  os,
-  dependencies,
-};
-
-chmodSync(join('dist', manifest.bin.slopq), 0o755);
-
-for (const file of ['agents', 'LICENSE', 'README.md']) {
-  cpSync(file, join('dist', file), { recursive: true });
+for (const sourceDir of packageDirs) {
+  const source = JSON.parse(readFileSync(join(sourceDir, 'package.json'), 'utf8')) as Record<
+    string,
+    unknown
+  >;
+  const manifest = buildManifest(source);
+  const name = sourceDir.split('/').at(-1)!;
+  const compiled = join('dist', 'extensions', name);
+  const dir = join('dist', name);
+  if (existsSync(compiled)) {
+    renameSync(compiled, dir);
+    rmSync(join(dir, 'extensions', `${name}.d.ts`));
+  }
+  for (const bin of Object.values((manifest.bin as Record<string, string> | undefined) ?? {})) {
+    chmodSync(join(dir, bin), 0o755);
+  }
+  for (const entry of (manifest.files as string[] | undefined) ?? []) {
+    const destination = join(dir, entry);
+    if (existsSync(destination)) continue;
+    const sourcePath = existsSync(join(sourceDir, entry)) ? join(sourceDir, entry) : entry;
+    cpSync(sourcePath, destination, { recursive: true });
+  }
+  writeFileSync(join(dir, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
-writeFileSync('dist/package.json', `${JSON.stringify(manifest, null, 2)}\n`);
+rmSync(join('dist', 'extensions'), { recursive: true, force: true });

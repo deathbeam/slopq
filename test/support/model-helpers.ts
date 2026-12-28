@@ -3,8 +3,8 @@ import type { TestContext } from 'node:test';
 
 import type { Api, Model } from '@earendil-works/pi-ai';
 
-import { createRuntime } from '../../src/extensions.ts';
-import { type ListModelsOptions, listModels } from '../../src/models.ts';
+import { createRuntime } from '../../packages/slopq/src/extensions.ts';
+import { type ListModelsOptions, listModels } from '../../packages/slopq/src/models.ts';
 
 export type FetchHandler = (
   url: string,

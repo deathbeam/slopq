@@ -31,17 +31,20 @@ needs node `^22.19.0 || >=24.3.0`, bash, and flock.
 
 ```sh
 npm install -g slopq
+slopq install @slopq/{bash,combo,compaction,environment,instructions,plan,skills,usage,web,worker}
 ```
 
-to run from a clone instead: `npm ci && npm link`
+see [packages](#packages) for the full list.
+
+to upgrade, run `npm install -g slopq` for the CLI and `slopq install @slopq/<name>@latest` for a package.
 
 ## configure
 
 - `~/.config/slopq/settings.json` - configuration
-- `~/.config/slopq/extensions` - extensions
-- `~/.agents/AGENTS.md`, `$PWD/AGENTS.md` - instructions
+- `~/.config/slopq/packages` - installed extension packages
+- `~/.agents/AGENTS.md`, `$PWD/AGENTS.md` - instructions, need `@slopq/instructions`
 - `~/.agents/agents`, `$PWD/.agents/agents` - agent definitions
-- `~/.agents/skills`, `$PWD/.agents/skills` - skill definitions
+- `~/.agents/skills`, `$PWD/.agents/skills` - skill definitions, need `@slopq/skills`
 - `~/.local/state/slopq` - sessions, images and saved credentials
 
 `XDG_CONFIG_HOME` and `XDG_STATE_HOME` are respected.
@@ -65,7 +68,26 @@ to run from a clone instead: `npm ci && npm link`
 }
 ```
 
-put that to `settings.json` and then `slopq login anthropic`
+put that to `settings.json` and then `slopq login anthropic`. the `combo` settings name the model lists that the bundled agents use as `combo/cheap`, `combo/balanced` and `combo/strong`.
+
+## packages
+
+`slopq install <package>` adds packages to `~/.config/slopq/packages`, and `slopq uninstall <package>` removes them.
+
+- `@slopq/anthropic` - Claude Code OAuth billing and model version handling for the built-in `anthropic` provider
+- `@slopq/bash` - `bash` tool with streaming output, truncation and image support
+- `@slopq/combo` - `combo` provider that tries models in order, with settings under `combo`
+- `@slopq/compaction` - `compact` command and automatic context compaction, with settings under `compaction`
+- `@slopq/environment` - `<environment>` system prompt section with cwd, os and date
+- `@slopq/inferhub` - `inferhub` provider with a live model catalog
+- `@slopq/instructions` - `AGENTS.md` system prompt section and the `slopq instructions` command
+- `@slopq/mistral` - conversation affinity and live models for the built-in `mistral` provider
+- `@slopq/opencode` - live models and free model support for the built-in `opencode` provider
+- `@slopq/plan` - `plan`, `plan_task`, `plan_update`, `plan_get` and `plan_list` tools, and the `plans` command
+- `@slopq/skills` - skills system prompt section and the `skills` command
+- `@slopq/usage` - `usage` command for per-model tokens and cost, and cache miss notices
+- `@slopq/web` - `web_search` and `web_fetch` tools
+- `@slopq/worker` - `worker`, `worker_list`, `worker_cancel`, `worker_apply` and `worker_discard` tools, and the available-agents section in the system prompt
 
 ## use
 
@@ -141,8 +163,33 @@ fi
 
 ## extend
 
-an agent or extension with the same name as a bundled one replaces it. see [agents](./agents) and [extensions](./extensions) for examples.
+see [agents](./packages/slopq/agents) and [extension packages](./packages/extensions) for examples.
 
-- agents are markdown files with a prompt and a `tools` list, and a project's own agents win over the ones in your home
-- extensions are `.ts` or `.mjs` files that add tools, commands, hooks and providers
+- agents are markdown files with a prompt and a `tools` list
+- extension packages ship `extensions/`, `agents/` and `skills/` directories and are added with `slopq install`
 - to use a new tool, add it to an agent's `tools` list
+
+to write your own extension, make a folder with a `package.json` that sets `"type": "module"` and an `extensions/<name>.ts` file that default-exports a registration function:
+
+```json
+{
+  "name": "my-extension",
+  "version": "1.0.0",
+  "type": "module"
+}
+```
+
+```ts
+export default function register(api) {
+  api.registerTool({
+    name: 'hello',
+    description: 'Say hello',
+    parameters: { type: 'object', properties: {} },
+    async execute() {
+      return { content: [{ type: 'text', text: 'hello' }] };
+    },
+  });
+}
+```
+
+install it with `slopq install ./my-extension`, then add `hello` to an agent's `tools` list.

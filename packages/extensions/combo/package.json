@@ -1,0 +1,39 @@
+{
+  "name": "@slopq/combo",
+  "version": "0.0.1",
+  "description": "Provider for model combos that fall back to the next model when one fails",
+  "keywords": [
+    "extension",
+    "slopq"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/deathbeam/slopq.git",
+    "directory": "packages/extensions/combo"
+  },
+  "files": [
+    "extensions",
+    "README.md",
+    "LICENSE"
+  ],
+  "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "slopq": "*"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-ai": {
+      "optional": true
+    },
+    "slopq": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24.3.0"
+  }
+}

@@ -4,11 +4,10 @@ import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import test from 'node:test';
 
-import { createSlopq } from '../../src/api.ts';
-import { sessionConfig } from '../../src/session.ts';
+import { createSlopq } from '../../packages/slopq/src/api.ts';
+import { sessionConfig } from '../../packages/slopq/src/session.ts';
 import {
   gitProject,
-  home,
   localHome,
   reverseReadDir,
   skillAt,
@@ -137,7 +136,7 @@ test('non-file skills fall back to lower copies without hanging', (t) => {
   mkdirSync(deviceDir, { recursive: true });
   symlinkSync('/dev/null', join(deviceDir, 'SKILL.md'));
   writeSkill(project, 'ok-skill', "---\nname: ok-skill\ndescription: 'OK skill'\n---\nSECRET OK");
-  const source = new URL('../../src/session.ts', import.meta.url).href;
+  const source = new URL('../../packages/slopq/src/session.ts', import.meta.url).href;
   const script = `
     import { sessionConfig } from ${JSON.stringify(source)};
     console.log(JSON.stringify((await sessionConfig({ model: 'faux/faux-1', agent: 'caller', cwd: process.env.SLOPQ_TEST_CWD })).systemPrompt));
@@ -276,26 +275,4 @@ test('skills are listed sorted and skip malformed nearer copies', async (t) => {
     { id: 'shared', description: 'Nested shared', path: nestedShared },
   ]);
   assert.ok(skills.every((entry) => isAbsolute(entry.path)));
-});
-
-test('a user extension named skills replaces the bundled skills extension', (t) => {
-  const h = home(t);
-  const project = join(h.env.HOME, 'project');
-  mkdirSync(project);
-  writeAgent(project, 'caller', '---\ntools: [bash]\n---\nCaller');
-  writeSkill(project, 'tidy', '---\nname: tidy\ndescription: Tidy\n---\nTidy.');
-  h.extension(
-    'skills.mjs',
-    `export default api => {
-      api.registerCommand('skills', (command, ctx) => {
-        command.description('Replacement skills').action(() => ctx.print('replacement'));
-      });
-      api.on('buildSystemPrompt', () => ({ skills: 'Replacement skills section' }));
-    };`,
-  );
-  assert.equal(h.ok(['skills']), 'replacement\n');
-  assert.match(h.ok(['skills', '--help']), /Replacement skills/);
-  const prompt = h.ok(['prompt', '--agent', 'caller', '--cwd', project]);
-  assert.ok(prompt.includes('Replacement skills section'));
-  assert.ok(!prompt.includes('<available_skills>'));
 });

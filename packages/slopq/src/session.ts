@@ -55,9 +55,9 @@ export interface SessionMeta extends SessionConfig {
 
 /**
  * Per-session JSON store, exposed as `ctx.data`. Keys match `^[\w-]+$` and share one namespace across
- * extensions, so use the extension name (the filename without its suffix) as the key. `set` is atomic per
- * key, but get-then-set is not, so code outside the session's owner can overwrite a concurrent write.
- * Missing data and malformed JSON count as missing.
+ * extensions, so use the extension name as the key: the file name without its suffix in a package's
+ * `extensions/` directory. `set` is atomic per key, but get-then-set is not, so code outside the session's
+ * owner can overwrite a concurrent write. Missing data and malformed JSON count as missing.
  */
 export interface ExtensionData {
   get<T = unknown>(key: string): T | undefined;
@@ -185,13 +185,16 @@ export async function sessionConfig(
   if (!selected)
     throw new Error('Select a model with --model provider/model or configure the agent');
   const { model, thinking = 'off' } = selected;
-  const { composeSystemPrompt } = await import('./extensions.ts');
+  const { checkRuntime, composeSystemPrompt, getRuntime } = await import('./extensions.ts');
+  runtime ??= await getRuntime();
+  const tools = [...parsed.agent.tools];
+  checkRuntime({ agent, tools }, runtime);
   return {
     agent,
     model,
     thinking,
     ...(cacheRetention === undefined ? {} : { cacheRetention }),
-    tools: [...parsed.agent.tools],
+    tools,
     systemPrompt: await composeSystemPrompt(parsed.agent, systemPrompt, cwd, parentId, runtime),
     cwd,
   };

@@ -7,8 +7,8 @@ import test, { type TestContext } from 'node:test';
 
 import { fauxToolCall, type JsonObject, validateToolArguments } from '@earendil-works/pi-ai';
 
-import { sessionConfig } from '../../src/session.ts';
-import { capToolResult } from '../../src/truncate.ts';
+import { sessionConfig } from '../../packages/slopq/src/session.ts';
+import { capToolResult } from '../../packages/slopq/src/truncate.ts';
 import { localHome } from '../support/home.ts';
 import { cap, directTools, savedPath, suffix } from '../support/tool-helpers.ts';
 

@@ -3,9 +3,9 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { run } from '../src/agent.ts';
-import { createRuntime, type Runtime } from '../src/extensions.ts';
-import { sessionConfig, sessionData } from '../src/session.ts';
+import { run } from '../packages/slopq/src/agent.ts';
+import { createRuntime, type Runtime } from '../packages/slopq/src/extensions.ts';
+import { sessionConfig, sessionData } from '../packages/slopq/src/session.ts';
 import { home, localHome } from './support/home.ts';
 
 const pi = import.meta.resolve('@earendil-works/pi-ai');

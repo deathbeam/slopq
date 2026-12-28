@@ -1,5 +1,5 @@
-import { createAgent } from '../../src/agent.ts';
-import { createRuntime } from '../../src/extensions.ts';
+import { createAgent } from '../../packages/slopq/src/agent.ts';
+import { createRuntime } from '../../packages/slopq/src/extensions.ts';
 
 type Args = Parameters<typeof createAgent>;
 

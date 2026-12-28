@@ -19,15 +19,16 @@ import {
   type SimpleStreamOptions,
 } from '@earendil-works/pi-ai';
 
-import { configDir, readSettings } from '../src/config.ts';
-import { builtins } from '../src/models.ts';
+import { configDir, readSettings } from '../packages/slopq/src/config.ts';
+import { createRuntime } from '../packages/slopq/src/extensions.ts';
+import { builtins } from '../packages/slopq/src/models.ts';
 import {
   attemptStream,
   type RetrySettings,
   readRetrySettings,
   streamWithRetry,
-} from '../src/retry.ts';
-import { createSession } from '../src/session.ts';
+} from '../packages/slopq/src/retry.ts';
+import { createSession } from '../packages/slopq/src/session.ts';
 import { freshAgent } from './support/agent.ts';
 import { localHome, until, writeAgent } from './support/home.ts';
 import {
@@ -150,7 +151,11 @@ test('a retry after a tool step does not repeat the tool or user message', async
     );
     return fauxAssistantMessage('done');
   });
-  const session = await createSession({ agent: 'retry', model: 'faux/main', cwd: h.env.HOME });
+  const session = await createSession(
+    { agent: 'retry', model: 'faux/main', cwd: h.env.HOME },
+    undefined,
+    await createRuntime(),
+  );
   const events: AgentEvent[] = [];
   const agent = await freshAgent(session, (event) => {
     events.push(event);

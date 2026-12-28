@@ -1,0 +1,7 @@
+# @slopq/worker
+
+Adds the `worker`, `worker_list`, `worker_cancel`, `worker_apply` and `worker_discard` tools for delegating tasks to child sessions. It also adds the available-agents section to the system prompt when an agent has the `worker` tool.
+
+```sh
+slopq install @slopq/worker
+```

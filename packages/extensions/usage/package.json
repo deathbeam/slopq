@@ -1,0 +1,38 @@
+{
+  "name": "@slopq/usage",
+  "version": "0.0.1",
+  "description": "Usage command showing per-model token and cost summaries",
+  "keywords": [
+    "extension",
+    "slopq"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/deathbeam/slopq.git",
+    "directory": "packages/extensions/usage"
+  },
+  "files": [
+    "extensions",
+    "README.md",
+    "LICENSE"
+  ],
+  "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "commander": "15.1.0"
+  },
+  "peerDependencies": {
+    "slopq": "*"
+  },
+  "peerDependenciesMeta": {
+    "slopq": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24.3.0"
+  }
+}

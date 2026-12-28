@@ -2,8 +2,9 @@
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "outDir": "dist",
+    "rootDir": "packages",
     "noEmit": false,
     "declaration": true
   },
-  "include": ["bin", "extensions", "src"]
+  "include": ["packages"]
 }

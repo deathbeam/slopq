@@ -1,41 +1,18 @@
 {
-  "name": "slopq",
+  "name": "slopq-workspace",
   "version": "0.0.1",
-  "description": "Scriptable agent sessions that live in files: drive them from a shell, a script or another agent, with no daemon",
-  "keywords": [
-    "agent",
-    "ai",
-    "cli",
-    "llm",
-    "sessions"
-  ],
-  "license": "MIT",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/deathbeam/slopq.git"
-  },
-  "bin": {
-    "slopq": "bin/slopq.ts"
-  },
-  "os": [
-    "linux"
+  "private": true,
+  "workspaces": [
+    "packages/slopq",
+    "packages/extensions/*"
   ],
   "type": "module",
-  "exports": "./src/index.ts",
   "scripts": {
     "build": "node scripts/build.ts",
     "check": "tsc --noEmit && oxlint . && oxfmt --check \"**/*.{ts,json}\"",
     "fix": "oxlint --fix .; oxfmt --write \"**/*.{ts,json}\" && oxlint --fix .",
-    "pack": "npm run build && npm pack ./dist",
+    "pack": "npm run build && for dir in dist/*/; do npm pack \"$dir\" || exit 1; done",
     "test": "nice node --test --test-reporter=dot \"test/**/*.test.ts\""
-  },
-  "dependencies": {
-    "@earendil-works/pi-agent-core": "1.12.0",
-    "@earendil-works/pi-ai": "1.12.0",
-    "@earendil-works/pi-tui": "1.12.0",
-    "chrono-node": "2.10.3",
-    "commander": "15.1.0",
-    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@stylistic/eslint-plugin": "6.1.1",

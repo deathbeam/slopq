@@ -9,6 +9,7 @@ import { requireDirectory } from './config.ts';
 import { loadImage } from './image.ts';
 import { createEventWriter, loadImages, parseRecords, readBatches } from './log.ts';
 import type { ListModelsOptions, ProviderStatus } from './models.ts';
+import { installPackages, uninstallPackages } from './packages.ts';
 import { type AgentInfo, listAgents, readAgent } from './project.ts';
 import { interrupt, last, listSessions, removeThinking, runAsOwner, send, wait } from './runner.ts';
 import {
@@ -80,8 +81,8 @@ export interface ExtensionContext extends SlopqContext {
   readonly registry: Models;
   readonly messages: readonly AgentMessage[];
   /**
-   * Per-session JSON store; keys are shared across extensions, so use the extension name (the filename
-   * without its suffix).
+   * Per-session JSON store; keys are shared across extensions, so use the extension name: the file name
+   * without its suffix in a package's `extensions/` directory.
    */
   readonly data: ExtensionData;
   /**
@@ -242,6 +243,8 @@ export function createSlopq(session?: SessionConfig | Session) {
       return login(registry, provider, interaction, options);
     },
     logout,
+    install: installPackages,
+    uninstall: uninstallPackages,
     async models(provider?: string, options: ListModelsOptions = {}): Promise<string[]> {
       const { listModels } = await import('./models.ts');
       const { registry } = await loadRuntime();

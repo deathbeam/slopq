@@ -15,9 +15,9 @@ import test from 'node:test';
 
 import { fauxAssistantMessage, fauxText, fauxThinking } from '@earendil-works/pi-ai';
 
-import { clear } from '../src/api.ts';
-import { last, listSessions, readSessionState, send } from '../src/runner.ts';
-import { createSession, loadSession, sessionDir } from '../src/session.ts';
+import { clear } from '../packages/slopq/src/api.ts';
+import { last, listSessions, readSessionState, send } from '../packages/slopq/src/runner.ts';
+import { createSession, loadSession, sessionDir } from '../packages/slopq/src/session.ts';
 import { firstText, holdRunnerLock, home, localHome, until, withEnv } from './support/home.ts';
 import { session, running, liveText, rejects } from './support/runner-helpers.ts';
 

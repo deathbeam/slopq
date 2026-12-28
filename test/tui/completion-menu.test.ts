@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { createSession } from '../../src/session.ts';
+import { createSession } from '../../packages/slopq/src/session.ts';
 import {
   attached,
   erase,

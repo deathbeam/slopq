@@ -17,9 +17,9 @@ import { stripVTControlCharacters as plain } from 'node:util';
 
 import { fauxAssistantMessage } from '@earendil-works/pi-ai';
 
-import { listSessions, send, wait } from '../src/runner.ts';
-import { createSession, loadSession, sessionDir } from '../src/session.ts';
-import { Transcript } from '../src/tui/transcript.ts';
+import { listSessions, send, wait } from '../packages/slopq/src/runner.ts';
+import { createSession, loadSession, sessionDir } from '../packages/slopq/src/session.ts';
+import { Transcript } from '../packages/slopq/src/tui/transcript.ts';
 import { firstText, holdRunnerLock, home, localHome, until, withEnv } from './support/home.ts';
 import { session, running, liveText, rejects } from './support/runner-helpers.ts';
 
@@ -148,14 +148,14 @@ test('missing cwd, model and runner startup failures are visible and release own
   assert.deepEqual(s.json(gone, 'status'), { state: 'idle' });
   assert.equal(s.ok(['wait', gone]), '');
   s.fake();
-  const bad = s.ok(['new', '--model', 'unknown/model']).trim();
+  const bad = s.ok(['new', '--model', 'faux/missing']).trim();
   s.ok(['send', bad, 'fail']);
   delete s.env.NODE_OPTIONS;
   rejects(s, /Unknown model/, bad);
   assert.ok(s.unlocked(bad));
   assert.match(s.cli(['clear', bad]).stderr, /busy/);
   assert.deepEqual(s.events(bad), [
-    { seq: 1, type: 'error', message: 'Unknown model: unknown/model' },
+    { seq: 1, type: 'error', message: 'Unknown model: faux/missing' },
   ]);
   assert.equal(s.pending(bad).length, 1);
   assert.match(s.ok(['ls']), new RegExp(`^${bad}\\tdefault\\terror\\t`, 'm'));

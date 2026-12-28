@@ -5,8 +5,8 @@ import test from 'node:test';
 
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai';
 
-import { createRuntime } from '../../../src/extensions.ts';
-import { loadCachedModels } from '../../../src/models.ts';
+import { createRuntime } from '../../../packages/slopq/src/extensions.ts';
+import { loadCachedModels } from '../../../packages/slopq/src/models.ts';
 import { localHome } from '../../support/home.ts';
 import {
   cacheDirectory,
@@ -19,7 +19,7 @@ import {
 test('InferHub maps verified metadata, aliases, limits and reasoning with stored keys', async (t) => {
   const h = localHome(t);
   h.env.INFERHUB_API_KEY = 'env-inferhub-secret';
-  const { FileCredentialStore } = await import('../../../src/models.ts');
+  const { FileCredentialStore } = await import('../../../packages/slopq/src/models.ts');
   await new FileCredentialStore().modify('inferhub', async () => ({
     type: 'api_key',
     key: 'stored-inferhub-secret',

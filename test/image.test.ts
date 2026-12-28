@@ -7,9 +7,9 @@ import test from 'node:test';
 import { contentText, fauxAssistantMessage } from '@earendil-works/pi-ai';
 import { slopq } from 'slopq';
 
-import { createSlopq } from '../src/api.ts';
-import { loadImage } from '../src/image.ts';
-import { loadSession, type SessionMessage } from '../src/session.ts';
+import { createSlopq } from '../packages/slopq/src/api.ts';
+import { loadImage } from '../packages/slopq/src/image.ts';
+import { loadSession, type SessionMessage } from '../packages/slopq/src/session.ts';
 import { faux } from './support/faux.ts';
 import { holdRunnerLock, localHome } from './support/home.ts';
 

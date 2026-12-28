@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
 import { slopq } from 'slopq';
 
-import { createSession, sessionConfig } from '../src/session.ts';
+import { createSession, sessionConfig } from '../packages/slopq/src/session.ts';
 import { attached } from './support/attach-helpers.ts';
 import { bin, home, localHome, scriptSync, until, writeAgent } from './support/home.ts';
 
@@ -23,6 +23,71 @@ test('CLI and API reject missing models even with old selection env vars and wri
   await assert.rejects(sessionConfig(), guidance);
   await assert.rejects(slopq.run('hello'), guidance);
   assert.ok(!existsSync(env.XDG_STATE_HOME));
+});
+
+test('missing tools and providers fail early with slopq install guidance', (t) => {
+  const h = home(t, { packages: false });
+  const tools =
+    'Agent "worker" is missing tools: bash, plan_get; install the packages that provide them with slopq install <package>';
+  for (const args of [
+    ['new', '--agent', 'worker'],
+    ['run', 'hello', '--agent', 'worker'],
+  ])
+    assert.equal(h.fail(args), `slopq: ${tools}\n`);
+  assert.ok(!existsSync(h.env.XDG_STATE_HOME));
+  assert.equal(
+    h.fail(['run', 'hello', '--model', 'combo/cheap']),
+    'slopq: Provider "combo" is not registered; install the package that provides it with slopq install <package>\n',
+  );
+  h.fake();
+  assert.equal(
+    h.fail(['run', 'hello', '--model', 'faux/missing']),
+    'slopq: Unknown model: faux/missing\n',
+  );
+  assert.ok(!existsSync(h.env.XDG_STATE_HOME));
+});
+
+test('a session with an unregistered provider fails through send and wait', async (t) => {
+  const h = home(t, { packages: false });
+  const id = h.ok(['new', '--model', 'combo/cheap']).trim();
+  h.ok(['send', id, 'hello']);
+  assert.equal(
+    h.fail(['wait', id]),
+    'slopq: Provider "combo" is not registered; install the package that provides it with slopq install <package>\n',
+  );
+});
+
+test('sessions with missing tools remain readable and work after installing the tool package', async (t) => {
+  const h = home(t);
+  h.fake();
+  const id = h.ok(['new', '--agent', 'worker', '--model', 'faux/faux-1']).trim();
+  h.markUsed(id);
+  h.ok(['uninstall', '@slopq/bash']);
+  const missing =
+    'Agent "worker" is missing tools: bash; install the packages that provide them with slopq install <package>';
+  assert.match(h.ok(['ls']), new RegExp(`^${id}\tworker\tidle`, 'm'));
+  assert.equal(h.ok(['messages', id]), '');
+  assert.ok(h.ok(['events', id]).includes('text_delta'));
+  h.ok(['send', id, 'hello']);
+  assert.equal(h.fail(['wait', id]), `slopq: ${missing}\n`);
+  const events = h
+    .ok(['events', id])
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line) as { type: string; message?: string });
+  assert.equal(events.find((event) => event.type === 'error')?.message, missing);
+  h.extension(
+    'bash.mjs',
+    `export default api => api.registerTool({
+      name: 'bash', description: 'Restore bash', parameters: { type: 'object', properties: {} },
+      async execute() { return { content: [{ type: 'text', text: 'ok' }] }; },
+    });`,
+  );
+  h.ok(['send', id, 'again']);
+  h.ok(['wait', id]);
+  assert.equal(h.ok(['last', id]), 'again\n');
+  rmSync(h.path(id), { recursive: true, force: true });
+  assert.equal(h.ok(['ls']), '');
 });
 
 test('prompt prints the composed prompt without a model or session', async (t) => {

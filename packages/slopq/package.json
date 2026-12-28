@@ -1,0 +1,47 @@
+{
+  "name": "slopq",
+  "version": "0.0.1",
+  "description": "Scriptable agent sessions that live in files: drive them from a shell, a script or another agent, with no daemon",
+  "keywords": [
+    "agent",
+    "ai",
+    "cli",
+    "llm",
+    "sessions"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/deathbeam/slopq.git",
+    "directory": "packages/slopq"
+  },
+  "bin": {
+    "slopq": "bin/slopq.ts"
+  },
+  "files": [
+    "bin",
+    "src",
+    "agents",
+    "README.md",
+    "LICENSE"
+  ],
+  "os": [
+    "linux"
+  ],
+  "type": "module",
+  "exports": "./src/index.ts",
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@earendil-works/pi-agent-core": "1.12.0",
+    "@earendil-works/pi-ai": "1.12.0",
+    "@earendil-works/pi-tui": "1.12.0",
+    "chrono-node": "2.10.3",
+    "commander": "15.1.0",
+    "yaml": "^2.9.1"
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24.3.0"
+  }
+}

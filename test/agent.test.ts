@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import test from 'node:test';
 
-import { run } from '../src/agent.ts';
-import { createRuntime } from '../src/extensions.ts';
-import { sessionConfig } from '../src/session.ts';
+import { run } from '../packages/slopq/src/agent.ts';
+import { createRuntime } from '../packages/slopq/src/extensions.ts';
+import { sessionConfig } from '../packages/slopq/src/session.ts';
 import { localHome } from './support/home.ts';
 
 test('run is stateless, accepts a signal and never installs process handlers', async (t) => {

@@ -13,7 +13,12 @@ import {
 
 import { createSlopq, type ExtensionContext } from './api.ts';
 import { readSettings } from './config.ts';
-import { bindTools, type BeforeModelCallContext, type Runtime } from './extensions.ts';
+import {
+  bindTools,
+  checkRuntime,
+  type BeforeModelCallContext,
+  type Runtime,
+} from './extensions.ts';
 import { loadImages, repairAndReadLog, saveImages } from './log.ts';
 import { loadCachedModels } from './models.ts';
 import { readRetrySettings, streamWithRetry } from './retry.ts';
@@ -38,7 +43,7 @@ async function buildAgent(
   notify: (notice: Notice) => void = () => {},
   sessionId = 'id' in session ? session.id : randomUUID(),
 ) {
-  if (runtime.errors[0]) throw runtime.errors[0];
+  checkRuntime(session, runtime);
   if (!session.model)
     throw new Error('Select a model with --model provider/model or configure the agent');
   const retry = readRetrySettings(readSettings()); // Fail before the runner commits input.
@@ -60,14 +65,9 @@ async function buildAgent(
   const available = bindTools(runtime.tools, ctx);
   await loadCachedModels(registry);
   const slash = session.model.indexOf('/');
-  const provider = session.model.slice(0, slash);
-  const model = registry.getModel(provider, session.model.slice(slash + 1));
+  const model = registry.getModel(session.model.slice(0, slash), session.model.slice(slash + 1));
   if (!model) throw new Error(`Unknown model: ${session.model}`);
-  const tools = session.tools.map((name) => {
-    const tool = available.get(name);
-    if (!tool) throw new Error(`Unknown tool: ${name}`);
-    return tool;
-  });
+  const tools = session.tools.map((name) => available.get(name)!);
   const dir = 'id' in session ? sessionDir(sessionId) : undefined;
   const history = dir && join(dir, 'messages.jsonl');
   const messages: SessionMessage[] = history

@@ -22,8 +22,8 @@ import {
 } from '@earendil-works/pi-ai';
 import { isMissing, parseModel, slopq } from 'slopq';
 
-import { run } from '../src/agent.ts';
-import { createRuntime } from '../src/extensions.ts';
+import { run } from '../packages/slopq/src/agent.ts';
+import { createRuntime } from '../packages/slopq/src/extensions.ts';
 import {
   createSession,
   cwdKey,
@@ -32,7 +32,7 @@ import {
   type SessionMeta,
   sessionConfig,
   sessionsDir,
-} from '../src/session.ts';
+} from '../packages/slopq/src/session.ts';
 import { freshAgent } from './support/agent.ts';
 import { faux } from './support/faux.ts';
 import { gitProject, home, localHome, withEnvironment, writeAgent } from './support/home.ts';
@@ -247,8 +247,6 @@ test('message_end commits full tool data and replays under a single role baselin
   t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 0, 2, 12).getTime() });
   const agentFile = join(agentDir, 'tester.md');
   writeFileSync(agentFile, '---\nmodel: faux/faux-1\ntools: [echo]\n---\nOriginal prompt');
-  const id = ok(['new', '--agent', 'tester']).trim();
-  writeFileSync(agentFile, 'Changed prompt');
   extension(
     'echo.mjs',
     `export default api => api.registerTool({
@@ -257,6 +255,8 @@ test('message_end commits full tool data and replays under a single role baselin
     execute: async (_, args) => ({ content: [{type: 'text', text: args.text}], details: { done: true } }),
   })`,
   );
+  const id = ok(['new', '--agent', 'tester']).trim();
+  writeFileSync(agentFile, 'Changed prompt');
   faux.setResponses([
     fauxAssistantMessage(fauxToolCall('echo', { text: 'result' }), { stopReason: 'toolUse' }),
     fauxAssistantMessage('answer'),

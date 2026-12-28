@@ -8,8 +8,8 @@ import test, { type TestContext } from 'node:test';
 import type { AgentEvent, AgentToolResult } from '@earendil-works/pi-agent-core';
 import { fauxAssistantMessage, fauxToolCall, type JsonObject } from '@earendil-works/pi-ai';
 
-import { sessionConfig } from '../src/session.ts';
-import { capText, capToolResult, createOutputCollector } from '../src/truncate.ts';
+import { sessionConfig } from '../packages/slopq/src/session.ts';
+import { capText, capToolResult, createOutputCollector } from '../packages/slopq/src/truncate.ts';
 import { freshAgent } from './support/agent.ts';
 import { faux } from './support/faux.ts';
 import { localHome } from './support/home.ts';

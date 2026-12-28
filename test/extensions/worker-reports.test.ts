@@ -5,8 +5,8 @@ import test from 'node:test';
 
 import { type ToolCall } from '@earendil-works/pi-ai';
 
-import { send } from '../../src/runner.ts';
-import { createSession, loadSession } from '../../src/session.ts';
+import { send } from '../../packages/slopq/src/runner.ts';
+import { createSession, loadSession } from '../../packages/slopq/src/session.ts';
 import { firstText, gitProject, until, withEnv, writeAgent } from '../support/home.ts';
 import { call, reports, toolHome, toolText, workerById } from '../support/tool-helpers.ts';
 
