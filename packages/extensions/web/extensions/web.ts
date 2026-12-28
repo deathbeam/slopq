@@ -1,4 +1,4 @@
-import { appendTruncationNote, type ExtensionAPI } from 'slopq';
+import { appendTruncationNote, type ExtensionAPI } from '@slopq/cli';
 
 const defaultMaxChars = 50_000;
 const dateDescription = 'Date (YYYY-MM-DD), ISO timestamp, or relative delta like 7d, 30min.';

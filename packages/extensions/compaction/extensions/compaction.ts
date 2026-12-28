@@ -28,7 +28,7 @@ import {
   streamWithRetry,
   withCompletion,
   withSignal,
-} from 'slopq';
+} from '@slopq/cli';
 
 const VERSION = 1;
 const KEY = 'compaction';

@@ -5,11 +5,11 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { contentText, fauxAssistantMessage } from '@earendil-works/pi-ai';
-import { slopq } from 'slopq';
+import { slopq } from '@slopq/cli';
 
-import { createSlopq } from '../packages/slopq/src/api.ts';
-import { loadImage } from '../packages/slopq/src/image.ts';
-import { loadSession, type SessionMessage } from '../packages/slopq/src/session.ts';
+import { createSlopq } from '../packages/cli/src/api.ts';
+import { loadImage } from '../packages/cli/src/image.ts';
+import { loadSession, type SessionMessage } from '../packages/cli/src/session.ts';
 import { faux } from './support/faux.ts';
 import { holdRunnerLock, localHome } from './support/home.ts';
 

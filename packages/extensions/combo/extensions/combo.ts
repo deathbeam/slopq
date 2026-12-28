@@ -11,7 +11,7 @@ import {
 } from '@earendil-works/pi-ai';
 import { isRecord } from '@earendil-works/pi-ai/api/json-request';
 import { MODEL_THINKING_LEVELS } from '@earendil-works/pi-ai/providers/model-schema';
-import { attemptStream, type ExtensionAPI, parseModel, readSettings } from 'slopq';
+import { attemptStream, type ExtensionAPI, parseModel, readSettings } from '@slopq/cli';
 
 const COOLDOWN_MS = 60_000;
 const cooldowns = new Map<string, number>();

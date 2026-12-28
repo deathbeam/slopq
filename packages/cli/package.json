@@ -1,5 +1,5 @@
 {
-  "name": "slopq",
+  "name": "@slopq/cli",
   "version": "0.0.1",
   "description": "Scriptable agent sessions that live in files: drive them from a shell, a script or another agent, with no daemon",
   "keywords": [
@@ -13,7 +13,7 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/deathbeam/slopq.git",
-    "directory": "packages/slopq"
+    "directory": "packages/cli"
   },
   "bin": {
     "slopq": "bin/slopq.ts"

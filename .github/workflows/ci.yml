@@ -30,7 +30,7 @@ jobs:
         run: |
           prefix=$(mktemp -d)
           home=$(mktemp -d)
-          npm install --global --prefix "$prefix" ./slopq-[0-9]*.tgz
+          npm install --global --prefix "$prefix" ./slopq-cli-[0-9]*.tgz
           HOME="$home" "$prefix/bin/slopq" --help
           HOME="$home" "$prefix/bin/slopq" install ./slopq-usage-[0-9]*.tgz
           HOME="$home" "$prefix/bin/slopq" --help | grep -q '^  usage '

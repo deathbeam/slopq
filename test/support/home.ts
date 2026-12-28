@@ -22,14 +22,14 @@ import { promisify } from 'node:util';
 
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 
-import { createRuntime } from '../../packages/slopq/src/extensions.ts';
-import { createEventWriter } from '../../packages/slopq/src/log.ts';
+import { createRuntime } from '../../packages/cli/src/extensions.ts';
+import { createEventWriter } from '../../packages/cli/src/log.ts';
 import type {
   SessionEvent,
   SessionMessage,
   SessionMeta,
   SessionStatus,
-} from '../../packages/slopq/src/session.ts';
+} from '../../packages/cli/src/session.ts';
 
 interface SessionFiles {
   meta: SessionMeta;
@@ -42,7 +42,7 @@ interface Logs {
 }
 
 export const noFetch = `globalThis.fetch = async (url) => { throw new Error('unexpected fetch ' + String(url)); };`;
-export const bin = fileURLToPath(new URL('../../packages/slopq/bin/slopq.ts', import.meta.url));
+export const bin = fileURLToPath(new URL('../../packages/cli/bin/slopq.ts', import.meta.url));
 const workspacePackages = fileURLToPath(new URL('../../packages/extensions/', import.meta.url));
 
 const exec = promisify(execFile);

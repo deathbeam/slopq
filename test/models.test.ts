@@ -15,9 +15,9 @@ import { pathToFileURL } from 'node:url';
 
 import { createProvider, fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai';
 
-import { run } from '../packages/slopq/src/agent.ts';
-import { cacheDir, stateDir } from '../packages/slopq/src/config.ts';
-import { createRuntime } from '../packages/slopq/src/extensions.ts';
+import { run } from '../packages/cli/src/agent.ts';
+import { cacheDir, stateDir } from '../packages/cli/src/config.ts';
+import { createRuntime } from '../packages/cli/src/extensions.ts';
 import {
   builtins,
   createRegistry,
@@ -25,8 +25,8 @@ import {
   FileModelsStore,
   listModels,
   loadCachedModels,
-} from '../packages/slopq/src/models.ts';
-import { sessionConfig } from '../packages/slopq/src/session.ts';
+} from '../packages/cli/src/models.ts';
+import { sessionConfig } from '../packages/cli/src/session.ts';
 import { freshAgent } from './support/agent.ts';
 import { barrierScript, home, localHome, noFetch, runChild, until } from './support/home.ts';
 import {
@@ -200,7 +200,7 @@ test('concurrent explicit refreshes leave one complete cache file', async (t) =>
   const h = home(t);
   const ready = join(h.env.HOME, 'ready');
   const counter = join(h.env.HOME, 'fetch-count');
-  const url = import.meta.resolve('../packages/slopq/src/index.ts');
+  const url = import.meta.resolve('../packages/cli/src/index.ts');
   function script(index: number) {
     return `
     import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';

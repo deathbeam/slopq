@@ -1,4 +1,3 @@
-import { Option } from 'commander';
 import {
   type CommandContext,
   type ExtensionAPI,
@@ -6,7 +5,8 @@ import {
   formatTokens,
   parseWhen,
   table,
-} from 'slopq';
+} from '@slopq/cli';
+import { Option } from 'commander';
 
 interface UsageRow {
   model: string;

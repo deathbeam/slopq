@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { type Api, createProvider, type Model, type StreamOptions } from '@earendil-works/pi-ai';
 import { isRecord } from '@earendil-works/pi-ai/api/json-request';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/compat';
-import { type ExtensionAPI, sessionData } from 'slopq';
+import { type ExtensionAPI, sessionData } from '@slopq/cli';
 
 const API = 'openai-completions';
 const MODELS_URL = 'https://opencode.ai/inference/v1/models';

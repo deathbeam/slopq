@@ -6,9 +6,9 @@ import { stripVTControlCharacters as plain } from 'node:util';
 import type { JsonObject } from '@earendil-works/pi-ai';
 import { getCapabilities, setCapabilities, Text, visibleWidth } from '@earendil-works/pi-tui';
 
-import { parseRecords } from '../../packages/slopq/src/log.ts';
-import type { SessionEvent } from '../../packages/slopq/src/session.ts';
-import { Panel, Transcript } from '../../packages/slopq/src/tui/transcript.ts';
+import { parseRecords } from '../../packages/cli/src/log.ts';
+import type { SessionEvent } from '../../packages/cli/src/session.ts';
+import { Panel, Transcript } from '../../packages/cli/src/tui/transcript.ts';
 import { home } from '../support/home.ts';
 import {
   assistant,

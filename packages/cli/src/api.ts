@@ -118,7 +118,7 @@ async function* readRecords<T extends LogRecord>(file: string, { follow, signal 
   }
 }
 
-// Importing slopq must not load extensions.
+// Importing @slopq/cli must not load extensions.
 async function loadRuntime() {
   const { getRuntime } = await import('./extensions.ts');
   return getRuntime();

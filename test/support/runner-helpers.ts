@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { TestContext } from 'node:test';
 import { promisify } from 'node:util';
 
-import type { SessionStatus } from '../../packages/slopq/src/session.ts';
+import type { SessionStatus } from '../../packages/cli/src/session.ts';
 import { bin, home, until } from './home.ts';
 
 export const gate = `--import=${new URL('./gate-fixture.ts', import.meta.url)}`;

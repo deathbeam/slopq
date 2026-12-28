@@ -10,15 +10,15 @@ import {
   fauxToolCall,
 } from '@earendil-works/pi-ai';
 
-import { run } from '../packages/slopq/src/agent.ts';
-import type { Runtime } from '../packages/slopq/src/extensions.ts';
-import { builtins } from '../packages/slopq/src/models.ts';
+import { run } from '../packages/cli/src/agent.ts';
+import type { Runtime } from '../packages/cli/src/extensions.ts';
+import { builtins } from '../packages/cli/src/models.ts';
 import {
   createSession,
   type SessionOptions,
   sessionConfig,
   sessionsDir,
-} from '../packages/slopq/src/session.ts';
+} from '../packages/cli/src/session.ts';
 import { bin, freshRuntime, home, localHome, scriptSync, writeAgent } from './support/home.ts';
 import { cliAt } from './support/packages.ts';
 import { call, directTools, runTool, toolHome } from './support/tool-helpers.ts';

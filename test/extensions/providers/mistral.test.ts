@@ -13,10 +13,10 @@ import {
   type StreamOptions,
 } from '@earendil-works/pi-ai';
 
-import { run } from '../../../packages/slopq/src/agent.ts';
-import { createRuntime } from '../../../packages/slopq/src/extensions.ts';
-import { createRegistry, loadCachedModels } from '../../../packages/slopq/src/models.ts';
-import { createSession, sessionConfig } from '../../../packages/slopq/src/session.ts';
+import { run } from '../../../packages/cli/src/agent.ts';
+import { createRuntime } from '../../../packages/cli/src/extensions.ts';
+import { createRegistry, loadCachedModels } from '../../../packages/cli/src/models.ts';
+import { createSession, sessionConfig } from '../../../packages/cli/src/session.ts';
 import { freshAgent } from '../../support/agent.ts';
 import { localHome, runChild } from '../../support/home.ts';
 import {
@@ -267,7 +267,7 @@ test('named sessions persist Mistral affinity across fresh runtimes and processe
   );
   assert.equal(JSON.parse(stored), affinity);
 
-  const source = import.meta.resolve('../../../packages/slopq/src/extensions.ts');
+  const source = import.meta.resolve('../../../packages/cli/src/extensions.ts');
   const script = `
     import { createRuntime } from ${JSON.stringify(source)};
     globalThis.fetch = async (_input, init) => {
@@ -317,7 +317,7 @@ test('one-off Mistral affinity is process-local and rotates in a fresh process',
   );
   assert.equal(existsSync(h.env.XDG_STATE_HOME), false);
 
-  const source = import.meta.resolve('../../../packages/slopq/src/extensions.ts');
+  const source = import.meta.resolve('../../../packages/cli/src/extensions.ts');
   const output = await runChild(
     h.env,
     `

@@ -4,7 +4,7 @@ import { arch, platform, release } from 'node:os';
 import { type Api, createProvider, type Model, type StreamOptions } from '@earendil-works/pi-ai';
 import { isRecord } from '@earendil-works/pi-ai/api/json-request';
 import { mistralConversationsApi } from '@earendil-works/pi-ai/compat';
-import { type ExtensionAPI, sessionData } from 'slopq';
+import { type ExtensionAPI, sessionData } from '@slopq/cli';
 
 const API = 'mistral-conversations';
 const BASE_URL = 'https://api.mistral.ai';

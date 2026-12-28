@@ -27,9 +27,9 @@ import {
   type OAuthAuth,
 } from '@earendil-works/pi-ai';
 
-import { stateDir } from '../packages/slopq/src/config.ts';
-import { withFileLock } from '../packages/slopq/src/lock.ts';
-import { createRegistry, FileCredentialStore } from '../packages/slopq/src/models.ts';
+import { stateDir } from '../packages/cli/src/config.ts';
+import { withFileLock } from '../packages/cli/src/lock.ts';
+import { createRegistry, FileCredentialStore } from '../packages/cli/src/models.ts';
 import { authPath, fakeProvider, writeAuth } from './support/auth-fixture.ts';
 import {
   barrierScript,
@@ -42,7 +42,7 @@ import {
 } from './support/home.ts';
 
 const pi = import.meta.resolve('@earendil-works/pi-ai');
-const authUrl = new URL('../packages/slopq/src/models.ts', import.meta.url).href;
+const authUrl = new URL('../packages/cli/src/models.ts', import.meta.url).href;
 
 function lockPath(env: NodeJS.ProcessEnv) {
   return `${authPath(env)}.lock`;

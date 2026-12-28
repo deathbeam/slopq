@@ -7,14 +7,14 @@ import test from 'node:test';
 
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 
-import { clear, createSlopq } from '../packages/slopq/src/api.ts';
-import { listSessions, readSessionState, send, wait } from '../packages/slopq/src/runner.ts';
+import { clear, createSlopq } from '../packages/cli/src/api.ts';
+import { listSessions, readSessionState, send, wait } from '../packages/cli/src/runner.ts';
 import {
   createSession,
   loadSession,
   type SessionMessage,
   sessionDir,
-} from '../packages/slopq/src/session.ts';
+} from '../packages/cli/src/session.ts';
 import {
   firstText,
   holdRunnerLock,

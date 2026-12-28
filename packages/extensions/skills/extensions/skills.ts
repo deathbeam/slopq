@@ -10,7 +10,7 @@ import {
   requireDirectory,
   table,
   walkFiles,
-} from 'slopq';
+} from '@slopq/cli';
 
 interface SkillInfo {
   id: string;

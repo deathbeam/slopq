@@ -15,7 +15,8 @@ process.chdir(join(import.meta.dirname, '..'));
 
 function isSlopqBuild(dir: string) {
   const path = join(dir, 'package.json');
-  return existsSync(path) && JSON.parse(readFileSync(path, 'utf8')).name === 'slopq';
+  const name = existsSync(path) && JSON.parse(readFileSync(path, 'utf8')).name;
+  return name === '@slopq/cli' || name === 'slopq';
 }
 
 function buildManifest(source: Record<string, unknown>) {
@@ -38,6 +39,7 @@ if (
   existsSync('dist') &&
   readdirSync('dist').length &&
   !isSlopqBuild('dist') &&
+  !isSlopqBuild(join('dist', 'cli')) &&
   !isSlopqBuild(join('dist', 'slopq'))
 ) {
   throw new Error('Not a slopq build: dist');
@@ -47,7 +49,7 @@ rmSync('dist', { recursive: true, force: true });
 execFileSync('tsc', ['-p', 'tsconfig.build.json'], { stdio: 'inherit' });
 
 const packageDirs = [
-  join('packages', 'slopq'),
+  join('packages', 'cli'),
   ...readdirSync(join('packages', 'extensions'), { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => join('packages', 'extensions', entry.name)),

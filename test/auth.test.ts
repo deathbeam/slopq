@@ -13,11 +13,11 @@ import type {
   OAuthAuth,
   Provider,
 } from '@earendil-works/pi-ai';
-import { slopq } from 'slopq';
+import { slopq } from '@slopq/cli';
 
-import { login as authLogin, type LoginOptions } from '../packages/slopq/src/auth.ts';
-import { createRuntime } from '../packages/slopq/src/extensions.ts';
-import { builtins } from '../packages/slopq/src/models.ts';
+import { login as authLogin, type LoginOptions } from '../packages/cli/src/auth.ts';
+import { createRuntime } from '../packages/cli/src/extensions.ts';
+import { builtins } from '../packages/cli/src/models.ts';
 import {
   apiKeyAuth,
   authPath,
@@ -30,7 +30,7 @@ import {
 } from './support/auth-fixture.ts';
 import { bin, home, localHome, runChild, until } from './support/home.ts';
 
-const modelsUrl = new URL('../packages/slopq/src/models.ts', import.meta.url).href;
+const modelsUrl = new URL('../packages/cli/src/models.ts', import.meta.url).href;
 
 async function freshLogin(
   provider: string,
@@ -805,7 +805,7 @@ test('PTY close removes every stdin listener and restores raw mode', async (t) =
   const script = join(h.env.HOME, 'listeners.mjs');
   writeFileSync(
     script,
-    `import { createTerminalInteraction } from ${JSON.stringify(new URL('../packages/slopq/src/tui/auth-prompt.ts', import.meta.url).href)};
+    `import { createTerminalInteraction } from ${JSON.stringify(new URL('../packages/cli/src/tui/auth-prompt.ts', import.meta.url).href)};
 const before = process.stdin.listenerCount('data');
 const interaction = createTerminalInteraction();
 const during = process.stdin.listenerCount('data');
@@ -925,7 +925,7 @@ test('providers API and CLI list configured auth without refreshing tokens or le
   const h = home(t);
   h.env.TEST_API_KEY = 'SECRET-ENV-KEY';
   const fixture = new URL('./support/auth-fixture.ts', import.meta.url).href;
-  const models = new URL('../packages/slopq/src/models.ts', import.meta.url).href;
+  const models = new URL('../packages/cli/src/models.ts', import.meta.url).href;
   h.preload(`import { builtins } from ${JSON.stringify(models)};
     import { fakeProvider } from ${JSON.stringify(fixture)};
     const oauth = { name: 'Failing refresh OAuth', async login() { throw new Error('unused'); },
@@ -967,7 +967,7 @@ test('providers API and CLI list configured auth without refreshing tokens or le
 test('providers CLI aligns columns in a PTY without tabs or secrets', async (t) => {
   const h = setupCli(t);
   const fixture = new URL('./support/auth-fixture.ts', import.meta.url).href;
-  const models = new URL('../packages/slopq/src/models.ts', import.meta.url).href;
+  const models = new URL('../packages/cli/src/models.ts', import.meta.url).href;
   h.preload(`import { builtins } from ${JSON.stringify(models)};
     import { fakeProvider } from ${JSON.stringify(fixture)};
     const oauth = { name: 'TTY OAuth', async login() { throw new Error('unused'); },

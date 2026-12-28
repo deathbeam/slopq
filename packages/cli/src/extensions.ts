@@ -190,9 +190,9 @@ export function bindTools(tools: ReadonlyMap<string, RegisteredTool>, ctx: Exten
   return bound;
 }
 
-const ownSpecifier = /^(?:slopq|@earendil-works\/pi-ai)(?:\/|$)/;
+const ownSpecifier = /^(?:@slopq\/cli|@earendil-works\/pi-ai)(?:\/|$)/;
 
-// Extensions live outside this package, so resolve both slopq packages to the running copies.
+// Extensions live outside this package, so resolve both packages to the running copies.
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (ownSpecifier.test(specifier)) {

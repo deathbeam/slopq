@@ -36,11 +36,10 @@ import {
 import { isRecord } from '@earendil-works/pi-ai/api/json-request';
 import { estimateContextTokens } from '@earendil-works/pi-ai/utils/estimate';
 
-import { compact } from '../../packages/extensions/compaction/extensions/compaction.ts';
-import { run } from '../../packages/slopq/src/agent.ts';
-import { clear, withSession as ownSession } from '../../packages/slopq/src/api.ts';
-import { createRuntime, type Runtime } from '../../packages/slopq/src/extensions.ts';
-import { send } from '../../packages/slopq/src/runner.ts';
+import { run } from '../../packages/cli/src/agent.ts';
+import { clear, withSession as ownSession } from '../../packages/cli/src/api.ts';
+import { createRuntime, type Runtime } from '../../packages/cli/src/extensions.ts';
+import { send } from '../../packages/cli/src/runner.ts';
 import {
   createSession,
   loadSession,
@@ -48,7 +47,8 @@ import {
   type SessionConfig,
   type SessionMessage,
   sessionDir,
-} from '../../packages/slopq/src/session.ts';
+} from '../../packages/cli/src/session.ts';
+import { compact } from '../../packages/extensions/compaction/extensions/compaction.ts';
 import { freshAgent } from '../support/agent.ts';
 import { freshRuntime, holdRunnerLock, until } from '../support/home.ts';
 import {

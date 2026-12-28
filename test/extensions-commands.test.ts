@@ -3,10 +3,10 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 
-import { slopq } from 'slopq';
+import { slopq } from '@slopq/cli';
 
-import { login as authLogin } from '../packages/slopq/src/auth.ts';
-import { createRuntime } from '../packages/slopq/src/extensions.ts';
+import { login as authLogin } from '../packages/cli/src/auth.ts';
+import { createRuntime } from '../packages/cli/src/extensions.ts';
 import { readAuth, scriptedInteraction, writeAuth } from './support/auth-fixture.ts';
 import { bin, home, localHome, runChild, scriptSync, until } from './support/home.ts';
 import { emptyPlan, writePlan } from './support/plan-fixture.ts';
@@ -298,7 +298,7 @@ test('CLI help and ls load extensions but importing slopq waits for the first op
     `import {appendFileSync} from 'node:fs';
     export default () => appendFileSync('loads','x');`,
   );
-  const load = `import { slopq } from '${import.meta.resolve('slopq')}';`;
+  const load = `import { slopq } from '${import.meta.resolve('@slopq/cli')}';`;
   await runChild(h.env, load);
   assert.equal(existsSync(log), false);
   await runChild(h.env, `${load} await slopq.models();`);
@@ -493,7 +493,7 @@ test('using slopq while registering fails with the extension name', async (t) =>
   const id = h.cli(['new', '--model', 'faux/faux-1']).stdout.trim();
   h.extension(
     'early.mjs',
-    `import { slopq } from 'slopq'; export default async () => { await slopq.models(); };`,
+    `import { slopq } from '@slopq/cli'; export default async () => { await slopq.models(); };`,
   );
   const expected = /early\.mjs: Cannot use slopq while extensions are registering/;
   const listed = h.cli(['ls']);
@@ -509,7 +509,7 @@ test('using slopq while registering fails with the extension name', async (t) =>
 
   h.extension(
     'early.mjs',
-    `import { slopq } from 'slopq';
+    `import { slopq } from '@slopq/cli';
      export default () => {
        setTimeout(async () => console.log('later ' + Array.isArray(await slopq.models())), 1500);
      };`,

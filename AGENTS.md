@@ -9,35 +9,35 @@ npm run check                      # types, lint and formatting
 npm run fix                        # apply formatting and safe lint fixes
 npm test                           # full suite
 node --test test/runner-wait.test.ts    # one file
-node packages/slopq/bin/slopq.ts --help           # run from source, no build step
+node packages/cli/bin/slopq.ts --help           # run from source, no build step
 ```
 
 A change is done when `npm run check` and `npm test` both pass. Do not format or order code by hand. Run `npm run fix`, then fix only what it still reports.
 
 ## Where code goes
 
-- `packages/slopq/src/` is the runtime: sessions, runner, agent loop, client. `packages/slopq/agents/` holds the bundled agent prompts, and `slopq` bundles no extensions. Each extension package under `packages/extensions/<name>/` is `@slopq/<name>` and holds `extensions/<name>.ts`, plus optional `agents/` and `skills/`. Put new tools in an extension package.
+- `packages/cli/src/` is the runtime: sessions, runner, agent loop, client. `packages/cli/agents/` holds the bundled agent prompts, and `slopq` bundles no extensions. Each extension package under `packages/extensions/<name>/` is `@slopq/<name>` and holds `extensions/<name>.ts`, plus optional `agents/` and `skills/`. Put new tools in an extension package.
 - If it changes how an agent works, start with a Markdown agent definition or an extension. A planner or orchestrator is an agent with instructions and tools, not a special kind of session.
 - Every operation works without a terminal first. `attach` is only a view over a session: if nobody ever runs it, a shell script or another agent must still be able to do the work and collect the result.
 - Give people, programs and agents the same operations. The CLI, `attach` and extension commands use the JavaScript client, and hosts give built-in and extension commands the same `CommandContext`.
 - A worker is an ordinary session you can inspect and steer directly. In tools and hooks, session operations target direct workers.
 - Sessions are addressed by ID, not by directory: a directory can hold several conversations and one task can span directories. `run` is for a one-off answer. Inbox, messages and events stay on disk, so a viewer can follow a session without owning the runner and an idle session needs no process.
 - Keep pipes useful. `send` and `run` read stdin, and external tools own their UI.
-- Extensions import from `slopq`, the public surface in `packages/slopq/src/index.ts`.
+- Extensions import from `@slopq/cli`, the public surface in `packages/cli/src/index.ts`.
 - Agents get only the tools their frontmatter lists, so a new tool also needs adding to the agents that should have it.
 - Core knows nothing about specific providers, compaction, skills, `AGENTS.md`, `<environment>` or the worker's available-agents section. Provider wire behavior lives in the provider packages under `packages/extensions/`; compaction lives in `packages/extensions/compaction/extensions/compaction.ts` and has no core hook; skills, instructions, environment and the worker's available-agents section live in their extension packages.
 - Extensions load only from installed packages, as the files in each package's `extensions/` directory. The extension name is the filename without its suffix, and installed packages share one name namespace; two packages providing the same name is an error.
 - Slopq never loads extensions from project or home `.agents/` directories. Agents can write to project `.agents/` from inside the sandbox, and extensions run outside it with the user's full permissions.
 - Extension capabilities stay generic: hooks, named system-prompt sections, per-session data and owning a session with `withSession`.
-- Importing `slopq` must not install Node resolver hooks. The client and detached runner load extensions on demand.
-- Only `packages/slopq/bin/slopq.ts` loads `packages/slopq/src/tui/`, for interactive attach and login.
+- Importing `@slopq/cli` must not install Node resolver hooks. The client and detached runner load extensions on demand.
+- Only `packages/cli/bin/slopq.ts` loads `packages/cli/src/tui/`, for interactive attach and login.
 
 ## Rules
 
 - Node runs the TypeScript directly: use erasable syntax only and `.ts` in relative imports.
 - Static imports stay acyclic, including type imports.
 - Place top-level constants by hand above types and functions, except where load-time dependencies or side-effect order require otherwise.
-- Session files are shared between processes. Change them under the existing locks in `packages/slopq/src/lock.ts` and `packages/slopq/src/session.ts`.
+- Session files are shared between processes. Change them under the existing locks in `packages/cli/src/lock.ts` and `packages/cli/src/session.ts`.
 - `meta.json` is authoritative for session ownership and cwd. Listings discover child and cwd entries from symlink names only and never resolve link targets.
 - Core caps executed tool results and tool-thrown errors at 50 KiB plus a marker, with 2 KiB of headroom before cutting. Image blocks, argument-validation errors, blocked calls and hook-thrown errors bypass the cap. Argument-validation errors can echo the full arguments. Tools that stream use `createOutputCollector`: it keeps the end and bounds the spill file at 10 MiB.
 - `bash.wrapper` wraps each bash child, not the runner, so the child gets the session cwd and `SLOPQ_AGENT`. The wrapper owns sandbox policy, and other tools and extensions stay in the slopq process.
@@ -45,7 +45,7 @@ A change is done when `npm run check` and `npm test` both pass. Do not format or
 - `buildSystemPrompt` handlers run in extension name order and see the sections collected so far. They return a record of section names: string values set or replace a section in place, and `null` values remove it. A failed extension load or a thrown handler error fails `new`, `prompt` and `run`; `slopq prompt` fails too rather than print a prompt without its instructions.
 - The `skills` extension opens only with the tool name `bash`, and the worker's available-agents section only with `worker`. A custom replacement tool opens neither.
 - The orchestrator uses `cacheRetention: long` because it waits more than five minutes for workers between turns. Workers keep the default because a long cache would raise their input cost. Compaction summaries use `none`.
-- Overflow detection, event buffering and retry limits stay in `packages/slopq/src/retry.ts`; stream wrappers supply only the overflow callback.
+- Overflow detection, event buffering and retry limits stay in `packages/cli/src/retry.ts`; stream wrappers supply only the overflow callback.
 - `beforeModelCall` handlers run in extension name order (filename without suffix), so a handler whose name sorts after `compaction` can grow the request again.
 - Extensions share one `ctx.data` key namespace, so use the extension name (filename without suffix) as the key.
 - Published extension packages ship JavaScript, because Node does not run TypeScript under `node_modules`. Local packages installed by path stay symlinked, so their `.ts` loads.
@@ -60,7 +60,7 @@ A change is done when `npm run check` and `npm test` both pass. Do not format or
 - Tests run offline: use the faux provider and mocked `fetch`.
 - Give each test a temporary `HOME` and XDG directories, so it never reads real credentials or sessions.
 - Test through the CLI or client where possible. A bug fix starts with a test that fails without it.
-- Test files mirror the source path (`packages/slopq/src/tui/attach.ts` -> `test/tui/attach-lifecycle.test.ts`); split a large one as `<source>-<topic>.test.ts`. Shared helpers live in `test/support/`.
+- Test files mirror the source path (`packages/cli/src/tui/attach.ts` -> `test/tui/attach-lifecycle.test.ts`); split a large one as `<source>-<topic>.test.ts`. Shared helpers live in `test/support/`.
 
 ## Docs
 

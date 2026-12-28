@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { TestContext } from 'node:test';
 import { stripVTControlCharacters as plain } from 'node:util';
 
-import type { SessionMessage } from '../../packages/slopq/src/session.ts';
+import type { SessionMessage } from '../../packages/cli/src/session.ts';
 import { bin, holdRunnerLock, home, until } from './home.ts';
 
 export { plain };

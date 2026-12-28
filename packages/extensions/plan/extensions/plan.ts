@@ -11,7 +11,7 @@ import {
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
-import { type ExtensionAPI, isMissing, table, withCompletion, withFileLock } from 'slopq';
+import { type ExtensionAPI, isMissing, table, withCompletion, withFileLock } from '@slopq/cli';
 
 const STATUSES = ['pending', 'in_progress', 'completed', 'cancelled', 'blocked'] as const;
 

@@ -16,7 +16,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { fauxToolCall } from '@earendil-works/pi-ai';
-import { slopq } from 'slopq';
+import { slopq } from '@slopq/cli';
 
 import { plain, tty } from './support/attach-helpers.ts';
 import { bin, home, localHome, until, writeAgent, writeSkill } from './support/home.ts';
@@ -343,7 +343,7 @@ test('aborting install rejects with the abort error and frees the caller at once
   blockedNpm(h, pidFile);
   const script = `
     import { existsSync } from 'node:fs';
-    import { slopq } from 'slopq';
+    import { slopq } from '@slopq/cli';
     const controller = new AbortController();
     const wait = setInterval(() => {
       if (!existsSync(${JSON.stringify(pidFile)})) return;
@@ -469,22 +469,28 @@ test('broken installed packages fail as before while install and uninstall still
   assert.equal(h.ok(['fixedcmd']), 'fixedcmd\n');
 });
 
-test('extensions resolve slopq and pi-ai to the running copies, not copies beside them', (t) => {
+test('extensions resolve @slopq/cli and pi-ai to the running copies, not copies beside them', (t) => {
   const h = home(t, { packages: false });
   const dir = fixture(
     join(h.env.HOME, 'fixtures'),
     'copy',
     'slopq-copy',
-    `import { slopq } from 'slopq';
+    `import { slopq } from '@slopq/cli';
      import { getSystemMessageText } from '@earendil-works/pi-ai';
+     import { marker } from '@slopq/other';
      export default api => api.registerCommand('copycmd', (command, ctx) => {
-       command.action(() => ctx.print([typeof slopq.run, typeof getSystemMessageText].join(':')));
+       command.action(() =>
+         ctx.print([typeof slopq.run, typeof getSystemMessageText, marker].join(':')),
+       );
      });`,
     {
       files: {
-        'node_modules/slopq/package.json':
-          '{"name":"slopq","version":"0.0.0","type":"module","exports":"./index.mjs"}',
-        'node_modules/slopq/index.mjs': `throw new Error('decoy slopq loaded');`,
+        'node_modules/@slopq/cli/package.json':
+          '{"name":"@slopq/cli","version":"0.0.0","type":"module","exports":"./index.mjs"}',
+        'node_modules/@slopq/cli/index.mjs': `throw new Error('decoy @slopq/cli loaded');`,
+        'node_modules/@slopq/other/package.json':
+          '{"name":"@slopq/other","version":"0.0.0","type":"module","exports":"./index.mjs"}',
+        'node_modules/@slopq/other/index.mjs': `export const marker = 'local';`,
         'node_modules/@earendil-works/pi-ai/package.json':
           '{"name":"@earendil-works/pi-ai","version":"0.0.0","type":"module","exports":"./index.mjs"}',
         'node_modules/@earendil-works/pi-ai/index.mjs': `throw new Error('decoy pi-ai loaded');`,
@@ -497,15 +503,18 @@ test('extensions resolve slopq and pi-ai to the running copies, not copies besid
   );
   writeFileSync(
     join(dir, 'extensions/cjs.js'),
-    `const { slopq } = require('slopq');
+    `const { slopq } = require('@slopq/cli');
      const { getSystemMessageText } = require('@earendil-works/pi-ai');
+     const { marker } = require('@slopq/other');
      module.exports = api => api.registerCommand('cjscmd', (command, ctx) => {
-       command.action(() => ctx.print([typeof slopq.run, typeof getSystemMessageText].join(':')));
+       command.action(() =>
+         ctx.print([typeof slopq.run, typeof getSystemMessageText, marker].join(':')),
+       );
      });`,
   );
   install(h, dir);
-  assert.equal(h.ok(['copycmd']), 'function:function\n');
-  assert.equal(h.ok(['cjscmd']), 'function:function\n');
+  assert.equal(h.ok(['copycmd']), 'function:function:local\n');
+  assert.equal(h.ok(['cjscmd']), 'function:function:local\n');
 });
 
 test('install without arguments restores a local package inside the config directory, through a symlink too', (t) => {
@@ -550,7 +559,7 @@ test('install without arguments restores a local package inside the config direc
   }
 });
 
-test('importing slopq installs no resolver hooks', (t) => {
+test('importing @slopq/cli installs no resolver hooks', (t) => {
   const h = home(t, { packages: false });
   const script = `
     import module from 'node:module';
@@ -558,7 +567,7 @@ test('importing slopq installs no resolver hooks', (t) => {
     const registerHooks = module.registerHooks;
     module.registerHooks = (...args) => { calls++; return registerHooks(...args); };
     module.syncBuiltinESMExports();
-    await import('slopq');
+    await import('@slopq/cli');
     console.log(calls);
   `;
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {

@@ -7,7 +7,7 @@ import { text } from 'node:stream/consumers';
 import test from 'node:test';
 
 import { contentText, fauxAssistantMessage, fauxText, fauxThinking } from '@earendil-works/pi-ai';
-import { table } from 'slopq';
+import { table } from '@slopq/cli';
 
 import {
   bin,
@@ -307,8 +307,8 @@ test('--help and runner imports do not load pi-tui', async (t) => {
   ok(['--help']);
   await runChild(
     env,
-    `await import(${JSON.stringify(new URL('../packages/slopq/src/runner.ts', import.meta.url).href)});
-     const { getRuntime } = await import(${JSON.stringify(new URL('../packages/slopq/src/extensions.ts', import.meta.url).href)});
+    `await import(${JSON.stringify(new URL('../packages/cli/src/runner.ts', import.meta.url).href)});
+     const { getRuntime } = await import(${JSON.stringify(new URL('../packages/cli/src/extensions.ts', import.meta.url).href)});
      await getRuntime();`,
   );
 });

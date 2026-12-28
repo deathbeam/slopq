@@ -3,9 +3,9 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { run } from '../packages/slopq/src/agent.ts';
-import { createRuntime, type Runtime } from '../packages/slopq/src/extensions.ts';
-import { sessionConfig, sessionData } from '../packages/slopq/src/session.ts';
+import { run } from '../packages/cli/src/agent.ts';
+import { createRuntime, type Runtime } from '../packages/cli/src/extensions.ts';
+import { sessionConfig, sessionData } from '../packages/cli/src/session.ts';
 import { home, localHome } from './support/home.ts';
 
 const pi = import.meta.resolve('@earendil-works/pi-ai');
@@ -210,7 +210,7 @@ test('one-off run data is removed when the run ends, including failures', async 
     'leak.mjs',
     `import { appendFileSync } from 'node:fs';
      import { fauxAssistantMessage, fauxProvider } from '${pi}';
-     import { sessionData } from 'slopq';
+     import { sessionData } from '@slopq/cli';
      const faux = fauxProvider({ provider: 'local', models: [{ id: 'one' }] });
      faux.setResponses([
        fauxAssistantMessage('ok'),

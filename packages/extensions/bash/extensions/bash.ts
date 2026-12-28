@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { resolve } from 'node:path';
 
 import type { ImageContent, TextContent } from '@earendil-works/pi-ai';
-import { createOutputCollector, type ExtensionAPI, loadImage, readSettings } from 'slopq';
+import { createOutputCollector, type ExtensionAPI, loadImage, readSettings } from '@slopq/cli';
 
 // Nobody can answer a prompt, close an editor or quit a pager here.
 const nonInteractive = {

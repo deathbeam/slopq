@@ -19,16 +19,16 @@ import {
   type SimpleStreamOptions,
 } from '@earendil-works/pi-ai';
 
-import { configDir, readSettings } from '../packages/slopq/src/config.ts';
-import { createRuntime } from '../packages/slopq/src/extensions.ts';
-import { builtins } from '../packages/slopq/src/models.ts';
+import { configDir, readSettings } from '../packages/cli/src/config.ts';
+import { createRuntime } from '../packages/cli/src/extensions.ts';
+import { builtins } from '../packages/cli/src/models.ts';
 import {
   attemptStream,
   type RetrySettings,
   readRetrySettings,
   streamWithRetry,
-} from '../packages/slopq/src/retry.ts';
-import { createSession } from '../packages/slopq/src/session.ts';
+} from '../packages/cli/src/retry.ts';
+import { createSession } from '../packages/cli/src/session.ts';
 import { freshAgent } from './support/agent.ts';
 import { localHome, until, writeAgent } from './support/home.ts';
 import {

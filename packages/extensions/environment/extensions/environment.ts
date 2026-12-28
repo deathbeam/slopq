@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from 'slopq';
+import type { ExtensionAPI } from '@slopq/cli';
 
 export default function register(api: ExtensionAPI) {
   api.on('buildSystemPrompt', ({ cwd }) => {

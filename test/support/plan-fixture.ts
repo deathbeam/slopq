@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
 
-import { sessionConfig } from '../../packages/slopq/src/session.ts';
+import { sessionConfig } from '../../packages/cli/src/session.ts';
 import { localHome } from './home.ts';
 import { directTools } from './tool-helpers.ts';
 

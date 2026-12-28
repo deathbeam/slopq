@@ -2,7 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import type { OAuthAuth, Provider } from '@earendil-works/pi-ai';
 
-import { builtins } from '../../packages/slopq/src/models.ts';
+import { builtins } from '../../packages/cli/src/models.ts';
 import { fakeKey as apiKey, fakeProvider, oauthAuth, token } from './auth-fixture.ts';
 
 const oauth: OAuthAuth = {

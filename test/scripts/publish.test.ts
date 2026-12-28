@@ -44,7 +44,7 @@ interface LogEntry {
 }
 
 const packageNames = [
-  'slopq',
+  '@slopq/cli',
   ...readdirSync(join(repo, 'packages/extensions'))
     .sort()
     .map((name) => `@slopq/${name}`),
@@ -107,7 +107,8 @@ if (args[0] === 'run' && args[1] === 'build') {
   log({ cmd: 'build' });
   rmSync('dist', { recursive: true, force: true });
   for (const dir of workspaceDirs()) {
-    const name = dir.split('/').at(-1);
+    const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+    const name = manifest.name.split('/').at(-1);
     mkdirSync(join('dist', name), { recursive: true });
     copyFileSync(join(dir, 'package.json'), join('dist', name, 'package.json'));
   }
@@ -181,7 +182,7 @@ async function fixture(
     mkdirSync(dirname(destination), { recursive: true });
     copyFileSync(join(repo, source, 'package.json'), destination);
   }
-  copyManifest('packages/slopq');
+  copyManifest('packages/cli');
   for (const entry of readdirSync(join(repo, 'packages/extensions'))) {
     copyManifest(`packages/extensions/${entry}`);
   }
@@ -299,10 +300,10 @@ test('--status lists all 15 packages and changes nothing', async (t) => {
 });
 
 test('publishes only unpublished packages as public and skips published versions', async (t) => {
-  const f = await fixture(t, { registry: published(['slopq', '@slopq/web']) });
+  const f = await fixture(t, { registry: published(['@slopq/cli', '@slopq/web']) });
   const result = await f.run([]);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stderr, /Skipping slopq@0\.0\.1: already published/);
+  assert.match(result.stderr, /Skipping @slopq\/cli@0\.0\.1: already published/);
   assert.match(result.stderr, /Skipping @slopq\/web@0\.0\.1: already published/);
 
   const entries = f.log();
@@ -314,7 +315,9 @@ test('publishes only unpublished packages as public and skips published versions
   const publishes = entries.filter((entry) => entry.cmd === 'publish');
   assert.equal(publishes.length, 13);
   const names = publishes.map((entry) => entry.name).sort();
-  const expected = packageNames.filter((name) => name !== 'slopq' && name !== '@slopq/web').sort();
+  const expected = packageNames
+    .filter((name) => name !== '@slopq/cli' && name !== '@slopq/web')
+    .sort();
   assert.deepEqual(names, expected);
   for (const entry of publishes) {
     const dir = entry.name!.split('/').at(-1);
@@ -333,18 +336,18 @@ test('stops on a real failure and a rerun continues where it stopped', async (t)
   let publishes = f.log().filter((entry) => entry.cmd === 'publish');
   assert.equal(publishes.at(-1)?.name, '@slopq/combo');
   assert.equal(f.registry()['@slopq/combo'], undefined);
-  assert.ok(f.registry()['slopq']);
+  assert.ok(f.registry()['@slopq/cli']);
   assert.ok(publishes.length > 1 && publishes.length < 15);
 
   const firstCount = f.log().length;
   f.writeConfig({});
   result = await f.run([]);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stderr, /Skipping slopq@0\.0\.1: already published/);
+  assert.match(result.stderr, /Skipping @slopq\/cli@0\.0\.1: already published/);
   const secondEntries = f.log().slice(firstCount);
   assert.equal(secondEntries.filter((entry) => entry.cmd === 'build').length, 1);
   publishes = secondEntries.filter((entry) => entry.cmd === 'publish');
-  assert.ok(!publishes.some((entry) => entry.name === 'slopq'));
+  assert.ok(!publishes.some((entry) => entry.name === '@slopq/cli'));
   assert.ok(publishes.some((entry) => entry.name === '@slopq/combo'));
   assert.deepEqual(Object.keys(f.registry()).sort(), [...packageNames].sort());
   assert.equal(
@@ -422,7 +425,7 @@ test('prerelease versions publish with the next tag', async (t) => {
 
 test('trusted publishing in CI skips whoami and the token userconfig', async (t) => {
   const f = await fixture(t);
-  const result = await f.run(['slopq'], {
+  const result = await f.run(['@slopq/cli'], {
     ACTIONS_ID_TOKEN_REQUEST_URL: 'https://oidc.example/token',
     NODE_AUTH_TOKEN: undefined,
   });
@@ -435,7 +438,7 @@ test('trusted publishing in CI skips whoami and the token userconfig', async (t)
   const publish = entries.find((entry) => entry.cmd === 'publish');
   assert.ok(publish);
   assert.ok(!publish.args?.includes('--userconfig'));
-  assert.ok(f.registry()['slopq']);
+  assert.ok(f.registry()['@slopq/cli']);
 });
 
 test('runs from its own directory when called from another workspace', async (t) => {
@@ -458,10 +461,10 @@ test('runs from its own directory when called from another workspace', async (t)
   assert.ok(lines.includes('@slopq/web@0.0.1  unpublished (no package on npm)'));
   assert.ok(!result.stdout.includes('other-pkg'));
 
-  result = await f.run(['slopq'], {}, other);
+  result = await f.run(['@slopq/cli'], {}, other);
   assert.equal(result.status, 0, result.stderr);
   const publish = f.log().find((entry) => entry.cmd === 'publish');
   assert.ok(publish);
-  assert.equal(publish.name, 'slopq');
-  assert.equal(publish.path, './dist/slopq');
+  assert.equal(publish.name, '@slopq/cli');
+  assert.equal(publish.path, './dist/cli');
 });

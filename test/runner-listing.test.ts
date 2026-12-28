@@ -16,12 +16,12 @@ import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { type ListSessionsOptions, slopq } from 'slopq';
+import { type ListSessionsOptions, slopq } from '@slopq/cli';
 
-import { createSlopq } from '../packages/slopq/src/api.ts';
-import { createEventWriter, lastRecord } from '../packages/slopq/src/log.ts';
-import { listSessions } from '../packages/slopq/src/runner.ts';
-import { createSession, cwdKey, loadSession, sessionDir } from '../packages/slopq/src/session.ts';
+import { createSlopq } from '../packages/cli/src/api.ts';
+import { createEventWriter, lastRecord } from '../packages/cli/src/log.ts';
+import { listSessions } from '../packages/cli/src/runner.ts';
+import { createSession, cwdKey, loadSession, sessionDir } from '../packages/cli/src/session.ts';
 import { bin, holdRunnerLock, home, localHome, scriptSync } from './support/home.ts';
 import { assistantUsage, lines } from './support/transcript-fixture.ts';
 

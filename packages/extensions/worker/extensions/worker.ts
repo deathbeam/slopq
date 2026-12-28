@@ -5,8 +5,8 @@ import { copyFile, lstat, mkdir, realpath, rm, writeFile } from 'node:fs/promise
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 
-import { type AgentInfo, type ExtensionAPI, sessionSubject, slopq, withFileLock } from 'slopq';
-import type { ExtensionContext } from 'slopq';
+import { type AgentInfo, type ExtensionAPI, sessionSubject, slopq, withFileLock } from '@slopq/cli';
+import type { ExtensionContext } from '@slopq/cli';
 
 const workerPrompt =
   "The orchestrator wrote your task. You cannot see its conversation or ask it questions, so treat the task as the user's whole request. Stay within its scope and fill its gaps with your tools; if you are still blocked, stop and report what you tried and the exact blocker. The orchestrator sees only your final message, none of your tool calls, so make your report self-contained. List every file you changed, including through shell commands, formatters or generators; list each verification command with its result; and name what remains unverified.";

@@ -5,10 +5,10 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { contentText } from '@earendil-works/pi-ai';
-import { slopq } from 'slopq';
+import { slopq } from '@slopq/cli';
 
-import { createSlopq } from '../packages/slopq/src/api.ts';
-import { createSession, loadSession, sessionConfig } from '../packages/slopq/src/session.ts';
+import { createSlopq } from '../packages/cli/src/api.ts';
+import { createSession, loadSession, sessionConfig } from '../packages/cli/src/session.ts';
 import { bin, localHome, until, withEnv, writeAgent } from './support/home.ts';
 import { call, toolHome } from './support/tool-helpers.ts';
 import { assistantUsage, lines } from './support/transcript-fixture.ts';

@@ -30,13 +30,13 @@ most agent harnesses are an app that owns the conversation. in slopq, a session 
 needs node `^22.19.0 || >=24.3.0`, bash, and flock.
 
 ```sh
-npm install -g slopq
+npm install -g @slopq/cli
 slopq install @slopq/{bash,combo,compaction,environment,instructions,plan,skills,usage,web,worker}
 ```
 
 see [packages](#packages) for the full list.
 
-to upgrade, run `npm install -g slopq` for the CLI and `slopq install @slopq/<name>@latest` for a package.
+to upgrade, run `npm install -g @slopq/cli` for the CLI and `slopq install @slopq/<name>@latest` for a package.
 
 ## configure
 
@@ -163,7 +163,7 @@ fi
 
 ## extend
 
-see [agents](./packages/slopq/agents) and [extension packages](./packages/extensions) for examples.
+see [agents](./packages/cli/agents) and [extension packages](./packages/extensions) for examples.
 
 - agents are markdown files with a prompt and a `tools` list
 - extension packages ship `extensions/`, `agents/` and `skills/` directories and are added with `slopq install`
@@ -175,6 +175,7 @@ to write your own extension, make a folder with a `package.json` that sets `"typ
 {
   "name": "my-extension",
   "version": "1.0.0",
+  "keywords": ["slopq-package"],
   "type": "module"
 }
 ```

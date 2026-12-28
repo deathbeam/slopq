@@ -6,12 +6,12 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { fauxAssistantMessage, fauxToolCall, getCurrentSystemPrompt } from '@earendil-works/pi-ai';
-import { slopq } from 'slopq';
+import { slopq } from '@slopq/cli';
 
-import { createSlopq } from '../packages/slopq/src/api.ts';
-import { listAgents, readAgent } from '../packages/slopq/src/project.ts';
-import { createSession, loadSession, sessionConfig } from '../packages/slopq/src/session.ts';
-import { oneLine, sanitizeText } from '../packages/slopq/src/text.ts';
+import { createSlopq } from '../packages/cli/src/api.ts';
+import { listAgents, readAgent } from '../packages/cli/src/project.ts';
+import { createSession, loadSession, sessionConfig } from '../packages/cli/src/session.ts';
+import { oneLine, sanitizeText } from '../packages/cli/src/text.ts';
 import { freshAgent } from './support/agent.ts';
 import { faux } from './support/faux.ts';
 import {
@@ -855,8 +855,8 @@ test('non-file agent entries fail directly, are omitted from listings and mask l
   }
   symlinkSync(fifoTarget, join(localAgents, 'link-agent.md'));
   symlinkSync('/dev/null', join(localAgents, 'device-agent.md'));
-  const source = new URL('../packages/slopq/src/session.ts', import.meta.url).href;
-  const contextSource = new URL('../packages/slopq/src/project.ts', import.meta.url).href;
+  const source = new URL('../packages/cli/src/session.ts', import.meta.url).href;
+  const contextSource = new URL('../packages/cli/src/project.ts', import.meta.url).href;
   const script = `
     import { listAgents } from ${JSON.stringify(contextSource)};
     import { sessionConfig } from ${JSON.stringify(source)};
@@ -903,7 +903,7 @@ function describedSkill(root: string, id: string, description: string) {
 }
 
 function bundled(name: string) {
-  return fileURLToPath(new URL(`../packages/slopq/agents/${name}`, import.meta.url));
+  return fileURLToPath(new URL(`../packages/cli/agents/${name}`, import.meta.url));
 }
 
 test('agents() reports effective agents sorted by ID with paths and masks invalid nearer copies', async (t) => {

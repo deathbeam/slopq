@@ -3,8 +3,7 @@
   "version": "0.0.1",
   "description": "Provider for model combos that fall back to the next model when one fails",
   "keywords": [
-    "extension",
-    "slopq"
+    "slopq-package"
   ],
   "license": "MIT",
   "repository": {
@@ -23,13 +22,13 @@
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
-    "slopq": "*"
+    "@slopq/cli": "*"
   },
   "peerDependenciesMeta": {
     "@earendil-works/pi-ai": {
       "optional": true
     },
-    "slopq": {
+    "@slopq/cli": {
       "optional": true
     }
   },

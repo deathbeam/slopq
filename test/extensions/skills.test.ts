@@ -4,8 +4,8 @@ import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import test from 'node:test';
 
-import { createSlopq } from '../../packages/slopq/src/api.ts';
-import { sessionConfig } from '../../packages/slopq/src/session.ts';
+import { createSlopq } from '../../packages/cli/src/api.ts';
+import { sessionConfig } from '../../packages/cli/src/session.ts';
 import {
   gitProject,
   localHome,
@@ -136,7 +136,7 @@ test('non-file skills fall back to lower copies without hanging', (t) => {
   mkdirSync(deviceDir, { recursive: true });
   symlinkSync('/dev/null', join(deviceDir, 'SKILL.md'));
   writeSkill(project, 'ok-skill', "---\nname: ok-skill\ndescription: 'OK skill'\n---\nSECRET OK");
-  const source = new URL('../../packages/slopq/src/session.ts', import.meta.url).href;
+  const source = new URL('../../packages/cli/src/session.ts', import.meta.url).href;
   const script = `
     import { sessionConfig } from ${JSON.stringify(source)};
     console.log(JSON.stringify((await sessionConfig({ model: 'faux/faux-1', agent: 'caller', cwd: process.env.SLOPQ_TEST_CWD })).systemPrompt));

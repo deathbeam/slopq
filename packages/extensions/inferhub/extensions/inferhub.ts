@@ -11,7 +11,7 @@ import {
   openAIResponsesApi,
 } from '@earendil-works/pi-ai/compat';
 import { THINKING_LEVELS } from '@earendil-works/pi-ai/providers/model-schema';
-import type { ExtensionAPI } from 'slopq';
+import type { ExtensionAPI } from '@slopq/cli';
 
 const BASE_URL = 'https://api.inferhub.dev/v1';
 const ANTHROPIC_BASE_URL = 'https://api.inferhub.dev';

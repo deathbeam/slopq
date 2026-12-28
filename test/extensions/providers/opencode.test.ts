@@ -13,15 +13,15 @@ import {
   type TranscriptContext,
 } from '@earendil-works/pi-ai';
 
-import { run } from '../../../packages/slopq/src/agent.ts';
-import { createRuntime } from '../../../packages/slopq/src/extensions.ts';
+import { run } from '../../../packages/cli/src/agent.ts';
+import { createRuntime } from '../../../packages/cli/src/extensions.ts';
 import {
   builtins,
   FileModelsStore,
   listModels,
   loadCachedModels,
-} from '../../../packages/slopq/src/models.ts';
-import { createSession, loadSession, sessionConfig } from '../../../packages/slopq/src/session.ts';
+} from '../../../packages/cli/src/models.ts';
+import { createSession, loadSession, sessionConfig } from '../../../packages/cli/src/session.ts';
 import { freshAgent } from '../../support/agent.ts';
 import { home, localHome, withEnv } from '../../support/home.ts';
 import { generatedStream } from '../../support/stream-fixture.ts';

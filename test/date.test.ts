@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 
-import { parseWhen } from '../packages/slopq/src/date.ts';
+import { parseWhen } from '../packages/cli/src/date.ts';
 
 function fixedTZ(t: TestContext) {
   const previous = process.env.TZ;

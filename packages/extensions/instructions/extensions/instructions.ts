@@ -8,7 +8,7 @@ import {
   type ExtensionAPI,
   projectDirs,
   requireDirectory,
-} from 'slopq';
+} from '@slopq/cli';
 
 function instructionEntries(cwd: string) {
   const paths = projectDirs(cwd).map((dir) => join(dir, 'AGENTS.md'));

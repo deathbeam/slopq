@@ -110,7 +110,7 @@ export function scriptedInteraction(answers: string[] = []) {
 export function runAuth(env: NodeJS.ProcessEnv, provider: string) {
   return runChild(
     env,
-    `import {slopq} from '${import.meta.resolve('slopq')}';
+    `import {slopq} from '${import.meta.resolve('@slopq/cli')}';
     await slopq.login(${JSON.stringify(provider)}, {async prompt(){return 'CODE';},notify(){}});`,
   );
 }

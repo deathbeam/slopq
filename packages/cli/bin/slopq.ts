@@ -3,8 +3,8 @@ import { join } from 'node:path';
 import { text as readText } from 'node:stream/consumers';
 import { pipeline } from 'node:stream/promises';
 
+import { slopq } from '@slopq/cli';
 import { Command, CommanderError, Help, Option } from 'commander';
-import { slopq } from 'slopq';
 
 import {
   agentOption,

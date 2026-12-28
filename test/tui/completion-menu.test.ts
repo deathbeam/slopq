@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { createSession } from '../../packages/slopq/src/session.ts';
+import { createSession } from '../../packages/cli/src/session.ts';
 import {
   attached,
   erase,
@@ -697,7 +697,7 @@ test('PTY extension commands use attach context and shared completion kinds', as
   fake();
   h.extension(
     'jump.mjs',
-    `import { withCompletion } from 'slopq';
+    `import { withCompletion } from '@slopq/cli';
      export default api => api.registerCommand('jump', (command, ctx) => {
        command.description('Jump to a session')
          .addArgument(withCompletion(command.createArgument('<id>', 'session ID'), 'related-session'))
@@ -724,7 +724,7 @@ test('PTY extension function completions receive earlier positional values', asy
   const { env, ok } = h;
   h.extension(
     'picker.mjs',
-    `import { withCompletion } from 'slopq';
+    `import { withCompletion } from '@slopq/cli';
      export default api => {
        api.registerCommand('pick', (command, ctx) => {
          command.description('Pick values')
@@ -764,7 +764,7 @@ test('PTY completion functions that throw or hang do not end or block attach', a
   const { env, ok } = h;
   h.extension(
     'bad-completion.mjs',
-    `import { withCompletion } from 'slopq';
+    `import { withCompletion } from '@slopq/cli';
      export default api => {
        api.registerCommand('boom', command => {
          command.description('Throws')
@@ -889,7 +889,7 @@ test('PTY completion items drop bad values and sanitize text', async (t) => {
   const { env, ok } = h;
   h.extension(
     'dirty.mjs',
-    `import { withCompletion } from 'slopq';
+    `import { withCompletion } from '@slopq/cli';
      export default api => api.registerCommand('dirty', command => {
        command.description('Dirty items')
          .addArgument(withCompletion(command.createArgument('[value]', 'value'), () => [
@@ -918,7 +918,7 @@ test('PTY caches completion function results until submit', async (t) => {
   h.extension(
     'cache.mjs',
     `import { appendFileSync } from 'node:fs';
-     import { withCompletion } from 'slopq';
+     import { withCompletion } from '@slopq/cli';
      export default api => api.registerCommand('pick', (command, ctx) => {
        command.description('Pick values')
          .addArgument(withCompletion(command.createArgument('<first>', 'first'), () => {

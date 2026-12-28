@@ -24,7 +24,7 @@ import {
   type TranscriptContext,
   type UserMessage,
 } from '@earendil-works/pi-ai';
-import { slopq } from 'slopq';
+import { slopq } from '@slopq/cli';
 
 import {
   createEventWriter,
@@ -33,9 +33,9 @@ import {
   parseRecords,
   readBatches,
   saveImages,
-} from '../packages/slopq/src/log.ts';
-import { listSessions } from '../packages/slopq/src/runner.ts';
-import { createSession, loadSession } from '../packages/slopq/src/session.ts';
+} from '../packages/cli/src/log.ts';
+import { listSessions } from '../packages/cli/src/runner.ts';
+import { createSession, loadSession } from '../packages/cli/src/session.ts';
 import { freshAgent } from './support/agent.ts';
 import { faux } from './support/faux.ts';
 import { freshRuntime, localHome } from './support/home.ts';

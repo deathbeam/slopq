@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { Text } from '@earendil-works/pi-tui';
-import { slopq } from 'slopq';
+import { slopq } from '@slopq/cli';
 
 import {
   attached,

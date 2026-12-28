@@ -3,8 +3,7 @@
   "version": "0.0.1",
   "description": "Bash tool with streaming output, truncation and image support",
   "keywords": [
-    "extension",
-    "slopq"
+    "slopq-package"
   ],
   "license": "MIT",
   "repository": {
@@ -23,13 +22,13 @@
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
-    "slopq": "*"
+    "@slopq/cli": "*"
   },
   "peerDependenciesMeta": {
     "@earendil-works/pi-ai": {
       "optional": true
     },
-    "slopq": {
+    "@slopq/cli": {
       "optional": true
     }
   },

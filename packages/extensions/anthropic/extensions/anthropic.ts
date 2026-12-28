@@ -33,7 +33,7 @@ import type {
   StreamOptions,
 } from '@earendil-works/pi-ai';
 import { isRecord } from '@earendil-works/pi-ai/api/json-request';
-import type { ExtensionAPI } from 'slopq';
+import type { ExtensionAPI } from '@slopq/cli';
 
 /** Salt used in the billing header suffix hash. */
 export const BILLING_HEADER_SALT = '59cf53e54c78';

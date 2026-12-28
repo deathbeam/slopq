@@ -3,8 +3,7 @@
   "version": "0.0.1",
   "description": "Usage command showing per-model token and cost summaries",
   "keywords": [
-    "extension",
-    "slopq"
+    "slopq-package"
   ],
   "license": "MIT",
   "repository": {
@@ -25,10 +24,10 @@
     "commander": "15.1.0"
   },
   "peerDependencies": {
-    "slopq": "*"
+    "@slopq/cli": "*"
   },
   "peerDependenciesMeta": {
-    "slopq": {
+    "@slopq/cli": {
       "optional": true
     }
   },

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { slopq } from 'slopq';
+import { slopq } from '@slopq/cli';
 
 import { attached, erase, userTexts } from '../support/attach-helpers.ts';
 import { home, localHome, until } from '../support/home.ts';

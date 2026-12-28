@@ -20,10 +20,10 @@ import {
   fauxToolCall,
   type ThinkingLevel,
 } from '@earendil-works/pi-ai';
-import { isMissing, parseModel, slopq } from 'slopq';
+import { isMissing, parseModel, slopq } from '@slopq/cli';
 
-import { run } from '../packages/slopq/src/agent.ts';
-import { createRuntime } from '../packages/slopq/src/extensions.ts';
+import { run } from '../packages/cli/src/agent.ts';
+import { createRuntime } from '../packages/cli/src/extensions.ts';
 import {
   createSession,
   cwdKey,
@@ -32,7 +32,7 @@ import {
   type SessionMeta,
   sessionConfig,
   sessionsDir,
-} from '../packages/slopq/src/session.ts';
+} from '../packages/cli/src/session.ts';
 import { freshAgent } from './support/agent.ts';
 import { faux } from './support/faux.ts';
 import { gitProject, home, localHome, withEnvironment, writeAgent } from './support/home.ts';

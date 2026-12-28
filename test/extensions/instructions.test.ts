@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:f
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { sessionConfig } from '../../packages/slopq/src/session.ts';
+import { sessionConfig } from '../../packages/cli/src/session.ts';
 import {
   gitProject,
   instructionsFromPrompt,

@@ -13,7 +13,7 @@ import {
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 
-import type { SessionEvent } from '../packages/slopq/src/session.ts';
+import type { SessionEvent } from '../packages/cli/src/session.ts';
 import { bin, home, scriptSync, until } from './support/home.ts';
 
 function viewer(t: TestContext, env: ReturnType<typeof home>['env'], ...args: string[]) {

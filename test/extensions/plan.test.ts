@@ -18,7 +18,7 @@ import {
   type JsonObject,
 } from '@earendil-works/pi-ai';
 
-import { sessionConfig } from '../../packages/slopq/src/session.ts';
+import { sessionConfig } from '../../packages/cli/src/session.ts';
 import { barrierScript, home, localHome, runChild } from '../support/home.ts';
 import { emptyPlan, planTools, writePlan } from '../support/plan-fixture.ts';
 import { directTools, runTool } from '../support/tool-helpers.ts';

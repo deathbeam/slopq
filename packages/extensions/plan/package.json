@@ -3,8 +3,7 @@
   "version": "0.0.1",
   "description": "Plan tools and plans command for multi-task work",
   "keywords": [
-    "extension",
-    "slopq"
+    "slopq-package"
   ],
   "license": "MIT",
   "repository": {
@@ -22,10 +21,10 @@
     "access": "public"
   },
   "peerDependencies": {
-    "slopq": "*"
+    "@slopq/cli": "*"
   },
   "peerDependenciesMeta": {
-    "slopq": {
+    "@slopq/cli": {
       "optional": true
     }
   },

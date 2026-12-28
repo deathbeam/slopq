@@ -13,9 +13,9 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { Command } from 'commander';
 
-import { createSlopq } from '../../packages/slopq/src/api.ts';
-import { builtinCommands, installCommand } from '../../packages/slopq/src/commands.ts';
-import { createSession, type Session } from '../../packages/slopq/src/session.ts';
+import { createSlopq } from '../../packages/cli/src/api.ts';
+import { builtinCommands, installCommand } from '../../packages/cli/src/commands.ts';
+import { createSession, type Session } from '../../packages/cli/src/session.ts';
 import {
   attached,
   attachFixture,

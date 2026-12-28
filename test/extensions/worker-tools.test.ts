@@ -13,8 +13,8 @@ import {
   type TranscriptContext,
 } from '@earendil-works/pi-ai';
 
-import { createSlopq } from '../../packages/slopq/src/api.ts';
-import { createSession, loadSession, sessionConfig } from '../../packages/slopq/src/session.ts';
+import { createSlopq } from '../../packages/cli/src/api.ts';
+import { createSession, loadSession, sessionConfig } from '../../packages/cli/src/session.ts';
 import { freshAgent } from '../support/agent.ts';
 import { faux } from '../support/faux.ts';
 import { localHome, until, withEnv, writeAgent } from '../support/home.ts';

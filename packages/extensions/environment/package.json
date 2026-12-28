@@ -3,8 +3,7 @@
   "version": "0.0.1",
   "description": "System prompt environment section with cwd, os and date",
   "keywords": [
-    "extension",
-    "slopq"
+    "slopq-package"
   ],
   "license": "MIT",
   "repository": {
@@ -22,10 +21,10 @@
     "access": "public"
   },
   "peerDependencies": {
-    "slopq": "*"
+    "@slopq/cli": "*"
   },
   "peerDependenciesMeta": {
-    "slopq": {
+    "@slopq/cli": {
       "optional": true
     }
   },

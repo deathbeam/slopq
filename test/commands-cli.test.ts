@@ -5,9 +5,9 @@ import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:f
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { slopq } from 'slopq';
+import { slopq } from '@slopq/cli';
 
-import { createSession, sessionConfig } from '../packages/slopq/src/session.ts';
+import { createSession, sessionConfig } from '../packages/cli/src/session.ts';
 import { attached } from './support/attach-helpers.ts';
 import { bin, home, localHome, scriptSync, until, writeAgent } from './support/home.ts';
 
