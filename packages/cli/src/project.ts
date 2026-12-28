@@ -20,6 +20,10 @@ interface WalkOptions {
   stopBelowMatch?: boolean;
 }
 
+type WalkCache = Map<string, string[]>;
+
+type AgentLayer = ReturnType<typeof readAgentFile>;
+
 function statEntry(path: string) {
   try {
     return statSync(path, { throwIfNoEntry: false });
@@ -28,8 +32,25 @@ function statEntry(path: string) {
   }
 }
 
+function localAgentDirs(cwd: string, subdir: string): string[] {
+  return [
+    ...projectDirs(cwd)
+      .reverse()
+      .map((dir) => join(dir, '.agents', subdir)),
+    join(agentsDir(), subdir),
+  ];
+}
+
+function packageAgentDirs(): string[] {
+  return packageDirs('agents').map(({ dir }) => dir);
+}
+
+function bundledAgentsDir() {
+  return fileURLToPath(new URL('../agents/', import.meta.url));
+}
+
 function agentSourceDirs(cwd: string): string[] {
-  return [...agentDirs(cwd, 'agents'), fileURLToPath(new URL('../agents/', import.meta.url))];
+  return [...localAgentDirs(cwd, 'agents'), ...packageAgentDirs(), bundledAgentsDir()];
 }
 
 function readAgentFile(agent: string, path: string) {
@@ -72,6 +93,69 @@ function readAgentFile(agent: string, path: string) {
   };
 }
 
+function walkAgentFiles(dir: string, cache?: WalkCache): string[] {
+  if (!cache) return walkFiles(dir, (name) => name.endsWith('.md'));
+  let paths = cache.get(dir);
+  if (!paths) {
+    paths = walkFiles(dir, (name) => name.endsWith('.md'));
+    cache.set(dir, paths);
+  }
+  return paths;
+}
+
+function agentFileInDir(agent: string, dir: string, cache?: WalkCache): string | undefined {
+  const direct = join(dir, `${agent}.md`);
+  if (statSync(direct, { throwIfNoEntry: false })) return direct;
+  return walkAgentFiles(dir, cache).find((path) => basename(path) === `${agent}.md`);
+}
+
+function mergeAgentLayers(agent: string, layers: AgentLayer[]) {
+  const nearest = layers[0];
+  if (!nearest) throw new Error(`Unknown agent: ${agent}`);
+  return {
+    agent: {
+      id: agent,
+      description: layers.find((layer) => layer.agent.description !== undefined)?.agent.description,
+      tools: [...new Set(layers.toReversed().flatMap((layer) => layer.agent.tools))],
+      path: nearest.agent.path,
+    },
+    model: layers.find((layer) => layer.model !== undefined)?.model,
+    cacheRetention: layers.find((layer) => layer.cacheRetention !== undefined)?.cacheRetention,
+    systemPrompt: layers.at(-1)!.systemPrompt,
+  };
+}
+
+function readAgentLayers(agent: string, cwd: string, cache?: WalkCache) {
+  const layers: AgentLayer[] = [];
+  for (const dir of localAgentDirs(cwd, 'agents')) {
+    const path = agentFileInDir(agent, dir, cache);
+    if (!path) continue;
+    const layer = readAgentFile(agent, path);
+    layers.push(layer);
+    if (layer.systemPrompt) return mergeAgentLayers(agent, layers);
+  }
+  const overlays: AgentLayer[] = [];
+  const bodies: AgentLayer[] = [];
+  for (const dir of packageAgentDirs()) {
+    const path = agentFileInDir(agent, dir, cache);
+    if (!path) continue;
+    const layer = readAgentFile(agent, path);
+    (layer.systemPrompt ? bodies : overlays).push(layer);
+  }
+  if (bodies.length) {
+    layers.push(...overlays, bodies[0]);
+    return mergeAgentLayers(agent, layers);
+  }
+  const bundled = agentFileInDir(agent, bundledAgentsDir(), cache);
+  if (bundled) {
+    layers.push(...overlays, readAgentFile(agent, bundled));
+    return mergeAgentLayers(agent, layers);
+  }
+  if (!layers.length) throw new Error(`Unknown agent: ${agent}`);
+  layers.push(...overlays);
+  return mergeAgentLayers(agent, layers);
+}
+
 /** Directories from the Git root down to `cwd`, or only `cwd` outside a Git worktree. */
 export function projectDirs(cwd: string): string[] {
   const dirs: string[] = [];
@@ -95,13 +179,7 @@ export function agentsDir() {
  * `<subdir>` directory.
  */
 export function agentDirs(cwd: string, subdir: string): string[] {
-  return [
-    ...projectDirs(cwd)
-      .reverse()
-      .map((dir) => join(dir, '.agents', subdir)),
-    join(agentsDir(), subdir),
-    ...packageDirs(subdir).map(({ dir }) => dir),
-  ];
+  return [...localAgentDirs(cwd, subdir), ...packageDirs(subdir).map(({ dir }) => dir)];
 }
 
 /**
@@ -166,33 +244,34 @@ export function readMarkdown(path: string): {
   };
 }
 
+/**
+ * Reads the effective agent `agent` for `cwd`. Project and home files layer nearest first: a file with a
+ * body replaces everything below it, while a blank-body file adds its `tools` to lower tools and overrides
+ * `description`, `model` and `cacheRetention` when set. Installed package files form one layer: every
+ * package blank-body overlay applies above the first package body in package order, or above the bundled
+ * agent when no package has a body. Package order breaks conflicts, and overlays beat package bodies.
+ * Package-only overlays with no body are unknown. `agent.path` is the nearest contributing file.
+ */
 export function readAgent(agent: string, cwd: string) {
   if (typeof agent !== 'string' || !/^[\w-]+$/.test(agent)) throw new Error('Invalid agent name');
-  for (const dir of agentSourceDirs(cwd)) {
-    const direct = join(dir, `${agent}.md`);
-    if (statSync(direct, { throwIfNoEntry: false })) return readAgentFile(agent, direct);
-    for (const path of walkFiles(dir, (name) => name.endsWith('.md'))) {
-      if (basename(path) === `${agent}.md`) return readAgentFile(agent, path);
-    }
-  }
-  throw new Error(`Unknown agent: ${agent}`);
+  return readAgentLayers(agent, cwd);
 }
 
+/** Lists the effective agents for `cwd` using `readAgent`'s selection, skipping invalid ones. */
 export function listAgents(cwd: string): AgentInfo[] {
-  const agents = new Map<string, string>();
+  const cache: WalkCache = new Map();
+  const ids = new Set<string>();
   for (const dir of agentSourceDirs(cwd)) {
-    for (const path of walkFiles(dir, (name) => name.endsWith('.md'))) {
+    for (const path of walkAgentFiles(dir, cache)) {
       const id = basename(path).slice(0, -3);
-      if (/^[\w-]+$/.test(id) && !agents.has(id)) agents.set(id, path);
+      if (/^[\w-]+$/.test(id)) ids.add(id);
     }
   }
-  return [...agents]
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .flatMap(([id, candidate]) => {
-      try {
-        return [readAgentFile(id, candidate).agent];
-      } catch {
-        return [];
-      }
-    });
+  return [...ids].sort().flatMap((id) => {
+    try {
+      return [readAgentLayers(id, cwd, cache).agent];
+    } catch {
+      return [];
+    }
+  });
 }

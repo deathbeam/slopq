@@ -167,15 +167,11 @@ export function checkRuntime(
   if (runtime.errors[0]) throw runtime.errors[0];
   const missing = target.tools.filter((name) => !runtime.tools.has(name));
   if (missing.length)
-    throw new Error(
-      `Agent "${target.agent}" is missing tools: ${missing.join(', ')}; install the packages that provide them with slopq install <package>`,
-    );
+    throw new Error(`Agent "${target.agent}" is missing tools: ${missing.join(', ')}`);
   if (target.model) {
     const provider = target.model.slice(0, target.model.indexOf('/'));
     if (!runtime.registry.getProvider(provider))
-      throw new Error(
-        `Provider "${provider}" is not registered; install the package that provides it with slopq install <package>`,
-      );
+      throw new Error(`Provider "${provider}" is not registered`);
   }
 }
 
