@@ -1,11 +1,14 @@
 import {
   type Api,
+  type ApiKeyAuth,
   type AssistantMessageEvent,
   clampThinkingLevel,
   getSupportedThinkingLevels,
   lazyStream,
   type Model,
   type ModelThinkingLevel,
+  type Provider,
+  type ProviderAuth,
   type StreamOptions,
   type TranscriptContext,
 } from '@earendil-works/pi-ai';
@@ -24,10 +27,17 @@ function memberKey(model: Model<Api>) {
   return `${model.provider}/${model.id}`;
 }
 
-function readCombo() {
+function comboSection() {
   const configured = readSettings().combo;
   if (configured !== undefined && !isRecord(configured))
     throw new Error('Invalid settings.json combo: expected an object');
+  return configured ?? {};
+}
+
+function readCombo() {
+  const configured = comboSection().models;
+  if (configured !== undefined && !isRecord(configured))
+    throw new Error('Invalid settings.json combo.models: expected an object');
   const combo = new Map<string, string[]>();
   for (const [name, refs] of Object.entries(configured ?? {})) {
     if (!name) throw new Error('Invalid settings.json combo: combo name must not be empty');
@@ -46,6 +56,87 @@ function readCombo() {
     combo.set(name, [...new Set<string>(refs)]);
   }
   return combo;
+}
+
+function readProviders(api: ExtensionAPI) {
+  const configured = comboSection().providers;
+  if (configured === undefined) return new Map<string, string>();
+  if (!isRecord(configured))
+    throw new Error('Invalid settings.json combo.providers: expected an object');
+  const providers = new Map<string, string>();
+  for (const [id, target] of Object.entries(configured)) {
+    if (!/^[\w.-]+$/.test(id))
+      throw new Error(
+        `Invalid settings.json combo.providers: alias "${id}" must be a non-empty provider ID of word characters, dots or hyphens`,
+      );
+    if (api.registry.getProvider(id))
+      throw new Error(
+        `Invalid settings.json combo.providers: alias "${id}" is already a registered provider`,
+      );
+    if (typeof target !== 'string' || !target)
+      throw new Error(
+        `Invalid settings.json combo.providers: target for "${id}" must be a non-empty string`,
+      );
+    if (target === 'combo' || Object.hasOwn(configured, target))
+      throw new Error(
+        `Invalid settings.json combo.providers: target for "${id}" must not be an alias or combo`,
+      );
+    providers.set(id, target);
+  }
+  return providers;
+}
+
+function aliasProvider(api: ExtensionAPI, id: string, targetId: string): Provider {
+  function target() {
+    return api.registry.getProvider(targetId);
+  }
+  function asAlias(model: Model<Api>) {
+    return { ...model, provider: id };
+  }
+  function stream(
+    method: 'stream' | 'streamSimple',
+    model: Model<Api>,
+    context: TranscriptContext,
+    options: StreamOptions | undefined,
+  ) {
+    return target()![method]({ ...model, provider: targetId }, context, options);
+  }
+  return {
+    id,
+    name: id,
+    auth: {
+      get apiKey(): ApiKeyAuth {
+        const base = target()?.auth.apiKey;
+        return {
+          name: base?.name ?? id,
+          ...(base?.login && { login: (interaction) => base.login!(interaction) }),
+          resolve: async (input) => {
+            if (!input.credential) return undefined;
+            // An alias credential must not fall back to the target's ambient environment.
+            return target()?.auth.apiKey?.resolve({
+              ...input,
+              ctx: {
+                env: async () => undefined,
+                fileExists: (path) => input.ctx.fileExists(path),
+              },
+            });
+          },
+        };
+      },
+      get oauth(): ProviderAuth['oauth'] {
+        return target()?.auth.oauth;
+      },
+    },
+    getModels: () => (target()?.getModels() ?? []).map(asAlias),
+    filterModels: (models, credential) => {
+      const provider = target();
+      if (!provider) return [];
+      const targetModels = models.map((model) => ({ ...model, provider: targetId }));
+      return (provider.filterModels?.(targetModels, credential) ?? targetModels).map(asAlias);
+    },
+    stream: (model, context, options) => stream('stream', model, context, options),
+    streamSimple: (model, context, options) => stream('streamSimple', model, context, options),
+  };
 }
 
 export default function register(api: ExtensionAPI) {
@@ -201,4 +292,6 @@ export default function register(api: ExtensionAPI) {
     streamSimple: (model, context, options) =>
       lazyStream(model, async () => dispatch(model, context, options)),
   });
+  for (const [id, target] of readProviders(api))
+    api.registerProvider(aliasProvider(api, id, target));
 }

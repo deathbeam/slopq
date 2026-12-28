@@ -738,7 +738,7 @@ test('OpenCode catalog errors never echo response bodies or keys', async (t) => 
 
 test('OpenCode free models work as combo members', async (t) => {
   const h = localHome(t);
-  h.settings({ combo: { cheap: ['opencode/big-pickle'] } });
+  h.settings({ combo: { models: { cheap: ['opencode/big-pickle'] } } });
   h.env.OPENCODE_API_KEY = 'dummy';
   const requests: Request[] = [];
   t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {

@@ -278,7 +278,7 @@ test('worker cwd resolves relatively and controls agent discovery and creation',
 
 test('worker resolves model suffixes over agent and parent defaults', async (t) => {
   const h = await workerTools(t, {
-    combo: { cheap: ['faux/faux-2'] },
+    combo: { models: { cheap: ['faux/faux-2'] } },
   });
   function worker(model?: string) {
     return writeFileSync(

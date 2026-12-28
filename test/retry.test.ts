@@ -418,9 +418,12 @@ test('settings reader treats only a missing file as empty and never echoes malfo
   localHome(t);
   const path = join(configDir(), 'settings.json');
   assert.deepEqual(readSettings(), {});
-  writeFileSync(path, JSON.stringify({ combo: { cheap: ['faux/faux-1'] }, future: { ok: true } }));
+  writeFileSync(
+    path,
+    JSON.stringify({ combo: { models: { cheap: ['faux/faux-1'] } }, future: { ok: true } }),
+  );
   assert.deepEqual(readSettings(), {
-    combo: { cheap: ['faux/faux-1'] },
+    combo: { models: { cheap: ['faux/faux-1'] } },
     future: { ok: true },
   });
   const secret = 'DO_NOT_PRINT_THIS_SETTING';

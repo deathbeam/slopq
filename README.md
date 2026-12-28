@@ -52,15 +52,17 @@ to upgrade, run `npm install -g @slopq/cli` for the CLI and `slopq install @slop
 ```json
 {
   "combo": {
-    "cheap": [
-      "anthropic/claude-haiku-5-5"
-    ],
-    "balanced": [
-      "anthropic/claude-sonnet-5-5"
-    ],
-    "strong": [
-      "anthropic/claude-opus-5-6"
-    ]
+    "models": {
+      "cheap": [
+        "anthropic/claude-haiku-5-5"
+      ],
+      "balanced": [
+        "anthropic/claude-sonnet-5-5"
+      ],
+      "strong": [
+        "anthropic/claude-opus-5-6"
+      ]
+    }
   },
   "compaction": {
     "model": "combo/cheap:high"

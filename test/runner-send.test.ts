@@ -337,7 +337,7 @@ test('assistant_end uses the stream model window after a prepareRequest switch',
 test('assistant_end omits non-finite combo context windows', async (t) => {
   const h = home(t);
   h.env.NODE_OPTIONS = `--import=${new URL('./support/runner-fixture.ts', import.meta.url).href}`;
-  h.settings({ combo: { empty: ['missing/a'] } });
+  h.settings({ combo: { models: { empty: ['missing/a'] } } });
   const id = h.ok(['new', '--model', 'combo/empty']).trim();
   h.ok(['send', id, 'goal']);
   await h.idle(id);

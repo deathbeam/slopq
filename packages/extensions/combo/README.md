@@ -8,14 +8,20 @@ slopq install @slopq/combo
 
 ## Settings
 
-`combo` maps each combo name to a non-empty list of `provider/model[:thinking]` models. Nested combo models are not allowed.
+`combo.models` maps each combo name to a non-empty list of `provider/model[:thinking]` models.
+`combo.providers` adds a second login for a provider under another name. Log in with `slopq login anthropic-work`.
 
 ```json
 {
   "combo": {
-    "cheap": ["anthropic/claude-haiku-5-5"],
-    "balanced": ["anthropic/claude-sonnet-5-5"],
-    "strong": ["anthropic/claude-opus-5-6"]
+    "models": {
+      "cheap": ["anthropic/claude-haiku-5-5"],
+      "balanced": ["anthropic/claude-sonnet-5-5"],
+      "strong": ["anthropic/claude-opus-5-6", "anthropic-work/claude-opus-5-6"]
+    },
+    "providers": {
+      "anthropic-work": "anthropic"
+    }
   }
 }
 ```

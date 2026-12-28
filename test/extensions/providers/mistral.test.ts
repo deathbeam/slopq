@@ -347,7 +347,7 @@ test('one-off Mistral affinity is process-local and rotates in a fresh process',
 
 test('combo routing keeps provider-injected headers while shaping Mistral requests', async (t) => {
   const h = localHome(t);
-  h.settings({ combo: { cheap: ['mistral/mistral-large-latest'] } });
+  h.settings({ combo: { models: { cheap: ['mistral/mistral-large-latest'] } } });
   h.env.MISTRAL_API_KEY = 'mistral-key';
   const requests = mockFetch(t);
   const session = await createSession({ model: 'combo/cheap', cwd: h.env.HOME });

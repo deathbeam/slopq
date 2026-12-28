@@ -1475,7 +1475,10 @@ test('combo fallback after automatic compaction preserves raw history', async (t
   const { h, faux, config } = environment(
     t,
     300,
-    { combo: { cheap: ['other/first', 'faux/main'] }, compaction: { model: 'faux/summary' } },
+    {
+      combo: { models: { cheap: ['other/first', 'faux/main'] } },
+      compaction: { model: 'faux/summary' },
+    },
     [other.provider],
   );
   config.model = 'combo/cheap';
@@ -1516,9 +1519,12 @@ test('combo fallback after automatic compaction preserves raw history', async (t
 test('a combo uses the same overflow retry path without member fallback', async (t) => {
   const other = fauxProvider({ provider: 'other', models: [{ id: 'other', contextWindow: 300 }] });
   other.setResponses([fauxAssistantMessage('must not run')]);
-  const { faux, config } = environment(t, 300, { combo: { cheap: ['faux/main', 'other/other'] } }, [
-    other.provider,
-  ]);
+  const { faux, config } = environment(
+    t,
+    300,
+    { combo: { models: { cheap: ['faux/main', 'other/other'] } } },
+    [other.provider],
+  );
   config.model = 'combo/cheap';
   const calls = script(faux, (call) => {
     if (isSummary(call)) return fauxAssistantMessage('summary');
@@ -1538,7 +1544,7 @@ test('a combo uses the same overflow retry path without member fallback', async 
 
 test('a combo with no members and an infinite window keeps its own error', async (t) => {
   const { faux, config } = environment(t, 300, {
-    combo: { cheap: ['missing/a', 'also-missing/b'] },
+    combo: { models: { cheap: ['missing/a', 'also-missing/b'] } },
   });
   config.model = 'combo/cheap';
   const calls = script(faux, () => fauxAssistantMessage('must not run'));

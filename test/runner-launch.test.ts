@@ -496,13 +496,24 @@ test('malformed settings leave non-combo input pending until the next send', asy
   const s = session(t);
   const path = join(s.env.XDG_CONFIG_HOME, 'slopq', 'settings.json');
   writeFileSync(path, '{"secret":"private"');
-  const first = s.send('original');
+  const firstResult = s.cli(['send', s.id, 'original']);
+  assert.equal(firstResult.status, 0, firstResult.stderr);
+  const first = firstResult.stdout.trim();
+  assert.equal(firstResult.stdout, `${first}\n`);
+  assert.match(first, /^\d{13}-[0-9a-f-]{36}$/);
+  assert.equal(firstResult.stderr.match(/slopq: warning:/g)?.length, 1, firstResult.stderr);
+  assert.match(firstResult.stderr, /Invalid JSON in settings/);
+  assert.doesNotMatch(firstResult.stderr, /private/);
   await until(() => s.unlocked(s.id));
-  assert.deepEqual(s.status(), { state: 'error', message: `Invalid JSON in settings ${path}` });
+  const status = s.status();
+  assert.equal(status.state, 'error');
+  const message = status.state === 'error' ? (status.message ?? '') : '';
+  assert.ok(message.endsWith(`Invalid JSON in settings ${path}`), message);
+  assert.doesNotMatch(message, /private/);
   assert.deepEqual(s.pending(), [first]);
   assert.deepEqual(s.messages(), []);
 
-  writeFileSync(path, '{"combo":{"unused":false}}');
+  writeFileSync(path, '{"combo":{"models":{"unused":false}}}');
   const next = s.send('wake');
   await s.idle();
   const messages = s.messages();

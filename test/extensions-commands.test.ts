@@ -232,12 +232,17 @@ test('CLI help omits the Extensions heading when no extension command registers'
   assert.doesNotMatch(help, /^Extensions:$/m);
 });
 
-test('eager registration reads no settings, credentials or model catalogs and uses no network', async (t) => {
+test('registration reads settings but no credentials, model catalogs and uses no network', async (t) => {
   const h = home(t);
   h.fake();
   const path = join(h.env.XDG_CONFIG_HOME, 'slopq/settings.json');
   const secret = 'MALFORMED_SECRET_SETTING';
-  writeFileSync(path, `{"secret":"${secret}"`);
+  h.settings({
+    combo: {
+      models: { cheap: ['faux/faux-1'] },
+      providers: { 'faux-work': 'faux' },
+    },
+  });
 
   writeAuth(h.env, '{"secret":');
   const log = join(h.env.HOME, 'eager-reads');
@@ -248,7 +253,7 @@ test('eager registration reads no settings, credentials or model catalogs and us
      const read = fs.readFileSync;
      fs.readFileSync = function (file, ...args) {
        const path = String(file);
-       if (path.endsWith('/settings.json') || path.endsWith('/auth.json') || path.includes('/models/')) {
+       if (path.endsWith('/auth.json') || path.includes('/models/')) {
          fs.appendFileSync(${JSON.stringify(log)}, path + '\\n');
        }
        return read.call(this, file, ...args);
@@ -261,6 +266,22 @@ test('eager registration reads no settings, credentials or model catalogs and us
   assert.match(h.ok(['ls']), new RegExp(id));
   assert.equal(existsSync(log), false);
 
+  writeFileSync(path, `{"secret":"${secret}"`);
+  const listed = h.cli(['models']);
+  assert.equal(listed.status, 1);
+  assert.equal(listed.stdout, '');
+  assert.equal(listed.stderr.match(/slopq: warning:/g)?.length, 1, listed.stderr);
+  assert.match(listed.stderr, /Invalid JSON in settings/);
+  assert.match(listed.stderr, new RegExp(path));
+  assert.doesNotMatch(listed.stderr, new RegExp(secret));
+  assert.equal(existsSync(log), false);
+
+  h.settings({
+    combo: {
+      models: { cheap: ['faux/faux-1'] },
+      providers: { 'faux-work': 'faux' },
+    },
+  });
   h.extension('zz-boom.mjs', `throw new Error('extension loaded')`);
   function warning(result: ReturnType<typeof h.cli>) {
     assert.equal(result.stderr.match(/slopq: warning:/g)?.length, 1, result.stderr);
@@ -282,12 +303,29 @@ test('eager registration reads no settings, credentials or model catalogs and us
     warning(result);
   }
   assert.equal(existsSync(log), false);
-  const listed = h.cli(['models']);
-  assert.equal(listed.status, 1);
-  warning(listed);
-  assert.match(listed.stderr, new RegExp(path));
-  assert.doesNotMatch(listed.stderr, new RegExp(secret));
-  assert.match(readFileSync(log, 'utf8'), /settings\.json/);
+});
+
+test('malformed settings warn on ls and --help, fail new, and never echo contents', async (t) => {
+  const h = home(t);
+  h.fake();
+  const path = join(h.env.XDG_CONFIG_HOME, 'slopq/settings.json');
+  const secret = 'MALFORMED_SECRET_SETTING';
+  writeFileSync(path, `{"secret":"${secret}"`);
+  for (const args of [['ls'], ['--help']]) {
+    const result = h.cli(args);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr.match(/slopq: warning:/g)?.length, 1, result.stderr);
+    assert.match(result.stderr, /Invalid JSON in settings/);
+    assert.doesNotMatch(result.stdout, new RegExp(secret));
+    assert.doesNotMatch(result.stderr, new RegExp(secret));
+  }
+  const created = h.cli(['new', '--model', 'faux/faux-1']);
+  assert.equal(created.status, 1);
+  assert.equal(created.stdout, '');
+  assert.equal(created.stderr.match(/slopq: warning:/g)?.length, 1, created.stderr);
+  assert.match(created.stderr, /Invalid JSON in settings/);
+  assert.match(created.stderr, new RegExp(path));
+  assert.doesNotMatch(created.stderr, new RegExp(secret));
 });
 
 test('CLI help and ls load extensions but importing slopq waits for the first operation', async (t) => {

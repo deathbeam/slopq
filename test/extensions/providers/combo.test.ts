@@ -38,7 +38,7 @@ import { home, until, writeAgent } from '../../support/home.ts';
 import { earlyError, generatedStream, script, streamHome } from '../../support/stream-fixture.ts';
 
 function settings(...members: string[]) {
-  return { combo: { cheap: members } };
+  return { combo: { models: { cheap: members } } };
 }
 
 function emptyBlockEvents(type: 'text' | 'thinking'): AssistantMessageEvent[] {
@@ -207,7 +207,7 @@ test('1. edited and added combo models apply without a restart', async (t) => {
     return run(await sessionConfig({ model, cwd: h.env.HOME }), 'question', runtime);
   }
   assert.equal(await ask('combo/cheap'), 'from a');
-  h.settings({ combo: { cheap: ['b/two'], added: ['a/one'] } });
+  h.settings({ combo: { models: { cheap: ['b/two'], added: ['a/one'] } } });
   assert.equal(await ask('combo/cheap'), 'from b');
   assert.equal(await ask('combo/added'), 'from a');
 });
@@ -252,9 +252,13 @@ for (const [label, value] of [
   });
 }
 
+test('1. rejects a non-object combo.models setting', async (t) => {
+  await assert.rejects(setup(t, { combo: { models: [] } }), /settings\.json.*combo\.models/i);
+});
+
 test('1. rejects an empty combo name with a settings path and field', async (t) => {
   await assert.rejects(
-    setup(t, { combo: { '': ['faux/faux-1'] } }),
+    setup(t, { combo: { models: { '': ['faux/faux-1'] } } }),
     /settings\.json.*combo.*name/i,
   );
 });
@@ -300,8 +304,10 @@ test('2. metadata uses available members, common capabilities and thinking suffi
     t,
     {
       combo: {
-        cheap: ['missing/nope', 'meta-a/nested/model:high', 'meta-b/other'],
-        other: ['meta-b/other'],
+        models: {
+          cheap: ['missing/nope', 'meta-a/nested/model:high', 'meta-b/other'],
+          other: ['meta-b/other'],
+        },
       },
       future: { ignored: true },
     },
