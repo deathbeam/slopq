@@ -215,6 +215,9 @@ test('eager CLI warns once per broken file and keeps built-ins and other command
   assert.match(extensions, /^\s+hello <name>\s+Print a greeting$/m);
   assert.doesNotMatch(extensions, /^\s+bye\b/m);
   assert.match(help.stdout.slice(customAt), /^\s+bye\s+Say goodbye$/m);
+  const commandsAt = help.stdout.indexOf('\nCommands:\n');
+  assert.ok(commandsAt > customAt, help.stdout);
+  assert.match(help.stdout.slice(commandsAt), /^\s+help \[command\]\s+display help for command$/m);
   warnings(help);
   const hello = h.cli(['hello', 'Ada']);
   assert.equal(hello.status, 0, hello.stderr);
@@ -230,6 +233,8 @@ test('CLI help omits the Extensions heading when no extension command registers'
   assert.match(help, /^Sessions:$/m);
   assert.match(help, /^Agents and models:$/m);
   assert.doesNotMatch(help, /^Extensions:$/m);
+  assert.match(help, /^Commands:$/m);
+  assert.match(help, /^\s+help \[command\]\s+display help for command$/m);
 });
 
 test('registration reads settings but no credentials, model catalogs and uses no network', async (t) => {
@@ -575,6 +580,9 @@ test('an extension named help does not break CLI commands', async (t) => {
   assert.equal(h.ok(['new', '--model', 'faux/faux-1']).trim().length, 36);
   assert.equal(h.ok(['ls']), '');
   assert.equal(h.ok(['help']), 'extension help\n');
-  assert.match(h.ok(['--help']), /^\s+help\s+Extension help$/m);
+  const help = h.ok(['--help']);
+  assert.match(help, /^\s+help\s+Extension help$/m);
+  assert.equal(help.match(/^\s+help\b/gm)?.length, 1);
+  assert.doesNotMatch(help, /^\s+help \[command\]/m);
   assert.match(h.ok(['ls', '--help']), /Usage: slopq ls/);
 });

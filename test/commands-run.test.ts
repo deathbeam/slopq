@@ -247,15 +247,16 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
   );
   const help = helpText(['--help']);
   const extensionsAt = help.indexOf('\n\nExtensions:\n');
-  assert.ok(extensionsAt > 0, help);
+  const commandsAt = help.indexOf('\n\nCommands:\n');
+  assert.ok(extensionsAt > 0 && commandsAt > extensionsAt, help);
   const builtins = help.slice(0, extensionsAt);
-  const extensions = help.slice(extensionsAt);
+  const extensions = help.slice(extensionsAt, commandsAt);
+  const commandsHelp = help.slice(commandsAt);
   const sessionsAt = builtins.indexOf('\nSessions:\n');
   const agentsAt = builtins.indexOf('\nAgents and models:\n');
   const packagesAt = builtins.indexOf('\nPackages:\n');
   assert.ok(sessionsAt >= 0 && agentsAt > sessionsAt && packagesAt > agentsAt, help);
   assert.doesNotMatch(builtins, /^Commands:$/m);
-  assert.doesNotMatch(help, /^\s+help \[command\]/m);
   function names(text: string) {
     return text
       .split('\n')
@@ -298,6 +299,8 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
   assert.match(extensions, /^\s+compact <id>\s+Compact session history$/m);
   assert.match(extensions, /^\s+plans \[id\] \[task\]\s+List and read plans$/m);
   assert.match(extensions, /^\s+usage \[options\]\s+Show usage and estimated cost$/m);
+  assert.deepEqual(names(commandsHelp), ['help']);
+  assert.match(commandsHelp, /^\s+help \[command\]\s+display help for command$/m);
   const flat = help.replace(/\s+/g, ' ');
   assert.match(flat, /attach \[id\] Attach to a session /);
   assert.match(flat, /run \[options\] \[text\] Print one answer without saving a session /);

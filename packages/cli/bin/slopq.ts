@@ -4,7 +4,7 @@ import { text as readText } from 'node:stream/consumers';
 import { pipeline } from 'node:stream/promises';
 
 import { type LoginOptions, slopq } from '@slopq/cli';
-import { Argument, Command, CommanderError, Help, Option } from 'commander';
+import { Argument, Command, CommanderError, Option } from 'commander';
 
 import type { PromptOptions } from '../src/api.ts';
 import {
@@ -178,14 +178,7 @@ async function main() {
       writeErr: (text) => process.stderr.write(display(text, process.stderr)),
       outputError: (text, write) => write(display(text, process.stderr)),
     })
-    .exitOverride()
-    .configureHelp({
-      visibleCommands(command) {
-        return Help.prototype.visibleCommands
-          .call(this, command)
-          .filter((item) => item.name() !== 'help' || command.commands.includes(item));
-      },
-    });
+    .exitOverride();
 
   function builtin(name: string, registrar: CommandRegistrar) {
     const registered = { name, source: '', registrar };

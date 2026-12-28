@@ -309,7 +309,7 @@ test('PTY new completes attached project agents after cwd', async (t) => {
 
 test('PTY Enter prefers the fully typed name', async (t) => {
   const h = home(t);
-  const { env, fake, ok, extension, messages } = h;
+  const { env, fake, ok, extension, messages, idle } = h;
   fake();
   extension(
     'names.mjs',
@@ -321,7 +321,6 @@ test('PTY Enter prefers the fully typed name', async (t) => {
      }`,
   );
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  const editor = editorInput(h);
   const screen = await attached(t, env, id);
   for (const name of ['apple', 'pear']) {
     await screen.shows(`/${name}`, `about ${name}.`);
@@ -329,13 +328,10 @@ test('PTY Enter prefers the fully typed name', async (t) => {
   }
   await screen.shows('/appl', 'about applepie.');
   await screen.shows('\r', 'ran applepie.');
-  const seq = editor.lastSeq();
-  screen.type('/run');
-  // A shell command name opens no menu; wait for completion to settle before Enter.
-  const idleEvent = await editor.waitIdle(seq);
-  assert.equal(idleEvent.menu, false);
-  await screen.shows('\r', '/run only works in the shell');
-  assert.deepEqual(messages(id), []);
+  screen.type('/run hello\r');
+  await until(() => userTexts(messages(id)).includes('/run hello'));
+  await idle(id);
+  assert.deepEqual(userTexts(messages(id)), ['/run hello']);
   screen.type('\x03');
   await screen.done();
 });

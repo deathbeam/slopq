@@ -34,13 +34,12 @@ import {
 } from '@slopq/cli';
 import { Command } from 'commander';
 
-import { CompletionEditor, createCompletion, tokenize, visibleCommands } from './completion.ts';
+import { CompletionEditor, createCompletion, tokenize } from './completion.ts';
 import { dim, errorText, Panel, Transcript } from './transcript.ts';
 
 const clipboardTimeoutMs = 2000;
 const maxClipboardBytes = 4.5 * 1024 * 1024;
 const execFileAsync = promisify(execFile);
-const shellOnly = new Set(['run', 'send', 'wait', 'events', 'messages']);
 
 type FooterOptions = {
   width: number;
@@ -276,7 +275,7 @@ export async function attach(
 
   const attachRegistrar: CommandRegistrar = (command) => {
     command
-      .helpGroup('Sessions:')
+      .helpGroup('Extensions:')
       .description('Attach to a session')
       .addArgument(withCompletion(command.createArgument('<id>', 'session ID'), 'related-session'))
       .action((target: string) => switchTo(target));
@@ -313,10 +312,7 @@ export async function attach(
         const target = name
           ? definitions.commands.find((item) => item.name() === name)
           : definitions;
-        if (!target)
-          throw new Error(
-            isCommand(name!) ? `/${name} only works in the shell` : `Unknown command '${name}'`,
-          );
+        if (!target) throw new Error(`Unknown command '${name}'`);
         target.configureOutput({ writeOut: ctx.print }).outputHelp();
       });
   };
@@ -334,15 +330,9 @@ export async function attach(
     visibleOptions: () => [],
     commandUsage: () => '/<command> [arguments]',
   });
-  function isCommand(name: string) {
-    return (
-      shellOnly.has(name) || visibleCommands(definitions).some((command) => command.name() === name)
-    );
-  }
   const { autocomplete, resetCache } = createCompletion(
     editor,
     definitions.commands,
-    isCommand,
     context,
     registry,
   );
@@ -352,19 +342,12 @@ export async function attach(
     const parsed = tokenize(text.slice(1));
     const args = parsed.words.map((word, index) => (index === 0 ? word.raw : word.value));
     const name = args[0];
-    if (
-      parsed.open &&
-      (registrations.some((command) => command.name === name) || isCommand(name))
-    ) {
+    if (parsed.open && registrations.some((command) => command.name === name)) {
       showOutput(text, '', 'Unmatched quote');
       return Promise.resolve();
     }
     const registered = registrations.find((command) => command.name === name);
-    if (!registered) {
-      if (!isCommand(name)) return;
-      showOutput(text, '', `/${name} only works in the shell`);
-      return Promise.resolve();
-    }
+    if (!registered) return;
     let output = '';
     function print(value: string) {
       output += `${value}\n`;

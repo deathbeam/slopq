@@ -134,7 +134,6 @@ function customItems(rows: unknown): AutocompleteItem[] {
 function completion(
   editor: CompletionEditor,
   menu: readonly Command[],
-  isCommand: (name: string) => boolean,
   completionItems: (
     value: Argument | Option,
     prefix: string,
@@ -152,8 +151,8 @@ function completion(
       if (row || !firstRaw.startsWith('/'))
         return await pi.getSuggestions(lines, row, column, options);
       const command = menu.find((item) => item.name() === firstRaw.slice(1));
-      // Pi would match //ls as /ls and /run as /instructions, and Enter would run the match.
-      if (firstRaw.startsWith('//') || (!command && isCommand(firstRaw.slice(1)))) return null;
+      // Pi would match //ls as /ls, and Enter would run the match.
+      if (firstRaw.startsWith('//')) return null;
       const typedWord = rest.pop();
       if (!command || !typedWord) return await pi.getSuggestions(lines, row, column, options);
       const { value: typed, raw: rawTyped } = typedWord;
@@ -258,7 +257,6 @@ export function tokenize(text: string) {
 export function createCompletion(
   editor: CompletionEditor,
   menu: readonly Command[],
-  isCommand: (name: string) => boolean,
   context: CommandContext,
   registry: Models,
 ) {
@@ -373,7 +371,7 @@ export function createCompletion(
     }
   }
 
-  const autocomplete = completion(editor, menu, isCommand, completionItems, pi);
+  const autocomplete = completion(editor, menu, completionItems, pi);
   return {
     autocomplete,
     resetCache() {

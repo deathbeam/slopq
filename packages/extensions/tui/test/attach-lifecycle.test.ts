@@ -823,45 +823,24 @@ test('PTY attach exits when the attached session directory is removed', async (t
   assert.ok(!existsSync(path(id)));
 });
 
-test('PTY shell-only commands show an error instead of reaching the model', async (t) => {
+test('PTY sends shell-only command names to the model as literal prompts', async (t) => {
   const { env, fake, ok, messages, idle } = home(t);
   fake();
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  const rootNames = ok(['--help'])
-    .split('\n')
-    .filter((line) => /^  [a-z][\w-]*\b/.test(line))
-    .map((line) => line.trim().split(/\s+/)[0]);
   const screen = await attached(t, env, id);
-  const beforeHelp = screen.text().length;
-  await screen.shows('/help\r', 'List commands');
-  const uiNames = new Set(
-    [
-      ...screen
-        .text()
-        .slice(beforeHelp)
-        .matchAll(/^\s*\/([\w-]+)/gm),
-    ].map((match) => match[1]),
-  );
-  const shellOnly = rootNames.filter((name) => !uiNames.has(name)).sort();
-  assert.deepEqual(shellOnly, ['events', 'messages', 'run', 'send', 'wait']);
-  for (const name of shellOnly)
-    await screen.shows(`/${name} ${id} text\r`, `/${name} only works in the shell`);
-  const beforeMessage = messages(id).length;
-  screen.type('after shell-only errors\r');
-  await until(() =>
-    messages(id)
-      .slice(beforeMessage)
-      .some((message) => message.role === 'assistant'),
-  );
+  for (const text of ['/run hello', '/send later']) {
+    screen.type(`${text}\r`);
+    await until(() => userTexts(messages(id)).includes(text));
+  }
   await idle(id);
-  assert.deepEqual(userTexts(messages(id)), ['after shell-only errors']);
+  assert.deepEqual(userTexts(messages(id)), ['/run hello', '/send later']);
   screen.type('\x03');
   await screen.done();
 });
 
-test('PTY shell-only commands work when an extension command runs attach with installCommand', async (t) => {
+test('PTY shell-only commands reach the model when an extension command runs attach with installCommand', async (t) => {
   const h = home(t);
-  const { env, ok, messages } = h;
+  const { env, ok, messages, idle } = h;
   h.fake();
   h.extension(
     'inner-attach.mjs',
@@ -878,14 +857,10 @@ test('PTY shell-only commands work when an extension command runs attach with in
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const screen = tty(t, env, id, 10, ['inner-attach', id]);
   await until(() => plain(screen.text()).includes('Ctrl+C detach'));
-  const before = plain(screen.text()).length;
   screen.type('/run hello\r');
-  await until(
-    () => plain(screen.text()).slice(before).includes('/run only works in the shell'),
-    5000,
-  );
-  await sleep(100);
-  assert.deepEqual(userTexts(messages(id)), []);
+  await until(() => userTexts(messages(id)).includes('/run hello'));
+  await idle(id);
+  assert.deepEqual(userTexts(messages(id)), ['/run hello']);
   screen.type('\x03');
   await screen.done();
 });
@@ -1162,14 +1137,7 @@ test('PTY help lists the attach commands', async (t) => {
       .filter((line) => /^\s+\/\S/.test(line))
       .map((line) => line.trim().split(/\s+/)[0]);
   }
-  assert.deepEqual(commandNames(sessions), [
-    '/new',
-    '/last',
-    '/ls',
-    '/interrupt',
-    '/clear',
-    '/attach',
-  ]);
+  assert.deepEqual(commandNames(sessions), ['/new', '/last', '/ls', '/interrupt', '/clear']);
   assert.deepEqual(commandNames(agents), [
     '/agents',
     '/prompt',
@@ -1179,7 +1147,16 @@ test('PTY help lists the attach commands', async (t) => {
     '/logout',
   ]);
   assert.deepEqual(commandNames(packages), ['/install', '/uninstall']);
-  assert.match(sessions, /\/attach <id> +Attach to a session/);
+  assert.deepEqual(commandNames(extensions), [
+    '/compact',
+    '/greet',
+    '/instructions',
+    '/plans',
+    '/skills',
+    '/attach',
+    '/usage',
+  ]);
+  assert.match(extensions, /\/attach <id> +Attach to a session/);
   assert.match(sessions, /\/clear \[id\] +Clear session history/);
   assert.match(sessions, /\/new \[options\] +Create a session/);
   assert.doesNotMatch(sessions, /\/login|\/agents/);
@@ -1188,11 +1165,12 @@ test('PTY help lists the attach commands', async (t) => {
   assert.doesNotMatch(agents, /\/attach|\/greet/);
   assert.match(extensions, /\/greet <name> +Print a greeting/);
   assert.match(extensions, /\/usage \[options\] +Show usage and estimated cost/);
-  assert.doesNotMatch(extensions, /\/attach|\/custom|\/help \[command\]/);
+  assert.doesNotMatch(extensions, /\/custom|\/help \[command\]/);
   assert.match(custom, /\/custom +Print a custom line/);
+  assert.deepEqual(commandNames(commands), ['/help']);
   assert.match(commands, /\/help \[command\] +List commands/);
   assert.doesNotMatch(help, /\/\/text/);
-  assert.doesNotMatch(help, /only works in the shell|\/send/);
+  assert.doesNotMatch(help, /\/send/);
 
   for (const [command, usage, description] of [
     ['new', 'Usage: slopq new [options]', 'Create a session'],
@@ -1229,7 +1207,7 @@ test('PTY help lists the attach commands', async (t) => {
   await erase(screen);
   await screen.shows('/help n', 'Create a session');
   await erase(screen);
-  await screen.shows('/help send\r', '/send only works in the shell');
+  await screen.shows('/help send\r', "Unknown command 'send'");
   await screen.shows('/help missing\r', "Unknown command 'missing'");
   assert.deepEqual(messages(id), []);
   screen.type('\x03');
