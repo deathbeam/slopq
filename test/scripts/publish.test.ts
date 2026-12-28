@@ -295,13 +295,13 @@ async function fixture(
   return { cwd, run, log, registry, writeConfig };
 }
 
-test('--status lists all 16 packages and changes nothing', async (t) => {
+test(`--status lists all ${packageNames.length} packages and changes nothing`, async (t) => {
   const f = await fixture(t);
   const result = await f.run(['--status']);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stderr, '');
   const lines = result.stdout.trim().split('\n');
-  assert.equal(lines.length, 16);
+  assert.equal(lines.length, packageNames.length);
   for (const name of packageNames) {
     assert.ok(
       lines.includes(`${name}@${packageVersions[name]}  unpublished (no package on npm)`),
@@ -335,7 +335,7 @@ test('publishes only unpublished packages as public and skips published versions
   assert.equal(whoami.authrc, '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}');
 
   const publishes = entries.filter((entry) => entry.cmd === 'publish');
-  assert.equal(publishes.length, 14);
+  assert.equal(publishes.length, packageNames.length - 2);
   const names = publishes.map((entry) => entry.name).sort();
   const expected = packageNames
     .filter((name) => name !== '@slopq/cli' && name !== '@slopq/web')
@@ -354,12 +354,16 @@ test('stops on a real failure and a rerun continues where it stopped', async (t)
   const f = await fixture(t, { config: { failOn: '@slopq/combo' } });
   let result = await f.run([]);
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /npm error 403 @slopq\/combo@0\.0\.1 forbidden/);
+  assert.ok(
+    result.stderr.includes(
+      `npm error 403 @slopq/combo@${packageVersions['@slopq/combo']} forbidden`,
+    ),
+  );
   let publishes = f.log().filter((entry) => entry.cmd === 'publish');
   assert.equal(publishes.at(-1)?.name, '@slopq/combo');
   assert.equal(f.registry()['@slopq/combo'], undefined);
   assert.ok(f.registry()['@slopq/cli']);
-  assert.ok(publishes.length > 1 && publishes.length < 16);
+  assert.ok(publishes.length > 1 && publishes.length < packageNames.length);
 
   const firstCount = f.log().length;
   f.writeConfig({});
@@ -487,7 +491,7 @@ test('runs from its own directory when called from another workspace', async (t)
   let result = await f.run(['--status'], {}, other);
   assert.equal(result.status, 0, result.stderr);
   const lines = result.stdout.trim().split('\n');
-  assert.equal(lines.length, 16);
+  assert.equal(lines.length, packageNames.length);
   assert.ok(
     lines.includes(`@slopq/web@${packageVersions['@slopq/web']}  unpublished (no package on npm)`),
   );
