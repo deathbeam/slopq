@@ -1,3 +1,4 @@
+import { homedir } from 'node:os';
 import { stripVTControlCharacters } from 'node:util';
 
 import type { AssistantMessage } from '@earendil-works/pi-ai';
@@ -18,6 +19,30 @@ export function hasContent(block: AssistantMessage['content'][number]): boolean 
 
 export function oneLine(field: string) {
   return field.replace(/[\t-\r\x85\u2028\u2029]/g, ' ');
+}
+
+export function displayPath(path: string) {
+  if (!process.stdout.isTTY) return oneLine(path);
+  const text = sanitizeText(oneLine(path));
+  const home = (process.env.HOME || homedir()).replace(/\/+$/, '');
+  return home && `${text}/`.startsWith(`${home}/`) ? `~${text.slice(home.length)}` : text;
+}
+
+export function table(columns: readonly string[], rows: readonly (readonly string[])[]) {
+  if (!rows.length) return [];
+  if (!process.stdout.isTTY) return rows.map((row) => row.map(oneLine).join('\t'));
+  const cells = [columns.map((column) => column.toLowerCase()), ...rows].map((row) =>
+    row.map((cell) => sanitizeText(oneLine(cell))),
+  );
+  const widths = columns.map((_, column) =>
+    Math.max(...cells.map((row) => (row[column] ?? '').length)),
+  );
+  return cells.map((row) =>
+    row
+      .map((cell, column) => (column === row.length - 1 ? cell : cell.padEnd(widths[column] + 2)))
+      .join('')
+      .trimEnd(),
+  );
 }
 
 export function sessionSubject(prompt: string) {

@@ -7,7 +7,7 @@ import { text } from 'node:stream/consumers';
 import test from 'node:test';
 
 import { contentText, fauxAssistantMessage, fauxText, fauxThinking } from '@earendil-works/pi-ai';
-import { type CommandContext, pathFrom, table } from '@slopq/cli';
+import { resolvePath, table } from '@slopq/cli';
 
 import {
   bin,
@@ -91,15 +91,16 @@ test('PTY send with text queues without waiting for terminal EOF', async (t) => 
   assert.equal(contentText(user.content), 'hello');
 });
 
-test('pathFrom resolves home and relative paths from context.cwd without a session', (t) => {
+test('resolvePath resolves home and relative paths from cwd', (t) => {
   const h = localHome(t);
   const cwd = join(h.env.HOME, 'project');
   mkdirSync(cwd);
-  const parse = pathFrom({ cwd } as CommandContext);
-  assert.equal(parse(''), '');
-  assert.equal(parse('~'), h.env.HOME);
-  assert.equal(parse('~/sub'), join(h.env.HOME, 'sub'));
-  assert.equal(parse('sub/dir'), join(cwd, 'sub/dir'));
+  assert.equal(resolvePath(cwd, ''), '');
+  assert.equal(resolvePath(cwd, '~'), h.env.HOME);
+  assert.equal(resolvePath(cwd, '~/sub'), join(h.env.HOME, 'sub'));
+  assert.equal(resolvePath(cwd, 'sub/dir'), join(cwd, 'sub/dir'));
+  const absolute = join(h.env.HOME, 'elsewhere');
+  assert.equal(resolvePath(cwd, absolute), absolute);
 });
 
 test('table renders aligned headers on a TTY, tabs when piped and nothing for no rows', () => {

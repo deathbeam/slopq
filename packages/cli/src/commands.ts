@@ -1,19 +1,9 @@
-import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
-
 import { Argument, Command, Option } from 'commander';
 
-import type { PromptOptions } from './api.ts';
-import type { LoginOptions } from './auth.ts';
-import { parseWhen } from './date.ts';
-import type { CommandContext, CommandRegistrar, RegisteredCommand } from './extensions.ts';
-import type { ProviderStatus } from './models.ts';
-import type { SessionOptions, SessionSummary } from './session.ts';
-import { oneLine, sanitizeText, sessionSubject } from './text.ts';
+import { resolvePath } from './config.ts';
+import type { CommandContext, RegisteredCommand } from './extensions.ts';
 
 const completionSources = new WeakMap<Argument | Option, Completion>();
-const activeStates = new Set(['running', 'pending', 'waiting']);
-const sessionColumns = ['id', 'agent', 'state', 'age', 'cwd', 'prompt'];
 
 /**
  * Built-in completion source for an argument or option in a command completion menu.
@@ -41,293 +31,6 @@ export type CompletionFunction = (
 
 export type Completion = CompletionKind | CompletionFunction;
 
-function age(activity: number) {
-  const seconds = Math.max(0, Math.floor((Date.now() - activity) / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`;
-  return `${Math.floor(seconds / 86400)}d`;
-}
-
-function sessionFields({ id, agent, state, activity, cwd, prompt }: SessionSummary) {
-  return [id, agent, state, age(activity), displayPath(cwd), sessionSubject(prompt)];
-}
-
-function sessionRows(sessions: readonly SessionSummary[]) {
-  if (!process.stdout.isTTY) return table(sessionColumns, sessions.map(sessionFields));
-  const ids = new Set(sessions.map(({ id }) => id));
-  const children = Map.groupBy(sessions, ({ parentId }) =>
-    parentId && ids.has(parentId) ? parentId : undefined,
-  );
-  const newest = new Map<string, number>();
-  function subtreeActivity({ id, activity }: SessionSummary): number {
-    const cached = newest.get(id);
-    if (cached !== undefined) return cached;
-    for (const child of children.get(id) ?? [])
-      activity = Math.max(activity, subtreeActivity(child));
-    newest.set(id, activity);
-    return activity;
-  }
-  function sort(rows: SessionSummary[]) {
-    return rows.sort((a, b) => subtreeActivity(b) - subtreeActivity(a) || a.id.localeCompare(b.id));
-  }
-  const cells: string[][] = [];
-  function walk(session: SessionSummary, lead: string, connector: string) {
-    const fields = sessionFields(session);
-    fields[0] = `${lead}${connector}${fields[0]}`;
-    cells.push(fields);
-    const nextLead = lead + (connector === '├─ ' ? '│  ' : connector === '└─ ' ? '   ' : '');
-    const kids = sort(children.get(session.id) ?? []);
-    for (const [index, child] of kids.entries())
-      walk(child, nextLead, index === kids.length - 1 ? '└─ ' : '├─ ');
-  }
-  for (const root of sort(children.get(undefined) ?? [])) walk(root, '', '');
-  return table(sessionColumns, cells);
-}
-
-function activeSessions(sessions: readonly SessionSummary[]) {
-  const byId = new Map(sessions.map((session) => [session.id, session]));
-  let latest: SessionSummary | undefined;
-  for (let session of sessions) {
-    while (session.parentId !== undefined) {
-      const parent = byId.get(session.parentId);
-      if (!parent) break;
-      session = parent;
-    }
-    if (session.parentId === undefined) {
-      latest = session;
-      break;
-    }
-  }
-  return sessions.filter((session) => activeStates.has(session.state) || session === latest);
-}
-
-function providerRows(statuses: readonly ProviderStatus[]) {
-  const rows = statuses.map(({ provider, type, source }) => {
-    const text = source?.trimEnd();
-    return [provider, type ?? 'not configured', ...(type && text ? [text] : [])].map(sanitizeText);
-  });
-  return table(['provider', 'auth', 'source'], rows);
-}
-
-function sessionCommand(
-  command: Command,
-  description: string,
-  context: CommandContext,
-  operation: (id: string) => void | Promise<void>,
-) {
-  const id = context.session?.id;
-  const argument = new Argument(id === undefined ? '<id>' : '[id]', 'session ID');
-  if (id !== undefined) argument.default(id, 'attached session');
-  command
-    .description(description)
-    .addArgument(withCompletion(argument, 'related-session'))
-    .action((target: string) => operation(target));
-}
-
-const newCommand: CommandRegistrar = (command, context) => {
-  const { session } = context;
-  command
-    .description('Create a session')
-    .addOption(agentOption(session?.agent ?? 'default'))
-    .addOption(modelOption())
-    .addOption(cwdOption(context))
-    .action(async (options: SessionOptions) => {
-      const inherited =
-        session && command.getOptionValueSource('agent') === 'default'
-          ? { model: `${session.model}:${session.thinking}` }
-          : {};
-      const id = await context.slopq.new({
-        ...inherited,
-        ...options,
-        ...(session ? { cwd: options.cwd ?? session.cwd } : {}),
-      });
-      context.print(id);
-    });
-};
-
-const lsCommand: CommandRegistrar = (command, context) => {
-  command
-    .description('List sessions')
-    .addOption(cwdOption(context, 'filter by exact working directory'))
-    .addOption(
-      new Option('--state <state...>', 'match a session state (repeatable)').choices([
-        'running',
-        'pending',
-        'waiting',
-        'idle',
-        'error',
-      ]),
-    )
-    .addOption(
-      new Option(
-        '--active',
-        'show all running, pending and waiting sessions, plus the latest top-level session by subtree activity',
-      ).conflicts('state'),
-    )
-    .addOption(
-      withCompletion(new Option('--parent <id>', 'match parent and direct workers'), 'any-session'),
-    )
-    .addOption(new Option('--after <when>', 'match trees active at or after this time'))
-    .addOption(new Option('--before <when>', 'match trees active before this time'))
-    .action(async ({ active, after, before, ...options }) => {
-      const reference = new Date();
-      const sessions = await context.slopq.ls({
-        parent: context.session?.id,
-        ...options,
-        after: after === undefined ? undefined : await parseWhen(after, reference),
-        before: before === undefined ? undefined : await parseWhen(before, reference),
-        signal: context.signal,
-      });
-      for (const row of sessionRows(active ? activeSessions(sessions) : sessions))
-        context.print(row);
-    });
-};
-
-const agentsCommand: CommandRegistrar = (command, context) => {
-  command
-    .description('List effective agents')
-    .addOption(cwdOption(context))
-    .action(({ cwd = context.cwd }) => {
-      const rows = context.slopq.agents({ cwd }).map(({ id, path }) => [id, displayPath(path)]);
-      for (const row of table(['agent', 'path'], rows)) context.print(row);
-    });
-};
-
-const promptCommand: CommandRegistrar = (command, context) => {
-  command
-    .description('Print the fully built system prompt')
-    .addOption(agentOption())
-    .addOption(cwdOption(context))
-    .action(async ({ agent, cwd }: PromptOptions) => {
-      const { session } = context;
-      if (session && agent === undefined && cwd === undefined)
-        return context.print(session.systemPrompt);
-      context.print(
-        await context.slopq.prompt({
-          agent: agent ?? session?.agent,
-          cwd: cwd ?? session?.cwd ?? context.cwd,
-        }),
-      );
-    });
-};
-
-const modelsCommand: CommandRegistrar = (command, context) => {
-  command
-    .description('List models and optionally refresh catalogs')
-    .addArgument(withCompletion(new Argument('[provider]', 'provider ID'), 'provider'))
-    .option('--refresh', 'refresh catalogs from the network')
-    .action(async (provider: string | undefined, options: { refresh?: boolean }) => {
-      for (const model of await context.slopq.models(provider, {
-        refresh: options.refresh,
-        signal: context.signal,
-      }))
-        context.print(sanitizeText(model));
-    });
-};
-
-const providersCommand: CommandRegistrar = (command, context) => {
-  command.description('List providers and their auth status').action(async () => {
-    const statuses = await context.slopq.providers({ signal: context.signal });
-    for (const row of providerRows(statuses)) context.print(row);
-  });
-};
-
-const lastCommand: CommandRegistrar = (command, context) => {
-  sessionCommand(command, 'Print the latest final answer without waiting', context, async (id) =>
-    context.print(await context.slopq.last(id, { signal: context.signal })),
-  );
-};
-
-const interruptCommand: CommandRegistrar = (command, context) => {
-  sessionCommand(command, 'Interrupt the active run', context, (id) => context.slopq.interrupt(id));
-};
-
-const clearCommand: CommandRegistrar = (command, context) => {
-  sessionCommand(command, 'Clear model history', context, (id) =>
-    context.slopq.clear(id, { signal: context.signal }),
-  );
-};
-
-const loginCommand: CommandRegistrar = (command, context) => {
-  command
-    .description('Sign in to a provider')
-    .addArgument(withCompletion(new Argument('<provider>', 'provider ID'), 'provider'))
-    .option('--api-key', 'use API key login instead of OAuth')
-    .action(async (provider: string, options: LoginOptions) => {
-      await context.login(provider, options);
-      context.print(`Logged in to ${provider}`);
-    });
-};
-
-const logoutCommand: CommandRegistrar = (command, context) => {
-  command
-    .description('Remove a saved provider credential')
-    .addArgument(withCompletion(new Argument('<provider>', 'provider ID'), 'provider'))
-    .action(async (provider: string) => {
-      await context.slopq.logout(provider);
-      context.print(`Logged out of ${provider}`);
-    });
-};
-
-function packageCommand(
-  name: 'install' | 'uninstall',
-  description: string,
-  argument: string,
-  argumentDescription: string,
-): CommandRegistrar {
-  return (command, context) => {
-    command.description(description).argument(argument, argumentDescription);
-    if (name === 'install')
-      command.option('-u, --update', 'update installed registry packages to latest');
-    command.action(async (values: string[], { update }: { update?: boolean }) => {
-      const options = { cwd: context.cwd, signal: context.signal };
-      const output =
-        name === 'install'
-          ? await context.slopq.install(values, { ...options, update })
-          : await context.slopq.uninstall(values, options);
-      if (output.trim()) context.print(output.trimEnd());
-    });
-  };
-}
-
-function alignedRows(cells: readonly (readonly string[])[]) {
-  const columns = Math.max(0, ...cells.map((row) => row.length - 1));
-  const widths = Array.from({ length: columns }, (_, column) =>
-    Math.max(0, ...cells.map((row) => (row[column] ?? '').length)),
-  );
-  return cells.map((row) =>
-    row
-      .map((cell, column) => (column === row.length - 1 ? cell : cell.padEnd(widths[column] + 2)))
-      .join('')
-      .trimEnd(),
-  );
-}
-
-export function displayPath(path: string) {
-  if (!process.stdout.isTTY) return oneLine(path);
-  const text = sanitizeText(oneLine(path));
-  const home = (process.env.HOME || homedir()).replace(/\/+$/, '');
-  return home && `${text}/`.startsWith(`${home}/`) ? `~${text.slice(home.length)}` : text;
-}
-
-export function table(columns: readonly string[], rows: readonly (readonly string[])[]) {
-  if (!rows.length) return [];
-  if (!process.stdout.isTTY) return rows.map((row) => row.map(oneLine).join('\t'));
-  return alignedRows([
-    columns.map((column) => sanitizeText(oneLine(column.toLowerCase()))),
-    ...rows.map((row) => row.map((cell) => sanitizeText(oneLine(cell)))),
-  ]);
-}
-
-/** Adds the shared `--cwd` option, resolving paths from `context.cwd` and completing directories. */
-export function cwdOption(context: CommandContext, description = 'working directory') {
-  return withCompletion(
-    new Option('--cwd <path>', description).argParser(pathFrom(context)),
-    'directory',
-  );
-}
-
 /** Tags an argument or option with a built-in completion kind or custom completion function. */
 export function withCompletion<T extends Argument | Option>(value: T, completion: Completion): T {
   completionSources.set(value, completion);
@@ -343,33 +46,24 @@ export function getCompletion(value: Argument | Option) {
 }
 
 /**
- * Installs a registered command on a parser under its name and returns the Commander command.
- * Non-empty `source` marks an extension command, which Commander lists under Extensions help.
- * The registrar receives `context` as given, so pass `{ ...ctx, print }` to capture another command's output.
- * To run another command, build a parser with `new Command('slopq')`, call `exitOverride()`, and detect usage
- * errors by an error with a `commander.*` `code`.
+ * Session ID argument: required, or optional and defaulting to the attached session,
+ * with `related-session` completion.
  */
-export function installCommand(
-  parser: Command,
-  command: RegisteredCommand,
-  context: CommandContext,
-) {
-  const installed = new Command(command.name).copyInheritedSettings(parser);
-  installed.helpGroup(command.source ? 'Extensions:' : (builtinHelpGroups[command.name] ?? ''));
-  command.registrar(installed, context);
-  parser.addCommand(installed);
-  return installed;
+export function sessionArgument(context: CommandContext) {
+  const id = context.session?.id;
+  const argument = new Argument(id === undefined ? '<id>' : '[id]', 'session ID');
+  if (id !== undefined) argument.default(id, 'attached session');
+  return withCompletion(argument, 'related-session');
 }
 
-/** Argument parser for paths: expands `~` and resolves relative paths from `context.cwd`. */
-export function pathFrom({ cwd }: CommandContext) {
-  const home = process.env.HOME || homedir();
-  return (path: string) => {
-    if (!path) return path;
-    if (path === '~') return home;
-    if (path.startsWith('~/')) return join(home, path.slice(2));
-    return resolve(cwd, path);
-  };
+/** Adds the shared `--cwd` option, resolving paths from `context.cwd` and completing directories. */
+export function cwdOption(context: CommandContext, description = 'working directory') {
+  return withCompletion(
+    new Option('--cwd <path>', description).argParser((path: string) =>
+      resolvePath(context.cwd, path),
+    ),
+    'directory',
+  );
 }
 
 export function agentOption(defaultAgent?: string) {
@@ -390,47 +84,24 @@ export function modelOption() {
   );
 }
 
-const builtinHelpGroups: Readonly<Record<string, string>> = {
-  clear: 'Sessions:',
-  interrupt: 'Sessions:',
-  last: 'Sessions:',
-  ls: 'Sessions:',
-  new: 'Sessions:',
-  agents: 'Agents and models:',
-  install: 'Packages:',
-  login: 'Agents and models:',
-  logout: 'Agents and models:',
-  models: 'Agents and models:',
-  prompt: 'Agents and models:',
-  providers: 'Agents and models:',
-  uninstall: 'Packages:',
-};
-
-export const builtinCommands: Readonly<Record<string, CommandRegistrar>> = {
-  ls: lsCommand,
-  agents: agentsCommand,
-  prompt: promptCommand,
-  models: modelsCommand,
-  providers: providersCommand,
-  last: lastCommand,
-  interrupt: interruptCommand,
-  clear: clearCommand,
-  login: loginCommand,
-  logout: logoutCommand,
-  install: packageCommand(
-    'install',
-    'Install extension packages with npm',
-    '[spec...]',
-    'npm package, tarball, git URL or local path',
-  ),
-  uninstall: packageCommand(
-    'uninstall',
-    'Uninstall extension packages with npm',
-    '<name...>',
-    'package name',
-  ),
-  new: newCommand,
-};
+/**
+ * Installs a registered command on a parser under its name and returns the Commander command.
+ * Non-empty `source` marks an extension command, which Commander lists under Extensions help.
+ * The registrar receives `context` as given, so pass `{ ...ctx, print }` to capture another command's output.
+ * To run another command, build a parser with `new Command('slopq')`, call `exitOverride()`, and detect usage
+ * errors by an error with a `commander.*` `code`.
+ */
+export function installCommand(
+  parser: Command,
+  command: RegisteredCommand,
+  context: CommandContext,
+) {
+  const installed = new Command(command.name).copyInheritedSettings(parser);
+  if (command.source) installed.helpGroup('Extensions:');
+  command.registrar(installed, context);
+  parser.addCommand(installed);
+  return installed;
+}
 
 export async function withSignal<T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController();

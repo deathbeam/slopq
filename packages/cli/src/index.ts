@@ -24,16 +24,14 @@ export type { Completion, CompletionFunction, CompletionItem, CompletionKind } f
 
 export {
   cwdOption,
-  displayPath,
   getCompletion,
   installCommand,
-  pathFrom,
-  table,
+  sessionArgument,
   withCompletion,
   withSignal,
 } from './commands.ts';
 
-export { isMissing, readSettings, requireDirectory } from './config.ts';
+export { isMissing, readSettings, requireDirectory, resolvePath } from './config.ts';
 
 export type {
   BeforeModelCallContext,
@@ -78,6 +76,6 @@ export type {
 
 export { parseModel, sessionData } from './session.ts';
 
-export { formatTokens, oneLine, sanitizeText, sessionSubject } from './text.ts';
+export { displayPath, formatTokens, oneLine, sanitizeText, sessionSubject, table } from './text.ts';
 
 export { appendTruncationNote, createOutputCollector } from './truncate.ts';

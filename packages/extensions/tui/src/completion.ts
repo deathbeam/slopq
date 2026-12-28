@@ -14,7 +14,7 @@ import {
   getCompletion,
   oneLine,
   parseModel,
-  pathFrom,
+  resolvePath,
   sanitizeText,
   sessionSubject,
   type CommandContext,
@@ -349,7 +349,7 @@ export function createCompletion(
         const slash = prefix.lastIndexOf('/');
         const base = prefix.slice(0, slash + 1);
         const partial = prefix.slice(slash + 1);
-        const directory = pathFrom(context)(base || '.');
+        const directory = resolvePath(context.cwd, base || '.');
         const entries = (await readdir(directory, { withFileTypes: true }))
           .flatMap((entry) => {
             if (!entry.name.toLowerCase().startsWith(partial.toLowerCase())) return [];

@@ -1,6 +1,6 @@
 {
   "name": "@slopq/compaction",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Compaction command, hooks and automatic context compaction",
   "keywords": [
     "slopq-package"

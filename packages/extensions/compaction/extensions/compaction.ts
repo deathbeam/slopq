@@ -25,8 +25,8 @@ import {
   parseModel,
   readSettings,
   sanitizeText,
+  sessionArgument,
   streamWithRetry,
-  withCompletion,
   withSignal,
 } from '@slopq/cli';
 
@@ -447,7 +447,6 @@ export default function register(api: ExtensionAPI) {
     return prepared.context;
   });
   api.registerCommand('compact', (command, context) => {
-    const current = context.session?.id;
     function run(sessionId: string) {
       async function compactSession(signal: AbortSignal | undefined) {
         const compacted = await context.slopq.withSession(
@@ -465,11 +464,9 @@ export default function register(api: ExtensionAPI) {
       // Graceful cancellation hands off messages queued during the summary instead of stranding them.
       return withSignal(compactSession);
     }
-    const argument = command.createArgument(current === undefined ? '<id>' : '[id]', 'session ID');
-    if (current !== undefined) argument.default(current, 'attached session');
     command
       .description('Compact session history')
-      .addArgument(withCompletion(argument, 'related-session'))
+      .addArgument(sessionArgument(context))
       .action((id: string) => run(id));
   });
 }

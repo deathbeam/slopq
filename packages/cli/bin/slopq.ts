@@ -4,20 +4,37 @@ import { text as readText } from 'node:stream/consumers';
 import { pipeline } from 'node:stream/promises';
 
 import { type LoginOptions, slopq } from '@slopq/cli';
-import { Command, CommanderError, Help, Option } from 'commander';
+import { Argument, Command, CommanderError, Help, Option } from 'commander';
 
+import type { PromptOptions } from '../src/api.ts';
 import {
   agentOption,
-  builtinCommands,
   cwdOption,
   installCommand,
   modelOption,
+  sessionArgument,
+  withCompletion,
   withSignal,
 } from '../src/commands.ts';
-import { type CommandContext, getRuntime, type RegisteredCommand } from '../src/extensions.ts';
+import { parseWhen } from '../src/date.ts';
+import {
+  type CommandContext,
+  type CommandRegistrar,
+  getRuntime,
+  type RegisteredCommand,
+} from '../src/extensions.ts';
 import { readBatches } from '../src/log.ts';
-import { loadSession, sessionDir } from '../src/session.ts';
-import { sanitizeText } from '../src/text.ts';
+import type { ProviderStatus } from '../src/models.ts';
+import {
+  loadSession,
+  type SessionOptions,
+  type SessionSummary,
+  sessionDir,
+} from '../src/session.ts';
+import { displayPath, sanitizeText, sessionSubject, table } from '../src/text.ts';
+
+const activeStates = new Set(['running', 'pending', 'waiting']);
+const sessionColumns = ['id', 'agent', 'state', 'age', 'cwd', 'prompt'];
 
 function display(text: string, stream: NodeJS.WriteStream = process.stdout) {
   return stream.isTTY ? sanitizeText(text) : text;
@@ -42,6 +59,75 @@ async function promptText(text?: string, readTerminal = false) {
   if (readTerminal && text === undefined) return readText(process.stdin);
   const piped = process.stdin.isTTY ? '' : await readText(process.stdin);
   return text?.trim() && piped.trim() ? `${text}\n\n${piped}` : text?.trim() ? text : piped;
+}
+
+function age(activity: number) {
+  const seconds = Math.max(0, Math.floor((Date.now() - activity) / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`;
+  return `${Math.floor(seconds / 86400)}d`;
+}
+
+function sessionFields({ id, agent, state, activity, cwd, prompt }: SessionSummary) {
+  return [id, agent, state, age(activity), displayPath(cwd), sessionSubject(prompt)];
+}
+
+function sessionRows(sessions: readonly SessionSummary[]) {
+  if (!process.stdout.isTTY) return table(sessionColumns, sessions.map(sessionFields));
+  const ids = new Set(sessions.map(({ id }) => id));
+  const children = Map.groupBy(sessions, ({ parentId }) =>
+    parentId && ids.has(parentId) ? parentId : undefined,
+  );
+  const newest = new Map<string, number>();
+  function subtreeActivity({ id, activity }: SessionSummary): number {
+    const cached = newest.get(id);
+    if (cached !== undefined) return cached;
+    for (const child of children.get(id) ?? [])
+      activity = Math.max(activity, subtreeActivity(child));
+    newest.set(id, activity);
+    return activity;
+  }
+  function sort(rows: SessionSummary[]) {
+    return rows.sort((a, b) => subtreeActivity(b) - subtreeActivity(a) || a.id.localeCompare(b.id));
+  }
+  const cells: string[][] = [];
+  function walk(session: SessionSummary, lead: string, connector: string) {
+    const fields = sessionFields(session);
+    fields[0] = `${lead}${connector}${fields[0]}`;
+    cells.push(fields);
+    const nextLead = lead + (connector === '├─ ' ? '│  ' : connector === '└─ ' ? '   ' : '');
+    const kids = sort(children.get(session.id) ?? []);
+    for (const [index, child] of kids.entries())
+      walk(child, nextLead, index === kids.length - 1 ? '└─ ' : '├─ ');
+  }
+  for (const root of sort(children.get(undefined) ?? [])) walk(root, '', '');
+  return table(sessionColumns, cells);
+}
+
+function activeSessions(sessions: readonly SessionSummary[]) {
+  const byId = new Map(sessions.map((session) => [session.id, session]));
+  let latest: SessionSummary | undefined;
+  for (let session of sessions) {
+    while (session.parentId !== undefined) {
+      const parent = byId.get(session.parentId);
+      if (!parent) break;
+      session = parent;
+    }
+    if (session.parentId === undefined) {
+      latest = session;
+      break;
+    }
+  }
+  return sessions.filter((session) => activeStates.has(session.state) || session === latest);
+}
+
+function providerRows(statuses: readonly ProviderStatus[]) {
+  const rows = statuses.map(({ provider, type, source }) => {
+    const text = source?.trimEnd();
+    return [provider, type ?? 'not configured', ...(type && text ? [text] : [])].map(sanitizeText);
+  });
+  return table(['provider', 'auth', 'source'], rows);
 }
 
 function imageOption() {
@@ -102,12 +188,207 @@ async function main() {
       },
     });
 
-  for (const [name, registrar] of Object.entries(builtinCommands)) {
+  function builtin(name: string, registrar: CommandRegistrar) {
     const registered = { name, source: '', registrar };
     installCommand(program, registered, commandContext);
     commands.push(registered);
   }
+
+  builtin('ls', (command, context) => {
+    command
+      .helpGroup('Sessions:')
+      .description('List sessions')
+      .addOption(cwdOption(context, 'filter by exact working directory'))
+      .addOption(
+        new Option('--state <state...>', 'match a session state (repeatable)').choices([
+          'running',
+          'pending',
+          'waiting',
+          'idle',
+          'error',
+        ]),
+      )
+      .addOption(
+        new Option(
+          '--active',
+          'show all running, pending and waiting sessions, plus the latest top-level session by subtree activity',
+        ).conflicts('state'),
+      )
+      .addOption(
+        withCompletion(
+          new Option('--parent <id>', 'match parent and direct workers'),
+          'any-session',
+        ),
+      )
+      .addOption(new Option('--after <when>', 'match trees active at or after this time'))
+      .addOption(new Option('--before <when>', 'match trees active before this time'))
+      .action(async ({ active, after, before, ...options }) => {
+        const reference = new Date();
+        const sessions = await context.slopq.ls({
+          parent: context.session?.id,
+          ...options,
+          after: after === undefined ? undefined : await parseWhen(after, reference),
+          before: before === undefined ? undefined : await parseWhen(before, reference),
+          signal: context.signal,
+        });
+        for (const row of sessionRows(active ? activeSessions(sessions) : sessions))
+          context.print(row);
+      });
+  });
+
+  builtin('agents', (command, context) => {
+    command
+      .helpGroup('Agents and models:')
+      .description('List effective agents')
+      .addOption(cwdOption(context))
+      .action(({ cwd = context.cwd }) => {
+        const rows = context.slopq.agents({ cwd }).map(({ id, path }) => [id, displayPath(path)]);
+        for (const row of table(['agent', 'path'], rows)) context.print(row);
+      });
+  });
+
+  builtin('prompt', (command, context) => {
+    command
+      .helpGroup('Agents and models:')
+      .description('Print the fully built system prompt')
+      .addOption(agentOption())
+      .addOption(cwdOption(context))
+      .action(async ({ agent, cwd }: PromptOptions) => {
+        const { session } = context;
+        if (session && agent === undefined && cwd === undefined)
+          return context.print(session.systemPrompt);
+        context.print(
+          await context.slopq.prompt({
+            agent: agent ?? session?.agent,
+            cwd: cwd ?? session?.cwd ?? context.cwd,
+          }),
+        );
+      });
+  });
+
+  builtin('models', (command, context) => {
+    command
+      .helpGroup('Agents and models:')
+      .description('List models and optionally refresh catalogs')
+      .addArgument(withCompletion(new Argument('[provider]', 'provider ID'), 'provider'))
+      .option('--refresh', 'refresh catalogs from the network')
+      .action(async (provider: string | undefined, options: { refresh?: boolean }) => {
+        for (const model of await context.slopq.models(provider, {
+          refresh: options.refresh,
+          signal: context.signal,
+        }))
+          context.print(sanitizeText(model));
+      });
+  });
+
+  builtin('providers', (command, context) => {
+    command
+      .helpGroup('Agents and models:')
+      .description('List providers and their auth status')
+      .action(async () => {
+        const statuses = await context.slopq.providers({ signal: context.signal });
+        for (const row of providerRows(statuses)) context.print(row);
+      });
+  });
+
+  builtin('last', (command, context) => {
+    command
+      .helpGroup('Sessions:')
+      .description('Print the latest final answer without waiting')
+      .addArgument(sessionArgument(context))
+      .action(async (id: string) =>
+        context.print(await context.slopq.last(id, { signal: context.signal })),
+      );
+  });
+
+  builtin('interrupt', (command, context) => {
+    command
+      .helpGroup('Sessions:')
+      .description('Interrupt the active run')
+      .addArgument(sessionArgument(context))
+      .action((id: string) => context.slopq.interrupt(id));
+  });
+
+  builtin('clear', (command, context) => {
+    command
+      .helpGroup('Sessions:')
+      .description('Clear model history')
+      .addArgument(sessionArgument(context))
+      .action((id: string) => context.slopq.clear(id, { signal: context.signal }));
+  });
+
+  builtin('login', (command, context) => {
+    command
+      .helpGroup('Agents and models:')
+      .description('Sign in to a provider')
+      .addArgument(withCompletion(new Argument('<provider>', 'provider ID'), 'provider'))
+      .option('--api-key', 'use API key login instead of OAuth')
+      .action(async (provider: string, options: LoginOptions) => {
+        await context.login(provider, options);
+        context.print(`Logged in to ${provider}`);
+      });
+  });
+
+  builtin('logout', (command, context) => {
+    command
+      .helpGroup('Agents and models:')
+      .description('Remove a saved provider credential')
+      .addArgument(withCompletion(new Argument('<provider>', 'provider ID'), 'provider'))
+      .action(async (provider: string) => {
+        await context.slopq.logout(provider);
+        context.print(`Logged out of ${provider}`);
+      });
+  });
+
+  builtin('install', (command, context) => {
+    command
+      .helpGroup('Packages:')
+      .description('Install extension packages with npm')
+      .argument('[spec...]', 'npm package, tarball, git URL or local path')
+      .option('-u, --update', 'update installed registry packages to latest')
+      .action(async (values: string[], { update }: { update?: boolean }) => {
+        const options = { cwd: context.cwd, signal: context.signal };
+        const output = await context.slopq.install(values, { ...options, update });
+        if (output.trim()) context.print(output.trimEnd());
+      });
+  });
+
+  builtin('uninstall', (command, context) => {
+    command
+      .helpGroup('Packages:')
+      .description('Uninstall extension packages with npm')
+      .argument('<name...>', 'package name')
+      .action(async (values: string[]) => {
+        const options = { cwd: context.cwd, signal: context.signal };
+        const output = await context.slopq.uninstall(values, options);
+        if (output.trim()) context.print(output.trimEnd());
+      });
+  });
+
+  builtin('new', (command, context) => {
+    const { session } = context;
+    command
+      .helpGroup('Sessions:')
+      .description('Create a session')
+      .addOption(agentOption(session?.agent ?? 'default'))
+      .addOption(modelOption())
+      .addOption(cwdOption(context))
+      .action(async (options: SessionOptions) => {
+        const inherited =
+          session && command.getOptionValueSource('agent') === 'default'
+            ? { model: `${session.model}:${session.thinking}` }
+            : {};
+        const id = await context.slopq.new({
+          ...inherited,
+          ...options,
+          ...(session ? { cwd: options.cwd ?? session.cwd } : {}),
+        });
+        context.print(id);
+      });
+  });
+
   program.commandsGroup('Sessions:');
+
   program
     .command('run')
     .summary('Print one answer without saving a session')
@@ -169,6 +450,7 @@ async function main() {
       console.error(display(`slopq: warning: ${command.source}: ${message}`, process.stderr));
     }
   }
+
   await program.parseAsync(process.argv);
 }
 

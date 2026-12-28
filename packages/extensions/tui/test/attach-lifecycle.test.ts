@@ -11,8 +11,6 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { Command } from 'commander';
-
 import {
   attached,
   attachFixture,
@@ -37,34 +35,33 @@ import {
 } from '../../../../test/support/home.ts';
 import { emptyPlan, writePlan } from '../../../../test/support/plan-fixture.ts';
 import { assistantUsage, lines } from '../../../../test/support/transcript-fixture.ts';
-import { createSlopq } from '../../../cli/src/api.ts';
-import { builtinCommands, installCommand } from '../../../cli/src/commands.ts';
 import { createSession, type Session } from '../../../cli/src/session.ts';
 
-async function lsThroughCommandContext(session: Session, args: string[] = []) {
-  let output = '';
-  const parser = new Command().name('slopq').enablePositionalOptions().exitOverride();
-  installCommand(
-    parser,
-    { name: 'ls', source: '', registrar: builtinCommands.ls },
-    {
-      slopq: createSlopq(),
-      cwd: session.cwd,
-      session,
-      signal: undefined,
-      commands: [],
-      print: (text) => {
-        output += `${text}\n`;
-      },
-      login: () => Promise.resolve(),
-    },
-  );
-  await parser.parseAsync(['ls', ...args], { from: 'user' });
-  return output;
+function lsThroughCommandContext(
+  h: ReturnType<typeof localHome>,
+  session: Session,
+  args: string[] = [],
+) {
+  return h.ok(['ls-context', session.id, '--', ...args]);
 }
 
 test('attached ls lists the session and its direct workers by default', async (t) => {
-  const { env, markUsed } = localHome(t);
+  const h = localHome(t);
+  const { env, markUsed } = h;
+  h.extension(
+    'ls-context.mjs',
+    `import { installCommand } from '@slopq/cli';
+     export default api => api.registerCommand('ls-context', (command, ctx) => {
+       command.argument('<id>').argument('[args...]').action(async (id, args) => {
+         const registered = ctx.commands.find(item => item.name === 'ls');
+         if (!registered) throw new Error('missing ls command');
+         const session = ctx.slopq.session(id);
+         const parser = command.createCommand('slopq').enablePositionalOptions().exitOverride();
+         installCommand(parser, registered, { ...ctx, cwd: session.cwd, session });
+         await parser.parseAsync(['ls', ...args], { from: 'user' });
+       });
+     });`,
+  );
   const parent = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
   const worker = await createSession({ cwd: env.HOME }, parent);
   const grandchild = await createSession({ cwd: env.HOME }, worker);
@@ -73,23 +70,23 @@ test('attached ls lists the session and its direct workers by default', async (t
   for (const session of [parent, worker, grandchild, otherParent, otherWorker])
     markUsed(session.id);
 
-  const direct = await lsThroughCommandContext(parent);
+  const direct = lsThroughCommandContext(h, parent);
   assert.deepEqual(listedIds(direct), [parent.id, worker.id].sort());
   assert.doesNotMatch(direct, new RegExp(grandchild.id));
-  assert.deepEqual(listedIds(await lsThroughCommandContext(grandchild)), [grandchild.id]);
+  assert.deepEqual(listedIds(lsThroughCommandContext(h, grandchild)), [grandchild.id]);
 
-  const explicit = await lsThroughCommandContext(parent, ['--parent', otherParent.id]);
+  const explicit = lsThroughCommandContext(h, parent, ['--parent', otherParent.id]);
   assert.deepEqual(listedIds(explicit), [otherParent.id, otherWorker.id].sort());
   assert.deepEqual(
-    listedIds(await lsThroughCommandContext(parent, ['--cwd', env.HOME])),
+    listedIds(lsThroughCommandContext(h, parent, ['--cwd', env.HOME])),
     [parent.id, worker.id].sort(),
   );
-  assert.equal(await lsThroughCommandContext(parent, ['--cwd', join(env.HOME, 'missing')]), '');
+  assert.equal(lsThroughCommandContext(h, parent, ['--cwd', join(env.HOME, 'missing')]), '');
   assert.deepEqual(
-    listedIds(await lsThroughCommandContext(parent, ['--state', 'idle'])),
+    listedIds(lsThroughCommandContext(h, parent, ['--state', 'idle'])),
     [parent.id, worker.id].sort(),
   );
-  assert.equal(await lsThroughCommandContext(parent, ['--state', 'pending']), '');
+  assert.equal(lsThroughCommandContext(h, parent, ['--state', 'pending']), '');
 });
 
 test('PTY commands reuse CLI operations and preserve literal slash prompts', async (t) => {

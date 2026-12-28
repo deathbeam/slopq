@@ -1,6 +1,6 @@
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 
 function xdg(variable: string, fallback: string) {
   const path = process.env[variable];
@@ -29,6 +29,15 @@ export function requireDirectory(path: unknown) {
   const resolved = realpathSync(path);
   if (!statSync(resolved).isDirectory()) throw new Error(`Not a directory: ${path}`);
   return resolved;
+}
+
+/** Resolves `path` from `cwd`, expanding a leading `~` with the home directory. */
+export function resolvePath(cwd: string, path: string) {
+  if (!path) return path;
+  const home = process.env.HOME || homedir();
+  if (path === '~') return home;
+  if (path.startsWith('~/')) return join(home, path.slice(2));
+  return resolve(cwd, path);
 }
 
 export function readSettings(): Record<string, unknown> {
