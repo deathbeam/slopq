@@ -1,6 +1,6 @@
 /*
  * Vendored and adapted from https://github.com/gotgenes/pi-anthropic-auth
- * (@gotgenes/pi-anthropic-auth 3.9.0), MIT, Copyright Christopher D. Lasher.
+ * (@gotgenes/pi-anthropic-auth 3.9.1, commit 5cec14f), MIT, Copyright Christopher D. Lasher.
  * Modified for slopq: host-independent modules are inlined and simplified for one extension adapter.
  *
  * MIT License
