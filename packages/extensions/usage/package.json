@@ -1,6 +1,6 @@
 {
   "name": "@slopq/usage",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Usage command showing per-model token and cost summaries",
   "keywords": [
     "slopq-package"

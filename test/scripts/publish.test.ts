@@ -50,6 +50,17 @@ const packageNames = [
     .map((name) => `@slopq/${name}`),
 ];
 
+const packageVersions = Object.fromEntries(
+  packageNames.map((name) => {
+    const shortName = name.split('/').at(-1);
+    const source = shortName === 'cli' ? 'packages/cli' : `packages/extensions/${shortName}`;
+    const manifest = JSON.parse(readFileSync(join(repo, source, 'package.json'), 'utf8')) as {
+      version: string;
+    };
+    return [name, manifest.version];
+  }),
+);
+
 const fakeNpmSource = `
 import {
   appendFileSync,
@@ -154,9 +165,12 @@ console.error('fake npm: unexpected command ' + args.join(' '));
 process.exit(1);
 `;
 
-function published(names: string[], version = '0.0.1'): RegistryState {
+function published(names: string[]): RegistryState {
   return Object.fromEntries(
-    names.map((name) => [name, { versions: { [version]: true }, tags: { latest: version } }]),
+    names.map((name) => {
+      const version = packageVersions[name];
+      return [name, { versions: { [version]: true }, tags: { latest: version } }];
+    }),
   );
 }
 
@@ -290,7 +304,7 @@ test('--status lists all 16 packages and changes nothing', async (t) => {
   assert.equal(lines.length, 16);
   for (const name of packageNames) {
     assert.ok(
-      lines.includes(`${name}@0.0.1  unpublished (no package on npm)`),
+      lines.includes(`${name}@${packageVersions[name]}  unpublished (no package on npm)`),
       `Missing ${name} status`,
     );
   }
@@ -303,8 +317,16 @@ test('publishes only unpublished packages as public and skips published versions
   const f = await fixture(t, { registry: published(['@slopq/cli', '@slopq/web']) });
   const result = await f.run([]);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stderr, /Skipping @slopq\/cli@0\.0\.1: already published/);
-  assert.match(result.stderr, /Skipping @slopq\/web@0\.0\.1: already published/);
+  assert.ok(
+    result.stderr.includes(
+      `Skipping @slopq/cli@${packageVersions['@slopq/cli']}: already published`,
+    ),
+  );
+  assert.ok(
+    result.stderr.includes(
+      `Skipping @slopq/web@${packageVersions['@slopq/web']}: already published`,
+    ),
+  );
 
   const entries = f.log();
   assert.equal(entries.filter((entry) => entry.cmd === 'build').length, 1);
@@ -343,7 +365,11 @@ test('stops on a real failure and a rerun continues where it stopped', async (t)
   f.writeConfig({});
   result = await f.run([]);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stderr, /Skipping @slopq\/cli@0\.0\.1: already published/);
+  assert.ok(
+    result.stderr.includes(
+      `Skipping @slopq/cli@${packageVersions['@slopq/cli']}: already published`,
+    ),
+  );
   const secondEntries = f.log().slice(firstCount);
   assert.equal(secondEntries.filter((entry) => entry.cmd === 'build').length, 1);
   publishes = secondEntries.filter((entry) => entry.cmd === 'publish');
@@ -363,7 +389,11 @@ test('treats cannot publish over as a skip and keeps going', async (t) => {
   const f = await fixture(t, { config: { cannotPublishOver: ['@slopq/web'] } });
   const result = await f.run(['@slopq/web', '@slopq/bash']);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /Skipping @slopq\/web@0\.0\.1: already published/);
+  assert.ok(
+    result.stdout.includes(
+      `Skipping @slopq/web@${packageVersions['@slopq/web']}: already published`,
+    ),
+  );
   assert.deepEqual(
     f
       .log()
@@ -458,7 +488,9 @@ test('runs from its own directory when called from another workspace', async (t)
   assert.equal(result.status, 0, result.stderr);
   const lines = result.stdout.trim().split('\n');
   assert.equal(lines.length, 16);
-  assert.ok(lines.includes('@slopq/web@0.0.1  unpublished (no package on npm)'));
+  assert.ok(
+    lines.includes(`@slopq/web@${packageVersions['@slopq/web']}  unpublished (no package on npm)`),
+  );
   assert.ok(!result.stdout.includes('other-pkg'));
 
   result = await f.run(['@slopq/cli'], {}, other);

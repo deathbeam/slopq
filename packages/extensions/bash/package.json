@@ -1,6 +1,6 @@
 {
   "name": "@slopq/bash",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Bash tool with streaming output, truncation and image support",
   "keywords": [
     "slopq-package"
