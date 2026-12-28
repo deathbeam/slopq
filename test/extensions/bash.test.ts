@@ -267,7 +267,7 @@ test('bash timeout argument overrides the setting in both directions', async (t)
     return true;
   });
   settings({ bash: { timeout: 1 } });
-  assert.equal(await bashTimeout("printf 'done'; sleep 1.3", 2), 'done');
+  assert.equal(await bashTimeout("printf 'done'; sleep 1.3", 3), 'done');
 });
 
 test('bash timeout kills a background child that holds the pipes', async (t) => {

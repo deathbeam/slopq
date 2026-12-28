@@ -12,16 +12,16 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { createSession } from '../../packages/cli/src/session.ts';
+import { createSession } from '../../../packages/cli/src/session.ts';
 import {
   attached,
   erase,
   holdDirectoryGate,
   listedIds,
   userTexts,
-} from '../support/attach-helpers.ts';
-import { writeAuth } from '../support/auth-fixture.ts';
-import { editorInput, runs } from '../support/completion-helpers.ts';
+} from '../../support/attach-helpers.ts';
+import { writeAuth } from '../../support/auth-fixture.ts';
+import { editorInput, runs } from '../../support/completion-helpers.ts';
 import {
   createdSession,
   happens,
@@ -30,9 +30,9 @@ import {
   until,
   wrapFlock,
   writeAgent,
-} from '../support/home.ts';
-import { emptyPlan, writePlan } from '../support/plan-fixture.ts';
-import { lines } from '../support/transcript-fixture.ts';
+} from '../../support/home.ts';
+import { emptyPlan, writePlan } from '../../support/plan-fixture.ts';
+import { lines } from '../../support/transcript-fixture.ts';
 
 function holdEditorRefresh(h: ReturnType<typeof home>, match: { text?: string; line?: number }) {
   const gate = join(h.env.HOME, 'editor-refresh-gate');

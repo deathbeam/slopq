@@ -312,7 +312,7 @@ test('installed packages load in extension-name order', (t) => {
 });
 
 test('attach /install shows npm output in the command panel and asks to restart', async (t) => {
-  const h = home(t, { packages: false });
+  const h = home(t);
   h.fake();
   const dir = fixture(
     join(h.env.HOME, 'fixtures'),
@@ -333,6 +333,15 @@ test('attach /install shows npm output in the command panel and asks to restart'
   );
   assert.match(frame(), /added 1 package/);
   assert.ok(manifest(h).dependencies?.['slopq-attach']);
+  for (const [input, expected] of [
+    ['/install --help', 'Usage: slopq install'],
+    ['/install --bad', "unknown option '--bad'"],
+  ]) {
+    const before = screen.text().length;
+    screen.type(`${input}\r`);
+    await until(() => screen.text().slice(before).includes(expected));
+    assert.doesNotMatch(screen.text().slice(before), /Restart attach to use the change/);
+  }
   screen.type('\x03');
   await screen.done();
 });
@@ -469,7 +478,7 @@ test('broken installed packages fail as before while install and uninstall still
   assert.equal(h.ok(['fixedcmd']), 'fixedcmd\n');
 });
 
-test('extensions resolve @slopq/cli and pi-ai to the running copies, not copies beside them', (t) => {
+test('extensions resolve @slopq/cli, pi-ai and commander to the running copies, not copies beside them', (t) => {
   const h = home(t, { packages: false });
   const dir = fixture(
     join(h.env.HOME, 'fixtures'),
@@ -477,10 +486,11 @@ test('extensions resolve @slopq/cli and pi-ai to the running copies, not copies 
     'slopq-copy',
     `import { slopq } from '@slopq/cli';
      import { getSystemMessageText } from '@earendil-works/pi-ai';
+     import { Command } from 'commander';
      import { marker } from '@slopq/other';
      export default api => api.registerCommand('copycmd', (command, ctx) => {
        command.action(() =>
-         ctx.print([typeof slopq.run, typeof getSystemMessageText, marker].join(':')),
+         ctx.print([typeof slopq.run, typeof getSystemMessageText, typeof Command, marker].join(':')),
        );
      });`,
     {
@@ -494,6 +504,9 @@ test('extensions resolve @slopq/cli and pi-ai to the running copies, not copies 
         'node_modules/@earendil-works/pi-ai/package.json':
           '{"name":"@earendil-works/pi-ai","version":"0.0.0","type":"module","exports":"./index.mjs"}',
         'node_modules/@earendil-works/pi-ai/index.mjs': `throw new Error('decoy pi-ai loaded');`,
+        'node_modules/commander/package.json':
+          '{"name":"commander","version":"0.0.0","type":"module","exports":"./index.mjs"}',
+        'node_modules/commander/index.mjs': `throw new Error('decoy commander loaded');`,
       },
     },
   );
@@ -505,16 +518,17 @@ test('extensions resolve @slopq/cli and pi-ai to the running copies, not copies 
     join(dir, 'extensions/cjs.js'),
     `const { slopq } = require('@slopq/cli');
      const { getSystemMessageText } = require('@earendil-works/pi-ai');
+     const { Command } = require('commander');
      const { marker } = require('@slopq/other');
      module.exports = api => api.registerCommand('cjscmd', (command, ctx) => {
        command.action(() =>
-         ctx.print([typeof slopq.run, typeof getSystemMessageText, marker].join(':')),
+         ctx.print([typeof slopq.run, typeof getSystemMessageText, typeof Command, marker].join(':')),
        );
      });`,
   );
   install(h, dir);
-  assert.equal(h.ok(['copycmd']), 'function:function:local\n');
-  assert.equal(h.ok(['cjscmd']), 'function:function:local\n');
+  assert.equal(h.ok(['copycmd']), 'function:function:function:local\n');
+  assert.equal(h.ok(['cjscmd']), 'function:function:function:local\n');
 });
 
 test('install without arguments restores a local package inside the config directory, through a symlink too', (t) => {

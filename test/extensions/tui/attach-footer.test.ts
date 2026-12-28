@@ -15,13 +15,13 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { visibleWidth } from '@earendil-works/pi-tui';
 import { slopq } from '@slopq/cli';
 
-import { createSession, type SessionState } from '../../packages/cli/src/session.ts';
-import { sessionSubject } from '../../packages/cli/src/text.ts';
-import { PendingInputs, renderFooter } from '../../packages/cli/src/tui/attach.ts';
-import { Transcript } from '../../packages/cli/src/tui/transcript.ts';
-import { attached, plain, tty, userTexts } from '../support/attach-helpers.ts';
-import { holdRunnerLock, home, localHome, until, wrapFlock } from '../support/home.ts';
-import { lines, usage } from '../support/transcript-fixture.ts';
+import { createSession, type SessionState } from '../../../packages/cli/src/session.ts';
+import { sessionSubject } from '../../../packages/cli/src/text.ts';
+import { PendingInputs, renderFooter } from '../../../packages/extensions/tui/src/attach.ts';
+import { Transcript } from '../../../packages/extensions/tui/src/transcript.ts';
+import { attached, plain, tty, userTexts } from '../../support/attach-helpers.ts';
+import { holdRunnerLock, home, localHome, until, wrapFlock } from '../../support/home.ts';
+import { lines, usage } from '../../support/transcript-fixture.ts';
 
 async function waitFooter(
   screen: Awaited<ReturnType<typeof attached>>,
@@ -364,7 +364,7 @@ test('PTY batches sorted sanitized previews into separate transcript entries', a
   const h = home(t);
   const { env, ok, path, idle } = h;
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  env.NODE_OPTIONS = `--import=${new URL('../support/runner-fixture.ts', import.meta.url).href}`;
+  env.NODE_OPTIONS = `--import=${new URL('../../support/runner-fixture.ts', import.meta.url).href}`;
   const gate = join(env.HOME, 'tool');
   writeFileSync(gate, '');
   t.after(() => rmSync(gate, { force: true }));
@@ -499,7 +499,7 @@ test('PTY footer follows a normal run from running back to idle', async (t) => {
   const h = home(t);
   const { env, ok, idle } = h;
   h.fake();
-  env.NODE_OPTIONS = `${env.NODE_OPTIONS} --import=${new URL('../support/runner-fixture.ts', import.meta.url).href}`;
+  env.NODE_OPTIONS = `${env.NODE_OPTIONS} --import=${new URL('../../support/runner-fixture.ts', import.meta.url).href}`;
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const gate = join(env.HOME, 'tool');
   writeFileSync(gate, '');

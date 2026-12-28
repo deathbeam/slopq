@@ -19,6 +19,14 @@ function isSlopqBuild(dir: string) {
   return name === '@slopq/cli' || name === 'slopq';
 }
 
+function removeDeclarations(path: string) {
+  for (const entry of readdirSync(path, { withFileTypes: true })) {
+    const child = join(path, entry.name);
+    if (entry.isDirectory()) removeDeclarations(child);
+    else if (entry.name.endsWith('.d.ts')) rmSync(child);
+  }
+}
+
 function buildManifest(source: Record<string, unknown>) {
   const manifest = { ...source };
   if (typeof manifest.exports === 'string') {
@@ -66,7 +74,7 @@ for (const sourceDir of packageDirs) {
   const dir = join('dist', name);
   if (existsSync(compiled)) {
     renameSync(compiled, dir);
-    rmSync(join(dir, 'extensions', `${name}.d.ts`));
+    if (!manifest.exports) removeDeclarations(dir);
   }
   for (const bin of Object.values((manifest.bin as Record<string, string> | undefined) ?? {})) {
     chmodSync(join(dir, bin), 0o755);

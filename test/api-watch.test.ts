@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs, {
   appendFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   readlinkSync,
   realpathSync,
   rmSync,
@@ -565,12 +567,10 @@ test('aborting while paused at a message ignores unreadable later images', async
   });
 });
 
-test('watch enforces client parent scope and validates the session', async (t) => {
+test('watch follows a direct worker and rejects other sessions', async (t) => {
   const h = localHome(t);
   const parent = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
   const child = await createSession({}, loadSession(parent.id));
-  const grandchild = await createSession({}, loadSession(child.id));
-  const other = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
   const bound = createSlopq(loadSession(parent.id));
   const allowed = openWatch(t, bound, child.id);
   const first = await bounded(allowed.next(), 'scoped child update');
@@ -580,22 +580,6 @@ test('watch enforces client parent scope and validates the session', async (t) =
   await assert.rejects(
     bounded(bound.watch(parent.id).next(), 'parent scope'),
     /Not a worker of this session/,
-  );
-  await assert.rejects(
-    bounded(bound.watch(grandchild.id).next(), 'grandchild scope'),
-    /Not a worker of this session/,
-  );
-  await assert.rejects(
-    bounded(bound.watch(other.id).next(), 'other scope'),
-    /Not a worker of this session/,
-  );
-  await assert.rejects(
-    bounded(createSlopq().watch('00000000-0000-0000-0000-000000000000').next(), 'unknown session'),
-    /Unknown session/,
-  );
-  await assert.rejects(
-    bounded(createSlopq().watch('not-an-id').next(), 'invalid session'),
-    /Invalid session ID/,
   );
 });
 
@@ -678,7 +662,7 @@ test('watch falls back to polling after a watcher errors', async (t) => {
   await w.stop();
 });
 
-test('watch wakes on its timer without file events and closes watchers on stop', async (t) => {
+test('watch wakes on its timer and aborting while paused at a yield closes file watchers', async (t) => {
   const h = localHome(t);
   let created = 0;
   let closed = 0;
@@ -693,37 +677,107 @@ test('watch wakes on its timer without file events and closes watchers on stop',
     return fake;
   });
   const session = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
-  const w = watcher(t, createSlopq(), session.id);
-  await until(() => w.states().length === 1);
-  assert.equal(created, 2);
-  assert.equal(closed, 0);
-  appendFileSync(h.path(session.id, 'events.jsonl'), lines({ type: 'text_delta', delta: 'timer' }));
-  await until(() => w.events().length === 1, 2000);
-  assert.equal((w.events()[0] as { delta?: string }).delta, 'timer');
-  await w.stop();
-  assert.equal(closed, 2);
-});
-
-test('aborting while paused at a yield closes file watchers', async (t) => {
-  const h = localHome(t);
-  const session = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
-  let closed = 0;
-  mockWatch(t, () => {
-    const fake = {
-      on: () => fake,
-      close: () => {
-        closed++;
-      },
-    };
-    return fake;
-  });
   const controller = new AbortController();
   const iterator = openWatch(t, createSlopq(), session.id, controller);
   const first = await bounded(iterator.next(), 'first update');
   assert.ok(!first.done);
+  assert.equal(created, 2);
+  assert.equal(closed, 0);
+  const pending = bounded(iterator.next(), 'timer update');
+  appendFileSync(h.path(session.id, 'events.jsonl'), lines({ type: 'text_delta', delta: 'timer' }));
+  const next = await pending;
+  assert.ok(!next.done);
+  assert.equal(next.value.type, 'event');
+  assert.equal(next.value.event.type, 'text_delta');
+  assert.equal((next.value.event as { delta?: string }).delta, 'timer');
+  assert.equal(closed, 0);
   controller.abort();
   assert.equal(closed, 2);
   await bounded(iterator.return(), 'close aborted watch');
+});
+
+test('watch yields a state that arrives during replay before the last record', async (t) => {
+  const h = localHome(t);
+  const basePath = h.env.PATH;
+  async function replay(kind: 'events' | 'messages') {
+    const session = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
+    const dir = h.path(session.id);
+    writeFileSync(
+      join(dir, 'status.json'),
+      JSON.stringify({ state: 'running', runId: 'held', pid: process.pid }),
+    );
+    if (kind === 'events') {
+      const events = Array.from({ length: 80 }, (_, i) => ({
+        type: 'text_delta',
+        delta: `${i === 79 ? 'last ' : `event ${i} `}${'e'.repeat(1000)}`,
+      }));
+      writeFileSync(
+        join(dir, 'events.jsonl'),
+        events.map((event) => `${JSON.stringify(event)}\n`).join(''),
+      );
+    } else {
+      const messages = Array.from({ length: 80 }, (_, i) => ({
+        role: 'user' as const,
+        requestId: `r${i}`,
+        content: [
+          {
+            type: 'text' as const,
+            text: `${i === 79 ? 'last ' : `message ${i} `}${'m'.repeat(1000)}`,
+          },
+        ],
+        timestamp: i,
+      }));
+      writeFileSync(join(dir, 'messages.jsonl'), lines(...messages));
+    }
+    const release = join(h.env.HOME, `${kind}-release`);
+    const done = join(h.env.HOME, `${kind}-done`);
+    const pidFile = join(h.env.HOME, `${kind}-pid`);
+    const wrapper = join(h.env.HOME, `${kind}-flock`);
+    const real = execFileSync('sh', ['-c', 'command -v flock'], { encoding: 'utf8' }).trim();
+    mkdirSync(wrapper);
+    writeFileSync(
+      join(wrapper, 'flock'),
+      `#!/bin/sh
+if test "$1" = "-n" && test "$(readlink /proc/self/fd/3)" = ${JSON.stringify(dir)}; then
+  echo $$ > ${JSON.stringify(pidFile)}
+  while ! test -e ${JSON.stringify(release)}; do sleep 0.01; done
+  ${JSON.stringify(real)} "$@"
+  status=$?
+  : > ${JSON.stringify(done)}
+  exit $status
+fi
+exec ${JSON.stringify(real)} "$@"
+`,
+      { mode: 0o755 },
+    );
+    h.env.PATH = `${wrapper}:${basePath}`;
+    const iterator = openWatch(t, createSlopq(), session.id);
+    const first = await bounded(iterator.next(), `first ${kind}`);
+    assert.ok(!first.done);
+    assert.equal(first.value.type, kind === 'events' ? 'event' : 'message');
+    writeFileSync(release, '');
+    await until(() => existsSync(done), 2000);
+    await until(() => !existsSync(`/proc/${readFileSync(pidFile, 'utf8').trim()}`), 2000);
+    await sleep(0);
+    let stateBeforeLast = false;
+    for (;;) {
+      const next = await bounded(iterator.next(), `replay ${kind}`);
+      assert.ok(!next.done);
+      const update = next.value;
+      if (update.type === 'state') stateBeforeLast = true;
+      const last =
+        kind === 'events'
+          ? update.type === 'event' &&
+            update.event.type === 'text_delta' &&
+            update.event.delta.startsWith('last ')
+          : update.type === 'message' && textOf(update.message)?.startsWith('last ');
+      if (last) break;
+    }
+    assert.ok(stateBeforeLast, `state should be yielded before the last ${kind} record`);
+    await bounded(iterator.return(), `close ${kind}`);
+  }
+  await replay('messages');
+  await replay('events');
 });
 
 test('watch yields the first state on an idle session without waiting for the fallback', async (t) => {

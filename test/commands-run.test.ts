@@ -7,12 +7,13 @@ import { text } from 'node:stream/consumers';
 import test from 'node:test';
 
 import { contentText, fauxAssistantMessage, fauxText, fauxThinking } from '@earendil-works/pi-ai';
-import { table } from '@slopq/cli';
+import { type CommandContext, pathFrom, table } from '@slopq/cli';
 
 import {
   bin,
   holdRunnerLock,
   home,
+  localHome,
   runChild,
   scriptSync,
   until,
@@ -88,6 +89,17 @@ test('PTY send with text queues without waiting for terminal EOF', async (t) => 
   const user = h.messages(id).find((message) => message.role === 'user');
   assert.ok(user);
   assert.equal(contentText(user.content), 'hello');
+});
+
+test('pathFrom resolves home and relative paths from context.cwd without a session', (t) => {
+  const h = localHome(t);
+  const cwd = join(h.env.HOME, 'project');
+  mkdirSync(cwd);
+  const parse = pathFrom({ cwd } as CommandContext);
+  assert.equal(parse(''), '');
+  assert.equal(parse('~'), h.env.HOME);
+  assert.equal(parse('~/sub'), join(h.env.HOME, 'sub'));
+  assert.equal(parse('sub/dir'), join(cwd, 'sub/dir'));
 });
 
 test('table renders aligned headers on a TTY, tabs when piped and nothing for no rows', () => {
@@ -250,7 +262,6 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
       .map((line) => line.trim().split(/\s+/)[0]);
   }
   assert.deepEqual(names(builtins.slice(sessionsAt + '\nSessions:\n'.length, agentsAt)), [
-    'attach',
     'clear',
     'events',
     'interrupt',
@@ -274,6 +285,7 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
     'install',
     'uninstall',
   ]);
+  assert.match(extensions, /^\s+attach \[id\]\s+Attach to a session/m);
   assert.match(extensions, /^\s+compact <id>\s+Compact session history$/m);
   assert.match(extensions, /^\s+plans \[id\] \[task\]\s+List and read plans$/m);
   assert.match(extensions, /^\s+usage \[options\]\s+Show per-model usage/m);

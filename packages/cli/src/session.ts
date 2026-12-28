@@ -102,7 +102,7 @@ export type SessionMessage =
   | AssistantMessage
   | ToolResultMessage;
 
-/** Attach identifies notice blocks by `title`: a later notice with the same title updates the running block,
+/** Frontends identify notice blocks by `title`: a later notice with the same title updates the running block,
  * and a block still running is shown as failed once an error, interrupt, clear or new run is logged. */
 export interface Notice {
   title: string;

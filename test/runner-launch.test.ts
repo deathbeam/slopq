@@ -20,7 +20,7 @@ import { slopq } from '@slopq/cli';
 
 import { listSessions, send, wait } from '../packages/cli/src/runner.ts';
 import { createSession, loadSession, sessionDir } from '../packages/cli/src/session.ts';
-import { Transcript } from '../packages/cli/src/tui/transcript.ts';
+import { Transcript } from '../packages/extensions/tui/src/transcript.ts';
 import { firstText, holdRunnerLock, home, localHome, until, withEnv } from './support/home.ts';
 import { session, running, liveText, rejects } from './support/runner-helpers.ts';
 

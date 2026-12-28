@@ -92,18 +92,19 @@ test('child scope checks every target before reading or writing; run has no pers
       error,
     );
     await assert.rejects(scope.events(foreign).next(), error);
+    await assert.rejects(scope.watch(foreign).next(), error);
   }
   assert.ok(existsSync(path(foreign)));
   assert.deepEqual(pending(foreign), []);
   assert.ok(!existsSync(path(foreign, 'lock')));
 });
 
-test('messages reads saved records and enforces the client parent scope', async (t) => {
-  const { path } = localHome(t);
-  const parent = await createSession({ model: 'faux/faux-1' });
-  const child = await createSession({}, loadSession(parent.id));
-  const grandchild = await createSession({}, loadSession(child.id));
-  const other = await createSession({ model: 'faux/faux-1' });
+test('messages and session reads enforce the client parent scope', async (t) => {
+  const { env, path } = localHome(t);
+  const parent = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const child = await createSession({ cwd: env.HOME }, parent);
+  const grandchild = await createSession({ cwd: env.HOME }, child);
+  const other = await createSession({ cwd: env.HOME, model: 'faux/faux-2' });
   const first = assistantUsage(1000, { model: 'anthropic/a', cost: 1 });
   const second = assistantUsage(2000, { model: 'anthropic/a', cost: 2 });
   writeFileSync(path(child.id, 'messages.jsonl'), lines(first, second));
@@ -119,15 +120,7 @@ test('messages reads saved records and enforces the client parent scope', async 
     /Not a worker of this session/,
   );
   assert.equal((await Array.fromAsync(slopq.messages(other.id))).length, 1);
-});
 
-test('session reads metadata and enforces the client parent scope', async (t) => {
-  const { env } = localHome(t);
-  const parent = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
-  const child = await createSession({ cwd: env.HOME }, parent);
-  const grandchild = await createSession({ cwd: env.HOME }, child);
-  const other = await createSession({ cwd: env.HOME, model: 'faux/faux-2' });
-  const bound = createSlopq(parent);
   assert.deepEqual(bound.session(child.id), child);
   assert.equal(slopq.session(other.id).model, 'faux/faux-2');
   assert.throws(() => bound.session(parent.id), /Not a worker of this session/);

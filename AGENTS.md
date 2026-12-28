@@ -16,7 +16,7 @@ A change is done when `npm run check` and `npm test` both pass. Do not format or
 
 ## Where code goes
 
-- `packages/cli/src/` is the runtime: sessions, runner, agent loop, client. `packages/cli/agents/` holds the bundled agent prompts, and `slopq` bundles no extensions. Each extension package under `packages/extensions/<name>/` is `@slopq/<name>` and holds `extensions/<name>.ts`, plus optional `agents/` and `skills/`. Put new tools in an extension package.
+- `packages/cli/src/` is the runtime: sessions, runner, agent loop, client. `packages/cli/agents/` holds the bundled agent prompts. `slopq` bundles no extensions. Each extension package under `packages/extensions/<name>/` is `@slopq/<name>` and holds `extensions/<name>.ts`, plus optional `src/`, `agents/` and `skills/`. Put new tools in an extension package.
 - If it changes how an agent works, start with a Markdown agent definition or an extension. A planner or orchestrator is an agent with instructions and tools, not a special kind of session.
 - Every operation works without a terminal first. `attach` is only a view over a session: if nobody ever runs it, a shell script or another agent must still be able to do the work and collect the result.
 - Give people, programs and agents the same operations. The CLI, `attach` and extension commands use the JavaScript client, and hosts give built-in and extension commands the same `CommandContext`.
@@ -30,7 +30,7 @@ A change is done when `npm run check` and `npm test` both pass. Do not format or
 - Slopq never loads extensions from project or home `.agents/` directories. Agents can write to project `.agents/` from inside the sandbox, and extensions run outside it with the user's full permissions.
 - Extension capabilities stay generic: hooks, named system-prompt sections, per-session data and owning a session with `withSession`.
 - Importing `@slopq/cli` must not install Node resolver hooks. The client and detached runner load extensions on demand.
-- Only `packages/cli/bin/slopq.ts` loads `packages/cli/src/tui/`, for interactive attach and login.
+- The `@slopq/tui` package registers `attach` and holds the terminal UI. Only `packages/cli/bin/slopq.ts` loads `packages/cli/src/auth-prompt.ts`, for interactive login.
 
 ## Rules
 
@@ -49,7 +49,7 @@ A change is done when `npm run check` and `npm test` both pass. Do not format or
 - `beforeModelCall` handlers run in extension name order (filename without suffix), so a handler whose name sorts after `compaction` can grow the request again.
 - Extensions share one `ctx.data` key namespace, so use the extension name (filename without suffix) as the key.
 - Published extension packages ship JavaScript, because Node does not run TypeScript under `node_modules`. Local packages installed by path stay symlinked, so their `.ts` loads.
-- The build copies `extensions/` plus whatever else the package's `files` lists, so a package that adds `agents/` or `skills/` must list them in `files` or they are not published.
+- The build copies `extensions/` plus whatever else the package's `files` lists, so a package that adds `src/`, `agents/` or `skills/` must list them in `files` or they are not published.
 - Prefer deleting code, Node built-ins and installed dependencies over new abstractions or packages.
 - Publish every package from `dist/<name>/` with `publish.sh` in `.github/workflows/release.yml`; root `package.json` stays `private: true`, and each package has its own version.
 - Model inputs use `provider/model[:thinking]`; an omitted suffix means `off`.
@@ -60,7 +60,7 @@ A change is done when `npm run check` and `npm test` both pass. Do not format or
 - Tests run offline: use the faux provider and mocked `fetch`.
 - Give each test a temporary `HOME` and XDG directories, so it never reads real credentials or sessions.
 - Test through the CLI or client where possible. A bug fix starts with a test that fails without it.
-- Test files mirror the source path (`packages/cli/src/tui/attach.ts` -> `test/tui/attach-lifecycle.test.ts`); split a large one as `<source>-<topic>.test.ts`. Shared helpers live in `test/support/`.
+- Test files mirror the source path (`packages/extensions/tui/src/attach.ts` -> `test/extensions/tui/attach-lifecycle.test.ts`); split a large one as `<source>-<topic>.test.ts`. Shared helpers live in `test/support/`.
 
 ## Docs
 

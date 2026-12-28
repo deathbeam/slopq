@@ -20,14 +20,15 @@
   "publishConfig": {
     "access": "public"
   },
-  "dependencies": {
-    "commander": "15.1.0"
-  },
   "peerDependencies": {
-    "@slopq/cli": "*"
+    "@slopq/cli": "*",
+    "commander": "*"
   },
   "peerDependenciesMeta": {
     "@slopq/cli": {
+      "optional": true
+    },
+    "commander": {
       "optional": true
     }
   },

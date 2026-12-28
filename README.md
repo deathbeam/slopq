@@ -31,7 +31,7 @@ needs node `^22.19.0 || >=24.3.0`, bash, and flock.
 
 ```sh
 npm install -g @slopq/cli
-slopq install @slopq/{bash,combo,compaction,environment,instructions,plan,skills,usage,web,worker}
+slopq install @slopq/{bash,combo,compaction,environment,instructions,plan,skills,tui,usage,web,worker}
 ```
 
 see [packages](#packages) for the full list.
@@ -85,6 +85,7 @@ put that to `settings.json` and then `slopq login anthropic`. the `combo` settin
 - `@slopq/opencode` - live models and free model support for the built-in `opencode` provider
 - `@slopq/plan` - `plan`, `plan_task`, `plan_update`, `plan_get` and `plan_list` tools, and the `plans` command
 - `@slopq/skills` - skills system prompt section and the `skills` command
+- `@slopq/tui` - `attach` command and terminal UI for viewing and steering a session
 - `@slopq/usage` - `usage` command for per-model tokens and cost, and cache miss notices
 - `@slopq/web` - `web_search` and `web_fetch` tools
 - `@slopq/worker` - `worker`, `worker_list`, `worker_cancel`, `worker_apply` and `worker_discard` tools, and the available-agents section in the system prompt

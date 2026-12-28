@@ -29,6 +29,26 @@ async function execute(runtime: Runtime, text: string, options: SessionOptions) 
   return run(await sessionConfig(options, undefined, undefined, runtime), text, runtime);
 }
 
+test('registered command source decodes spaces in the extension path', async (t) => {
+  const h = localHome(t, { packages: false });
+  const packageDir = join(h.env.XDG_CONFIG_HOME, 'slopq/packages/node_modules/space package');
+  mkdirSync(join(packageDir, 'extensions'), { recursive: true });
+  writeFileSync(
+    join(packageDir, 'package.json'),
+    JSON.stringify({ name: 'space-package', version: '1.0.0', type: 'module' }),
+  );
+  writeFileSync(
+    join(packageDir, 'extensions/space.mjs'),
+    `export default api => api.registerCommand('space', () => {});`,
+  );
+  writeFileSync(
+    join(h.env.XDG_CONFIG_HOME, 'slopq/packages/package.json'),
+    JSON.stringify({ private: true, dependencies: { 'space package': '1.0.0' } }),
+  );
+  const runtime = await freshRuntime();
+  assert.equal(runtime.commands[0]?.source, join(packageDir, 'extensions/space.mjs'));
+});
+
 test('async global providers and hook-only files compose in extension name order for each agent', async (t) => {
   const { extension, ok, idle, messages } = home(t);
   extension(
@@ -545,11 +565,11 @@ test('broken package extensions warn while management commands still work', asyn
 
 test('a package extension cannot borrow other packages from slopq', async (t) => {
   const h = home(t);
-  h.extension('bad.mjs', `import 'commander'; export default () => {};`);
+  h.extension('bad.mjs', `import 'yaml'; export default () => {};`);
   const result = h.cli(['models', 'mistral']);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /^mistral\//m);
-  assert.match(result.stderr, /bad.mjs.*Cannot find package 'commander'/);
+  assert.match(result.stderr, /bad.mjs.*Cannot find package 'yaml'/);
 });
 
 function worker(task: string, agent?: string) {

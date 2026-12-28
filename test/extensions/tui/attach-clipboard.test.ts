@@ -5,8 +5,8 @@ import test from 'node:test';
 
 import { slopq } from '@slopq/cli';
 
-import { attached, erase, userTexts } from '../support/attach-helpers.ts';
-import { home, localHome, until } from '../support/home.ts';
+import { attached, erase, userTexts } from '../../support/attach-helpers.ts';
+import { home, localHome, until } from '../../support/home.ts';
 
 const png =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEX/AAAZ4gk3AAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==';

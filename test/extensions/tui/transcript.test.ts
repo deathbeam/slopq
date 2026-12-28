@@ -8,10 +8,10 @@ import type { JsonObject } from '@earendil-works/pi-ai';
 import { getCapabilities, setCapabilities, Text, visibleWidth } from '@earendil-works/pi-tui';
 import { slopq } from '@slopq/cli';
 
-import { parseRecords } from '../../packages/cli/src/log.ts';
-import type { SessionEvent } from '../../packages/cli/src/session.ts';
-import { Panel, Transcript } from '../../packages/cli/src/tui/transcript.ts';
-import { localHome, until } from '../support/home.ts';
+import { parseRecords } from '../../../packages/cli/src/log.ts';
+import type { SessionEvent } from '../../../packages/cli/src/session.ts';
+import { Panel, Transcript } from '../../../packages/extensions/tui/src/transcript.ts';
+import { localHome, until } from '../../support/home.ts';
 import {
   assistant,
   call,
@@ -21,7 +21,7 @@ import {
   result,
   start,
   usage,
-} from '../support/transcript-fixture.ts';
+} from '../../support/transcript-fixture.ts';
 
 // Replay intentionally incomplete log records, including legacy assistant_end text.
 function replay(transcript: Transcript, ...events: EventFixture[]) {

@@ -1,0 +1,46 @@
+{
+  "name": "@slopq/tui",
+  "version": "0.0.1",
+  "description": "Terminal UI for attaching to sessions",
+  "keywords": [
+    "slopq-package"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/deathbeam/slopq.git",
+    "directory": "packages/extensions/tui"
+  },
+  "files": [
+    "extensions",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@earendil-works/pi-tui": "1.12.0"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@slopq/cli": "*",
+    "commander": "*"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-ai": {
+      "optional": true
+    },
+    "@slopq/cli": {
+      "optional": true
+    },
+    "commander": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24.3.0"
+  }
+}

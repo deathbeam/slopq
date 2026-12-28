@@ -68,7 +68,8 @@ function updateImages<T extends SessionMessage>(
   message: T,
   update: (block: ImageBlock) => unknown,
 ): T {
-  if (!Array.isArray(message.content)) return message;
+  if (!Array.isArray(message.content) || !message.content.some((block) => block.type === 'image'))
+    return message;
   const content = message.content.map((block) =>
     block.type === 'image' ? update(block as ImageBlock) : block,
   );

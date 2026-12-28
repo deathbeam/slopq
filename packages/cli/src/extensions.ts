@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { existsSync, readdirSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { dirname, extname, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import type {
   AfterToolCallContext,
@@ -49,8 +49,7 @@ export interface CommandContext extends SlopqContext {
   /**
    * Built-in commands that can run from an action and the extension commands whose installation succeeded.
    * Complete when an action runs. Shell-only built-ins (`run`, `send`, `wait`, `events`, `messages`) are not
-   * listed; a command installed directly on the CLI's root parser can read their names from
-   * `command.parent.commands`.
+   * listed.
    */
   readonly commands: readonly RegisteredCommand[];
   print(text: string): void;
@@ -60,12 +59,7 @@ export interface CommandContext extends SlopqContext {
 
 export type CommandRegistrar = (command: Command, ctx: CommandContext) => void;
 
-/**
- * A command ready to install with `installCommand`. `source` is the extension file path, or empty for a
- * built-in command. `CommandContext.commands` holds built-in commands that can run from an action and
- * installed extension commands; shell-only built-ins (`run`, `send`, `wait`, `events`, `messages`) stay on
- * the parser the command was installed on, at `command.parent.commands` for the CLI's root parser.
- */
+/** A command ready to install with `installCommand`. `source` is the extension file path, or empty for a built-in command. */
 export interface RegisteredCommand {
   name: string;
   source: string;
@@ -207,9 +201,9 @@ export function bindTools(tools: ReadonlyMap<string, RegisteredTool>, ctx: Exten
   return bound;
 }
 
-const ownSpecifier = /^(?:@slopq\/cli|@earendil-works\/pi-ai)(?:\/|$)/;
+const ownSpecifier = /^(?:@slopq\/cli|@earendil-works\/pi-ai|commander)(?:\/|$)/;
 
-// Extensions live outside this package, so resolve both packages to the running copies.
+// Extensions live outside this package, so resolve shared packages to the running copies.
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (ownSpecifier.test(specifier)) {
@@ -312,7 +306,7 @@ export async function createRuntime(
         registry.setProvider(provider);
       },
       registerCommand(name, registrar) {
-        commands.push({ name, source: url.pathname, registrar });
+        commands.push({ name, source: fileURLToPath(url), registrar });
       },
       on(name, handler) {
         if (!Object.hasOwn(hooks, name) || typeof handler !== 'function')

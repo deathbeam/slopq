@@ -40,6 +40,7 @@ import { dim, errorText, Panel, Transcript } from './transcript.ts';
 const clipboardTimeoutMs = 2000;
 const maxClipboardBytes = 4.5 * 1024 * 1024;
 const execFileAsync = promisify(execFile);
+const shellOnly = new Set(['run', 'send', 'wait', 'events', 'messages']);
 
 type FooterOptions = {
   width: number;
@@ -109,7 +110,6 @@ export class PendingInputs extends Container {
     this.clear();
     for (const { text } of prompts)
       this.children.push(new Panel(theme.pending, '…', sessionSubject(text)), new Spacer());
-    return true;
   }
 }
 
@@ -155,7 +155,6 @@ export function renderFooter({ width, state, agent, model, cwd, usage, theme }: 
 /** Runs until the user detaches or the session is deleted. Returns the session to attach next, if any. */
 export async function attach(
   session: Session,
-  sourceCommand: Command,
   base: CommandContext,
   registry: Models,
 ): Promise<Session | undefined> {
@@ -165,7 +164,7 @@ export async function attach(
   const { signal } = controller;
   let next: Session | undefined;
   let deleted = false;
-  async function switchTo(target: string) {
+  function switchTo(target: string) {
     signal.throwIfAborted();
     next = base.slopq.session(target);
     controller.abort();
@@ -211,8 +210,6 @@ export async function attach(
   let activeTask: ReturnType<typeof runCommand> | undefined;
   let state: SessionState | undefined;
   let running = false;
-  let renderPending = false;
-  let renderHandle: NodeJS.Immediate | undefined;
   tui.addChild(transcript);
   tui.addChild(pinned);
   tui.addChild(editor);
@@ -234,17 +231,6 @@ export async function attach(
     invalidate() {},
   });
   tui.setFocus(editor);
-
-  function scheduleRender() {
-    if (renderPending) return;
-    renderPending = true;
-    renderHandle = setImmediate(() => {
-      renderPending = false;
-      renderHandle = undefined;
-      if (signal.aborted) return;
-      tui.requestRender();
-    });
-  }
   function clearOutput() {
     if (!commandOutput.children.length) return;
     commandOutput.clear();
@@ -290,6 +276,7 @@ export async function attach(
 
   const attachRegistrar: CommandRegistrar = (command) => {
     command
+      .helpGroup('Sessions:')
       .description('Attach to a session')
       .addArgument(withCompletion(command.createArgument('<id>', 'session ID'), 'related-session'))
       .action((target: string) => switchTo(target));
@@ -348,13 +335,9 @@ export async function attach(
     visibleOptions: () => [],
     commandUsage: () => '/<command> [arguments]',
   });
-  const topLevelNames = new Set(
-    (sourceCommand.parent?.commands ?? []).map((command) => command.name()),
-  );
   function isCommand(name: string) {
     return (
-      topLevelNames.has(name) ||
-      visibleCommands(definitions).some((command) => command.name() === name)
+      shellOnly.has(name) || visibleCommands(definitions).some((command) => command.name() === name)
     );
   }
   const { autocomplete, resetCache } = createCompletion(
@@ -387,9 +370,8 @@ export async function attach(
     function print(value: string) {
       output += `${value}\n`;
     }
-    const parser = new Command();
+    const parser = new Command('slopq');
     parser
-      .name('slopq')
       .enablePositionalOptions()
       .configureOutput({
         writeOut: (value) => {
@@ -411,7 +393,12 @@ export async function attach(
         await parser.parseAsync(args, { from: 'user' });
         if (registered.name === 'new') {
           const target = output.trim();
-          if (target) await switchTo(target);
+          if (target) switchTo(target);
+        } else if (
+          !registered.source &&
+          (registered.name === 'install' || registered.name === 'uninstall')
+        ) {
+          output += 'Restart attach to use the change\n';
         }
       } catch (error: unknown) {
         if (isCommanderError(error)) return;
@@ -524,7 +511,8 @@ export async function attach(
         state = update.state;
         return true;
       case 'queued':
-        return pending.set(update.prompts, theme);
+        pending.set(update.prompts, theme);
+        return true;
       case 'thinking':
         return updateThinking(update.text);
     }
@@ -541,7 +529,7 @@ export async function attach(
     tui.queryTerminalColors({ timeoutMs: 0, onLateReply: apply }).then(apply, () => {});
     try {
       for await (const update of base.slopq.watch(id, { signal })) {
-        if (applyUpdate(update)) scheduleRender();
+        if (applyUpdate(update)) tui.requestRender();
       }
     } catch (error) {
       if (!isMissing(error)) throw error;
@@ -550,25 +538,14 @@ export async function attach(
     else deleted = true;
   } finally {
     editor.setAutocompleteProvider(autocomplete);
-    const flush = running && !signal.aborted;
-    if (renderHandle) {
-      clearImmediate(renderHandle);
-      renderHandle = undefined;
-    }
-    renderPending = false;
-    try {
-      if (flush) tui.renderNow();
-    } catch (error) {
-      fail(error);
-    } finally {
-      controller.abort();
-      if (activeTask) await Promise.race([activeTask, sleep(100)]);
-      if (running) tui.stop();
-      running = false;
-      for (const name of signals) process.off(name, detach);
-      process.stdin.off('end', detach).off('close', detach).off('error', fail);
-      process.stdout.off('error', fail);
-    }
+    if (running && !signal.aborted) tui.renderNow();
+    controller.abort();
+    if (activeTask) await Promise.race([activeTask, sleep(100)]);
+    if (running) tui.stop();
+    running = false;
+    for (const name of signals) process.off(name, detach);
+    process.stdin.off('end', detach).off('close', detach).off('error', fail);
+    process.stdout.off('error', fail);
   }
   throwAbortReason();
   if (deleted) console.log(`Session deleted: ${id}`);

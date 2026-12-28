@@ -51,8 +51,8 @@ function setup(t: TestContext, providers: Provider[]) {
   return h;
 }
 
-function setupCli(t: TestContext) {
-  const h = home(t);
+function setupCli(t: TestContext, packages = true) {
+  const h = home(t, packages ? {} : { packages: false });
   h.env.NODE_OPTIONS = `--import=${new URL('./support/auth-preload.ts', import.meta.url)}`;
   return h;
 }
@@ -417,6 +417,19 @@ test('PTY login drives all OAuth prompts/events and masks manual codes', async (
   assert.equal(stored.both?.refresh, 'refresh-MANUAL-SECRET-CODE');
   assert.ok((stored.both?.expires ?? 0) > Date.now());
   assert.equal(statSync(path).mode & 0o777, 0o600);
+});
+
+test('PTY login works without the tui package', async (t) => {
+  const { env } = setupCli(t, false);
+  const screen = pty(t, env, sttyLogin('login both --api-key'));
+  await until(() => screen.text().includes('Enter fake API key: '));
+  screen.write('without-tui-secret\r');
+  const result = await screen.done;
+  assert.equal(result.code, 0, screen.text());
+  assert.match(screen.text(), /Logged in to both/);
+  assert.deepEqual(readAuth(env), {
+    both: { type: 'api_key', key: 'without-tui-secret' },
+  });
 });
 
 test('PTY API-key login masks input and login/logout work across processes', async (t) => {
@@ -805,7 +818,7 @@ test('PTY close removes every stdin listener and restores raw mode', async (t) =
   const script = join(h.env.HOME, 'listeners.mjs');
   writeFileSync(
     script,
-    `import { createTerminalInteraction } from ${JSON.stringify(new URL('../packages/cli/src/tui/auth-prompt.ts', import.meta.url).href)};
+    `import { createTerminalInteraction } from ${JSON.stringify(new URL('../packages/cli/src/auth-prompt.ts', import.meta.url).href)};
 const before = process.stdin.listenerCount('data');
 const interaction = createTerminalInteraction();
 const during = process.stdin.listenerCount('data');

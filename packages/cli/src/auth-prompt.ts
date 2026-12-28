@@ -4,7 +4,7 @@ import { PassThrough } from 'node:stream';
 
 import type { AuthEvent, AuthInteraction, AuthPrompt } from '@earendil-works/pi-ai';
 
-import { sanitizeText } from '../text.ts';
+import { sanitizeText } from './text.ts';
 
 export function createTerminalInteraction(
   parent?: AbortSignal,

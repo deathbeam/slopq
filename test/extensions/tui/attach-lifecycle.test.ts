@@ -13,9 +13,9 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { Command } from 'commander';
 
-import { createSlopq } from '../../packages/cli/src/api.ts';
-import { builtinCommands, installCommand } from '../../packages/cli/src/commands.ts';
-import { createSession, type Session } from '../../packages/cli/src/session.ts';
+import { createSlopq } from '../../../packages/cli/src/api.ts';
+import { builtinCommands, installCommand } from '../../../packages/cli/src/commands.ts';
+import { createSession, type Session } from '../../../packages/cli/src/session.ts';
 import {
   attached,
   attachFixture,
@@ -25,8 +25,8 @@ import {
   plain,
   tty,
   userTexts,
-} from '../support/attach-helpers.ts';
-import { authPath, readAuth } from '../support/auth-fixture.ts';
+} from '../../support/attach-helpers.ts';
+import { authPath, readAuth } from '../../support/auth-fixture.ts';
 import {
   createdSession,
   holdRunnerLock,
@@ -37,9 +37,9 @@ import {
   writeAgent,
   writeAgents,
   writeSkill,
-} from '../support/home.ts';
-import { emptyPlan, writePlan } from '../support/plan-fixture.ts';
-import { assistantUsage, lines } from '../support/transcript-fixture.ts';
+} from '../../support/home.ts';
+import { emptyPlan, writePlan } from '../../support/plan-fixture.ts';
+import { assistantUsage, lines } from '../../support/transcript-fixture.ts';
 
 async function lsThroughCommandContext(session: Session, args: string[] = []) {
   let output = '';
@@ -592,7 +592,7 @@ test('PTY interrupt and clear use the attached session without entering chat', a
   h.fake();
   attachFixture(h);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  env.NODE_OPTIONS = `${env.NODE_OPTIONS} --import=${new URL('../support/runner-fixture.ts', import.meta.url).href}`;
+  env.NODE_OPTIONS = `${env.NODE_OPTIONS} --import=${new URL('../../support/runner-fixture.ts', import.meta.url).href}`;
   const gate = join(env.HOME, 'tool');
   writeFileSync(gate, '');
   const screen = tty(t, env, id);
@@ -634,7 +634,7 @@ test('PTY interrupt and clear use the attached session without entering chat', a
 
 test('PTY switches sessions while the first keeps working and leaks no listeners', async (t) => {
   const { env, ok, path, messages, idle, json } = home(t);
-  env.NODE_OPTIONS = `--import=${new URL('../support/runner-fixture.ts', import.meta.url)}`;
+  env.NODE_OPTIONS = `--import=${new URL('../../support/runner-fixture.ts', import.meta.url)}`;
   const first = ok(['new', '--model', 'faux/faux-1']).trim();
   const second = ok(['new', '--model', 'faux/faux-1']).trim();
   appendFileSync(path(second, 'events.jsonl'), lines({ type: 'user', text: 'second log' }));
@@ -830,8 +830,24 @@ test('PTY shell-only commands show an error instead of reaching the model', asyn
   const { env, fake, ok, messages, idle } = home(t);
   fake();
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const rootNames = ok(['--help'])
+    .split('\n')
+    .filter((line) => /^  [a-z][\w-]*\b/.test(line))
+    .map((line) => line.trim().split(/\s+/)[0]);
   const screen = await attached(t, env, id);
-  for (const name of ['send', 'wait', 'events', 'run'])
+  const beforeHelp = screen.text().length;
+  await screen.shows('/help\r', 'List commands');
+  const uiNames = new Set(
+    [
+      ...screen
+        .text()
+        .slice(beforeHelp)
+        .matchAll(/^\s*\/([\w-]+)/gm),
+    ].map((match) => match[1]),
+  );
+  const shellOnly = rootNames.filter((name) => !uiNames.has(name)).sort();
+  assert.deepEqual(shellOnly, ['events', 'messages', 'run', 'send', 'wait']);
+  for (const name of shellOnly)
     await screen.shows(`/${name} ${id} text\r`, `/${name} only works in the shell`);
   const beforeMessage = messages(id).length;
   screen.type('after shell-only errors\r');

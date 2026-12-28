@@ -4,7 +4,7 @@ import { text as readText } from 'node:stream/consumers';
 import { pipeline } from 'node:stream/promises';
 
 import { type LoginOptions, slopq } from '@slopq/cli';
-import { Argument, Command, CommanderError, Help, Option } from 'commander';
+import { Command, CommanderError, Help, Option } from 'commander';
 
 import {
   agentOption,
@@ -12,12 +12,11 @@ import {
   cwdOption,
   installCommand,
   modelOption,
-  withCompletion,
   withSignal,
 } from '../src/commands.ts';
 import { type CommandContext, getRuntime, type RegisteredCommand } from '../src/extensions.ts';
 import { readBatches } from '../src/log.ts';
-import { loadSession, type Session, sessionDir } from '../src/session.ts';
+import { loadSession, sessionDir } from '../src/session.ts';
 import { sanitizeText } from '../src/text.ts';
 
 function display(text: string, stream: NodeJS.WriteStream = process.stdout) {
@@ -46,7 +45,7 @@ async function promptText(text?: string, readTerminal = false) {
 }
 
 function imageOption() {
-  return new Option('--image <path>', 'attach an image file, repeat for more').argParser(
+  return new Option('--image <path>', 'add an image file, repeat for more').argParser(
     (value: string, previous: string[] = []) => [...previous, value],
   );
 }
@@ -55,7 +54,7 @@ async function login(provider: string, options: LoginOptions & { signal?: AbortS
   if (!process.stdin.isTTY || !process.stdout.isTTY)
     throw new Error('login requires an interactive terminal');
   options.signal?.throwIfAborted();
-  const { createTerminalInteraction } = await import('../src/tui/auth-prompt.ts');
+  const { createTerminalInteraction } = await import('../src/auth-prompt.ts');
   const interaction = createTerminalInteraction(options.signal);
   const signals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP'];
   for (const name of signals) process.on(name, interaction.cancel);
@@ -75,36 +74,6 @@ async function main() {
   });
   const commands: RegisteredCommand[] = [];
   const program = new Command();
-  let rootAttachCommand: Command | undefined;
-  const attachCommand: RegisteredCommand = {
-    name: 'attach',
-    source: '',
-    registrar: (command, context) => {
-      rootAttachCommand ??= command;
-      command
-        .summary('Attach to a session, defaulting to the newest used one here')
-        .description(
-          'Attach to a session, defaulting to the newest used top-level session in this directory',
-        )
-        .addArgument(withCompletion(new Argument('[id]', 'session ID'), 'related-session'))
-        .action(async (id: string | undefined) => {
-          const target =
-            id ??
-            (await context.slopq.ls({ cwd: context.cwd, signal: context.signal })).find(
-              ({ parentId }) => parentId === undefined,
-            )?.id;
-          if (target === undefined) throw new Error('No top-level session found in this directory');
-          const session = context.slopq.session(target);
-          if (!process.stdin.isTTY || !process.stdout.isTTY)
-            throw new Error(
-              'attach requires an interactive terminal; use slopq events or slopq messages',
-            );
-          const { attach } = await import('../src/tui/attach.ts');
-          let next: Session | undefined = session;
-          while (next) next = await attach(next, rootAttachCommand!, context, runtime.registry);
-        });
-    },
-  };
   const commandContext: CommandContext = {
     slopq,
     cwd: process.cwd(),
@@ -138,9 +107,6 @@ async function main() {
     installCommand(program, registered, commandContext);
     commands.push(registered);
   }
-  installCommand(program, attachCommand, commandContext);
-  commands.push(attachCommand);
-
   program.commandsGroup('Sessions:');
   program
     .command('run')

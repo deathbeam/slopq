@@ -129,7 +129,7 @@ export interface ExtensionContext extends SlopqContext {
    */
   readonly data: ExtensionData;
   /**
-   * Appends a `notice` event to the running session's event log, which attach shows and `slopq events`
+   * Appends a `notice` event to the running session's event log, which a frontend shows and `slopq events`
    * prints. Does nothing outside a runner, i.e. for one-off `run` and in `withSession`.
    */
   notify(notice: Notice): void;
@@ -171,12 +171,7 @@ async function* watchSession(
 ): AsyncGenerator<SessionUpdate, void, void> {
   const dir = sessionDir(session.id);
   const controller = new AbortController();
-  function abort() {
-    controller.abort();
-  }
-  if (signal?.aborted) controller.abort();
-  else signal?.addEventListener('abort', abort, { once: true });
-  const stopSignal = controller.signal;
+  const stopSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   const eventsPath = join(dir, 'events.jsonl');
   const messagesPath = join(dir, 'messages.jsonl');
   let eventOffset = 0;
@@ -213,6 +208,7 @@ async function* watchSession(
       offset: eventOffset,
       signal: stopSignal,
     })) {
+      yield* yieldStates();
       for (const event of parseRecords<SessionEvent>(data)) {
         if (event.type === 'clear') {
           generation++;
@@ -233,6 +229,7 @@ async function* watchSession(
       signal: stopSignal,
     })) {
       yield* drainEvents();
+      yield* yieldStates();
       // A clear during the event drain may have replaced the bytes under our cursor.
       if (current !== generation) return;
       for (const message of parseRecords<SessionMessage>(data)) {
@@ -278,24 +275,14 @@ async function* watchSession(
   const watchers: FSWatcher[] = [];
   function closeWatchers() {
     for (const watcher of watchers.splice(0)) watcher.close();
+    wake?.();
   }
   function wakeLoop() {
     if (changed) return;
     changed = true;
     wake?.();
   }
-  function onError() {
-    closeWatchers();
-    wake?.();
-  }
-  stopSignal.addEventListener(
-    'abort',
-    () => {
-      closeWatchers();
-      wake?.();
-    },
-    { once: true },
-  );
+  stopSignal.addEventListener('abort', closeWatchers, { once: true });
   async function waitWake(due?: number) {
     await new Promise<void>((resolve) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -326,9 +313,9 @@ async function* watchSession(
   if (!stopSignal.aborted)
     for (const path of [dir, join(dir, 'inbox')]) {
       try {
-        watchers.push(watch(path, wakeLoop).on('error', onError));
+        watchers.push(watch(path, wakeLoop).on('error', closeWatchers));
       } catch {
-        onError();
+        closeWatchers();
         break;
       }
     }
@@ -341,7 +328,6 @@ async function* watchSession(
       startStateRead();
       yield* yieldStates();
       yield* drainEvents();
-      yield* yieldStates();
       yield* drainMessages();
       const prompts = await readPrompts();
       if (!samePrompts(prompts, queued)) {
@@ -354,15 +340,12 @@ async function* watchSession(
         thinking = nextThinking;
         yield { type: 'thinking', text: thinking };
       }
-      yield* yieldStates();
       await pause();
     }
   } catch (error) {
     if (!isMissing(error)) throw error;
   } finally {
-    closeWatchers();
     controller.abort();
-    signal?.removeEventListener('abort', abort);
     await stateRead;
   }
 }

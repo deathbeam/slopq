@@ -108,6 +108,8 @@ test('an extension command lists and runs built-in and extension commands with i
   assert.ok(payload.names.includes('where'));
   assert.ok(payload.names.includes('choose'));
   assert.ok(!payload.names.includes('broken'));
+  for (const name of ['run', 'send', 'wait', 'events', 'messages'])
+    assert.ok(!payload.names.includes(name), name);
   assert.deepEqual(listedIds(payload.ls.lines.join('\n')), [parent.id, worker.id].sort());
   assert.deepEqual(payload.where.lines, [`inner hi ${parent.id}`]);
   assert.deepEqual(payload.choose.lines, ['chose alpha']);

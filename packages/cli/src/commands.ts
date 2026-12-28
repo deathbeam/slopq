@@ -16,7 +16,7 @@ const activeStates = new Set(['running', 'pending', 'waiting']);
 const sessionColumns = ['id', 'agent', 'state', 'age', 'cwd', 'prompt'];
 
 /**
- * Built-in completion source for an argument or option in attach's completion menu.
+ * Built-in completion source for an argument or option in a command completion menu.
  * `related-session` completes the attached session, its parent, and the direct children of either;
  * `any-session` completes every saved session; `model` completes models of providers with credentials.
  */
@@ -286,7 +286,6 @@ function packageCommand(
           signal: context.signal,
         });
         if (output.trim()) context.print(output.trimEnd());
-        if (context.session) context.print('Restart attach to use the change');
       });
   };
 }
@@ -320,7 +319,7 @@ export function table(columns: readonly string[], rows: readonly (readonly strin
   ]);
 }
 
-/** Adds the shared `--cwd` option, resolving paths from the attached session and completing directories. */
+/** Adds the shared `--cwd` option, resolving paths from `context.cwd` and completing directories. */
 export function cwdOption(context: CommandContext, description = 'working directory') {
   return withCompletion(
     new Option('--cwd <path>', description).argParser(pathFrom(context)),
@@ -346,9 +345,8 @@ export function getCompletion(value: Argument | Option) {
  * Installs a registered command on a parser under its name and returns the Commander command.
  * Non-empty `source` marks an extension command, which Commander lists under Extensions help.
  * The registrar receives `context` as given, so pass `{ ...ctx, print }` to capture another command's output.
- * To run another command, build its parser with `command.createCommand('slopq')` from the `command` your
- * registrar receives, call `exitOverride()`, and detect usage errors by an error with a `commander.*` `code`
- * rather than `instanceof CommanderError`.
+ * To run another command, build a parser with `new Command('slopq')`, call `exitOverride()`, and detect usage
+ * errors by an error with a `commander.*` `code`.
  */
 export function installCommand(
   parser: Command,
@@ -362,14 +360,11 @@ export function installCommand(
   return installed;
 }
 
-/**
- * Argument parser for paths: when `context.session` is set, expands `~` and resolves relative paths from
- * `context.cwd`; otherwise returns the path unchanged. The shell expands paths itself.
- */
-export function pathFrom({ session, cwd }: CommandContext) {
+/** Argument parser for paths: expands `~` and resolves relative paths from `context.cwd`. */
+export function pathFrom({ cwd }: CommandContext) {
   const home = process.env.HOME || homedir();
   return (path: string) => {
-    if (!session || !path) return path;
+    if (!path) return path;
     if (path === '~') return home;
     if (path.startsWith('~/')) return join(home, path.slice(2));
     return resolve(cwd, path);
@@ -395,7 +390,6 @@ export function modelOption() {
 }
 
 const builtinHelpGroups: Readonly<Record<string, string>> = {
-  attach: 'Sessions:',
   clear: 'Sessions:',
   interrupt: 'Sessions:',
   last: 'Sessions:',
