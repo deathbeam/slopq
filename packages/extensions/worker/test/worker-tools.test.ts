@@ -13,11 +13,9 @@ import {
   type TranscriptContext,
 } from '@earendil-works/pi-ai';
 
-import { createSlopq } from '../../packages/cli/src/api.ts';
-import { createSession, loadSession, sessionConfig } from '../../packages/cli/src/session.ts';
-import { freshAgent } from '../support/agent.ts';
-import { faux } from '../support/faux.ts';
-import { localHome, until, withEnv, writeAgent } from '../support/home.ts';
+import { freshAgent } from '../../../../test/support/agent.ts';
+import { faux } from '../../../../test/support/faux.ts';
+import { localHome, until, withEnv, writeAgent } from '../../../../test/support/home.ts';
 import {
   call,
   directTools,
@@ -27,7 +25,9 @@ import {
   toolHome,
   toolText,
   workerById,
-} from '../support/tool-helpers.ts';
+} from '../../../../test/support/tool-helpers.ts';
+import { createSlopq } from '../../../cli/src/api.ts';
+import { createSession, loadSession, sessionConfig } from '../../../cli/src/session.ts';
 
 async function workerTools(t: TestContext, settings: unknown) {
   const h = localHome(t);
@@ -384,7 +384,7 @@ test('pi-ai rejects removed worker thinking input before execution', async (t) =
 
 test('a worker whose agent needs missing tools fails in the worker tool call', async (t) => {
   const h = toolHome(t);
-  h.ok(['install', fileURLToPath(new URL('../../packages/extensions/worker', import.meta.url))]);
+  h.ok(['install', fileURLToPath(new URL('..', import.meta.url))]);
   writeAgent(
     h.env.HOME,
     'parent',

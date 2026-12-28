@@ -6,5 +6,6 @@
     "noEmit": false,
     "declaration": true
   },
-  "include": ["packages"]
+  "include": ["packages"],
+  "exclude": ["packages/extensions/*/test"]
 }

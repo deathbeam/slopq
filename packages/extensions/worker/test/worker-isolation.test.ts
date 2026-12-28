@@ -15,12 +15,12 @@ import {
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 
-import { createSlopq } from '../../packages/cli/src/api.ts';
-import { readAgent } from '../../packages/cli/src/project.ts';
-import { createSession, loadSession } from '../../packages/cli/src/session.ts';
-import '../support/faux.ts';
-import { localHome, until, withEnvironment } from '../support/home.ts';
-import { directTools, runTool } from '../support/tool-helpers.ts';
+import { localHome, until, withEnvironment } from '../../../../test/support/home.ts';
+import { directTools, runTool } from '../../../../test/support/tool-helpers.ts';
+import { createSlopq } from '../../../cli/src/api.ts';
+import '../../../../test/support/faux.ts';
+import { readAgent } from '../../../cli/src/project.ts';
+import { createSession, loadSession } from '../../../cli/src/session.ts';
 
 const gitBin = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
 
@@ -796,7 +796,7 @@ test('discard sees untracked files with status.showUntrackedFiles=no and conflic
 
 test('a running worker blocks apply and discard and becomes applicable after it stops', async (t) => {
   const s = await setup(t);
-  s.h.env.NODE_OPTIONS = `--import=${new URL('../support/tools-fixture.ts', import.meta.url)}`;
+  s.h.env.NODE_OPTIONS = `--import=${new URL('../../../../test/support/tools-fixture.ts', import.meta.url)}`;
   const { id, copy } = await isolated(s);
   await s.realSend(id, 'assigned task');
   try {

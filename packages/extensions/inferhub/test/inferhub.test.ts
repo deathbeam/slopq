@@ -5,21 +5,21 @@ import test from 'node:test';
 
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai';
 
-import { createRuntime } from '../../../packages/cli/src/extensions.ts';
-import { loadCachedModels } from '../../../packages/cli/src/models.ts';
-import { localHome } from '../../support/home.ts';
+import { localHome } from '../../../../test/support/home.ts';
 import {
   cacheDirectory,
   inferCard,
   json,
   listFreshModels,
   mockFetch,
-} from '../../support/model-helpers.ts';
+} from '../../../../test/support/model-helpers.ts';
+import { createRuntime } from '../../../cli/src/extensions.ts';
+import { loadCachedModels } from '../../../cli/src/models.ts';
 
 test('InferHub maps verified metadata, aliases, limits and reasoning with stored keys', async (t) => {
   const h = localHome(t);
   h.env.INFERHUB_API_KEY = 'env-inferhub-secret';
-  const { FileCredentialStore } = await import('../../../packages/cli/src/models.ts');
+  const { FileCredentialStore } = await import('../../../cli/src/models.ts');
   await new FileCredentialStore().modify('inferhub', async () => ({
     type: 'api_key',
     key: 'stored-inferhub-secret',

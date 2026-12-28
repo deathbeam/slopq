@@ -5,10 +5,22 @@ import test from 'node:test';
 
 import { type ToolCall } from '@earendil-works/pi-ai';
 
-import { send } from '../../packages/cli/src/runner.ts';
-import { createSession, loadSession } from '../../packages/cli/src/session.ts';
-import { firstText, gitProject, until, withEnv, writeAgent } from '../support/home.ts';
-import { call, reports, toolHome, toolText, workerById } from '../support/tool-helpers.ts';
+import {
+  firstText,
+  gitProject,
+  until,
+  withEnv,
+  writeAgent,
+} from '../../../../test/support/home.ts';
+import {
+  call,
+  reports,
+  toolHome,
+  toolText,
+  workerById,
+} from '../../../../test/support/tool-helpers.ts';
+import { send } from '../../../cli/src/runner.ts';
+import { createSession, loadSession } from '../../../cli/src/session.ts';
 
 test('startup failure ignores direct sends and reports a delegated retry once with mixed retained input', async (t) => {
   const h = toolHome(t);

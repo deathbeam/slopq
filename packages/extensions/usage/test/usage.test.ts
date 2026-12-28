@@ -10,11 +10,11 @@ import {
   type Provider,
 } from '@earendil-works/pi-ai';
 
-import { createSession, loadSession, type Notice } from '../../packages/cli/src/session.ts';
-import { freshAgent } from '../support/agent.ts';
-import { bin, home, localHome, scriptSync } from '../support/home.ts';
-import { generatedStream, streamHome } from '../support/stream-fixture.ts';
-import { assistantUsage, lines } from '../support/transcript-fixture.ts';
+import { freshAgent } from '../../../../test/support/agent.ts';
+import { bin, home, localHome, scriptSync } from '../../../../test/support/home.ts';
+import { generatedStream, streamHome } from '../../../../test/support/stream-fixture.ts';
+import { assistantUsage, lines } from '../../../../test/support/transcript-fixture.ts';
+import { createSession, loadSession, type Notice } from '../../../cli/src/session.ts';
 
 test('usage CLI aggregates calls by model and applies exact boundaries', async (t) => {
   const { ok, path, markUsed } = localHome(t);

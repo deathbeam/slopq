@@ -7,10 +7,10 @@ import test, { type TestContext } from 'node:test';
 
 import { fauxToolCall, type JsonObject, validateToolArguments } from '@earendil-works/pi-ai';
 
-import { sessionConfig } from '../../packages/cli/src/session.ts';
-import { capToolResult } from '../../packages/cli/src/truncate.ts';
-import { localHome } from '../support/home.ts';
-import { cap, directTools, savedPath, suffix } from '../support/tool-helpers.ts';
+import { localHome } from '../../../../test/support/home.ts';
+import { cap, directTools, savedPath, suffix } from '../../../../test/support/tool-helpers.ts';
+import { sessionConfig } from '../../../cli/src/session.ts';
+import { capToolResult } from '../../../cli/src/truncate.ts';
 
 const base = 'https://api.keenable.ai/v1';
 const publicHeaders = { 'Content-Type': 'application/json', 'X-Keenable-Title': 'pi-keenable' };

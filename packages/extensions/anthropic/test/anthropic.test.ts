@@ -12,8 +12,9 @@ import {
   type TranscriptContext,
 } from '@earendil-works/pi-ai';
 
-import { createRuntime } from '../../../packages/cli/src/extensions.ts';
-import { builtins } from '../../../packages/cli/src/models.ts';
+import { localHome, noFetch } from '../../../../test/support/home.ts';
+import { createRuntime } from '../../../cli/src/extensions.ts';
+import { builtins } from '../../../cli/src/models.ts';
 import {
   BILLING_HEADER_MARKER,
   buildBillingHeaderValue,
@@ -30,8 +31,7 @@ import {
   resolveClaudeCodeVersion,
   shapeAnthropicOAuthPayload,
   withBillingBlockOnContinuation,
-} from '../../../packages/extensions/anthropic/extensions/anthropic.ts';
-import { localHome, noFetch } from '../../support/home.ts';
+} from '../extensions/anthropic.ts';
 
 const OAUTH_TOKEN = 'sk-ant-oat01-example-access-token';
 const API_KEY = 'sk-ant-api03-example-key';

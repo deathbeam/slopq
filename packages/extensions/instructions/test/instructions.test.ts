@@ -3,14 +3,14 @@ import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:f
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { sessionConfig } from '../../packages/cli/src/session.ts';
 import {
   gitProject,
   instructionsFromPrompt,
   localHome,
   withEnvironment,
   writeAgents,
-} from '../support/home.ts';
+} from '../../../../test/support/home.ts';
+import { sessionConfig } from '../../../cli/src/session.ts';
 
 const guidance = 'Project-specific instructions and guidelines:';
 

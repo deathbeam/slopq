@@ -16,7 +16,7 @@ A change is done when `npm run check` and `npm test` both pass. Do not format or
 
 ## Where code goes
 
-- `packages/cli/src/` is the runtime: sessions, runner, agent loop, client. `packages/cli/agents/` holds the bundled agent prompts. `slopq` bundles no extensions. Each extension package under `packages/extensions/<name>/` is `@slopq/<name>` and holds `extensions/<name>.ts`, plus optional `src/`, `agents/` and `skills/`. Put new tools in an extension package.
+- `packages/cli/src/` is the runtime: sessions, runner, agent loop, client. `packages/cli/agents/` holds the bundled agent prompts. `slopq` bundles no extensions. Each extension package under `packages/extensions/<name>/` is `@slopq/<name>` and holds `extensions/<name>.ts`, plus optional `src/`, `agents/`, `skills/` and `test/`. Put new tools in an extension package.
 - If it changes how an agent works, start with a Markdown agent definition or an extension. A planner or orchestrator is an agent with instructions and tools, not a special kind of session.
 - Every operation works without a terminal first. `attach` is only a view over a session: if nobody ever runs it, a shell script or another agent must still be able to do the work and collect the result.
 - Give people, programs and agents the same operations. The CLI, `attach` and extension commands use the JavaScript client, and hosts give built-in and extension commands the same `CommandContext`.
@@ -60,7 +60,7 @@ A change is done when `npm run check` and `npm test` both pass. Do not format or
 - Tests run offline: use the faux provider and mocked `fetch`.
 - Give each test a temporary `HOME` and XDG directories, so it never reads real credentials or sessions.
 - Test through the CLI or client where possible. A bug fix starts with a test that fails without it.
-- Test files mirror the source path (`packages/extensions/tui/src/attach.ts` -> `test/extensions/tui/attach-lifecycle.test.ts`); split a large one as `<source>-<topic>.test.ts`. Shared helpers live in `test/support/`.
+- Core and script tests live under `test/`; each extension's tests live in its package's `test/` directory. Test files mirror the source path (`packages/extensions/tui/src/attach.ts` -> `packages/extensions/tui/test/attach-lifecycle.test.ts`); split a large one as `<source>-<topic>.test.ts`. Shared helpers live in `test/support/`.
 
 ## Docs
 

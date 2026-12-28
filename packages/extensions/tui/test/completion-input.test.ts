@@ -3,17 +3,17 @@ import { existsSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { tokenize } from '../../../packages/extensions/tui/src/completion.ts';
 import {
   attached,
   attachFixture,
   erase,
   listedIds,
   userTexts,
-} from '../../support/attach-helpers.ts';
-import { authPath } from '../../support/auth-fixture.ts';
-import { editorInput, runs } from '../../support/completion-helpers.ts';
-import { createdSession, home, until, writeAgent } from '../../support/home.ts';
+} from '../../../../test/support/attach-helpers.ts';
+import { authPath } from '../../../../test/support/auth-fixture.ts';
+import { editorInput, runs } from '../../../../test/support/completion-helpers.ts';
+import { createdSession, home, until, writeAgent } from '../../../../test/support/home.ts';
+import { tokenize } from '../src/completion.ts';
 
 test('slash command tokenizer handles quotes and raw words', () => {
   const cases = [

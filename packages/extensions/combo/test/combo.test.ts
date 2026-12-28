@@ -20,22 +20,23 @@ import {
   type StreamOptions,
 } from '@earendil-works/pi-ai';
 
-import { run } from '../../../packages/cli/src/agent.ts';
-import { createRuntime } from '../../../packages/cli/src/extensions.ts';
+import { freshAgent } from '../../../../test/support/agent.ts';
+import { home, until, writeAgent } from '../../../../test/support/home.ts';
 import {
-  type createRegistry,
-  FileModelsStore,
-  loadCachedModels,
-} from '../../../packages/cli/src/models.ts';
+  earlyError,
+  generatedStream,
+  script,
+  streamHome,
+} from '../../../../test/support/stream-fixture.ts';
+import { run } from '../../../cli/src/agent.ts';
+import { createRuntime } from '../../../cli/src/extensions.ts';
+import { type createRegistry, FileModelsStore, loadCachedModels } from '../../../cli/src/models.ts';
 import {
   createSession,
   loadSession,
   type Notice,
   sessionConfig,
-} from '../../../packages/cli/src/session.ts';
-import { freshAgent } from '../../support/agent.ts';
-import { home, until, writeAgent } from '../../support/home.ts';
-import { earlyError, generatedStream, script, streamHome } from '../../support/stream-fixture.ts';
+} from '../../../cli/src/session.ts';
 
 function settings(...members: string[]) {
   return { combo: { models: { cheap: members } } };

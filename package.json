@@ -12,7 +12,7 @@
     "check": "tsc --noEmit && oxlint . && oxfmt --check \"**/*.{ts,json}\"",
     "fix": "oxlint --fix .; oxfmt --write \"**/*.{ts,json}\" && oxlint --fix .",
     "pack": "npm run build && for dir in dist/*/; do npm pack \"$dir\" || exit 1; done",
-    "test": "nice node --test --test-reporter=dot \"test/**/*.test.ts\""
+    "test": "nice node --test --test-reporter=dot \"test/**/*.test.ts\" \"packages/extensions/*/test/**/*.test.ts\""
   },
   "devDependencies": {
     "@stylistic/eslint-plugin": "6.1.1",

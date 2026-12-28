@@ -14,16 +14,23 @@ import {
   plain,
   tty,
   userTexts,
-} from '../../support/attach-helpers.ts';
-import { holdRunnerLock, home, localHome, until } from '../../support/home.ts';
-import { assistant, call, end, lines, result, start } from '../../support/transcript-fixture.ts';
+} from '../../../../test/support/attach-helpers.ts';
+import { holdRunnerLock, home, localHome, until } from '../../../../test/support/home.ts';
+import {
+  assistant,
+  call,
+  end,
+  lines,
+  result,
+  start,
+} from '../../../../test/support/transcript-fixture.ts';
 
 test('PTY EOF detaches without cancelling an active tool or its runner', async (t) => {
   const { env, ok, json, idle } = home(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const gate = join(env.HOME, 'tool');
   const screen = tty(t, env, id);
-  env.NODE_OPTIONS = `--import=${new URL('../../support/runner-fixture.ts', import.meta.url)}`;
+  env.NODE_OPTIONS = `--import=${new URL('../../../../test/support/runner-fixture.ts', import.meta.url)}`;
   writeFileSync(gate, '');
   try {
     ok(['send', id, 'tool']);
@@ -590,7 +597,7 @@ test('PTY streams while editing, expands offscreen details, and detaches without
       result('x', '1\n2\n3\n4\n5\nhidden detail', 2500),
     ),
   );
-  env.NODE_OPTIONS = `--import=${new URL('../../support/runner-fixture.ts', import.meta.url)}`;
+  env.NODE_OPTIONS = `--import=${new URL('../../../../test/support/runner-fixture.ts', import.meta.url)}`;
   const screen = tty(t, env, id);
   await until(() => screen.text().includes('Took 2.5s'));
   assert.ok(!screen.text().includes('hidden detail'));
@@ -648,7 +655,7 @@ test('PTY shows all live thinking above the editor until the answer starts', asy
   const h = home(t);
   const { env, ok, path, idle } = h;
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  env.NODE_OPTIONS = `--import=${new URL('../../support/runner-fixture.ts', import.meta.url).href}`;
+  env.NODE_OPTIONS = `--import=${new URL('../../../../test/support/runner-fixture.ts', import.meta.url).href}`;
   function gate(name: string) {
     return join(env.HOME, name);
   }

@@ -36,21 +36,8 @@ import {
 import { isRecord } from '@earendil-works/pi-ai/api/json-request';
 import { estimateContextTokens } from '@earendil-works/pi-ai/utils/estimate';
 
-import { run } from '../../packages/cli/src/agent.ts';
-import { clear, withSession as ownSession } from '../../packages/cli/src/api.ts';
-import { createRuntime, type Runtime } from '../../packages/cli/src/extensions.ts';
-import { send } from '../../packages/cli/src/runner.ts';
-import {
-  createSession,
-  loadSession,
-  type Notice,
-  type SessionConfig,
-  type SessionMessage,
-  sessionDir,
-} from '../../packages/cli/src/session.ts';
-import { compact } from '../../packages/extensions/compaction/extensions/compaction.ts';
-import { freshAgent } from '../support/agent.ts';
-import { freshRuntime, holdRunnerLock, until } from '../support/home.ts';
+import { freshAgent } from '../../../../test/support/agent.ts';
+import { freshRuntime, holdRunnerLock, until } from '../../../../test/support/home.ts';
 import {
   type Call,
   captureWarnings,
@@ -59,7 +46,20 @@ import {
   mockBackoff,
   script,
   streamHome,
-} from '../support/stream-fixture.ts';
+} from '../../../../test/support/stream-fixture.ts';
+import { run } from '../../../cli/src/agent.ts';
+import { clear, withSession as ownSession } from '../../../cli/src/api.ts';
+import { createRuntime, type Runtime } from '../../../cli/src/extensions.ts';
+import { send } from '../../../cli/src/runner.ts';
+import {
+  createSession,
+  loadSession,
+  type Notice,
+  type SessionConfig,
+  type SessionMessage,
+  sessionDir,
+} from '../../../cli/src/session.ts';
+import { compact } from '../extensions/compaction.ts';
 
 async function compactSession(
   id: string,
@@ -1023,7 +1023,7 @@ test('runner compaction writes the running notice before the summary resolves an
   const release = join(h.env.HOME, 'summary-release');
   h.preload(`import { existsSync, writeFileSync } from 'node:fs';
     import { setTimeout as sleep } from 'node:timers/promises';
-    import { faux } from ${JSON.stringify(new URL('../support/faux.ts', import.meta.url).href)};
+    import { faux } from ${JSON.stringify(new URL('../../../../test/support/faux.ts', import.meta.url).href)};
     import { contentText, fauxAssistantMessage } from ${JSON.stringify(import.meta.resolve('@earendil-works/pi-ai'))};
     faux.setResponses([async (context) => {
       if (!contentText(context.messages[0].content).startsWith('Summarize these')) {

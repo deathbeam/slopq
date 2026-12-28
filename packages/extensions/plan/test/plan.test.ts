@@ -18,10 +18,10 @@ import {
   type JsonObject,
 } from '@earendil-works/pi-ai';
 
-import { sessionConfig } from '../../packages/cli/src/session.ts';
-import { barrierScript, home, localHome, runChild } from '../support/home.ts';
-import { emptyPlan, planTools, writePlan } from '../support/plan-fixture.ts';
-import { directTools, runTool } from '../support/tool-helpers.ts';
+import { barrierScript, home, localHome, runChild } from '../../../../test/support/home.ts';
+import { emptyPlan, planTools, writePlan } from '../../../../test/support/plan-fixture.ts';
+import { directTools, runTool } from '../../../../test/support/tool-helpers.ts';
+import { sessionConfig } from '../../../cli/src/session.ts';
 
 test('five plan tools run through a faux agent under the git root and keep Pi file shape', async (t) => {
   const { env, agentDir, fake, ok, idle, messages } = home(t);
@@ -589,8 +589,7 @@ test('concurrent writers serialize task ids and atomic writes across processes',
     }),
     'race-plan Race plan 0/0',
   );
-  const extensionUrl = new URL('../../packages/extensions/plan/extensions/plan.ts', import.meta.url)
-    .href;
+  const extensionUrl = new URL('../extensions/plan.ts', import.meta.url).href;
   const ready = join(env.HOME, 'race-ready');
   function script(index: number) {
     return `

@@ -12,10 +12,10 @@ import {
   type StreamOptions,
 } from '@earendil-works/pi-ai';
 
-import { createRuntime } from '../../../packages/cli/src/extensions.ts';
-import { loadCachedModels } from '../../../packages/cli/src/models.ts';
-import { readAuth, scriptedInteraction, writeAuth } from '../../support/auth-fixture.ts';
-import { earlyError, streamHome } from '../../support/stream-fixture.ts';
+import { readAuth, scriptedInteraction, writeAuth } from '../../../../test/support/auth-fixture.ts';
+import { earlyError, streamHome } from '../../../../test/support/stream-fixture.ts';
+import { createRuntime } from '../../../cli/src/extensions.ts';
+import { loadCachedModels } from '../../../cli/src/models.ts';
 
 const context = {
   messages: [{ role: 'user' as const, content: 'question', timestamp: Date.now() }],

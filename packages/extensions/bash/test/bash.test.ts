@@ -21,14 +21,8 @@ import test, { type TestContext } from 'node:test';
 import { fauxAssistantMessage, fauxToolCall, type TranscriptContext } from '@earendil-works/pi-ai';
 import { slopq } from '@slopq/cli';
 
-import {
-  createSession,
-  type SessionMessage,
-  sessionConfig,
-} from '../../packages/cli/src/session.ts';
-import { capToolResult } from '../../packages/cli/src/truncate.ts';
-import { freshAgent } from '../support/agent.ts';
-import { localHome, until } from '../support/home.ts';
+import { freshAgent } from '../../../../test/support/agent.ts';
+import { localHome, until } from '../../../../test/support/home.ts';
 import {
   call,
   cap,
@@ -39,7 +33,9 @@ import {
   runToolResult,
   savedPath,
   toolHome,
-} from '../support/tool-helpers.ts';
+} from '../../../../test/support/tool-helpers.ts';
+import { createSession, type SessionMessage, sessionConfig } from '../../../cli/src/session.ts';
+import { capToolResult } from '../../../cli/src/truncate.ts';
 
 const png =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEX/AAAZ4gk3AAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==';
@@ -704,7 +700,7 @@ test('the next faux request retains a bash image while messages.jsonl stores a f
   mkdirSync(cwd);
   writeFileSync(join(cwd, 'pixel.txt'), Buffer.from(png, 'base64'));
   const session = await createSession({ model: 'faux/faux-1', agent: 'worker', cwd });
-  const { faux } = await import('../support/faux.ts');
+  const { faux } = await import('../../../../test/support/faux.ts');
   const requests: TranscriptContext[] = [];
   faux.setResponses([
     fauxAssistantMessage(
