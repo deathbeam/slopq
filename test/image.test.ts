@@ -18,11 +18,104 @@ const png =
 
 const imageName = `${createHash('sha256').update(Buffer.from(png, 'base64')).digest('hex')}.png`;
 
+function pngBytes(width: number, height: number) {
+  const data = Buffer.alloc(33);
+  data.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  data.writeUInt32BE(13, 8);
+  data.write('IHDR', 12, 'ascii');
+  data.writeUInt32BE(width, 16);
+  data.writeUInt32BE(height, 20);
+  data.set([8, 6, 0, 0, 0], 24);
+  return data;
+}
+
+function jpegBytes(width: number, height: number, metadata = 0) {
+  const app0 = Buffer.from([
+    0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01,
+    0x00, 0x00,
+  ]);
+  const app1 = Buffer.alloc(metadata ? 2 + metadata : 0);
+  if (metadata) {
+    app1.set([0xff, 0xe1], 0);
+    app1.writeUInt16BE(metadata, 2);
+  }
+  const sof = Buffer.alloc(13);
+  sof.set([0xff, 0xc0], 0);
+  sof.writeUInt16BE(11, 2);
+  sof[4] = 8;
+  sof.writeUInt16BE(height, 5);
+  sof.writeUInt16BE(width, 7);
+  sof.set([1, 1, 0x11, 0], 9);
+  return Buffer.concat([Buffer.from([0xff, 0xd8]), app0, app1, sof]);
+}
+
+function gifBytes(width: number, height: number, version = 'GIF89a') {
+  const data = Buffer.alloc(10);
+  data.write(version, 0, 'ascii');
+  data.writeUInt16LE(width, 6);
+  data.writeUInt16LE(height, 8);
+  return data;
+}
+
+function webpBytes(chunk: 'VP8 ' | 'VP8L' | 'VP8X', width: number, height: number) {
+  const data = Buffer.alloc(30);
+  data.write('RIFF', 0);
+  data.write('WEBP', 8);
+  data.write(chunk, 12);
+  if (chunk === 'VP8 ') {
+    data.writeUInt16LE(width, 26);
+    data.writeUInt16LE(height, 28);
+  } else if (chunk === 'VP8L') {
+    data.writeUInt32LE((width - 1) | ((height - 1) << 14), 21);
+  } else {
+    data.writeUIntLE(width - 1, 24, 3);
+    data.writeUIntLE(height - 1, 27, 3);
+  }
+  return data;
+}
+
+const imageFormats = [
+  ['PNG', pngBytes],
+  ['JPEG', jpegBytes],
+  ['GIF', gifBytes],
+  ['WebP VP8', (width: number, height: number) => webpBytes('VP8 ', width, height)],
+  ['WebP VP8L', (width: number, height: number) => webpBytes('VP8L', width, height)],
+  ['WebP VP8X', (width: number, height: number) => webpBytes('VP8X', width, height)],
+] as const;
+
 function userContent(messages: SessionMessage[]) {
   const user = messages.find((message) => message.role === 'user');
   assert.ok(user?.role === 'user');
   return user.content;
 }
+
+test('loadImage enforces the 2000 px limit for PNG, JPEG, GIF and all WebP variants', async () => {
+  for (const [format, bytes] of imageFormats) {
+    assert.equal((await loadImage(bytes(2000, 2000))).type, 'image', format);
+    await assert.rejects(loadImage(bytes(2001, 1)), /2001x1px exceeds/, format);
+    await assert.rejects(loadImage(bytes(1, 2001)), /1x2001px exceeds/, format);
+  }
+});
+
+test('loadImage reads JPEG dimensions after a long metadata segment', async () => {
+  assert.equal((await loadImage(jpegBytes(2000, 2000, 60000))).type, 'image');
+  await assert.rejects(loadImage(jpegBytes(2001, 2000, 60000)), /2001x2000px exceeds/);
+});
+
+test('loadImage accepts images with truncated or malformed headers', async () => {
+  const badJpegLength = Buffer.alloc(20);
+  badJpegLength.set([0xff, 0xd8, 0xff, 0xe1, 0, 0]);
+  for (const data of [
+    pngBytes(3000, 3000).subarray(0, 23),
+    jpegBytes(3000, 3000).subarray(0, 11),
+    jpegBytes(3000, 3000, 100).subarray(0, 50),
+    badJpegLength,
+    gifBytes(3000, 3000).subarray(0, 9),
+    webpBytes('VP8 ', 3000, 3000).subarray(0, 29),
+  ]) {
+    assert.equal((await loadImage(data)).type, 'image');
+  }
+});
 
 test('loadImage validates bytes and honors abort', async () => {
   const bytes = await loadImage(Buffer.from(png, 'base64'));
