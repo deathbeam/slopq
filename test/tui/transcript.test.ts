@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import test from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { stripVTControlCharacters as plain } from 'node:util';
 
 import type { JsonObject } from '@earendil-works/pi-ai';
 import { getCapabilities, setCapabilities, Text, visibleWidth } from '@earendil-works/pi-tui';
+import { slopq } from '@slopq/cli';
 
 import { parseRecords } from '../../packages/cli/src/log.ts';
 import type { SessionEvent } from '../../packages/cli/src/session.ts';
 import { Panel, Transcript } from '../../packages/cli/src/tui/transcript.ts';
-import { home } from '../support/home.ts';
+import { localHome, until } from '../support/home.ts';
 import {
   assistant,
   call,
@@ -241,16 +243,26 @@ test('tool previews sanitize untrusted keys and multiline values', () => {
 });
 
 test('incremental replay pairs parallel calls, late results and reused IDs across clear', async (t) => {
-  const { ok, path } = home(t);
+  const { ok, path } = localHome(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const log = path(id, 'events.jsonl'),
     history = path(id, 'messages.jsonl');
   const transcript = new Transcript();
-  function refresh() {
-    return transcript.refresh(path(id));
+  function watchInto(target: Transcript) {
+    const controller = new AbortController();
+    const done = (async () => {
+      for await (const update of slopq.watch(id, { signal: controller.signal })) {
+        if (update.type === 'event') target.event(update.event);
+        else if (update.type === 'message') target.message(update.message);
+      }
+    })();
+    return async () => {
+      controller.abort();
+      await done;
+    };
   }
-  function render() {
-    return plain(transcript.render(50).join('\n')).replace(/\s+/g, ' ');
+  function render(target = transcript) {
+    return plain(target.render(50).join('\n')).replace(/\s+/g, ' ');
   }
   appendFileSync(log, lines(start('a'), start('b'), end('b'), end('a')));
   const calls = lines(
@@ -264,20 +276,22 @@ test('incremental replay pairs parallel calls, late results and reused IDs acros
   );
   const results = lines(result('a', 'first\x1b[3J', 1230), result('b', 'second', 0));
   writeFileSync(history, calls + results.slice(0, 50));
-  await refresh();
-  assert.match(render(), /sample .*one.*sample .*two/);
+  const stop = watchInto(transcript);
+  t.after(stop);
+  await until(() => /sample .*one.*sample .*two/.test(render()));
   assert.doesNotMatch(render(), /discarded|Took/);
   assert.equal(readFileSync(history, 'utf8'), calls + results.slice(0, 50));
   appendFileSync(history, results.slice(50));
-  await refresh();
-  assert.match(render(), /one.*first Took 1.2s sample .*two.*second Took 0.0s/);
-  assert.equal(await refresh(), false);
+  await until(() => /one.*first Took 1.2s sample .*two.*second Took 0.0s/.test(render()));
+  const settled = render();
+  await sleep(150);
+  assert.equal(render(), settled);
   appendFileSync(log, lines(start('a'), { ...end('a'), isError: true, error: 'failed\x07' }));
   appendFileSync(
     history,
     lines(assistant(call('a', { value: 'three' })), result('a', 'third', 350)),
   );
-  await refresh();
+  await until(() => /sample failed.*three.*third/.test(render()));
   transcript.toggle();
   assert.match(render(), /one.*first.*two.*second.*sample failed.*three.*third/);
   assert.doesNotMatch(transcript.render(50).join(''), /private|\x07|\x1b\[3J/);
@@ -287,13 +301,15 @@ test('incremental replay pairs parallel calls, late results and reused IDs acros
     lines(assistant(call('a', { value: 'after' })), result('a', 'new result', 100)),
   );
   appendFileSync(log, lines({ type: 'clear' }, start('a'), end('a')));
-  await refresh();
-  assert.match(render(), /\[cleared\] sample .*after.*new result/);
+  await until(() => /\[cleared\] sample .*after.*new result/.test(render()));
   assert.doesNotMatch(render(), /first|second|third/);
   const replay = new Transcript();
-  await replay.refresh(path(id));
+  const stopReplay = watchInto(replay);
+  await until(() => render(replay).includes('new result'));
+  await stopReplay();
   replay.toggle();
   assert.deepEqual(replay.render(50), transcript.render(50));
+  await stop();
 });
 
 test('tool tones distinguish running, finished, failed, interrupted and cleared calls', () => {
@@ -334,7 +350,7 @@ test('tool tones distinguish running, finished, failed, interrupted and cleared 
 });
 
 test('crash errors fail running calls without affecting the next run', async (t) => {
-  const { ok, path } = home(t);
+  const { ok, path } = localHome(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const transcript = new Transcript();
   const beforeCrash: EventFixture[] = [
@@ -367,7 +383,7 @@ test('crash errors fail running calls without affecting the next run', async (t)
 
   writeFileSync(path(id, 'events.jsonl'), lines(...beforeCrash, crash, ...nextRun));
   const replayed = new Transcript();
-  await replayed.refresh(path(id));
+  for await (const event of slopq.events(id)) replayed.event(event);
   assert.deepEqual(replayed.render(100), transcript.render(100));
 });
 

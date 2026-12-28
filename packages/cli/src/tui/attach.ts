@@ -1,10 +1,8 @@
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { readdir, readFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 
+import type { Models } from '@earendil-works/pi-ai';
 import {
   Container,
   getNativeClipboard,
@@ -17,32 +15,27 @@ import {
   TuiMainScreen,
   truncateToWidth,
 } from '@earendil-works/pi-tui';
-import { Command, CommanderError } from 'commander';
-
-import { createSlopq } from '../api.ts';
 import {
-  builtinCommands,
-  type CommandRouter,
+  formatTokens,
   installCommand,
+  isMissing,
+  loadImage,
+  oneLine,
+  sanitizeText,
+  sessionSubject,
   withCompletion,
-} from '../commands.ts';
-import { isMissing } from '../config.ts';
-import type { CommandContext, CommandRegistrar, RegisteredCommand } from '../extensions.ts';
-import { loadImage } from '../image.ts';
-import { logPollMs } from '../log.ts';
-import { readLiveThinking, readSessionState } from '../runner.ts';
-import {
-  type InboxRequest,
-  loadSession,
-  readStatus,
+  type CommandContext,
+  type CommandRegistrar,
+  type LoginOptions,
+  type RegisteredCommand,
   type Session,
   type SessionState,
-  sessionDir,
-} from '../session.ts';
-import { errorText, formatTokens, oneLine, sanitizeText, sessionSubject } from '../text.ts';
-import { createTerminalInteraction } from './auth-prompt.ts';
+  type SessionUpdate,
+} from '@slopq/cli';
+import { Command } from 'commander';
+
 import { CompletionEditor, createCompletion, tokenize, visibleCommands } from './completion.ts';
-import { dim, Panel, Transcript } from './transcript.ts';
+import { dim, errorText, Panel, Transcript } from './transcript.ts';
 
 const clipboardTimeoutMs = 2000;
 const maxClipboardBytes = 4.5 * 1024 * 1024;
@@ -57,6 +50,15 @@ type FooterOptions = {
   usage: Transcript['usageStats'];
   theme: Transcript['theme'];
 };
+
+function isCommanderError(error: unknown) {
+  return (
+    error instanceof Error &&
+    'code' in error &&
+    typeof error.code === 'string' &&
+    error.code.startsWith('commander.')
+  );
+}
 
 async function readWlPaste(
   signal: AbortSignal,
@@ -103,45 +105,11 @@ async function readClipboard(signal: AbortSignal): Promise<Uint8Array | string |
 }
 
 export class PendingInputs extends Container {
-  private cache = new Map<string, string | undefined>();
-  private rows: string[] = [];
-
-  async refresh(
-    dir: string,
-    ids: readonly string[],
-    committed: ReadonlySet<string>,
-    theme: Transcript['theme'],
-    signal?: AbortSignal,
-  ) {
-    const cache = new Map<string, string | undefined>();
-    // Publications are immutable until unlink, so each ID needs only one read.
-    for (const id of ids) {
-      if (this.cache.has(id)) {
-        cache.set(id, this.cache.get(id));
-        continue;
-      }
-      try {
-        const request = JSON.parse(
-          await readFile(join(dir, 'inbox', id), { encoding: 'utf8', signal }),
-        ) as Partial<InboxRequest> | null;
-        cache.set(id, typeof request?.text === 'string' ? sessionSubject(request.text) : undefined);
-      } catch {
-        signal?.throwIfAborted();
-      }
-    }
-    this.cache = cache;
-    const rows = ids.flatMap((id) => {
-      const text = this.cache.get(id);
-      return text !== undefined && !committed.has(id) ? [text] : [];
-    });
-    const changed = JSON.stringify(rows) !== JSON.stringify(this.rows);
-    this.rows = rows;
-    if (changed) {
-      this.clear();
-      for (const text of rows)
-        this.children.push(new Panel(theme.pending, '…', text), new Spacer());
-    }
-    return changed;
+  set(prompts: readonly { text: string }[], theme: Transcript['theme']) {
+    this.clear();
+    for (const { text } of prompts)
+      this.children.push(new Panel(theme.pending, '…', sessionSubject(text)), new Spacer());
+    return true;
   }
 }
 
@@ -187,19 +155,19 @@ export function renderFooter({ width, state, agent, model, cwd, usage, theme }: 
 /** Runs until the user detaches or the session is deleted. Returns the session to attach next, if any. */
 export async function attach(
   session: Session,
-  router: CommandRouter,
+  sourceCommand: Command,
+  base: CommandContext,
+  registry: Models,
 ): Promise<Session | undefined> {
   const { id, agent, model, thinking, cwd } = session;
   const displayModel = thinking === 'off' ? model : `${model}:${thinking}`;
-  const slopq = createSlopq();
-  const dir = sessionDir(id);
   const controller = new AbortController();
   const { signal } = controller;
   let next: Session | undefined;
   let deleted = false;
   async function switchTo(target: string) {
     signal.throwIfAborted();
-    next = loadSession(target);
+    next = base.slopq.session(target);
     controller.abort();
   }
   function detach() {
@@ -209,6 +177,10 @@ export async function attach(
   }
   function fail(error: unknown) {
     return controller.abort(error);
+  }
+  function throwAbortReason() {
+    const reason: unknown = signal.reason;
+    if (signal.aborted && !(reason instanceof Error && reason.name === 'AbortError')) throw reason;
   }
   class Screen extends TuiMainScreen {
     doRender() {
@@ -238,9 +210,9 @@ export async function attach(
   let pasting = false;
   let activeTask: ReturnType<typeof runCommand> | undefined;
   let state: SessionState | undefined;
-  let stateLoop: Promise<void> | undefined;
   let running = false;
-  let interaction: ReturnType<typeof createTerminalInteraction> | undefined;
+  let renderPending = false;
+  let renderHandle: NodeJS.Immediate | undefined;
   tui.addChild(transcript);
   tui.addChild(pinned);
   tui.addChild(editor);
@@ -263,6 +235,16 @@ export async function attach(
   });
   tui.setFocus(editor);
 
+  function scheduleRender() {
+    if (renderPending) return;
+    renderPending = true;
+    renderHandle = setImmediate(() => {
+      renderPending = false;
+      renderHandle = undefined;
+      if (signal.aborted) return;
+      tui.requestRender();
+    });
+  }
   function clearOutput() {
     if (!commandOutput.children.length) return;
     commandOutput.clear();
@@ -286,18 +268,16 @@ export async function attach(
     if (commandOutput.children.length) commandOutput.addChild(new Spacer());
     tui.requestRender();
   }
-  async function login(provider: string, options: { apiKey?: boolean }) {
-    signal.throwIfAborted();
+  async function login(provider: string, options: LoginOptions & { signal?: AbortSignal }) {
+    const stop = options.signal ? AbortSignal.any([signal, options.signal]) : signal;
+    stop.throwIfAborted();
     try {
       // The auth prompt owns stdin and stdout until the editor resumes.
       tui.stop();
       running = false;
       commandOutput.clear();
-      interaction = createTerminalInteraction(signal);
-      await slopq.login(provider, interaction, options);
+      await base.login(provider, { ...options, signal: stop });
     } finally {
-      interaction?.close();
-      interaction = undefined;
       if (!running && !signal.aborted) {
         running = true;
         tui.start();
@@ -308,23 +288,24 @@ export async function attach(
     }
   }
 
-  const commands: RegisteredCommand[] = [
-    ...Object.entries(builtinCommands).map(([name, registrar]) => ({
-      name,
-      registrar,
-      source: '',
-    })),
-    ...router.commands.values(),
-  ];
+  const attachRegistrar: CommandRegistrar = (command) => {
+    command
+      .description('Attach to a session')
+      .addArgument(withCompletion(command.createArgument('<id>', 'session ID'), 'related-session'))
+      .action((target: string) => switchTo(target));
+  };
+  const selfAttach: RegisteredCommand = { name: 'attach', source: '', registrar: attachRegistrar };
+  const commands: RegisteredCommand[] = base.commands.map((item) =>
+    item.name === 'attach' ? selfAttach : item,
+  );
   const context: CommandContext = {
-    slopq,
+    ...base,
     cwd,
     session,
     signal,
     commands,
     print() {},
     login,
-    attach: switchTo,
   };
   function getOutHelpWidth() {
     return Math.max(1, tui.terminal.columns - 2);
@@ -352,7 +333,7 @@ export async function attach(
         target.configureOutput({ writeOut: ctx.print }).outputHelp();
       });
   };
-  const registrations = [...commands, { name: 'help', registrar: helpCommand, source: '' }];
+  const registrations = [...commands, { name: 'help', source: '', registrar: helpCommand }];
   for (const command of registrations) {
     try {
       installCommand(definitions, command, context);
@@ -367,19 +348,23 @@ export async function attach(
     visibleOptions: () => [],
     commandUsage: () => '/<command> [arguments]',
   });
+  const topLevelNames = new Set(
+    (sourceCommand.parent?.commands ?? []).map((command) => command.name()),
+  );
   function isCommand(name: string) {
-    return visibleCommands(router.program).some((command) => command.name() === name);
+    return (
+      topLevelNames.has(name) ||
+      visibleCommands(definitions).some((command) => command.name() === name)
+    );
   }
   const { autocomplete, resetCache } = createCompletion(
     editor,
     definitions.commands,
     isCommand,
     context,
-    router.runtime.registry,
+    registry,
   );
   editor.setAutocompleteProvider(autocomplete);
-
-  for (const error of router.runtime.errors) transcript.error(error.message);
 
   function runCommand(text: string) {
     const parsed = tokenize(text.slice(1));
@@ -421,15 +406,19 @@ export async function attach(
     // Let a command that settles at once replace the pending panel before it renders.
     queueMicrotask(() => showPending(text));
     const task = (async () => {
-      installCommand(parser, registered, { ...context, print });
-      return parser.parseAsync(args, { from: 'user' });
-    })()
-      .catch((error: unknown) => {
-        if (error instanceof CommanderError) return;
+      try {
+        installCommand(parser, registered, { ...context, print });
+        await parser.parseAsync(args, { from: 'user' });
+        if (registered.name === 'new') {
+          const target = output.trim();
+          if (target) await switchTo(target);
+        }
+      } catch (error: unknown) {
+        if (isCommanderError(error)) return;
         const message = error instanceof Error ? error.message : String(error);
         failure = registered.source ? `${registered.source}: ${message}` : message;
-      })
-      .finally(() => showOutput(text, output, failure));
+      }
+    })().finally(() => showOutput(text, output, failure));
     return task;
   }
 
@@ -438,7 +427,7 @@ export async function attach(
     const images = [...pastedImages]
       .filter(([number]) => text.includes(`[image ${number}]`))
       .map(([, image]) => image);
-    slopq.send(id, text, images.length ? { images } : undefined).catch((error: unknown) => {
+    context.slopq.send(id, text, images.length ? { images } : undefined).catch((error: unknown) => {
       if (signal.aborted) return;
       transcript.error(error instanceof Error ? error.message : undefined);
       tui.requestRender();
@@ -515,22 +504,34 @@ export async function attach(
   for (const name of signals) process.on(name, detach);
   process.stdin.on('end', detach).on('close', detach).on('error', fail);
   process.stdout.on('error', fail);
-  async function pollState() {
-    while (!signal.aborted) {
-      try {
-        const next = await readSessionState(session, { nonblocking: true, signal });
-        if (!signal.aborted && next !== undefined && next !== state) {
-          state = next;
-          tui.requestRender();
-        }
-      } catch {}
-      await sleep(500, undefined, { signal }).catch(() => {});
+  function updateThinking(text: string) {
+    const next = sanitizeText(text).trimEnd();
+    if (next === liveThinkingText) return false;
+    liveThinkingText = next;
+    liveThinking.setText(next);
+    thinkingGap.setLines(next.trim() ? 1 : 0);
+    return true;
+  }
+  function applyUpdate(update: SessionUpdate) {
+    switch (update.type) {
+      case 'event':
+        transcript.event(update.event);
+        return true;
+      case 'message':
+        transcript.message(update.message);
+        return true;
+      case 'state':
+        state = update.state;
+        return true;
+      case 'queued':
+        return pending.set(update.prompts, theme);
+      case 'thinking':
+        return updateThinking(update.text);
     }
   }
   try {
     running = true;
     tui.start();
-    stateLoop = pollState();
     function apply(colors: TerminalColors) {
       if (signal.aborted || !theme.apply(colors)) return;
       transcript.invalidate();
@@ -538,39 +539,38 @@ export async function attach(
       tui.requestRender();
     }
     tui.queryTerminalColors({ timeoutMs: 0, onLateReply: apply }).then(apply, () => {});
-    while (!signal.aborted) {
-      const ids = (await readdir(join(dir, 'inbox'))).sort();
-      const readMessages = ids.some((id) => !transcript.committed.has(id));
-      const changed = await transcript.refresh(dir, signal, readMessages);
-      const pendingChanged = await pending.refresh(dir, ids, transcript.committed, theme, signal);
-      const status = readStatus(dir);
-      const thinking = sanitizeText(
-        status.state === 'running' ? readLiveThinking(dir, status) : '',
-      ).trimEnd();
-      const thinkingChanged = thinking !== liveThinkingText;
-      liveThinkingText = thinking;
-      liveThinking.setText(thinking);
-      thinkingGap.setLines(thinking.trim() ? 1 : 0);
-      if (changed || pendingChanged || thinkingChanged) tui.requestRender();
-      await sleep(logPollMs, undefined, { signal }).catch(() => {});
+    try {
+      for await (const update of base.slopq.watch(id, { signal })) {
+        if (applyUpdate(update)) scheduleRender();
+      }
+    } catch (error) {
+      if (!isMissing(error)) throw error;
     }
-    const reason: unknown = signal.reason;
-    if (!(reason instanceof Error && reason.name === 'AbortError')) throw reason;
-  } catch (error) {
-    if (!isMissing(error) || existsSync(dir)) throw error;
-    deleted = true;
+    if (signal.aborted) throwAbortReason();
+    else deleted = true;
   } finally {
     editor.setAutocompleteProvider(autocomplete);
-    controller.abort();
-    interaction?.close();
-    if (activeTask) await Promise.race([activeTask, sleep(100)]);
-    await stateLoop;
-    if (running) tui.stop();
-    running = false;
-    for (const name of signals) process.off(name, detach);
-    process.stdin.off('end', detach).off('close', detach).off('error', fail);
-    process.stdout.off('error', fail);
+    const flush = running && !signal.aborted;
+    if (renderHandle) {
+      clearImmediate(renderHandle);
+      renderHandle = undefined;
+    }
+    renderPending = false;
+    try {
+      if (flush) tui.renderNow();
+    } catch (error) {
+      fail(error);
+    } finally {
+      controller.abort();
+      if (activeTask) await Promise.race([activeTask, sleep(100)]);
+      if (running) tui.stop();
+      running = false;
+      for (const name of signals) process.off(name, detach);
+      process.stdin.off('end', detach).off('close', detach).off('error', fail);
+      process.stdout.off('error', fail);
+    }
   }
+  throwAbortReason();
   if (deleted) console.log(`Session deleted: ${id}`);
   return next;
 }

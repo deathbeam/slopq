@@ -16,6 +16,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { stripVTControlCharacters as plain } from 'node:util';
 
 import { fauxAssistantMessage } from '@earendil-works/pi-ai';
+import { slopq } from '@slopq/cli';
 
 import { listSessions, send, wait } from '../packages/cli/src/runner.ts';
 import { createSession, loadSession, sessionDir } from '../packages/cli/src/session.ts';
@@ -99,8 +100,10 @@ test('failed launch after a crash marks dead calls and clears reasoning', async 
   rmSync(s.file('tool-ready'));
   s.send('tool');
   await s.wait('tool-ready');
+  withEnv(t, s.env);
   const transcript = new Transcript();
-  await transcript.refresh(s.path(''));
+  for await (const event of slopq.events(s.id)) transcript.event(event);
+  for await (const message of slopq.messages(s.id)) transcript.message(message);
   const rows = transcript.render(120);
   function tones(name: string) {
     return rows

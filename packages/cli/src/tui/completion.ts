@@ -10,13 +10,17 @@ import {
   Editor,
   fuzzyFilter,
 } from '@earendil-works/pi-tui';
+import {
+  getCompletion,
+  oneLine,
+  parseModel,
+  pathFrom,
+  sanitizeText,
+  sessionSubject,
+  type CommandContext,
+  type SessionSummary,
+} from '@slopq/cli';
 import type { Argument, Command, Option } from 'commander';
-
-import { getCompletion, pathFrom } from '../commands.ts';
-import type { CommandContext } from '../extensions.ts';
-import { loadCachedModels } from '../models.ts';
-import { parseModel, type SessionSummary } from '../session.ts';
-import { oneLine, sanitizeText, sessionSubject } from '../text.ts';
 
 function cleanText(value: unknown) {
   return typeof value === 'string' ? sanitizeText(oneLine(value)) : '';
@@ -290,7 +294,8 @@ export function createCompletion(
   }
   function modelCompletionItems() {
     modelItems ??= (async () => {
-      await loadCachedModels(registry, signal);
+      await registry.refresh({ allowNetwork: false, signal }).catch(() => {});
+      signal?.throwIfAborted();
       const models = await registry.getAvailable(undefined, { signal });
       return models
         .map((model) => displayItem(`${model.provider}/${model.id}`, model.name))

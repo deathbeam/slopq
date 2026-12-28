@@ -697,11 +697,16 @@ test('PTY extension commands use attach context and shared completion kinds', as
   fake();
   h.extension(
     'jump.mjs',
-    `import { withCompletion } from '@slopq/cli';
+    `import { installCommand, withCompletion } from '@slopq/cli';
      export default api => api.registerCommand('jump', (command, ctx) => {
        command.description('Jump to a session')
          .addArgument(withCompletion(command.createArgument('<id>', 'session ID'), 'related-session'))
-         .action(id => ctx.attach(id));
+         .action(async id => {
+           const attach = ctx.commands.find(command => command.name === 'attach');
+           const parser = command.createCommand('slopq').exitOverride();
+           installCommand(parser, attach, ctx);
+           await parser.parseAsync(['attach', id], { from: 'user' });
+         });
      });`,
   );
   const first = ok(['new', '--model', 'faux/faux-1']).trim();

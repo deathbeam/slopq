@@ -49,12 +49,13 @@ export interface CommandContext extends SlopqContext {
   /**
    * Built-in commands that can run from an action and the extension commands whose installation succeeded.
    * Complete when an action runs. Shell-only built-ins (`run`, `send`, `wait`, `events`, `messages`) are not
-   * listed; their names are on `command.parent.commands`.
+   * listed; a command installed directly on the CLI's root parser can read their names from
+   * `command.parent.commands`.
    */
   readonly commands: readonly RegisteredCommand[];
   print(text: string): void;
-  login(provider: string, options: LoginOptions): Promise<void>;
-  attach(id: string): Promise<void>;
+  /** Aborting options.signal cancels the login prompt. */
+  login(provider: string, options: LoginOptions & { signal?: AbortSignal }): Promise<void>;
 }
 
 export type CommandRegistrar = (command: Command, ctx: CommandContext) => void;
@@ -62,8 +63,8 @@ export type CommandRegistrar = (command: Command, ctx: CommandContext) => void;
 /**
  * A command ready to install with `installCommand`. `source` is the extension file path, or empty for a
  * built-in command. `CommandContext.commands` holds built-in commands that can run from an action and
- * installed extension commands; shell-only built-ins (`run`, `send`, `wait`, `events`, `messages`) are only
- * on `command.parent.commands`.
+ * installed extension commands; shell-only built-ins (`run`, `send`, `wait`, `events`, `messages`) stay on
+ * the parser the command was installed on, at `command.parent.commands` for the CLI's root parser.
  */
 export interface RegisteredCommand {
   name: string;

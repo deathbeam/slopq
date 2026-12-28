@@ -1,5 +1,3 @@
-import { join } from 'node:path';
-
 import type { JsonObject, Usage } from '@earendil-works/pi-ai';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 import {
@@ -21,10 +19,7 @@ import {
   type TextStyle,
   truncateToWidth,
 } from '@earendil-works/pi-tui';
-
-import { parseRecords, readBatches } from '../log.ts';
-import type { SessionEvent, SessionMessage } from '../session.ts';
-import { errorText, sanitizeText, toolName } from '../text.ts';
+import { sanitizeText, type SessionEvent, type SessionMessage } from '@slopq/cli';
 
 // Display link destinations as text, never as terminal actions (even with PI_HYPERLINKS=1).
 setCapabilityOverrides({ hyperlinks: false, images: null });
@@ -35,6 +30,10 @@ const bold = style({ bold: true });
 type Tone = ReturnType<typeof createTheme>['input'];
 
 type CacheUsage = Pick<Usage, 'input' | 'cacheRead' | 'cacheWrite'>;
+
+function toolName(event: { toolName?: string }) {
+  return sanitizeText(event.toolName ?? 'tool');
+}
 
 function style(options: TextStyle) {
   return (text: string) => styleText(text, options, getTerminalColorMode());
@@ -122,6 +121,10 @@ function createTheme() {
       return true;
     },
   };
+}
+
+export function errorText(message?: string) {
+  return sanitizeText(message ?? 'unknown error');
 }
 
 export class Panel extends Text {
@@ -221,9 +224,6 @@ class ToolGroup {
 
 export class Transcript extends Container {
   theme = createTheme();
-  eventOffset = 0;
-  messageOffset = 0;
-  committed = new Set<string>();
   tools = new Map<string, ToolGroup>();
   pending = new Set<Detail>();
   notices = new Map<string, Detail>();
@@ -382,7 +382,6 @@ export class Transcript extends Container {
         break;
       case 'clear':
         this.settleNotices();
-        this.committed.clear();
         this.latest = undefined;
         this.session = { input: 0, cacheRead: 0, cacheWrite: 0 };
         for (const { blocks } of this.tools.values()) {
@@ -393,15 +392,12 @@ export class Transcript extends Container {
         }
         this.tools = new Map();
         this.pending.clear();
-        this.messageOffset = 0;
         this.add(new Text(dim('[cleared]'), 1, 0));
         break;
     }
   }
 
   message(message: SessionMessage) {
-    if (message.role === 'user' && typeof message.requestId === 'string')
-      this.committed.add(message.requestId);
     if (message.role === 'assistant' && Array.isArray(message.content)) {
       // Pi saves partial calls on these turns without emitting tool execution events.
       if (message.stopReason === 'error' || message.stopReason === 'aborted') return;
@@ -417,36 +413,5 @@ export class Transcript extends Container {
       block.update({ result: { text, durationMs: message.durationMs } });
       this.pending.delete(block);
     }
-  }
-
-  async refresh(dir: string, signal?: AbortSignal, readMessages = false) {
-    const before = this.eventOffset;
-    const events: () => Promise<void> = async () => {
-      for await (const { data, offset } of readBatches(join(dir, 'events.jsonl'), {
-        offset: this.eventOffset,
-        signal,
-      })) {
-        for (const event of parseRecords<SessionEvent>(data)) this.event(event);
-        this.eventOffset = offset;
-      }
-    };
-    await events();
-    let changed = before !== this.eventOffset;
-    // The end event can precede the committed result, especially for parallel tools.
-    if (this.pending.size || readMessages) {
-      const generation = this.tools;
-      for await (const { data, offset } of readBatches(join(dir, 'messages.jsonl'), {
-        offset: this.messageOffset,
-        signal,
-      })) {
-        changed = true;
-        // A concurrent clear may have replaced the bytes under our cursor.
-        await events();
-        if (generation !== this.tools) break;
-        for (const message of parseRecords<SessionMessage>(data)) this.message(message);
-        this.messageOffset = offset;
-      }
-    }
-    return changed;
   }
 }

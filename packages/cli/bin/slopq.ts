@@ -3,16 +3,16 @@ import { join } from 'node:path';
 import { text as readText } from 'node:stream/consumers';
 import { pipeline } from 'node:stream/promises';
 
-import { slopq } from '@slopq/cli';
-import { Command, CommanderError, Help, Option } from 'commander';
+import { type LoginOptions, slopq } from '@slopq/cli';
+import { Argument, Command, CommanderError, Help, Option } from 'commander';
 
 import {
   agentOption,
   builtinCommands,
-  type CommandRouter,
   cwdOption,
   installCommand,
   modelOption,
+  withCompletion,
   withSignal,
 } from '../src/commands.ts';
 import { type CommandContext, getRuntime, type RegisteredCommand } from '../src/extensions.ts';
@@ -51,11 +51,12 @@ function imageOption() {
   );
 }
 
-async function login(provider: string, options: { apiKey?: boolean }) {
+async function login(provider: string, options: LoginOptions & { signal?: AbortSignal }) {
   if (!process.stdin.isTTY || !process.stdout.isTTY)
     throw new Error('login requires an interactive terminal');
+  options.signal?.throwIfAborted();
   const { createTerminalInteraction } = await import('../src/tui/auth-prompt.ts');
-  const interaction = createTerminalInteraction();
+  const interaction = createTerminalInteraction(options.signal);
   const signals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP'];
   for (const name of signals) process.on(name, interaction.cancel);
   try {
@@ -72,20 +73,38 @@ async function main() {
   const runtime = await getRuntime((error) => {
     if (!quiet) console.error(display(`slopq: warning: ${error.message}`, process.stderr));
   });
-  const installed = new Map<string, RegisteredCommand>();
   const commands: RegisteredCommand[] = [];
   const program = new Command();
-  const router: CommandRouter = { program, runtime, commands: installed };
-  async function attach(id: string) {
-    const session = loadSession(id);
-    if (!process.stdin.isTTY || !process.stdout.isTTY)
-      throw new Error(
-        'attach requires an interactive terminal; use slopq events or slopq messages',
-      );
-    const { attach: runAttach } = await import('../src/tui/attach.ts');
-    let next: Session | undefined = session;
-    while (next) next = await runAttach(next, router);
-  }
+  let rootAttachCommand: Command | undefined;
+  const attachCommand: RegisteredCommand = {
+    name: 'attach',
+    source: '',
+    registrar: (command, context) => {
+      rootAttachCommand ??= command;
+      command
+        .summary('Attach to a session, defaulting to the newest used one here')
+        .description(
+          'Attach to a session, defaulting to the newest used top-level session in this directory',
+        )
+        .addArgument(withCompletion(new Argument('[id]', 'session ID'), 'related-session'))
+        .action(async (id: string | undefined) => {
+          const target =
+            id ??
+            (await context.slopq.ls({ cwd: context.cwd, signal: context.signal })).find(
+              ({ parentId }) => parentId === undefined,
+            )?.id;
+          if (target === undefined) throw new Error('No top-level session found in this directory');
+          const session = context.slopq.session(target);
+          if (!process.stdin.isTTY || !process.stdout.isTTY)
+            throw new Error(
+              'attach requires an interactive terminal; use slopq events or slopq messages',
+            );
+          const { attach } = await import('../src/tui/attach.ts');
+          let next: Session | undefined = session;
+          while (next) next = await attach(next, rootAttachCommand!, context, runtime.registry);
+        });
+    },
+  };
   const commandContext: CommandContext = {
     slopq,
     cwd: process.cwd(),
@@ -93,7 +112,6 @@ async function main() {
     commands,
     print: (text) => console.log(display(text)),
     login,
-    attach,
   };
 
   program
@@ -120,6 +138,8 @@ async function main() {
     installCommand(program, registered, commandContext);
     commands.push(registered);
   }
+  installCommand(program, attachCommand, commandContext);
+  commands.push(attachCommand);
 
   program.commandsGroup('Sessions:');
   program
@@ -177,7 +197,6 @@ async function main() {
   for (const command of runtime.commands) {
     try {
       installCommand(program, command, commandContext);
-      installed.set(command.name, command);
       commands.push(command);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

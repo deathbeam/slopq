@@ -4,7 +4,6 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  readdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -14,6 +13,7 @@ import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { visibleWidth } from '@earendil-works/pi-tui';
+import { slopq } from '@slopq/cli';
 
 import { createSession, type SessionState } from '../../packages/cli/src/session.ts';
 import { sessionSubject } from '../../packages/cli/src/text.ts';
@@ -108,9 +108,6 @@ test('footer sanitizes before colouring and resets colours truncated inside perc
 test('queued previews follow IDs through handoff, crash recovery and clear', async (t) => {
   const h = localHome(t);
   const session = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
-  const dir = h.path(session.id);
-  let transcript = new Transcript();
-  let pending = new PendingInputs();
   function request(id: string, text: string) {
     writeFileSync(h.path(session.id, `inbox/${id}`), JSON.stringify({ text }));
   }
@@ -120,12 +117,30 @@ test('queued previews follow IDs through handoff, crash recovery and clear', asy
       lines({ role: 'user', requestId: id, content: [{ type: 'text', text }], timestamp: 0 }),
     );
   }
-  async function refresh() {
-    const ids = readdirSync(h.path(session.id, 'inbox')).sort();
-    const readMessages = ids.some((id) => !transcript.committed.has(id));
-    await transcript.refresh(dir, undefined, readMessages);
-    return pending.refresh(dir, ids, transcript.committed, transcript.theme);
+  let controller = new AbortController();
+  let transcript = new Transcript();
+  let pending = new PendingInputs();
+  let finished = Promise.resolve();
+  function start() {
+    controller = new AbortController();
+    transcript = new Transcript();
+    pending = new PendingInputs();
+    const current = controller;
+    finished = (async () => {
+      for await (const update of slopq.watch(session.id, { signal: current.signal })) {
+        if (update.type === 'event') transcript.event(update.event);
+        else if (update.type === 'message') transcript.message(update.message);
+        else if (update.type === 'queued') pending.set(update.prompts, transcript.theme);
+      }
+    })().catch((error) => {
+      if (!current.signal.aborted) throw error;
+    });
   }
+  async function stop() {
+    controller.abort();
+    await finished;
+  }
+  t.after(stop);
   function rows(width = 120) {
     return pending
       .render(width)
@@ -136,7 +151,8 @@ test('queued previews follow IDs through handoff, crash recovery and clear', asy
   request('b', 'same text');
   request('a', 'same text');
   request('c', unsafe);
-  assert.equal(await refresh(), true);
+  start();
+  await until(() => rows().length === 3);
   const spaced = pending.render(120).map((line) => plain(line).trim());
   assert.deepEqual(spaced.slice(0, 4), ['', '… same text', '', '']);
   assert.equal(spaced.length, 12);
@@ -146,41 +162,46 @@ test('queued previews follow IDs through handoff, crash recovery and clear', asy
       .render(120)
       .some((line) => line.includes('\x1b[38;5;3m') && plain(line).includes('… same text')),
   );
-  assert.equal(await refresh(), false);
   request('a', 'changed in place');
-  assert.equal(await refresh(), false);
+  await sleep(150);
   assert.deepEqual(rows().slice(0, 2), ['… same text', '… same text']);
   for (const width of [4, 9, 24])
     assert.ok(pending.render(width).every((line) => visibleWidth(line) <= width));
   assert.doesNotMatch(rows().join(''), /secret|\u202e|\x1b\]52/);
 
   commit('a', 'same text');
-  assert.equal(await refresh(), true);
+  await until(() => rows().filter((row) => row === '… same text').length === 1);
   assert.ok(existsSync(h.path(session.id, 'inbox/a')));
-  assert.equal(rows().filter((row) => row === '… same text').length, 1);
   rmSync(h.path(session.id, 'inbox/a'));
   appendFileSync(
     h.path(session.id, 'events.jsonl'),
     lines({ type: 'user', requestId: 'a', text: 'same text' }),
   );
-  await refresh();
-  assert.equal(plain(transcript.render(200).join('\n')).match(/> same text/g)?.length, 1);
+  await until(() => plain(transcript.render(200).join('\n')).match(/> same text/g)?.length === 1);
 
+  await stop();
   request('d', 'committed crash');
   commit('d', 'committed crash');
-  transcript = new Transcript();
-  pending = new PendingInputs();
-  await refresh();
+  start();
+  await until(
+    () =>
+      rows().length === 2 &&
+      plain(transcript.render(200).join('\n')).match(/> same text/g)?.length === 1,
+  );
   assert.deepEqual(rows(), ['… same text', `… ${sessionSubject(unsafe)}`]);
-  assert.equal(plain(transcript.render(200).join('\n')).match(/> same text/g)?.length, 1);
 
   for (const id of h.pending(session.id)) rmSync(h.path(session.id, `inbox/${id}`));
   writeFileSync(h.path(session.id, 'messages.jsonl'), '');
   appendFileSync(h.path(session.id, 'events.jsonl'), lines({ type: 'clear' }));
-  await refresh();
+  await until(
+    () =>
+      rows().length === 0 &&
+      pending.render(120).length === 0 &&
+      plain(transcript.render(200).join('\n')).includes('[cleared]'),
+  );
   assert.deepEqual(rows(), []);
   assert.deepEqual(pending.render(120), []);
-  assert.equal(transcript.committed.size, 0);
+
   request('d', 'after clear');
   appendFileSync(h.path(session.id, 'events.jsonl'), lines({ type: 'interrupt', runId: 'held' }));
   writeFileSync(h.path(session.id, 'inbox/invalid'), JSON.stringify({ text: 42 }));
@@ -188,17 +209,19 @@ test('queued previews follow IDs through handoff, crash recovery and clear', asy
   writeFileSync(h.path(session.id, 'inbox/null'), 'null');
   symlinkSync('missing-target', h.path(session.id, 'inbox/gone'));
   mkdirSync(h.path(session.id, 'inbox/z-directory'));
-  await refresh();
+  await until(() => rows().length === 1);
   assert.deepEqual(rows(), ['… after clear']);
-  assert.equal(await refresh(), false);
+  await sleep(150);
+  assert.deepEqual(rows(), ['… after clear']);
   request('malformed', 'now valid');
-  await refresh();
+  await until(() => rows().length === 2);
   assert.deepEqual(rows(), ['… after clear', '… now valid']);
   rmSync(h.path(session.id, 'inbox/malformed'));
   rmSync(h.path(session.id, 'inbox/d'));
-  await refresh();
+  await until(() => rows().length === 0 && pending.render(120).length === 0);
   assert.deepEqual(rows(), []);
   assert.deepEqual(pending.render(120), []);
+  await stop();
 });
 
 test('PTY footer replays and follows context and the summed session cache rate and amount', async (t) => {

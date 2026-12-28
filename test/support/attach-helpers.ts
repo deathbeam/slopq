@@ -13,6 +13,10 @@ export { plain };
 
 export const fullRedraw = '\x1b[2J\x1b[H\x1b[3J';
 
+function quoteArg(value: string) {
+  return `'${value.replaceAll("'", `'\\''`)}'`;
+}
+
 export function firstUserText(messages: SessionMessage[]) {
   const block = messages.find((m) => m.role === 'user')?.content[0];
   assert.ok(block && typeof block !== 'string' && block.type === 'text');
@@ -48,9 +52,16 @@ export function holdReasoning(
   return holdRunnerLock(t, path(id, 'lock'));
 }
 
-export function tty(t: TestContext, env: ReturnType<typeof home>['env'], id: string, rows = 10) {
+export function tty(
+  t: TestContext,
+  env: ReturnType<typeof home>['env'],
+  id: string,
+  rows = 10,
+  args?: readonly string[],
+) {
+  const invocation = (args ?? (id ? ['attach', id] : ['attach'])).map(quoteArg).join(' ');
   const command = `stty rows ${rows} cols 70; before=$(stty -g)
-    sh -c 'echo $$ > pid; exec "$NODE" "$BIN" attach ${id}'; code=$?
+    sh -c 'echo $$ > pid; exec "$NODE" "$BIN" "$@"' sh ${invocation}; code=$?
     test "$(stty -g)" = "$before" || exit 99; exit "$code"`;
   const inputLog = join(env.HOME, 'tty-input.jsonl');
   const inputFixture = new URL('./tty-input-fixture.ts', import.meta.url).href;

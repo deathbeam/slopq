@@ -6,7 +6,7 @@ import { Argument, Command, Option } from 'commander';
 import type { PromptOptions } from './api.ts';
 import type { LoginOptions } from './auth.ts';
 import { parseWhen } from './date.ts';
-import type { CommandContext, CommandRegistrar, RegisteredCommand, Runtime } from './extensions.ts';
+import type { CommandContext, CommandRegistrar, RegisteredCommand } from './extensions.ts';
 import type { ProviderStatus } from './models.ts';
 import type { SessionOptions, SessionSummary } from './session.ts';
 import { oneLine, sanitizeText, sessionSubject } from './text.ts';
@@ -14,12 +14,6 @@ import { oneLine, sanitizeText, sessionSubject } from './text.ts';
 const completionSources = new WeakMap<Argument | Option, Completion>();
 const activeStates = new Set(['running', 'pending', 'waiting']);
 const sessionColumns = ['id', 'agent', 'state', 'age', 'cwd', 'prompt'];
-
-export interface CommandRouter {
-  program: Command;
-  runtime: Runtime;
-  commands: ReadonlyMap<string, RegisteredCommand>;
-}
 
 /**
  * Built-in completion source for an argument or option in attach's completion menu.
@@ -131,30 +125,6 @@ function sessionCommand(
     .action((target: string) => operation(target));
 }
 
-const attachCommand: CommandRegistrar = (command, context) => {
-  if (context.session) {
-    command
-      .description('Attach to a session')
-      .addArgument(withCompletion(new Argument('<id>', 'session ID'), 'related-session'))
-      .action((id: string) => context.attach(id));
-    return;
-  }
-  command
-    .summary('Attach to a session, defaulting to the newest used one here')
-    .description(
-      'Attach to a session, defaulting to the newest used top-level session in this directory',
-    )
-    .addArgument(withCompletion(new Argument('[id]', 'session ID'), 'related-session'))
-    .action(async (id: string | undefined) => {
-      if (id !== undefined) return context.attach(id);
-      const session = (await context.slopq.ls({ cwd: context.cwd, signal: context.signal })).find(
-        ({ parentId }) => parentId === undefined,
-      );
-      if (!session) throw new Error('No top-level session found in this directory');
-      return context.attach(session.id);
-    });
-};
-
 const newCommand: CommandRegistrar = (command, context) => {
   const { session } = context;
   command
@@ -172,7 +142,7 @@ const newCommand: CommandRegistrar = (command, context) => {
         ...options,
         ...(session ? { cwd: options.cwd ?? session.cwd } : {}),
       });
-      return session ? context.attach(id) : context.print(id);
+      context.print(id);
     });
 };
 
@@ -465,7 +435,6 @@ export const builtinCommands: Readonly<Record<string, CommandRegistrar>> = {
     'package name',
   ),
   new: newCommand,
-  attach: attachCommand,
 };
 
 export async function withSignal<T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T> {

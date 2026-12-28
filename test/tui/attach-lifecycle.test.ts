@@ -57,7 +57,6 @@ async function lsThroughCommandContext(session: Session, args: string[] = []) {
         output += `${text}\n`;
       },
       login: () => Promise.resolve(),
-      attach: () => Promise.resolve(),
     },
   );
   await parser.parseAsync(['ls', ...args], { from: 'user' });
@@ -201,12 +200,9 @@ test('PTY plans command survives a broken extension', async (t) => {
   function text() {
     return plain(screen.text());
   }
-  await until(
-    () =>
-      text().includes('Ctrl+C detach') &&
-      text().includes('Error:') &&
-      text().includes('pty broken'),
-  );
+  await until(() => text().includes('Ctrl+C detach') && text().includes('pty broken'));
+  assert.match(text(), /slopq: warning: .*pty broken/);
+  assert.equal(text().match(/pty broken/g)?.length, 1);
   const before = text().length;
   screen.type('/plans\r');
   await until(() => {
@@ -516,6 +512,80 @@ test('PTY login discards command typeahead without leaking it into the editor', 
   await screen.done();
 });
 
+test('PTY session deletion during login cancels the prompt and restores the terminal', async (t) => {
+  const h = home(t);
+  const { env, ok, path } = h;
+  h.fake();
+  attachFixture(h);
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+  const before = screen.text().length;
+  screen.type('/login fake --api-key\r');
+  await until(() => screen.text().slice(before).includes('Enter fake API key'));
+  rmSync(path(id), { recursive: true, force: true });
+  await screen.done();
+  assert.ok(screen.text().includes(`Session deleted: ${id}`));
+  assert.ok(!existsSync(authPath(env)));
+});
+
+test('PTY SIGHUP during login cancels the prompt and restores the terminal', async (t) => {
+  const h = home(t);
+  const { env, ok, path } = h;
+  h.fake();
+  attachFixture(h);
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+  const before = screen.text().length;
+  screen.type('/login fake --api-key\r');
+  await until(() => screen.text().slice(before).includes('Enter fake API key'));
+  process.kill(Number(readFileSync(join(env.HOME, 'pid'), 'utf8')), 'SIGHUP');
+  await screen.done();
+  assert.doesNotMatch(screen.text(), /Session deleted/);
+  assert.ok(existsSync(path(id)));
+  assert.ok(!existsSync(authPath(env)));
+});
+
+test('PTY an extension cancelling its own login signal restores the editor', async (t) => {
+  const h = home(t);
+  const { env, ok, messages, idle } = h;
+  h.fake();
+  attachFixture(h);
+  h.extension(
+    'login-cancel.mjs',
+    `import { existsSync } from 'node:fs';
+     import { join } from 'node:path';
+     export default api => api.registerCommand('login-cancel', (command, ctx) => {
+       command.action(async () => {
+         const controller = new AbortController();
+         const timer = setInterval(() => {
+           if (existsSync(join(process.env.HOME, 'cancel-login'))) {
+             clearInterval(timer);
+             controller.abort();
+           }
+         }, 10);
+         try {
+           await ctx.login('fake', { apiKey: true, signal: controller.signal });
+         } finally {
+           clearInterval(timer);
+         }
+       });
+     });`,
+  );
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+  const before = screen.text().length;
+  screen.type('/login-cancel\r');
+  await until(() => screen.text().slice(before).includes('Enter fake API key'));
+  writeFileSync(join(env.HOME, 'cancel-login'), '');
+  await until(() => screen.text().slice(before).includes('Ctrl+C detach'), 5000);
+  screen.type('after\r');
+  await until(() => userTexts(messages(id)).includes('after'));
+  await idle(id);
+  assert.deepEqual(userTexts(messages(id)), ['after']);
+  screen.type('\x03');
+  await screen.done();
+});
+
 test('PTY interrupt and clear use the attached session without entering chat', async (t) => {
   const h = home(t);
   const { env, ok, path, messages, events, idle } = h;
@@ -646,6 +716,106 @@ test('PTY new inherits the session settings and lets options win', async (t) => 
   await screen.done();
 });
 
+test('PTY renders updates applied before watch ends', async (t) => {
+  const { env, ok, path } = home(t);
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  appendFileSync(path(id, 'events.jsonl'), lines({ type: 'text_delta', delta: 'LAST-FRAME' }));
+  rmSync(path(id, 'inbox'), { recursive: true, force: true });
+  const screen = tty(t, env, id);
+  await screen.done();
+  const output = plain(screen.text());
+  assert.ok(output.includes('LAST-FRAME'));
+  assert.ok(output.includes(`Session deleted: ${id}`));
+});
+
+test('PTY session deleted after slopq.session before watch starts counts as deleted', async (t) => {
+  const h = home(t);
+  const { env, ok, path } = h;
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  h.extension(
+    'delete-attach.mjs',
+    `import { rmSync } from 'node:fs';
+     import { installCommand } from '@slopq/cli';
+     export default api => api.registerCommand('delete-attach', (command, ctx) => {
+       command.argument('<id>').action(async id => {
+         const attach = ctx.commands.find(item => item.name === 'attach');
+         const parser = command.createCommand('slopq').exitOverride();
+         const slopq = new Proxy(ctx.slopq, {
+           get(target, property) {
+             if (property === 'session') return value => {
+               const session = target.session(value);
+               rmSync(${JSON.stringify(path(id))}, { recursive: true, force: true });
+               return session;
+             };
+             return Reflect.get(target, property);
+           },
+         });
+         installCommand(parser, attach, { ...ctx, slopq });
+         await parser.parseAsync(['attach', id], { from: 'user' });
+       });
+     });`,
+  );
+  const screen = tty(t, env, '', 10, ['delete-attach', id]);
+  await screen.done();
+  const output = plain(screen.text());
+  assert.ok(output.includes(`Session deleted: ${id}`));
+  assert.ok(!existsSync(path(id)));
+});
+
+test('PTY session errors other than missing still reach the user', async (t) => {
+  const h = home(t);
+  const { env, ok } = h;
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  h.extension(
+    'fail-watch.mjs',
+    `import { installCommand } from '@slopq/cli';
+     export default api => api.registerCommand('fail-watch', (command, ctx) => {
+       command.argument('<id>').action(async id => {
+         const attach = ctx.commands.find(item => item.name === 'attach');
+         const parser = command.createCommand('slopq').exitOverride();
+         const slopq = new Proxy(ctx.slopq, {
+           get(target, property) {
+             if (property === 'watch') return async function* () { throw new Error('watch failed'); };
+             return Reflect.get(target, property);
+           },
+         });
+         installCommand(parser, attach, { ...ctx, slopq });
+         await parser.parseAsync(['attach', id], { from: 'user' });
+       });
+     });`,
+  );
+  const screen = tty(t, env, id, 10, ['fail-watch', id]);
+  await screen.done(1);
+  assert.match(plain(screen.text()), /watch failed/);
+});
+
+test('PTY a render error in the final frame exits 1 and restores the terminal', async (t) => {
+  const h = home(t);
+  const { env, ok, path, preload } = h;
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const marker = join(env.HOME, 'fail-final-render');
+  preload(`import { existsSync } from 'node:fs';
+    const { TuiMainScreen } = await import(${JSON.stringify(import.meta.resolve('@earendil-works/pi-tui'))});
+    let inRenderNow = false;
+    const renderNow = TuiMainScreen.prototype.renderNow;
+    TuiMainScreen.prototype.renderNow = function (...args) {
+      inRenderNow = existsSync(${JSON.stringify(marker)});
+      try { return renderNow.apply(this, args); } finally { inRenderNow = false; }
+    };
+    const doRender = TuiMainScreen.prototype.doRender;
+    TuiMainScreen.prototype.doRender = function (...args) {
+      if (inRenderNow) throw new Error('final render boom');
+      return doRender.apply(this, args);
+    };`);
+  const screen = await attached(t, env, id);
+  writeFileSync(marker, '');
+  rmSync(path(id), { recursive: true, force: true });
+  await screen.done(1);
+  const output = plain(screen.text());
+  assert.match(output, /final render boom/);
+  assert.doesNotMatch(output, /Session deleted/);
+});
+
 test('PTY attach exits when the attached session directory is removed', async (t) => {
   const { env, ok, path } = home(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
@@ -672,6 +842,37 @@ test('PTY shell-only commands show an error instead of reaching the model', asyn
   );
   await idle(id);
   assert.deepEqual(userTexts(messages(id)), ['after shell-only errors']);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY shell-only commands work when an extension command runs attach with installCommand', async (t) => {
+  const h = home(t);
+  const { env, ok, messages } = h;
+  h.fake();
+  h.extension(
+    'inner-attach.mjs',
+    `import { installCommand } from '@slopq/cli';
+     export default api => api.registerCommand('inner-attach', (command, ctx) => {
+       command.argument('<id>').action(async id => {
+         const attach = ctx.commands.find(item => item.name === 'attach');
+         const parser = command.createCommand('slopq').exitOverride();
+         installCommand(parser, attach, ctx);
+         await parser.parseAsync(['attach', id], { from: 'user' });
+       });
+     });`,
+  );
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = tty(t, env, id, 10, ['inner-attach', id]);
+  await until(() => plain(screen.text()).includes('Ctrl+C detach'));
+  const before = plain(screen.text()).length;
+  screen.type('/run hello\r');
+  await until(
+    () => plain(screen.text()).slice(before).includes('/run only works in the shell'),
+    5000,
+  );
+  await sleep(100);
+  assert.deepEqual(userTexts(messages(id)), []);
   screen.type('\x03');
   await screen.done();
 });
@@ -760,11 +961,15 @@ test('PTY detach cancels an abort-time extension switch', async (t) => {
   h.extension(
     'late-switch.mjs',
     `import { writeFileSync } from 'node:fs';
+     import { installCommand } from '@slopq/cli';
      export default api => api.registerCommand('late-switch', (command, ctx) => {
        command.argument('<id>').action(async id => {
          writeFileSync(process.env.HOME + '/late-switch-ready', '');
          await new Promise(resolve => ctx.signal.addEventListener('abort', resolve, { once: true }));
-         await ctx.attach(id);
+         const attach = ctx.commands.find(command => command.name === 'attach');
+         const parser = command.createCommand('slopq').exitOverride();
+         installCommand(parser, attach, ctx);
+         await parser.parseAsync(['attach', id], { from: 'user' });
        });
      });`,
   );

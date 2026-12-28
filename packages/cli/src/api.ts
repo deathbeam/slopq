@@ -1,4 +1,4 @@
-import { statSync, truncateSync } from 'node:fs';
+import { type FSWatcher, statSync, truncateSync, watch } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -96,9 +96,9 @@ export interface EventsOptions {
  * - The iterator ends normally when the session is deleted, when a watched session file (event log, message
  *   log, inbox or status) is missing (`ENOENT`), or when `signal` aborts, matching `events({ follow })`.
  *   It rejects for an unknown session or one outside the client's parent scope. Breaking out of the loop
- *   cancels its reads and timers. A caller iterating by hand must cancel a pending `next()` with `signal`;
- *   `return()` cannot settle it while it waits (normal async generator behavior), and `for await` does not
- *   wait that way.
+ *   closes its file watchers and cancels its reads and timers. A caller iterating by hand must cancel a
+ *   pending `next()` with `signal`; `return()` cannot settle it while it waits (normal async generator
+ *   behavior), and `for await` does not wait that way.
  */
 export type SessionUpdate =
   | { type: 'event'; event: SessionEvent }
@@ -203,6 +203,7 @@ async function* watchSession(
       .catch(() => {})
       .finally(() => {
         stateRead = undefined;
+        wake?.();
       });
   }
 
@@ -213,7 +214,6 @@ async function* watchSession(
       signal: stopSignal,
     })) {
       for (const event of parseRecords<SessionEvent>(data)) {
-        if (stopSignal.aborted) return;
         if (event.type === 'clear') {
           generation++;
           messageOffset = 0;
@@ -234,7 +234,7 @@ async function* watchSession(
     })) {
       yield* drainEvents();
       // A clear during the event drain may have replaced the bytes under our cursor.
-      if (stopSignal.aborted || current !== generation) return;
+      if (current !== generation) return;
       for (const message of parseRecords<SessionMessage>(data)) {
         if (stopSignal.aborted) return;
         if (message.role === 'user' && typeof message.requestId === 'string')
@@ -273,43 +273,94 @@ async function* watchSession(
     });
   }
 
-  try {
-    // shortcut: each watcher polls the inbox, status, thinking and log sizes every logPollMs (state every 500 ms), switch to fs.watch when many sessions are watched at once.
-    while (!stopSignal.aborted) {
-      startStateRead();
-      for (const next of states.splice(0)) {
-        if (stopSignal.aborted) break;
-        yield { type: 'state', state: next };
+  let changed = false;
+  let wake: (() => void) | undefined;
+  const watchers: FSWatcher[] = [];
+  function closeWatchers() {
+    for (const watcher of watchers.splice(0)) watcher.close();
+  }
+  function wakeLoop() {
+    if (changed) return;
+    changed = true;
+    wake?.();
+  }
+  function onError() {
+    closeWatchers();
+    wake?.();
+  }
+  stopSignal.addEventListener(
+    'abort',
+    () => {
+      closeWatchers();
+      wake?.();
+    },
+    { once: true },
+  );
+  async function waitWake(due?: number) {
+    await new Promise<void>((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      wake = () => {
+        if (timer !== undefined) clearTimeout(timer);
+        resolve();
+      };
+      if (due !== undefined) timer = setTimeout(wake, due);
+    });
+  }
+  async function pause() {
+    // File events only wake the loop; with none, still poll state when it is due, at least logPollMs apart.
+    const started = Date.now();
+    while (!stopSignal.aborted && watchers.length) {
+      if (states.length) return;
+      const waiting = !changed;
+      if (waiting && stateRead) {
+        await waitWake();
+        continue;
       }
-      if (stopSignal.aborted) break;
+      const due = Math.max(started + logPollMs, waiting ? stateDue : 0) - Date.now();
+      if (due <= 0) return;
+      await waitWake(due);
+    }
+    if (!watchers.length && !stopSignal.aborted)
+      await sleep(logPollMs, undefined, { signal: stopSignal }).catch(() => {});
+  }
+  if (!stopSignal.aborted)
+    for (const path of [dir, join(dir, 'inbox')]) {
+      try {
+        watchers.push(watch(path, wakeLoop).on('error', onError));
+      } catch {
+        onError();
+        break;
+      }
+    }
+  function* yieldStates(): Generator<SessionUpdate, void, void> {
+    for (const next of states.splice(0)) yield { type: 'state', state: next };
+  }
+  try {
+    while (!stopSignal.aborted) {
+      changed = false;
+      startStateRead();
+      yield* yieldStates();
       yield* drainEvents();
-      if (stopSignal.aborted) break;
+      yield* yieldStates();
       yield* drainMessages();
-      if (stopSignal.aborted) break;
       const prompts = await readPrompts();
-      if (stopSignal.aborted) break;
       if (!samePrompts(prompts, queued)) {
         queued = prompts;
         yield { type: 'queued', prompts };
       }
-      if (stopSignal.aborted) break;
       const status = readStatus(dir);
       const nextThinking = status.state === 'running' ? readLiveThinking(dir, status) : '';
       if (nextThinking !== thinking) {
         thinking = nextThinking;
         yield { type: 'thinking', text: thinking };
       }
-      if (stopSignal.aborted) break;
-      for (const next of states.splice(0)) {
-        if (stopSignal.aborted) break;
-        yield { type: 'state', state: next };
-      }
-      if (stopSignal.aborted) break;
-      await sleep(logPollMs, undefined, { signal: stopSignal }).catch(() => {});
+      yield* yieldStates();
+      await pause();
     }
   } catch (error) {
     if (!isMissing(error)) throw error;
   } finally {
+    closeWatchers();
     controller.abort();
     signal?.removeEventListener('abort', abort);
     await stateRead;
@@ -533,7 +584,10 @@ export function createSlopq(session?: SessionConfig | Session) {
       id: string,
       { signal }: { signal?: AbortSignal } = {},
     ): AsyncGenerator<SessionUpdate, void, void> {
-      yield* watchSession(loadSession(id, persistentParent()?.id), signal);
+      for await (const update of watchSession(loadSession(id, persistentParent()?.id), signal)) {
+        if (signal?.aborted) return;
+        yield update;
+      }
     },
     async run(text: string, options: RunOptions = {}): Promise<string> {
       const { signal } = options;

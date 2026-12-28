@@ -10,14 +10,6 @@ export function sanitizeText(text: string) {
   );
 }
 
-export function toolName(event: { toolName?: string }) {
-  return sanitizeText(event.toolName ?? 'tool');
-}
-
-export function errorText(message?: string) {
-  return sanitizeText(message ?? 'unknown error');
-}
-
 export function hasContent(block: AssistantMessage['content'][number]): boolean {
   if (block.type === 'toolCall') return true;
   if (block.type === 'text') return block.text.length > 0 || Boolean(block.textSignature);
