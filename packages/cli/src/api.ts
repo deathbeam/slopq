@@ -25,7 +25,7 @@ import {
   wait,
 } from './runner.ts';
 import {
-  clearExtensionData,
+  clearSessionData,
   createSession,
   type ExtensionData,
   type InboxRequest,
@@ -427,7 +427,7 @@ export async function clear(id: string, parentId?: string, signal?: AbortSignal)
   await runAsOwner(
     session,
     async () => {
-      clearExtensionData(session.id);
+      clearSessionData(session.id);
       const emit = createEventWriter(dir);
       truncateSync(join(dir, 'messages.jsonl'));
       removeThinking(dir);

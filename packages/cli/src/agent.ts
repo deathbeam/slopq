@@ -23,7 +23,7 @@ import { loadImages, repairAndReadLog, saveImages } from './log.ts';
 import { loadCachedModels } from './models.ts';
 import { readRetrySettings, streamWithRetry } from './retry.ts';
 import {
-  forgetSessionData,
+  clearSessionData,
   type Notice,
   type Session,
   type SessionConfig,
@@ -286,6 +286,6 @@ export async function run(
     }
     return contentText(last.content);
   } finally {
-    forgetSessionData(sessionId);
+    clearSessionData(sessionId);
   }
 }

@@ -262,12 +262,8 @@ export function sessionData(sessionId?: string): ExtensionData {
   };
 }
 
-export function forgetSessionData(sessionId: string) {
+export function clearSessionData(sessionId: string) {
   memory.delete(sessionId);
-}
-
-export function clearExtensionData(sessionId: string) {
-  forgetSessionData(sessionId);
   rmSync(join(sessionDir(sessionId), dataDir), { recursive: true, force: true });
 }
 

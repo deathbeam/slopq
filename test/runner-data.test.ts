@@ -193,8 +193,8 @@ test('clear removes session data before truncating history and keeps meta unchan
   const source = new URL('../packages/cli/src/session.ts', import.meta.url).href;
   await runChild(
     h.env,
-    `import { clearExtensionData } from ${JSON.stringify(source)};
-     clearExtensionData(${JSON.stringify(created.id)});`,
+    `import { clearSessionData } from ${JSON.stringify(source)};
+     clearSessionData(${JSON.stringify(created.id)});`,
   );
   assert.equal(data.get('mistral'), undefined);
   assert.equal(sessionData(created.id).get('mistral'), undefined);
