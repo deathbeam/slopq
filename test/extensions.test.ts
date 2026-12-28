@@ -627,7 +627,7 @@ test('package tools register, but project extensions and unlisted tools stay una
   writeFileSync(join(agentDir, 'tester.md'), '---\ntools: [local]\n---');
   assert.match(
     cliAt(h, project, ['run', 'x', '--agent', 'tester', '--model', 'faux/faux-1']).stderr,
-    /Agent "tester" is missing tools: local; install the packages that provide them with slopq install <package>/,
+    /Agent "tester" is missing tools: local/,
   );
   writeFileSync(join(agentDir, 'tester.md'), '---\ntools: [../local]\n---');
   assert.match(cli(['new', '--agent', 'tester', '--model', 'faux/faux-1']).stderr, /Agent tools/);

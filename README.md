@@ -72,6 +72,8 @@ to upgrade, run `npm install -g @slopq/cli` for the CLI and `slopq install @slop
 
 put that to `settings.json` and then `slopq login anthropic`. the `combo` settings name the model lists that the bundled agents use as `combo/cheap`, `combo/balanced` and `combo/strong`.
 
+`retry` in `settings.json` controls retries of failed model calls: `maxRetries` (3) retries after the first attempt, `baseDelayMs` (2000) starts the backoff, which doubles after each retry, and `maxDelayMs` (60000) caps the backoff.
+
 ## packages
 
 `slopq install <package>` adds packages to `~/.config/slopq/packages`, and `slopq uninstall <package>` removes them.
@@ -86,7 +88,7 @@ put that to `settings.json` and then `slopq login anthropic`. the `combo` settin
 - `@slopq/mistral` - conversation affinity and live models for the built-in `mistral` provider
 - `@slopq/opencode` - live models and free model support for the built-in `opencode` provider
 - `@slopq/plan` - `plan`, `plan_task`, `plan_update`, `plan_get` and `plan_list` tools, and the `plans` command
-- `@slopq/skills` - skills system prompt section and the `skills` command
+- `@slopq/skills` - skills system prompt section, the `skills` command and a bundled `slopq` skill
 - `@slopq/tui` - `attach` command and terminal UI for viewing and steering a session
 - `@slopq/usage` - `usage` command for per-model tokens and cost, and cache miss notices
 - `@slopq/web` - `web_search` and `web_fetch` tools
@@ -169,6 +171,8 @@ fi
 see [agents](./packages/cli/agents) and [extension packages](./packages/extensions) for examples.
 
 - agents are markdown files with a prompt and a `tools` list
+- an agent file with a blank body overlays the next same-name file in lookup order. Its `tools` are added to the lower agent's tools, and its `model`, `description` and `cacheRetention` override when set.
+- a file with a body replaces everything below it.
 - extension packages ship `extensions/`, `agents/` and `skills/` directories and are added with `slopq install`
 - to use a new tool, add it to an agent's `tools` list
 
@@ -196,4 +200,10 @@ export default function register(api) {
 }
 ```
 
-install it with `slopq install ./my-extension`, then add `hello` to an agent's `tools` list.
+install it with `slopq install ./my-extension`, then add `hello` to the bundled `worker` agent by creating `.agents/agents/worker.md` in your project with a blank body:
+
+```md
+---
+tools: [hello]
+---
+```

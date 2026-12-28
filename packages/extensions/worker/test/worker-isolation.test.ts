@@ -187,11 +187,8 @@ test('isolated worker prompt ends with the clone sentence and normal worker prom
   const agentPrompt = readAgent('worker', s.project).systemPrompt;
   const normal = await runTool(s.tools, 'worker', { task: 'work', model: 'faux/faux-1' });
   const normalPrompt = loadSession(normal).systemPrompt;
-  assert.ok(
-    normalPrompt.startsWith(
-      `${withEnvironment(agentPrompt, s.project)}\n\nThe orchestrator wrote your task.`,
-    ),
-  );
+  assert.ok(normalPrompt.startsWith(withEnvironment(agentPrompt, s.project)));
+  assert.ok(normalPrompt.includes('\n\nThe orchestrator wrote your task.'));
   assert.ok(!normalPrompt.includes('You work in a clone of'));
   const { id, copy } = await isolated(s, { cwd: 'sub' });
   assert.ok(

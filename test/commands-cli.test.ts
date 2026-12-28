@@ -25,10 +25,9 @@ test('CLI and API reject missing models even with old selection env vars and wri
   assert.ok(!existsSync(env.XDG_STATE_HOME));
 });
 
-test('missing tools and providers fail early with slopq install guidance', (t) => {
+test('missing tools and providers fail early', (t) => {
   const h = home(t, { packages: false });
-  const tools =
-    'Agent "worker" is missing tools: bash, plan_get; install the packages that provide them with slopq install <package>';
+  const tools = 'Agent "worker" is missing tools: bash, plan_get';
   for (const args of [
     ['new', '--agent', 'worker'],
     ['run', 'hello', '--agent', 'worker'],
@@ -37,7 +36,7 @@ test('missing tools and providers fail early with slopq install guidance', (t) =
   assert.ok(!existsSync(h.env.XDG_STATE_HOME));
   assert.equal(
     h.fail(['run', 'hello', '--model', 'combo/cheap']),
-    'slopq: Provider "combo" is not registered; install the package that provides it with slopq install <package>\n',
+    'slopq: Provider "combo" is not registered\n',
   );
   h.fake();
   assert.equal(
@@ -51,10 +50,7 @@ test('a session with an unregistered provider fails through send and wait', asyn
   const h = home(t, { packages: false });
   const id = h.ok(['new', '--model', 'combo/cheap']).trim();
   h.ok(['send', id, 'hello']);
-  assert.equal(
-    h.fail(['wait', id]),
-    'slopq: Provider "combo" is not registered; install the package that provides it with slopq install <package>\n',
-  );
+  assert.equal(h.fail(['wait', id]), 'slopq: Provider "combo" is not registered\n');
 });
 
 test('sessions with missing tools remain readable and work after installing the tool package', async (t) => {
@@ -63,8 +59,7 @@ test('sessions with missing tools remain readable and work after installing the 
   const id = h.ok(['new', '--agent', 'worker', '--model', 'faux/faux-1']).trim();
   h.markUsed(id);
   h.ok(['uninstall', '@slopq/bash']);
-  const missing =
-    'Agent "worker" is missing tools: bash; install the packages that provide them with slopq install <package>';
+  const missing = 'Agent "worker" is missing tools: bash';
   assert.match(h.ok(['ls']), new RegExp(`^${id}\tworker\tidle`, 'm'));
   assert.equal(h.ok(['messages', id]), '');
   assert.ok(h.ok(['events', id]).includes('text_delta'));

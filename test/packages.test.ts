@@ -125,10 +125,12 @@ test('an installed package provides a tool, command, agent and skill', (t) => {
   assert.match(skills, /^pkgskill\t/m);
   assert.match(skills, /^shared\t/m);
   assert.match(skills, /^only\t/m);
+  assert.match(skills, /^slopq\t.*\/@slopq\/skills\/skills\/slopq\/SKILL\.md$/m);
   const fromHome = h.ok(['prompt', '--agent', 'reader', '--cwd', h.env.HOME]);
   assert.ok(fromHome.includes('Package skill description'));
   assert.ok(fromHome.includes('Package shared description'));
   assert.ok(fromHome.includes('Only skill description'));
+  assert.ok(fromHome.includes('<name>slopq</name>'));
 
   assert.ok(h.ok(['prompt', '--agent', 'reviewer']).includes('Package reviewer prompt'));
   writeAgent(

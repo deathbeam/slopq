@@ -24,6 +24,7 @@ import type { AssistantMessage } from '@earendil-works/pi-ai';
 
 import { createRuntime } from '../../packages/cli/src/extensions.ts';
 import { createEventWriter } from '../../packages/cli/src/log.ts';
+import { readMarkdown } from '../../packages/cli/src/project.ts';
 import type {
   SessionEvent,
   SessionMessage,
@@ -173,6 +174,15 @@ export function firstText(message: SessionMessage | undefined) {
   const [block] = message.content;
   assert.ok(block && typeof block !== 'string' && block.type === 'text');
   return block.text;
+}
+
+export function shippedSkill(env: { XDG_CONFIG_HOME: string }) {
+  const path = join(
+    env.XDG_CONFIG_HOME,
+    'slopq/packages/node_modules/@slopq/skills/skills/slopq/SKILL.md',
+  );
+  const { frontmatter } = readMarkdown(path);
+  return { id: 'slopq', description: String(frontmatter?.description).trim(), path };
 }
 
 export function skillsFromPrompt(prompt: string) {

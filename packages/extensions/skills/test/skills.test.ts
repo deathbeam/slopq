@@ -8,6 +8,7 @@ import {
   gitProject,
   localHome,
   reverseReadDir,
+  shippedSkill,
   skillAt,
   skillsFromPrompt,
   writeAgent,
@@ -170,6 +171,7 @@ test('a skill folder is a leaf and a root SKILL.md is not a skill', async (t) =>
   );
   assert.deepEqual(await skillsInPrompt(agentDir, project), [
     { id: 'container', description: 'Container', path },
+    shippedSkill(env),
   ]);
 });
 
@@ -181,6 +183,7 @@ test('a malformed shallow skill falls back to a deeper copy', async (t) => {
   const valid = skillAt(project, 'deep/fallback', 'fallback', 'Valid deeper');
   assert.deepEqual(await skillsInPrompt(agentDir, project), [
     { id: 'fallback', description: 'Valid deeper', path: valid },
+    shippedSkill(env),
   ]);
 });
 
@@ -203,6 +206,7 @@ test('recursive loading follows directory symlinks and ends cycles', async (t) =
       description: 'Linked',
       path: join(group, 'linked', 'linked', 'SKILL.md'),
     },
+    shippedSkill(env),
   ]);
 });
 
@@ -228,7 +232,7 @@ test('bad entries are contained per entry for skills, including SKILL.md probes'
     const found = await skillsInPrompt(agentDir, project);
     assert.deepEqual(
       found.map(({ id }) => id),
-      ['0-child', '0-child-c', 'a-valid'],
+      ['0-child', '0-child-c', 'a-valid', 'slopq'],
     );
     assert.equal(found.find(({ id }) => id === '0-child')?.path, childB);
     assert.equal(found.find(({ id }) => id === '0-child-c')?.path, childC);
@@ -273,6 +277,7 @@ test('skills are listed sorted and skip malformed nearer copies', async (t) => {
     { id: 'masked', description: 'Root masked', path: rootMasked },
     { id: 'near-only', description: 'Near only', path: nearOnly },
     { id: 'shared', description: 'Nested shared', path: nestedShared },
+    shippedSkill(env),
   ]);
   assert.ok(skills.every((entry) => isAbsolute(entry.path)));
 });

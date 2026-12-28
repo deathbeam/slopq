@@ -400,7 +400,7 @@ test('a worker whose agent needs missing tools fails in the worker tool call', a
   await h.idle(parent);
   assert.equal(
     toolText(h.messages(parent), 'worker'),
-    'Agent "child" is missing tools: missing_one, missing_two; install the packages that provide them with slopq install <package>',
+    'Agent "child" is missing tools: missing_one, missing_two',
   );
   assert.equal(h.ok(['ls']).trim().split('\n').length, 1);
 });
