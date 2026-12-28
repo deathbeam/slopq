@@ -74,7 +74,7 @@ export default function register(api: ExtensionAPI) {
 
   api.registerCommand('skills', (command, ctx) => {
     command
-      .description('List effective skills')
+      .description('List skills')
       .addOption(cwdOption(ctx))
       .action(({ cwd = ctx.cwd }: { cwd?: string }) => {
         const directory = requireDirectory(cwd);

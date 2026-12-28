@@ -263,35 +263,43 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
       .map((line) => line.trim().split(/\s+/)[0]);
   }
   assert.deepEqual(names(builtins.slice(sessionsAt + '\nSessions:\n'.length, agentsAt)), [
-    'clear',
-    'events',
-    'interrupt',
-    'last',
-    'ls',
-    'messages',
-    'new',
     'run',
+    'new',
     'send',
     'wait',
+    'last',
+    'ls',
+    'interrupt',
+    'clear',
+    'messages',
+    'events',
   ]);
   assert.deepEqual(names(builtins.slice(agentsAt + '\nAgents and models:\n'.length, packagesAt)), [
     'agents',
+    'prompt',
+    'models',
+    'providers',
     'login',
     'logout',
-    'models',
-    'prompt',
-    'providers',
   ]);
   assert.deepEqual(names(builtins.slice(packagesAt + '\nPackages:\n'.length)), [
     'install',
     'uninstall',
   ]);
-  assert.match(extensions, /^\s+attach \[id\]\s+Attach to a session/m);
+  assert.deepEqual(names(extensions), [
+    'compact',
+    'instructions',
+    'plans',
+    'skills',
+    'attach',
+    'usage',
+  ]);
+  assert.match(extensions, /^\s+attach \[id\]\s+Attach to a session$/m);
   assert.match(extensions, /^\s+compact <id>\s+Compact session history$/m);
   assert.match(extensions, /^\s+plans \[id\] \[task\]\s+List and read plans$/m);
-  assert.match(extensions, /^\s+usage \[options\]\s+Show per-model usage/m);
+  assert.match(extensions, /^\s+usage \[options\]\s+Show usage and estimated cost$/m);
   const flat = help.replace(/\s+/g, ' ');
-  assert.match(flat, /attach \[id\] Attach to a session, defaulting to the newest used one here /);
+  assert.match(flat, /attach \[id\] Attach to a session /);
   assert.match(flat, /run \[options\] \[text\] Print one answer without saving a session /);
   assert.match(flat, /send \[options\] <id> \[text\] Send a prompt to a session /);
   assert.doesNotMatch(help, /piped stdin|typed stdin/);

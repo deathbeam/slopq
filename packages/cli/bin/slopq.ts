@@ -180,7 +180,6 @@ async function main() {
     })
     .exitOverride()
     .configureHelp({
-      sortSubcommands: true,
       visibleCommands(command) {
         return Help.prototype.visibleCommands
           .call(this, command)
@@ -193,6 +192,79 @@ async function main() {
     installCommand(program, registered, commandContext);
     commands.push(registered);
   }
+
+  program.commandsGroup('Sessions:');
+
+  program
+    .command('run')
+    .summary('Print one answer without saving a session')
+    .description('Print one answer without saving a session. Piped stdin is appended to the text.')
+    .argument('[text]', 'prompt text')
+    .addOption(agentOption('default'))
+    .addOption(modelOption())
+    .addOption(cwdOption(commandContext))
+    .addOption(imageOption())
+    .action(async (text, { image, ...options }: { image?: string[] }) => {
+      const prompt = await promptText(text);
+      await withSignal(async (signal) => {
+        console.log(display(await slopq.run(prompt, { ...options, images: image, signal })));
+      });
+    });
+
+  builtin('new', (command, context) => {
+    const { session } = context;
+    command
+      .helpGroup('Sessions:')
+      .description('Create a session')
+      .addOption(agentOption(session?.agent ?? 'default'))
+      .addOption(modelOption())
+      .addOption(cwdOption(context))
+      .action(async (options: SessionOptions) => {
+        const inherited =
+          session && command.getOptionValueSource('agent') === 'default'
+            ? { model: `${session.model}:${session.thinking}` }
+            : {};
+        const id = await context.slopq.new({
+          ...inherited,
+          ...options,
+          ...(session ? { cwd: options.cwd ?? session.cwd } : {}),
+        });
+        context.print(id);
+      });
+  });
+
+  program
+    .command('send')
+    .summary('Send a prompt to a session')
+    .description(
+      'Send a prompt to a session. Piped stdin is appended to the text. When text is omitted, read typed stdin.',
+    )
+    .argument('<id>', 'session ID')
+    .argument('[text]', 'prompt text')
+    .addOption(imageOption())
+    .action(async (id, text, options: { image?: string[] }) => {
+      const requestId = await slopq.send(id, await promptText(text, true), {
+        images: options.image,
+      });
+      if (requestId) console.log(requestId);
+    });
+
+  program
+    .command('wait')
+    .description('Wait for a session and its workers to finish')
+    .argument('<id>', 'session ID')
+    .action((id) => slopq.wait(id));
+
+  builtin('last', (command, context) => {
+    command
+      .helpGroup('Sessions:')
+      .summary('Print the latest answer')
+      .description('Print the latest final answer without waiting')
+      .addArgument(sessionArgument(context))
+      .action(async (id: string) =>
+        context.print(await context.slopq.last(id, { signal: context.signal })),
+      );
+  });
 
   builtin('ls', (command, context) => {
     command
@@ -236,10 +308,40 @@ async function main() {
       });
   });
 
+  builtin('interrupt', (command, context) => {
+    command
+      .helpGroup('Sessions:')
+      .description('Interrupt the active run')
+      .addArgument(sessionArgument(context))
+      .action((id: string) => context.slopq.interrupt(id));
+  });
+
+  builtin('clear', (command, context) => {
+    command
+      .helpGroup('Sessions:')
+      .description('Clear session history')
+      .addArgument(sessionArgument(context))
+      .action((id: string) => context.slopq.clear(id, { signal: context.signal }));
+  });
+
+  program
+    .command('messages')
+    .description('Print messages as NDJSON')
+    .argument('<id>', 'session ID')
+    .option('--follow', 'keep reading new messages')
+    .action((id, options) => printLog(id, 'messages', options.follow));
+
+  program
+    .command('events')
+    .description('Print events as NDJSON')
+    .argument('<id>', 'session ID')
+    .option('--follow', 'keep reading new events')
+    .action((id, options) => printLog(id, 'events', options.follow));
+
   builtin('agents', (command, context) => {
     command
       .helpGroup('Agents and models:')
-      .description('List effective agents')
+      .description('List agents')
       .addOption(cwdOption(context))
       .action(({ cwd = context.cwd }) => {
         const rows = context.slopq.agents({ cwd }).map(({ id, path }) => [id, displayPath(path)]);
@@ -250,7 +352,7 @@ async function main() {
   builtin('prompt', (command, context) => {
     command
       .helpGroup('Agents and models:')
-      .description('Print the fully built system prompt')
+      .description('Print the system prompt')
       .addOption(agentOption())
       .addOption(cwdOption(context))
       .action(async ({ agent, cwd }: PromptOptions) => {
@@ -269,7 +371,7 @@ async function main() {
   builtin('models', (command, context) => {
     command
       .helpGroup('Agents and models:')
-      .description('List models and optionally refresh catalogs')
+      .description('List models')
       .addArgument(withCompletion(new Argument('[provider]', 'provider ID'), 'provider'))
       .option('--refresh', 'refresh catalogs from the network')
       .action(async (provider: string | undefined, options: { refresh?: boolean }) => {
@@ -284,37 +386,11 @@ async function main() {
   builtin('providers', (command, context) => {
     command
       .helpGroup('Agents and models:')
-      .description('List providers and their auth status')
+      .description('List providers and auth status')
       .action(async () => {
         const statuses = await context.slopq.providers({ signal: context.signal });
         for (const row of providerRows(statuses)) context.print(row);
       });
-  });
-
-  builtin('last', (command, context) => {
-    command
-      .helpGroup('Sessions:')
-      .description('Print the latest final answer without waiting')
-      .addArgument(sessionArgument(context))
-      .action(async (id: string) =>
-        context.print(await context.slopq.last(id, { signal: context.signal })),
-      );
-  });
-
-  builtin('interrupt', (command, context) => {
-    command
-      .helpGroup('Sessions:')
-      .description('Interrupt the active run')
-      .addArgument(sessionArgument(context))
-      .action((id: string) => context.slopq.interrupt(id));
-  });
-
-  builtin('clear', (command, context) => {
-    command
-      .helpGroup('Sessions:')
-      .description('Clear model history')
-      .addArgument(sessionArgument(context))
-      .action((id: string) => context.slopq.clear(id, { signal: context.signal }));
   });
 
   builtin('login', (command, context) => {
@@ -332,6 +408,7 @@ async function main() {
   builtin('logout', (command, context) => {
     command
       .helpGroup('Agents and models:')
+      .summary('Sign out of a provider')
       .description('Remove a saved provider credential')
       .addArgument(withCompletion(new Argument('<provider>', 'provider ID'), 'provider'))
       .action(async (provider: string) => {
@@ -343,6 +420,7 @@ async function main() {
   builtin('install', (command, context) => {
     command
       .helpGroup('Packages:')
+      .summary('Install or update packages')
       .description('Install extension packages with npm')
       .argument('[spec...]', 'npm package, tarball, git URL or local path')
       .option('-u, --update', 'update installed registry packages to latest')
@@ -356,6 +434,7 @@ async function main() {
   builtin('uninstall', (command, context) => {
     command
       .helpGroup('Packages:')
+      .summary('Uninstall packages')
       .description('Uninstall extension packages with npm')
       .argument('<name...>', 'package name')
       .action(async (values: string[]) => {
@@ -364,82 +443,6 @@ async function main() {
         if (output.trim()) context.print(output.trimEnd());
       });
   });
-
-  builtin('new', (command, context) => {
-    const { session } = context;
-    command
-      .helpGroup('Sessions:')
-      .description('Create a session')
-      .addOption(agentOption(session?.agent ?? 'default'))
-      .addOption(modelOption())
-      .addOption(cwdOption(context))
-      .action(async (options: SessionOptions) => {
-        const inherited =
-          session && command.getOptionValueSource('agent') === 'default'
-            ? { model: `${session.model}:${session.thinking}` }
-            : {};
-        const id = await context.slopq.new({
-          ...inherited,
-          ...options,
-          ...(session ? { cwd: options.cwd ?? session.cwd } : {}),
-        });
-        context.print(id);
-      });
-  });
-
-  program.commandsGroup('Sessions:');
-
-  program
-    .command('run')
-    .summary('Print one answer without saving a session')
-    .description('Print one answer without saving a session. Piped stdin is appended to the text.')
-    .argument('[text]', 'prompt text')
-    .addOption(agentOption('default'))
-    .addOption(modelOption())
-    .addOption(cwdOption(commandContext))
-    .addOption(imageOption())
-    .action(async (text, { image, ...options }: { image?: string[] }) => {
-      const prompt = await promptText(text);
-      await withSignal(async (signal) => {
-        console.log(display(await slopq.run(prompt, { ...options, images: image, signal })));
-      });
-    });
-
-  program
-    .command('send')
-    .summary('Send a prompt to a session')
-    .description(
-      'Send a prompt to a session. Piped stdin is appended to the text. When text is omitted, read typed stdin.',
-    )
-    .argument('<id>', 'session ID')
-    .argument('[text]', 'prompt text')
-    .addOption(imageOption())
-    .action(async (id, text, options: { image?: string[] }) => {
-      const requestId = await slopq.send(id, await promptText(text, true), {
-        images: options.image,
-      });
-      if (requestId) console.log(requestId);
-    });
-
-  program
-    .command('wait')
-    .description('Wait for a session and its workers to finish')
-    .argument('<id>', 'session ID')
-    .action((id) => slopq.wait(id));
-
-  program
-    .command('events')
-    .description('Print the event log as NDJSON')
-    .argument('<id>', 'session ID')
-    .option('--follow', 'keep reading new events')
-    .action((id, options) => printLog(id, 'events', options.follow));
-
-  program
-    .command('messages')
-    .description('Print the message log as NDJSON')
-    .argument('<id>', 'session ID')
-    .option('--follow', 'keep reading new messages')
-    .action((id, options) => printLog(id, 'messages', options.follow));
 
   for (const command of runtime.commands) {
     try {

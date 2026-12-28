@@ -3,7 +3,7 @@ import { type ExtensionAPI, type Session, withCompletion } from '@slopq/cli';
 export default function register(api: ExtensionAPI) {
   api.registerCommand('attach', (command, context) => {
     command
-      .summary('Attach to a session, defaulting to the newest used one here')
+      .summary('Attach to a session')
       .description(
         'Attach to a session, defaulting to the newest used top-level session in this directory',
       )

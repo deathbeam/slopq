@@ -33,7 +33,7 @@ function displayItem(value: string, description?: unknown, label = value): Autoc
 }
 
 function commandItem(command: Command): AutocompleteItem {
-  return displayItem(command.name(), command.description());
+  return displayItem(command.name(), command.summary() || command.description());
 }
 
 function hasOptionName(option: Option, name: string) {

@@ -168,7 +168,7 @@ test('PTY completes arguments without changing what Enter runs', async (t) => {
 
   // A second Tab opens the same menu after Tab completed the command name.
   await erase(screen);
-  await screen.shows('/clea', 'Clear model history');
+  await screen.shows('/clea', 'Clear session history');
   await screen.shows('\t', '/clear ');
   await screen.shows('\t', 'other subject');
   seq = editor.lastSeq();

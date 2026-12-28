@@ -330,7 +330,6 @@ export async function attach(
     }
   }
   definitions.configureHelp({
-    sortSubcommands: true,
     subcommandTerm: (command) => `/${command.createHelp().subcommandTerm(command)}`,
     visibleOptions: () => [],
     commandUsage: () => '/<command> [arguments]',

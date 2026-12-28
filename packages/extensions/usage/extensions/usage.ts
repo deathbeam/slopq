@@ -143,6 +143,7 @@ export default function register(api: ExtensionAPI) {
 
   api.registerCommand('usage', (command, ctx) => {
     command
+      .summary('Show usage and estimated cost')
       .description('Show per-model usage and list-price cost estimates from saved replies')
       .addOption(new Option('--after <when>', 'include calls at or after this time'))
       .addOption(new Option('--before <when>', 'include calls before this time'))

@@ -37,6 +37,7 @@ export default function register(api: ExtensionAPI) {
 
   api.registerCommand('instructions', (command, ctx) => {
     command
+      .summary('List AGENTS.md files')
       .description('List AGENTS.md files in prompt order')
       .addOption(cwdOption(ctx))
       .action(({ cwd = ctx.cwd }: { cwd?: string }) => {

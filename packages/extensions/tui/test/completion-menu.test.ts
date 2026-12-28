@@ -359,7 +359,7 @@ test('PTY Enter submits input that is newer than the open menu', async (t) => {
   await screen.shows('l\r', "unknown command 'l'");
   await screen.shows('/i', 'Interrupt the active run');
   screen.type('nterrupt\r');
-  await screen.shows('/c', 'Clear model history');
+  await screen.shows('/c', 'Clear session history');
   screen.type('x\r');
   await until(() => userTexts(messages(id)).length === 1);
   assert.deepEqual(userTexts(messages(id)), ['/cx']);
@@ -492,7 +492,7 @@ for (const key of ['\r', '\t'])
       'if test -e "$HOME/stale-refresh-trigger" && test "$1" = "-x"; then : > "$HOME/stale-refresh-ready"; fi',
     );
     const screen = await attached(t, env, first.id);
-    await screen.shows('/a', 'List effective agents');
+    await screen.shows('/a', 'List agents');
     await screen.shows('\x1b[B', '→ attach');
     const blocked = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
     writeFileSync(path(blocked.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
@@ -534,7 +534,7 @@ for (const outcome of ['fail', 'abort', 'null'] as const)
     const id = ok(['new', '--model', 'faux/faux-1']).trim();
     const refresh = holdRefreshOutcome(h, outcome);
     const screen = await attached(t, env, id);
-    await screen.shows('/a', 'List effective agents');
+    await screen.shows('/a', 'List agents');
     writeFileSync(refresh.outcomeArm, '');
     screen.type('b');
     await until(() => existsSync(refresh.outcomeReady));
@@ -568,7 +568,7 @@ test('PTY Enter submits identical text on a newer line', async (t) => {
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const refresh = holdEditorRefresh(h, { line: 1 });
   const screen = await attached(t, env, id);
-  await screen.shows('/a', 'List effective agents');
+  await screen.shows('/a', 'List agents');
   screen.type('\x1b');
   await refresh.input.waitFor(
     (event) => event.key === '\x1b' && event.line === 0 && event.col === 2 && !event.menu,
@@ -587,7 +587,7 @@ test('PTY Enter submits identical text on a newer line', async (t) => {
   await refresh.input.waitFor((event) => event.key === '\x01' && event.col === 0);
   screen.type('\x02');
   await refresh.input.waitFor((event) => event.key === '\x02' && event.line === 0);
-  await screen.shows('\t', 'List effective agents');
+  await screen.shows('\t', 'List agents');
   writeFileSync(refresh.arm, '');
   screen.type('\x06');
   await until(() => existsSync(refresh.ready));

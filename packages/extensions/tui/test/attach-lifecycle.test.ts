@@ -1133,36 +1133,62 @@ test('PTY help lists the attach commands', async (t) => {
   const screen = await attached(t, env, id);
   await screen.shows('/hel', 'List commands');
   const before = screen.text().length;
-  await screen.shows('\r', 'estimates from saved replies');
+  await screen.shows('\r', 'Show usage and estimated cost');
   const help = screen.text().slice(before);
   const sessionsAt = help.indexOf('Sessions:');
   const agentsAt = help.indexOf('Agents and models:');
+  const packagesAt = help.indexOf('Packages:');
   const extensionsAt = help.indexOf('Extensions:');
   const customAt = help.indexOf('Custom:');
   const commandsAt = help.indexOf('Commands:');
   assert.ok(
     sessionsAt >= 0 &&
       agentsAt > sessionsAt &&
-      extensionsAt > agentsAt &&
+      packagesAt > agentsAt &&
+      extensionsAt > packagesAt &&
       customAt > extensionsAt &&
       commandsAt > customAt,
     help,
   );
   const sessions = help.slice(sessionsAt, agentsAt);
-  const agents = help.slice(agentsAt, extensionsAt);
+  const agents = help.slice(agentsAt, packagesAt);
+  const packages = help.slice(packagesAt, extensionsAt);
   const extensions = help.slice(extensionsAt, customAt);
   const custom = help.slice(customAt, commandsAt);
   const commands = help.slice(commandsAt);
+  function commandNames(text: string) {
+    return text
+      .split('\n')
+      .filter((line) => /^\s+\/\S/.test(line))
+      .map((line) => line.trim().split(/\s+/)[0]);
+  }
+  assert.deepEqual(commandNames(sessions), [
+    '/new',
+    '/last',
+    '/ls',
+    '/interrupt',
+    '/clear',
+    '/attach',
+  ]);
+  assert.deepEqual(commandNames(agents), [
+    '/agents',
+    '/prompt',
+    '/models',
+    '/providers',
+    '/login',
+    '/logout',
+  ]);
+  assert.deepEqual(commandNames(packages), ['/install', '/uninstall']);
   assert.match(sessions, /\/attach <id> +Attach to a session/);
-  assert.match(sessions, /\/clear \[id\] +Clear model history/);
+  assert.match(sessions, /\/clear \[id\] +Clear session history/);
   assert.match(sessions, /\/new \[options\] +Create a session/);
   assert.doesNotMatch(sessions, /\/login|\/agents/);
-  assert.match(agents, /\/agents \[options\] +List effective agents/);
+  assert.match(agents, /\/agents \[options\] +List agents/);
   assert.match(agents, /\/login \[options\] <provider> +Sign in to a provider/);
   assert.doesNotMatch(agents, /\/attach|\/greet/);
   assert.match(extensions, /\/greet <name> +Print a greeting/);
-  assert.match(extensions, /\/usage \[options\] +Show per-model usage/);
-  assert.doesNotMatch(extensions, /\/custom|\/help \[command\]/);
+  assert.match(extensions, /\/usage \[options\] +Show usage and estimated cost/);
+  assert.doesNotMatch(extensions, /\/attach|\/custom|\/help \[command\]/);
   assert.match(custom, /\/custom +Print a custom line/);
   assert.match(commands, /\/help \[command\] +List commands/);
   assert.doesNotMatch(help, /\/\/text/);
