@@ -73,6 +73,7 @@ async function main() {
     if (!quiet) console.error(display(`slopq: warning: ${error.message}`, process.stderr));
   });
   const installed = new Map<string, RegisteredCommand>();
+  const commands: RegisteredCommand[] = [];
   const program = new Command();
   const router: CommandRouter = { program, runtime, commands: installed };
   async function attach(id: string) {
@@ -89,6 +90,7 @@ async function main() {
     slopq,
     cwd: process.cwd(),
     signal: undefined,
+    commands,
     print: (text) => console.log(display(text)),
     login,
     attach,
@@ -113,8 +115,11 @@ async function main() {
       },
     });
 
-  for (const [name, registrar] of Object.entries(builtinCommands))
-    installCommand(program, name, registrar, commandContext);
+  for (const [name, registrar] of Object.entries(builtinCommands)) {
+    const registered = { name, source: '', registrar };
+    installCommand(program, registered, commandContext);
+    commands.push(registered);
+  }
 
   program.commandsGroup('Sessions:');
   program
@@ -171,8 +176,9 @@ async function main() {
 
   for (const command of runtime.commands) {
     try {
-      installCommand(program, command.name, command.registrar, commandContext, command.source);
+      installCommand(program, command, commandContext);
       installed.set(command.name, command);
+      commands.push(command);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.error(display(`slopq: warning: ${command.source}: ${message}`, process.stderr));

@@ -1,23 +1,37 @@
-import { truncateSync } from 'node:fs';
+import { statSync, truncateSync } from 'node:fs';
+import { readdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { Api, AuthInteraction, Model, Models, TranscriptContext } from '@earendil-works/pi-ai';
 
 import { type LoginOptions, login, logout } from './auth.ts';
-import { requireDirectory } from './config.ts';
+import { isMissing, requireDirectory } from './config.ts';
 import { loadImage } from './image.ts';
-import { createEventWriter, loadImages, parseRecords, readBatches } from './log.ts';
+import { createEventWriter, loadImages, logPollMs, parseRecords, readBatches } from './log.ts';
 import type { ListModelsOptions, ProviderStatus } from './models.ts';
 import { installPackages, uninstallPackages } from './packages.ts';
 import { type AgentInfo, listAgents, readAgent } from './project.ts';
-import { interrupt, last, listSessions, removeThinking, runAsOwner, send, wait } from './runner.ts';
+import {
+  interrupt,
+  last,
+  listSessions,
+  readLiveThinking,
+  readSessionState,
+  removeThinking,
+  runAsOwner,
+  send,
+  wait,
+} from './runner.ts';
 import {
   clearExtensionData,
   createSession,
   type ExtensionData,
+  type InboxRequest,
   loadSession,
   type Notice,
+  readStatus,
   type Session,
   type SessionConfig,
   type SessionEvent,
@@ -30,6 +44,8 @@ import {
   sessionDir,
   writeJsonAtomic,
 } from './session.ts';
+
+const statePollMs = 500;
 
 export type { ExtensionData };
 
@@ -63,6 +79,33 @@ export interface EventsOptions {
   follow?: boolean;
   signal?: AbortSignal;
 }
+
+/**
+ * One update from `slopq.watch`, which replays the session log from the start and follows it live.
+ *
+ * - `event` and `message` are yielded in their log's file order. Before a batch of messages, events
+ *   already written to the event log are yielded first, so events that explain a message precede it.
+ *   After a `clear` event, no message from before the clear is yielded, and messages restart from the new log.
+ * - Messages inline image data like `messages()` does; a stored image whose file is missing becomes an
+ *   `[image no longer available]` text block.
+ * - `state`, `queued` and `thinking` are yielded only when they change, not from every poll. `state` comes
+ *   from the nonblocking session state read in the background, so watching never blocks a runner and a
+ *   slow state read never delays events. `queued` is the full current list of uncommitted prompts in inbox
+ *   order, each with its request `id` (the ID `send` returns) and raw `text`; `thinking` is the full live
+ *   thinking text, empty when the run ends.
+ * - The iterator ends normally when the session is deleted, when a watched session file (event log, message
+ *   log, inbox or status) is missing (`ENOENT`), or when `signal` aborts, matching `events({ follow })`.
+ *   It rejects for an unknown session or one outside the client's parent scope. Breaking out of the loop
+ *   cancels its reads and timers. A caller iterating by hand must cancel a pending `next()` with `signal`;
+ *   `return()` cannot settle it while it waits (normal async generator behavior), and `for await` does not
+ *   wait that way.
+ */
+export type SessionUpdate =
+  | { type: 'event'; event: SessionEvent }
+  | { type: 'message'; message: SessionMessage }
+  | { type: 'state'; state: SessionState }
+  | { type: 'queued'; prompts: { id: string; text: string }[] }
+  | { type: 'thinking'; text: string };
 
 export type Slopq = ReturnType<typeof createSlopq>;
 
@@ -115,6 +158,161 @@ async function* readRecords<T extends LogRecord>(file: string, { follow, signal 
       if (signal?.aborted) return;
       yield record;
     }
+  }
+}
+
+function samePrompts(left: readonly { id: string }[], right: readonly { id: string }[]) {
+  return left.length === right.length && left.every((value, index) => value.id === right[index].id);
+}
+
+async function* watchSession(
+  session: Session,
+  signal?: AbortSignal,
+): AsyncGenerator<SessionUpdate, void, void> {
+  const dir = sessionDir(session.id);
+  const controller = new AbortController();
+  function abort() {
+    controller.abort();
+  }
+  if (signal?.aborted) controller.abort();
+  else signal?.addEventListener('abort', abort, { once: true });
+  const stopSignal = controller.signal;
+  const eventsPath = join(dir, 'events.jsonl');
+  const messagesPath = join(dir, 'messages.jsonl');
+  let eventOffset = 0;
+  let messageOffset = 0;
+  let generation = 0;
+  let committed = new Set<string>();
+  let inbox = new Map<string, string | undefined>();
+  let state: SessionState | undefined;
+  const states: SessionState[] = [];
+  let queued: { id: string; text: string }[] = [];
+  let thinking = '';
+  let stateDue = 0;
+  let stateRead: Promise<void> | undefined;
+
+  function startStateRead() {
+    if (stateRead || stopSignal.aborted || Date.now() < stateDue) return;
+    stateDue = Date.now() + statePollMs;
+    stateRead = readSessionState(session, { nonblocking: true, signal: stopSignal })
+      .then((next) => {
+        if (next === undefined || next === state) return;
+        state = next;
+        states.push(next);
+      })
+      .catch(() => {})
+      .finally(() => {
+        stateRead = undefined;
+      });
+  }
+
+  async function* drainEvents(): AsyncGenerator<SessionUpdate, void, void> {
+    if (statSync(eventsPath).size === eventOffset) return;
+    for await (const { data, offset } of readBatches(eventsPath, {
+      offset: eventOffset,
+      signal: stopSignal,
+    })) {
+      for (const event of parseRecords<SessionEvent>(data)) {
+        if (stopSignal.aborted) return;
+        if (event.type === 'clear') {
+          generation++;
+          messageOffset = 0;
+          committed = new Set();
+        }
+        yield { type: 'event', event };
+      }
+      eventOffset = offset;
+    }
+  }
+
+  async function* drainMessages(): AsyncGenerator<SessionUpdate, void, void> {
+    if (statSync(messagesPath).size === messageOffset) return;
+    const current = generation;
+    for await (const { data, offset } of readBatches(messagesPath, {
+      offset: messageOffset,
+      signal: stopSignal,
+    })) {
+      yield* drainEvents();
+      // A clear during the event drain may have replaced the bytes under our cursor.
+      if (stopSignal.aborted || current !== generation) return;
+      for (const message of parseRecords<SessionMessage>(data)) {
+        if (stopSignal.aborted) return;
+        if (message.role === 'user' && typeof message.requestId === 'string')
+          committed.add(message.requestId);
+        yield { type: 'message', message: loadImages(message) };
+      }
+      messageOffset = offset;
+    }
+  }
+
+  async function readPrompts() {
+    const ids = (await readdir(join(dir, 'inbox'))).sort();
+    const cache = new Map<string, string | undefined>();
+    // Publications are immutable until unlink, so each ID needs only one read.
+    for (const id of ids) {
+      if (inbox.has(id)) {
+        cache.set(id, inbox.get(id));
+        continue;
+      }
+      try {
+        const request = JSON.parse(
+          await readFile(join(dir, 'inbox', id), { encoding: 'utf8', signal: stopSignal }),
+        ) as Partial<InboxRequest> | null;
+        cache.set(id, typeof request?.text === 'string' ? request.text : undefined);
+      } catch {
+        if (stopSignal.aborted) break;
+        // A handoff can unlink a request between readdir and readFile.
+      }
+    }
+    inbox = cache;
+    if (stopSignal.aborted) return [];
+    return ids.flatMap((id) => {
+      if (committed.has(id)) return [];
+      const text = inbox.get(id);
+      return text === undefined ? [] : [{ id, text }];
+    });
+  }
+
+  try {
+    // shortcut: each watcher polls the inbox, status, thinking and log sizes every logPollMs (state every 500 ms), switch to fs.watch when many sessions are watched at once.
+    while (!stopSignal.aborted) {
+      startStateRead();
+      for (const next of states.splice(0)) {
+        if (stopSignal.aborted) break;
+        yield { type: 'state', state: next };
+      }
+      if (stopSignal.aborted) break;
+      yield* drainEvents();
+      if (stopSignal.aborted) break;
+      yield* drainMessages();
+      if (stopSignal.aborted) break;
+      const prompts = await readPrompts();
+      if (stopSignal.aborted) break;
+      if (!samePrompts(prompts, queued)) {
+        queued = prompts;
+        yield { type: 'queued', prompts };
+      }
+      if (stopSignal.aborted) break;
+      const status = readStatus(dir);
+      const nextThinking = status.state === 'running' ? readLiveThinking(dir, status) : '';
+      if (nextThinking !== thinking) {
+        thinking = nextThinking;
+        yield { type: 'thinking', text: thinking };
+      }
+      if (stopSignal.aborted) break;
+      for (const next of states.splice(0)) {
+        if (stopSignal.aborted) break;
+        yield { type: 'state', state: next };
+      }
+      if (stopSignal.aborted) break;
+      await sleep(logPollMs, undefined, { signal: stopSignal }).catch(() => {});
+    }
+  } catch (error) {
+    if (!isMissing(error)) throw error;
+  } finally {
+    controller.abort();
+    signal?.removeEventListener('abort', abort);
+    await stateRead;
   }
 }
 
@@ -270,6 +468,8 @@ export function createSlopq(session?: SessionConfig | Session) {
         signal,
       });
     },
+    /** Reads a session's metadata, enforcing the client's parent scope. */
+    session: (id: string): Session => loadSession(id, persistentParent()?.id),
     agents: (options: InventoryOptions = {}): AgentInfo[] => listAgents(resolveCwd(options)),
     async prompt({ agent = 'default', cwd }: PromptOptions = {}): Promise<string> {
       const directory = resolveCwd({ cwd });
@@ -325,6 +525,15 @@ export function createSlopq(session?: SessionConfig | Session) {
     ): AsyncGenerator<SessionEvent, void, void> {
       const dir = sessionDir(loadSession(id, persistentParent()?.id).id);
       yield* readRecords<SessionEvent>(join(dir, 'events.jsonl'), options);
+    },
+    /**
+     * Replays and follows a session. See `SessionUpdate` for ordering, clear handling and end conditions.
+     */
+    async *watch(
+      id: string,
+      { signal }: { signal?: AbortSignal } = {},
+    ): AsyncGenerator<SessionUpdate, void, void> {
+      yield* watchSession(loadSession(id, persistentParent()?.id), signal);
     },
     async run(text: string, options: RunOptions = {}): Promise<string> {
       const { signal } = options;

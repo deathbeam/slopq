@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -27,10 +27,10 @@ import {
   withCompletion,
 } from '../commands.ts';
 import { isMissing } from '../config.ts';
-import type { CommandContext, CommandRegistrar } from '../extensions.ts';
+import type { CommandContext, CommandRegistrar, RegisteredCommand } from '../extensions.ts';
 import { loadImage } from '../image.ts';
 import { logPollMs } from '../log.ts';
-import { readSessionState } from '../runner.ts';
+import { readLiveThinking, readSessionState } from '../runner.ts';
 import {
   type InboxRequest,
   loadSession,
@@ -57,18 +57,6 @@ type FooterOptions = {
   usage: Transcript['usageStats'];
   theme: Transcript['theme'];
 };
-
-function readLiveThinking(dir: string, { runId, pid }: { runId: string; pid: number }) {
-  try {
-    const value: unknown = JSON.parse(readFileSync(join(dir, 'thinking.json'), 'utf8'));
-    process.kill(pid, 0); // Throws when the runner crashed and left the file behind.
-    if (!value || typeof value !== 'object') return '';
-    const { runId: savedRunId, text } = value as { runId?: unknown; text?: unknown };
-    return savedRunId === runId && typeof text === 'string' ? text : '';
-  } catch {
-    return '';
-  }
-}
 
 async function readWlPaste(
   signal: AbortSignal,
@@ -320,11 +308,20 @@ export async function attach(
     }
   }
 
+  const commands: RegisteredCommand[] = [
+    ...Object.entries(builtinCommands).map(([name, registrar]) => ({
+      name,
+      registrar,
+      source: '',
+    })),
+    ...router.commands.values(),
+  ];
   const context: CommandContext = {
     slopq,
     cwd,
     session,
     signal,
+    commands,
     print() {},
     login,
     attach: switchTo,
@@ -355,18 +352,10 @@ export async function attach(
         target.configureOutput({ writeOut: ctx.print }).outputHelp();
       });
   };
-  const commands = [
-    ...Object.entries(builtinCommands).map(([name, registrar]) => ({
-      name,
-      registrar,
-      source: '',
-    })),
-    ...router.commands.values(),
-    { name: 'help', registrar: helpCommand, source: '' },
-  ];
-  for (const command of commands) {
+  const registrations = [...commands, { name: 'help', registrar: helpCommand, source: '' }];
+  for (const command of registrations) {
     try {
-      installCommand(definitions, command.name, command.registrar, context, command.source);
+      installCommand(definitions, command, context);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       transcript.error(command.source ? `${command.source}: ${message}` : message);
@@ -396,11 +385,14 @@ export async function attach(
     const parsed = tokenize(text.slice(1));
     const args = parsed.words.map((word, index) => (index === 0 ? word.raw : word.value));
     const name = args[0];
-    if (parsed.open && (commands.some((command) => command.name === name) || isCommand(name))) {
+    if (
+      parsed.open &&
+      (registrations.some((command) => command.name === name) || isCommand(name))
+    ) {
       showOutput(text, '', 'Unmatched quote');
       return Promise.resolve();
     }
-    const registered = commands.find((command) => command.name === name);
+    const registered = registrations.find((command) => command.name === name);
     if (!registered) {
       if (!isCommand(name)) return;
       showOutput(text, '', `/${name} only works in the shell`);
@@ -429,7 +421,7 @@ export async function attach(
     // Let a command that settles at once replace the pending panel before it renders.
     queueMicrotask(() => showPending(text));
     const task = (async () => {
-      installCommand(parser, name, registered.registrar, { ...context, print }, registered.source);
+      installCommand(parser, registered, { ...context, print });
       return parser.parseAsync(args, { from: 'user' });
     })()
       .catch((error: unknown) => {

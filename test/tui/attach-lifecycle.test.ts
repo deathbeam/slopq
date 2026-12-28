@@ -44,17 +44,22 @@ import { assistantUsage, lines } from '../support/transcript-fixture.ts';
 async function lsThroughCommandContext(session: Session, args: string[] = []) {
   let output = '';
   const parser = new Command().name('slopq').enablePositionalOptions().exitOverride();
-  installCommand(parser, 'ls', builtinCommands.ls, {
-    slopq: createSlopq(),
-    cwd: session.cwd,
-    session,
-    signal: undefined,
-    print: (text) => {
-      output += `${text}\n`;
+  installCommand(
+    parser,
+    { name: 'ls', source: '', registrar: builtinCommands.ls },
+    {
+      slopq: createSlopq(),
+      cwd: session.cwd,
+      session,
+      signal: undefined,
+      commands: [],
+      print: (text) => {
+        output += `${text}\n`;
+      },
+      login: () => Promise.resolve(),
+      attach: () => Promise.resolve(),
     },
-    login: () => Promise.resolve(),
-    attach: () => Promise.resolve(),
-  });
+  );
   await parser.parseAsync(['ls', ...args], { from: 'user' });
   return output;
 }

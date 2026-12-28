@@ -364,25 +364,38 @@ export function withCompletion<T extends Argument | Option>(value: T, completion
   return value;
 }
 
+/**
+ * Returns the completion source attached to an argument or option by `withCompletion`.
+ * A `CompletionKind` names a built-in source; a function receives the earlier positional values.
+ */
 export function getCompletion(value: Argument | Option) {
   return completionSources.get(value);
 }
 
+/**
+ * Installs a registered command on a parser under its name and returns the Commander command.
+ * Non-empty `source` marks an extension command, which Commander lists under Extensions help.
+ * The registrar receives `context` as given, so pass `{ ...ctx, print }` to capture another command's output.
+ * To run another command, build its parser with `command.createCommand('slopq')` from the `command` your
+ * registrar receives, call `exitOverride()`, and detect usage errors by an error with a `commander.*` `code`
+ * rather than `instanceof CommanderError`.
+ */
 export function installCommand(
   parser: Command,
-  name: string,
-  registrar: CommandRegistrar,
+  command: RegisteredCommand,
   context: CommandContext,
-  source = '',
 ) {
-  const command = new Command(name).copyInheritedSettings(parser);
-  command.helpGroup(source ? 'Extensions:' : (builtinHelpGroups[name] ?? ''));
-  registrar(command, context);
-  parser.addCommand(command);
-  return command;
+  const installed = new Command(command.name).copyInheritedSettings(parser);
+  installed.helpGroup(command.source ? 'Extensions:' : (builtinHelpGroups[command.name] ?? ''));
+  command.registrar(installed, context);
+  parser.addCommand(installed);
+  return installed;
 }
 
-/** Resolves paths from the attached session. The shell expands paths itself. */
+/**
+ * Argument parser for paths: when `context.session` is set, expands `~` and resolves relative paths from
+ * `context.cwd`; otherwise returns the path unchanged. The shell expands paths itself.
+ */
 export function pathFrom({ session, cwd }: CommandContext) {
   const home = process.env.HOME || homedir();
   return (path: string) => {

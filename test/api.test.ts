@@ -121,6 +121,21 @@ test('messages reads saved records and enforces the client parent scope', async 
   assert.equal((await Array.fromAsync(slopq.messages(other.id))).length, 1);
 });
 
+test('session reads metadata and enforces the client parent scope', async (t) => {
+  const { env } = localHome(t);
+  const parent = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const child = await createSession({ cwd: env.HOME }, parent);
+  const grandchild = await createSession({ cwd: env.HOME }, child);
+  const other = await createSession({ cwd: env.HOME, model: 'faux/faux-2' });
+  const bound = createSlopq(parent);
+  assert.deepEqual(bound.session(child.id), child);
+  assert.equal(slopq.session(other.id).model, 'faux/faux-2');
+  assert.throws(() => bound.session(parent.id), /Not a worker of this session/);
+  assert.throws(() => bound.session(grandchild.id), /Not a worker of this session/);
+  assert.throws(() => bound.session(other.id), /Not a worker of this session/);
+  assert.throws(() => slopq.session('00000000-0000-0000-0000-000000000000'), /Unknown session/);
+});
+
 test('invalid models, prompts and IDs fail', async (t) => {
   const { env, pending } = localHome(t);
   for (const options of [{ model: 1 }, { model: 'missing-provider' }] as const) {

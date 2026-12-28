@@ -480,6 +480,18 @@ async function drain(session: Session, dir: string) {
   writeJsonAtomic(dir, 'status.json', { state: 'idle' });
 }
 
+export function readLiveThinking(dir: string, { runId, pid }: { runId: string; pid: number }) {
+  try {
+    const value: unknown = JSON.parse(readFileSync(join(dir, thinkingFile), 'utf8'));
+    process.kill(pid, 0); // Throws when the runner crashed and left the file behind.
+    if (!value || typeof value !== 'object') return '';
+    const { runId: savedRunId, text } = value as { runId?: unknown; text?: unknown };
+    return savedRunId === runId && typeof text === 'string' ? text : '';
+  } catch {
+    return '';
+  }
+}
+
 export function removeThinking(dir: string) {
   try {
     rmSync(join(dir, thinkingFile), { force: true });

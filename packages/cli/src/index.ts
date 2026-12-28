@@ -13,6 +13,7 @@ export type {
   RunOptions,
   SendOptions,
   SessionOperation,
+  SessionUpdate,
   Slopq,
   SlopqContext,
 } from './api.ts';
@@ -21,7 +22,16 @@ export type { LoginOptions } from './auth.ts';
 export { parseWhen } from './date.ts';
 export type { Completion, CompletionFunction, CompletionItem, CompletionKind } from './commands.ts';
 
-export { cwdOption, displayPath, table, withCompletion, withSignal } from './commands.ts';
+export {
+  cwdOption,
+  displayPath,
+  getCompletion,
+  installCommand,
+  pathFrom,
+  table,
+  withCompletion,
+  withSignal,
+} from './commands.ts';
 
 export { isMissing, readSettings, requireDirectory } from './config.ts';
 
@@ -32,6 +42,7 @@ export type {
   ExtensionAPI,
   ExtensionHooks,
   ExtensionTool,
+  RegisteredCommand,
   SystemPromptContext,
   SystemPromptUpdate,
 } from './extensions.ts';
