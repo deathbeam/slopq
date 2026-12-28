@@ -83,6 +83,7 @@ test('an installed package provides a tool, command, agent and skill', (t) => {
     },
   });
   install(h, join(repo, 'packages', 'extensions', 'skills'));
+  install(h, join(repo, 'packages', 'extensions', 'bash'));
   const installed = h.cli(['install', dir]);
   assert.equal(installed.status, 0, installed.stderr);
   assert.match(installed.stdout, /added 1 package/);

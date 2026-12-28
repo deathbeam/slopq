@@ -185,10 +185,9 @@ export async function sessionConfig(
   if (!selected)
     throw new Error('Select a model with --model provider/model or configure the agent');
   const { model, thinking = 'off' } = selected;
-  const { checkRuntime, composeSystemPrompt, getRuntime } = await import('./extensions.ts');
+  const { composeSystemPrompt, getRuntime } = await import('./extensions.ts');
   runtime ??= await getRuntime();
   const tools = [...parsed.agent.tools];
-  checkRuntime({ agent, tools }, runtime);
   return {
     agent,
     model,

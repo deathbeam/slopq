@@ -75,6 +75,7 @@ export interface BeforeModelCallContext {
 }
 
 export interface SystemPromptContext {
+  /** `agent.tools` holds only the tools that installed extensions provide. */
   readonly agent: AgentInfo;
   readonly cwd: string;
   readonly sections: Readonly<Record<string, string>>;
@@ -160,14 +161,8 @@ function dropNullOptionals(args: unknown, parameters: object): unknown {
   return cleaned ?? args;
 }
 
-export function checkRuntime(
-  target: { agent: string; tools: readonly string[]; model?: string },
-  runtime: Runtime,
-) {
+export function checkRuntime(target: { model?: string }, runtime: Runtime) {
   if (runtime.errors[0]) throw runtime.errors[0];
-  const missing = target.tools.filter((name) => !runtime.tools.has(name));
-  if (missing.length)
-    throw new Error(`Agent "${target.agent}" is missing tools: ${missing.join(', ')}`);
   if (target.model) {
     const provider = target.model.slice(0, target.model.indexOf('/'));
     if (!runtime.registry.getProvider(provider))
@@ -353,10 +348,11 @@ export async function composeSystemPrompt(
 ): Promise<string> {
   runtime ??= await getRuntime();
   if (runtime.errors[0]) throw runtime.errors[0];
+  const available = { ...agent, tools: agent.tools.filter((name) => runtime.tools.has(name)) };
   const sections: Record<string, string> = {};
   for (const handler of runtime.hooks.buildSystemPrompt) {
     const update = await handler({
-      agent,
+      agent: available,
       cwd,
       sections: Object.freeze({ ...sections }),
       ...(parentId === undefined ? {} : { parentId }),

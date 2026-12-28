@@ -624,11 +624,20 @@ test('package tools register, but project extensions and unlisted tools stay una
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'local.mjs'), 'throw new Error("unlisted extension loaded")');
   }
-  writeFileSync(join(agentDir, 'tester.md'), '---\ntools: [local]\n---');
-  assert.match(
-    cliAt(h, project, ['run', 'x', '--agent', 'tester', '--model', 'faux/faux-1']).stderr,
-    /Agent "tester" is missing tools: local/,
+  extension(
+    'probe.mjs',
+    `import { fauxAssistantMessage, fauxProvider, getCurrentTools } from '${pi}';
+    const faux = fauxProvider({ provider: 'local', models: [{ id: 'one' }] });
+    faux.setResponses([({ messages }) => fauxAssistantMessage(
+      getCurrentTools(messages).map((tool) => tool.name).join(',') || 'none'
+    )]);
+    export default api => api.registerProvider(faux.provider);`,
   );
+  writeFileSync(join(agentDir, 'tester.md'), '---\ntools: [where, local]\n---');
+  const unlisted = cliAt(h, project, ['run', 'x', '--agent', 'tester', '--model', 'local/one']);
+  assert.equal(unlisted.status, 0, unlisted.stderr);
+  assert.equal(unlisted.stderr, '');
+  assert.equal(unlisted.stdout, 'where\n');
   writeFileSync(join(agentDir, 'tester.md'), '---\ntools: [../local]\n---');
   assert.match(cli(['new', '--agent', 'tester', '--model', 'faux/faux-1']).stderr, /Agent tools/);
 });

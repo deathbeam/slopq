@@ -67,7 +67,7 @@ async function buildAgent(
   const slash = session.model.indexOf('/');
   const model = registry.getModel(session.model.slice(0, slash), session.model.slice(slash + 1));
   if (!model) throw new Error(`Unknown model: ${session.model}`);
-  const tools = session.tools.map((name) => available.get(name)!);
+  const tools = session.tools.flatMap((name) => available.get(name) ?? []);
   const dir = 'id' in session ? sessionDir(sessionId) : undefined;
   const history = dir && join(dir, 'messages.jsonl');
   const messages: SessionMessage[] = history

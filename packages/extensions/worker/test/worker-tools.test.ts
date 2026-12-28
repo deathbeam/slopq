@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { fileURLToPath } from 'node:url';
 
 import { runToolCall } from '@earendil-works/pi-agent-core';
 import {
@@ -382,27 +381,49 @@ test('pi-ai rejects removed worker thinking input before execution', async (t) =
   );
 });
 
-test('a worker whose agent needs missing tools fails in the worker tool call', async (t) => {
+test('a worker whose agent lists missing tools runs with the available tools', async (t) => {
   const h = toolHome(t);
-  h.ok(['install', fileURLToPath(new URL('..', import.meta.url))]);
+  const pi = import.meta.resolve('@earendil-works/pi-ai');
+  h.extension(
+    'probe.mjs',
+    `import { contentText, fauxAssistantMessage, fauxProvider, getCurrentTools } from '${pi}';
+     const faux = fauxProvider({ provider: 'local', models: [{ id: 'one' }] });
+     const names = ({ messages }) => getCurrentTools(messages).map((tool) => tool.name).sort().join(',') || 'none';
+     const respond = (context) => {
+       faux.appendResponses([respond]);
+       const last = context.messages.at(-1);
+       const text = contentText(last.content);
+       if (last.role === 'user' && text.startsWith('{'))
+         return fauxAssistantMessage(JSON.parse(text), { stopReason: 'toolUse' });
+       if (last.role === 'toolResult') return fauxAssistantMessage(text);
+       return fauxAssistantMessage(names(context));
+     };
+     faux.setResponses([respond]);
+     export default api => {
+       api.registerProvider(faux.provider);
+       api.registerTool({
+         name: 'present', description: 'Present', parameters: { type: 'object', properties: {} },
+         async execute() { return { content: [{ type: 'text', text: 'ok' }] }; },
+       });
+     };`,
+  );
   writeAgent(
     h.env.HOME,
     'parent',
-    '---\nname: parent\ndescription: Parent\nmodel: faux/faux-1\ntools: [worker]\n---\nParent',
+    '---\nname: parent\ndescription: Parent\nmodel: local/one\ntools: [worker]\n---\nParent',
   );
   writeAgent(
     h.env.HOME,
     'child',
-    '---\nname: child\ndescription: Child\ntools: [missing_one, missing_two]\n---\nChild',
+    '---\nname: child\ndescription: Child\ntools: [present, missing_one, missing_two]\n---\nChild',
   );
   const parent = h.ok(['new', '--agent', 'parent']).trim();
   h.ok(['send', parent, call('worker', { task: 'work', agent: 'child' })]);
-  await h.idle(parent);
-  assert.equal(
-    toolText(h.messages(parent), 'worker'),
-    'Agent "child" is missing tools: missing_one, missing_two',
-  );
-  assert.equal(h.ok(['ls']).trim().split('\n').length, 1);
+  h.ok(['wait', parent]);
+  const worker = toolText(h.messages(parent), 'worker');
+  assert.match(worker, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(h.json(worker, 'meta').tools, ['present', 'missing_one', 'missing_two']);
+  assert.equal(h.ok(['last', worker]), 'present\n');
 });
 
 test('worker_list is child-scoped and worker_cancel preserves queued input', async (t) => {

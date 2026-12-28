@@ -9,7 +9,22 @@ import { slopq } from '@slopq/cli';
 
 import { createSession, sessionConfig } from '../packages/cli/src/session.ts';
 import { attached } from './support/attach-helpers.ts';
-import { bin, home, localHome, scriptSync, until, writeAgent } from './support/home.ts';
+import { bin, home, localHome, scriptSync, until, writeAgent, writeSkill } from './support/home.ts';
+
+const pi = import.meta.resolve('@earendil-works/pi-ai');
+
+function localProvider(h: ReturnType<typeof home>, respond: string, register = '') {
+  h.extension(
+    'probe.mjs',
+    `import { contentText, fauxAssistantMessage, fauxProvider, getCurrentSystemPrompt, getCurrentTools } from '${pi}';
+     const faux = fauxProvider({ provider: 'local', models: [{ id: 'one' }] });
+     faux.setResponses([({ messages }) => fauxAssistantMessage(${respond})]);
+     export default api => {
+       api.registerProvider(faux.provider);
+       ${register}
+     };`,
+  );
+}
 
 test('CLI and API reject missing models even with old selection env vars and write no state', async (t) => {
   const { env, fail } = localHome(t);
@@ -25,15 +40,17 @@ test('CLI and API reject missing models even with old selection env vars and wri
   assert.ok(!existsSync(env.XDG_STATE_HOME));
 });
 
-test('missing tools and providers fail early', (t) => {
+test('missing tools are skipped while providers fail early', (t) => {
   const h = home(t, { packages: false });
-  const tools = 'Agent "worker" is missing tools: bash, plan_get';
-  for (const args of [
-    ['new', '--agent', 'worker'],
-    ['run', 'hello', '--agent', 'worker'],
-  ])
-    assert.equal(h.fail(args), `slopq: ${tools}\n`);
-  assert.ok(!existsSync(h.env.XDG_STATE_HOME));
+  localProvider(
+    h,
+    `contentText(messages.at(-1).content) + ':' + getCurrentTools(messages).map((tool) => tool.name).sort().join(',')`,
+    `api.registerTool({
+      name: 'present', description: 'Present', parameters: { type: 'object', properties: {} },
+      async execute() { return { content: [{ type: 'text', text: 'ok' }] }; },
+    });`,
+  );
+  writeAgent(h.env.HOME, 'tester', '---\nname: tester\ntools: [present, missing]\n---\nTest.');
   assert.equal(
     h.fail(['run', 'hello', '--model', 'combo/cheap']),
     'slopq: Provider "combo" is not registered\n',
@@ -44,6 +61,16 @@ test('missing tools and providers fail early', (t) => {
     'slopq: Unknown model: faux/missing\n',
   );
   assert.ok(!existsSync(h.env.XDG_STATE_HOME));
+  assert.equal(
+    h.ok(['run', 'hello', '--agent', 'tester', '--model', 'local/one']),
+    'hello:present\n',
+  );
+  assert.equal(h.ok(['run', 'hello', '--agent', 'worker', '--model', 'local/one']), 'hello:\n');
+  const id = h.ok(['new', '--agent', 'tester', '--model', 'local/one']).trim();
+  assert.deepEqual(h.json(id, 'meta').tools, ['present', 'missing']);
+  h.ok(['send', id, 'hello']);
+  h.ok(['wait', id]);
+  assert.equal(h.ok(['last', id]), 'hello:present\n');
 });
 
 test('a session with an unregistered provider fails through send and wait', async (t) => {
@@ -55,22 +82,20 @@ test('a session with an unregistered provider fails through send and wait', asyn
 
 test('sessions with missing tools remain readable and work after installing the tool package', async (t) => {
   const h = home(t);
-  h.fake();
-  const id = h.ok(['new', '--agent', 'worker', '--model', 'faux/faux-1']).trim();
+  localProvider(
+    h,
+    `contentText(messages.at(-1).content) + ':' + getCurrentTools(messages).map((tool) => tool.name).sort().join(',')`,
+  );
+  const id = h.ok(['new', '--agent', 'worker', '--model', 'local/one']).trim();
   h.markUsed(id);
   h.ok(['uninstall', '@slopq/bash']);
-  const missing = 'Agent "worker" is missing tools: bash';
   assert.match(h.ok(['ls']), new RegExp(`^${id}\tworker\tidle`, 'm'));
   assert.equal(h.ok(['messages', id]), '');
   assert.ok(h.ok(['events', id]).includes('text_delta'));
+  assert.deepEqual(h.json(id, 'meta').tools, ['bash', 'plan_get']);
   h.ok(['send', id, 'hello']);
-  assert.equal(h.fail(['wait', id]), `slopq: ${missing}\n`);
-  const events = h
-    .ok(['events', id])
-    .trim()
-    .split('\n')
-    .map((line) => JSON.parse(line) as { type: string; message?: string });
-  assert.equal(events.find((event) => event.type === 'error')?.message, missing);
+  h.ok(['wait', id]);
+  assert.equal(h.ok(['last', id]), 'hello:plan_get\n');
   h.extension(
     'bash.mjs',
     `export default api => api.registerTool({
@@ -80,9 +105,32 @@ test('sessions with missing tools remain readable and work after installing the 
   );
   h.ok(['send', id, 'again']);
   h.ok(['wait', id]);
-  assert.equal(h.ok(['last', id]), 'again\n');
+  assert.equal(h.ok(['last', id]), 'again:bash,plan_get\n');
   rmSync(h.path(id), { recursive: true, force: true });
   assert.equal(h.ok(['ls']), '');
+});
+
+test('prompt omits skills when the bash tool is missing', (t) => {
+  const h = home(t);
+  const cwd = join(h.env.HOME, 'project');
+  mkdirSync(cwd);
+  writeSkill(cwd, 'demo', '---\nname: demo\ndescription: Demo skill\n---\nDemo');
+  assert.match(h.ok(['prompt', '--agent', 'worker', '--cwd', cwd]), /<available_skills>/);
+  h.ok(['uninstall', '@slopq/bash']);
+  assert.doesNotMatch(
+    h.ok(['prompt', '--agent', 'worker', '--cwd', cwd]),
+    /Skills to read|available_skills/,
+  );
+  const id = h.ok(['new', '--agent', 'worker', '--cwd', cwd, '--model', 'faux/faux-1']).trim();
+  assert.doesNotMatch(h.json(id, 'meta').systemPrompt, /available_skills/);
+  localProvider(
+    h,
+    `getCurrentSystemPrompt(messages).includes('Skills to read') ? 'skills' : 'no-skills'`,
+  );
+  assert.equal(
+    h.ok(['run', 'hello', '--agent', 'worker', '--cwd', cwd, '--model', 'local/one']),
+    'no-skills\n',
+  );
 });
 
 test('prompt prints the composed prompt without a model or session', async (t) => {
