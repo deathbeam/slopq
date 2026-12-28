@@ -271,6 +271,62 @@ test('specs starting with -- go to npm after -- instead of being parsed as optio
   assert.equal(args.indexOf('--save-dev'), separator + 1);
 });
 
+test('install --update updates only registry dependencies to latest', (t) => {
+  const h = home(t, { packages: false });
+  mkdirSync(join(h.env.XDG_CONFIG_HOME, 'slopq/packages'), { recursive: true });
+  const dependencies = {
+    '@slopq/bash': '^0.0.1',
+    'slopq-plain': '~1.2.3',
+    'slopq-local': 'file:../local',
+    'slopq-tarball': 'https://example.com/slopq-tarball-1.0.0.tgz',
+    'slopq-git': 'git+https://example.com/repo.git',
+    'slopq-short': 'user/repo',
+    'slopq-npm': 'npm:other@^1.0.0',
+  };
+  writeFileSync(manifestPath(h), JSON.stringify({ private: true, dependencies }));
+  fakeNpm(h, `printf '%s\n' "$@"`);
+  const result = h.cli(['install', '-u']);
+  assert.equal(result.status, 0, result.stderr);
+  const args = result.stdout.trim().split('\n');
+  assert.equal(args[0], 'install');
+  assert.ok(args.includes('--no-global'));
+  assert.ok(args.includes('--save-prod'));
+  assert.ok(args.includes('--save'));
+  const separator = args.indexOf('--');
+  assert.ok(separator > args.indexOf('--prefix'));
+  assert.deepEqual(args.slice(separator + 1), ['@slopq/bash@latest', 'slopq-plain@latest']);
+  assert.deepEqual(manifest(h).dependencies, dependencies);
+});
+
+test('install --update with no registry dependencies restores without failing', (t) => {
+  const h = home(t, { packages: false });
+  fakeNpm(h, `printf '%s\n' "$@"`);
+  const absent = h.cli(['install', '--update']);
+  assert.equal(absent.status, 0, absent.stderr);
+  const absentArgs = absent.stdout.trim().split('\n');
+  assert.equal(absentArgs[0], 'install');
+  assert.ok(!absentArgs.includes('--'));
+  const dependencies = { 'slopq-local': 'file:../local' };
+  writeFileSync(manifestPath(h), JSON.stringify({ private: true, dependencies }));
+  const local = h.cli(['install', '--update']);
+  assert.equal(local.status, 0, local.stderr);
+  const localArgs = local.stdout.trim().split('\n');
+  assert.equal(localArgs[0], 'install');
+  assert.ok(!localArgs.includes('--'));
+  assert.deepEqual(manifest(h).dependencies, dependencies);
+});
+
+test('install --update rejects package specs without running npm', async (t) => {
+  const h = localHome(t, { packages: false });
+  const marker = join(h.env.HOME, 'npm-ran');
+  fakeNpm(h, `touch ${JSON.stringify(marker)}\nprintf '%s\n' "$@"`);
+  const result = h.cli(['install', '-u', '@slopq/bash@latest']);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /<name>@latest/);
+  await assert.rejects(slopq.install(['@slopq/bash@latest'], { update: true }), /<name>@latest/);
+  assert.equal(existsSync(marker), false);
+});
+
 test('npm config cannot redirect installs, skip dependencies or block workspaces', (t) => {
   const h = home(t, { packages: false });
   h.env.npm_config_global = 'true';

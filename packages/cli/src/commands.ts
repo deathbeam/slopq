@@ -277,16 +277,17 @@ function packageCommand(
   argumentDescription: string,
 ): CommandRegistrar {
   return (command, context) => {
-    command
-      .description(description)
-      .argument(argument, argumentDescription)
-      .action(async (values: string[]) => {
-        const output = await context.slopq[name](values, {
-          cwd: context.cwd,
-          signal: context.signal,
-        });
-        if (output.trim()) context.print(output.trimEnd());
-      });
+    command.description(description).argument(argument, argumentDescription);
+    if (name === 'install')
+      command.option('-u, --update', 'update installed registry packages to latest');
+    command.action(async (values: string[], { update }: { update?: boolean }) => {
+      const options = { cwd: context.cwd, signal: context.signal };
+      const output =
+        name === 'install'
+          ? await context.slopq.install(values, { ...options, update })
+          : await context.slopq.uninstall(values, options);
+      if (output.trim()) context.print(output.trimEnd());
+    });
   };
 }
 

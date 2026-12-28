@@ -36,7 +36,7 @@ slopq install @slopq/{bash,combo,compaction,environment,instructions,plan,skills
 
 see [packages](#packages) for the full list.
 
-to upgrade, run `npm install -g @slopq/cli` for the CLI and `slopq install @slopq/<name>@latest` for a package.
+to upgrade, run `npm install -g @slopq/cli` for the CLI and `slopq install -u` for packages.
 
 ## configure
 

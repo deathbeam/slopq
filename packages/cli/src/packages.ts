@@ -14,6 +14,10 @@ export interface PackageOptions {
   signal?: AbortSignal;
 }
 
+export interface InstallOptions extends PackageOptions {
+  update?: boolean;
+}
+
 function preparePackages() {
   const dir = packagesDir();
   mkdirSync(dir, { recursive: true });
@@ -63,7 +67,7 @@ async function packageOperation(
 }
 
 // Dependencies in the packages manifest are the only installed extension list.
-function installedPackages(): { name: string; dir: string }[] {
+function installedPackages(): { name: string; spec: unknown; dir: string }[] {
   const path = join(packagesDir(), manifestName);
   let source: string;
   try {
@@ -84,8 +88,9 @@ function installedPackages(): { name: string; dir: string }[] {
   if (dependencies === undefined) return [];
   if (!dependencies || typeof dependencies !== 'object' || Array.isArray(dependencies))
     throw new Error(`Invalid dependencies in ${path}: expected an object`);
-  return Object.keys(dependencies).map((name) => ({
+  return Object.entries(dependencies).map(([name, spec]) => ({
     name,
+    spec,
     dir: join(packagesDir(), 'node_modules', ...name.split('/')),
   }));
 }
@@ -98,8 +103,17 @@ export function packageDirs(subdir: string) {
   return installedPackages().map(({ name, dir }) => ({ name, dir: join(dir, subdir) }));
 }
 
-export function installPackages(specs: readonly string[] = [], options: PackageOptions = {}) {
-  return packageOperation('install', specs, options);
+export async function installPackages(specs: readonly string[] = [], options: InstallOptions = {}) {
+  if (!options.update) return packageOperation('install', specs, options);
+  if (specs.length)
+    throw new Error(
+      '`slopq install --update` takes no package specs; use `slopq install <name>@latest` instead',
+    );
+  // A metadata value with a protocol, path or alias (':' or '/') is not a registry range.
+  const updates = installedPackages()
+    .filter(({ spec }) => typeof spec === 'string' && !spec.includes(':') && !spec.includes('/'))
+    .map(({ name }) => `${name}@latest`);
+  return packageOperation('install', updates, options);
 }
 
 export function uninstallPackages(names: readonly string[], options: PackageOptions = {}) {
