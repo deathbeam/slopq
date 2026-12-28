@@ -161,9 +161,13 @@ test('eager CLI warns once per broken file and keeps built-ins and other command
   h.extension('a-broken.mjs', `throw new Error('broken extension');`);
   h.extension(
     'b-good.mjs',
-    `export default api => {
+    `import { withExamples } from '@slopq/cli';
+     export default api => {
       api.registerCommand('hello', (command, ctx) => {
-        command.description('Print a greeting').argument('<name>').action(name => {
+        withExamples(command, [
+          ['slopq hello Ada', 'Greet Ada'],
+          ['slopq hello Ada --repeat --long-option-name', 'Greet Ada repeatedly'],
+        ]).description('Print a greeting').argument('<name>').action(name => {
           ctx.print('hello ' + name + ' ' + ctx.cwd);
         });
       });
@@ -172,7 +176,13 @@ test('eager CLI warns once per broken file and keeps built-ins and other command
       });
     };`,
   );
-  h.extension('c-clash.mjs', `export default api => api.registerCommand('ls', () => {});`);
+  h.extension(
+    'c-clash.mjs',
+    `import { withExamples } from '@slopq/cli';
+     export default api => api.registerCommand('ls', command =>
+       withExamples(command, [['slopq ls --clash-example', 'Must not appear']])
+     );`,
+  );
   h.extension('d-duplicate.mjs', `export default api => api.registerCommand('hello', () => {});`);
   function warnings(result: ReturnType<typeof h.cli>) {
     const lines = result.stderr.trim().split('\n');
@@ -217,7 +227,35 @@ test('eager CLI warns once per broken file and keeps built-ins and other command
   assert.match(help.stdout.slice(customAt), /^\s+bye\s+Say goodbye$/m);
   const commandsAt = help.stdout.indexOf('\nCommands:\n');
   assert.ok(commandsAt > customAt, help.stdout);
-  assert.match(help.stdout.slice(commandsAt), /^\s+help \[command\]\s+display help for command$/m);
+  const examplesAt = help.stdout.indexOf('\n\nExamples:\n');
+  assert.ok(examplesAt > commandsAt, help.stdout);
+  assert.match(
+    help.stdout.slice(commandsAt, examplesAt),
+    /^\s+help \[command\]\s+display help for command$/m,
+  );
+  const exampleLines = help.stdout
+    .slice(examplesAt + '\n\nExamples:\n'.length)
+    .trimEnd()
+    .split('\n');
+  const parsedExamples = exampleLines.map((line) => {
+    const match = line.match(/^  (.+?)  +(\S.*)$/);
+    assert.ok(match, line);
+    return {
+      command: match[1],
+      description: match[2],
+      descriptionAt: line.length - match[2].length,
+    };
+  });
+  assert.ok(
+    parsedExamples.some(
+      ({ command, description }) => command === 'slopq hello Ada' && description === 'Greet Ada',
+    ),
+    help.stdout,
+  );
+  assert.doesNotMatch(help.stdout, /Must not appear/);
+  const exampleWidth = Math.max(...parsedExamples.map(({ command }) => command.length));
+  for (const { command, description, descriptionAt } of parsedExamples)
+    assert.equal(descriptionAt, 2 + exampleWidth + 2, `${command} / ${description}`);
   warnings(help);
   const hello = h.cli(['hello', 'Ada']);
   assert.equal(hello.status, 0, hello.stderr);
@@ -235,6 +273,13 @@ test('CLI help omits the Extensions heading when no extension command registers'
   assert.doesNotMatch(help, /^Extensions:$/m);
   assert.match(help, /^Commands:$/m);
   assert.match(help, /^\s+help \[command\]\s+display help for command$/m);
+  const examplesAt = help.indexOf('\n\nExamples:\n');
+  assert.ok(examplesAt > help.indexOf('\nCommands:\n'), help);
+  assert.equal(
+    help.slice(examplesAt),
+    '\n\nExamples:\n  slopq run "Explain this project"           Ask once\n  git diff | slopq run "Review this change"  Ask about piped input\n  slopq send <id> "Fix the failing tests"    Send work to a session\n  slopq wait <id> && slopq last <id>         Wait and print the answer\n  slopq ls --active                          See what is running\n',
+  );
+  assert.doesNotMatch(help, /slopq attach/);
 });
 
 test('registration reads settings but no credentials, model catalogs and uses no network', async (t) => {

@@ -224,6 +224,8 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
       if (args[0] === name) assert.match(help, /--cwd <path>/);
     }
     assert.match(help, /Usage: slopq/, args.join(' '));
+    const rootHelp = args.length === 1 && ['--help', '-h', 'help'].includes(args[0]);
+    if (!rootHelp) assert.doesNotMatch(help, /\nExamples:\n/, args.join(' '));
     assert.doesNotMatch(help, /SLOPQ_(MODEL|THINKING)/, args.join(' '));
     if (args.length === 2) {
       const command = args[0] === 'help' ? args[1] : args[0];
@@ -248,10 +250,12 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
   const help = helpText(['--help']);
   const extensionsAt = help.indexOf('\n\nExtensions:\n');
   const commandsAt = help.indexOf('\n\nCommands:\n');
+  const examplesAt = help.indexOf('\n\nExamples:\n');
   assert.ok(extensionsAt > 0 && commandsAt > extensionsAt, help);
+  assert.ok(examplesAt > commandsAt, help);
   const builtins = help.slice(0, extensionsAt);
   const extensions = help.slice(extensionsAt, commandsAt);
-  const commandsHelp = help.slice(commandsAt);
+  const commandsHelp = help.slice(commandsAt, examplesAt);
   const sessionsAt = builtins.indexOf('\nSessions:\n');
   const agentsAt = builtins.indexOf('\nAgents and models:\n');
   const packagesAt = builtins.indexOf('\nPackages:\n');
@@ -301,6 +305,11 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
   assert.match(extensions, /^\s+usage \[options\]\s+Show usage and estimated cost$/m);
   assert.deepEqual(names(commandsHelp), ['help']);
   assert.match(commandsHelp, /^\s+help \[command\]\s+display help for command$/m);
+  assert.equal(
+    help.slice(examplesAt),
+    '\n\nExamples:\n  slopq run "Explain this project"           Ask once\n  git diff | slopq run "Review this change"  Ask about piped input\n  slopq send <id> "Fix the failing tests"    Send work to a session\n  slopq wait <id> && slopq last <id>         Wait and print the answer\n  slopq ls --active                          See what is running\n  slopq attach "$(slopq new)"                Start a chat\n  slopq attach                               Continue the last chat here\n',
+  );
+  assert.doesNotMatch(helpText(['run', '--help']), /Examples:|slopq ls --active/);
   const flat = help.replace(/\s+/g, ' ');
   assert.match(flat, /attach \[id\] Attach to a session /);
   assert.match(flat, /run \[options\] \[text\] Print one answer without saving a session /);

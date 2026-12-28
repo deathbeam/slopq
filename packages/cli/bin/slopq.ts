@@ -10,10 +10,12 @@ import type { PromptOptions } from '../src/api.ts';
 import {
   agentOption,
   cwdOption,
+  getExamples,
   installCommand,
   modelOption,
   sessionArgument,
   withCompletion,
+  withExamples,
   withSignal,
 } from '../src/commands.ts';
 import { parseWhen } from '../src/date.ts';
@@ -179,6 +181,14 @@ async function main() {
       outputError: (text, write) => write(display(text, process.stderr)),
     })
     .exitOverride();
+  program.addHelpText('after', () => {
+    const examples = program.commands.flatMap((command) => getExamples(command) ?? []);
+    if (!examples.length) return '';
+    const width = Math.max(...examples.map(([command]) => command.length));
+    return `\nExamples:\n${examples
+      .map(([command, description]) => `  ${command.padEnd(width)}  ${description}`)
+      .join('\n')}`;
+  });
 
   function builtin(name: string, registrar: CommandRegistrar) {
     const registered = { name, source: '', registrar };
@@ -188,8 +198,10 @@ async function main() {
 
   program.commandsGroup('Sessions:');
 
-  program
-    .command('run')
+  withExamples(program.command('run'), [
+    ['slopq run "Explain this project"', 'Ask once'],
+    ['git diff | slopq run "Review this change"', 'Ask about piped input'],
+  ])
     .summary('Print one answer without saving a session')
     .description('Print one answer without saving a session. Piped stdin is appended to the text.')
     .argument('[text]', 'prompt text')
@@ -226,8 +238,9 @@ async function main() {
       });
   });
 
-  program
-    .command('send')
+  withExamples(program.command('send'), [
+    ['slopq send <id> "Fix the failing tests"', 'Send work to a session'],
+  ])
     .summary('Send a prompt to a session')
     .description(
       'Send a prompt to a session. Piped stdin is appended to the text. When text is omitted, read typed stdin.',
@@ -242,8 +255,9 @@ async function main() {
       if (requestId) console.log(requestId);
     });
 
-  program
-    .command('wait')
+  withExamples(program.command('wait'), [
+    ['slopq wait <id> && slopq last <id>', 'Wait and print the answer'],
+  ])
     .description('Wait for a session and its workers to finish')
     .argument('<id>', 'session ID')
     .action((id) => slopq.wait(id));
@@ -260,7 +274,7 @@ async function main() {
   });
 
   builtin('ls', (command, context) => {
-    command
+    withExamples(command, [['slopq ls --active', 'See what is running']])
       .helpGroup('Sessions:')
       .description('List sessions')
       .addOption(cwdOption(context, 'filter by exact working directory'))

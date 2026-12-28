@@ -1,8 +1,11 @@
-import { type ExtensionAPI, type Session, withCompletion } from '@slopq/cli';
+import { type ExtensionAPI, type Session, withCompletion, withExamples } from '@slopq/cli';
 
 export default function register(api: ExtensionAPI) {
   api.registerCommand('attach', (command, context) => {
-    command
+    withExamples(command, [
+      ['slopq attach "$(slopq new)"', 'Start a chat'],
+      ['slopq attach', 'Continue the last chat here'],
+    ])
       .summary('Attach to a session')
       .description(
         'Attach to a session, defaulting to the newest used top-level session in this directory',

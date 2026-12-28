@@ -4,6 +4,9 @@ import { resolvePath } from './config.ts';
 import type { CommandContext, RegisteredCommand } from './extensions.ts';
 
 const completionSources = new WeakMap<Argument | Option, Completion>();
+const commandExamples = new WeakMap<Command, CommandExamples>();
+
+export type CommandExamples = readonly (readonly [string, string])[];
 
 /**
  * Built-in completion source for an argument or option in a command completion menu.
@@ -43,6 +46,20 @@ export function withCompletion<T extends Argument | Option>(value: T, completion
  */
 export function getCompletion(value: Argument | Option) {
   return completionSources.get(value);
+}
+
+/**
+ * Attaches examples to a command for the main `slopq --help` page.
+ * The examples appear under `Examples:` while the command is installed, not in `/help` or the command's own help.
+ */
+export function withExamples<T extends Command>(command: T, examples: CommandExamples): T {
+  commandExamples.set(command, examples);
+  return command;
+}
+
+/** Returns the examples attached to a command by `withExamples`. */
+export function getExamples(command: Command) {
+  return commandExamples.get(command);
 }
 
 /**

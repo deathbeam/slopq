@@ -1131,6 +1131,7 @@ test('PTY help lists the attach commands', async (t) => {
   const extensions = help.slice(extensionsAt, customAt);
   const custom = help.slice(customAt, commandsAt);
   const commands = help.slice(commandsAt);
+  assert.doesNotMatch(help, /Examples:|Continue the last chat here/);
   function commandNames(text: string) {
     return text
       .split('\n')
