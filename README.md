@@ -1,22 +1,21 @@
 # slopq
 
-scriptable agent sessions that live in files. drive them from your shell, a script or another agent, with no daemon.
+scriptable agent sessions that live in files. drive them from your shell, browser, script or another agent.
 
 ```sh
 id=$(slopq new --agent worker)
 slopq send "$id" 'fix the failing tests'
 slopq wait "$id"     # until the session and its workers finish
 slopq last "$id"     # print the latest answer
-slopq attach "$id"   # or open it as a chat, ctrl+c detaches
+slopq attach "$id"   # open it as a chat in shell
+slopq gui "$id"      # open it as a chat in browser
 ```
 
-By default, tools run as your user with your whole environment and no sandbox. Use at your own risk.
-
-<img width="2557" height="1549" alt="image" src="https://github.com/user-attachments/assets/da859470-b7e4-4c1e-88f3-4ea7d0ad4ddf" />
+<img width="2557" height="1493" alt="image" src="https://github.com/user-attachments/assets/119a1348-805f-4539-817c-7335e9d6da4b" />
 
 ## why
 
-most agent harnesses are an app that owns the conversation. in slopq, a session is a directory of files, and small commands work on it.
+unlike most agent harnesses that are apps that own the conversation, slopq session operates directly on files and listens to their changes
 
 - **sessions are files** - messages and events are NDJSON logs you can read, follow or grep
 - **no daemon** - a process runs only while an agent is working, and it keeps going after you close the terminal
