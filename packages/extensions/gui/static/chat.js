@@ -567,9 +567,9 @@ function ContextMeter({ context, cache }) {
   const hasCache = Boolean(cache);
   if (!hasContext && !hasCache) return null;
   const contextPercent = hasContext ? Math.round((context.tokens / context.window) * 100) : 0;
-  const contextTone = contextPercent > 90 ? 'error' : contextPercent > 70 ? 'pending' : 'ok';
+  const contextTone = contextPercent > 90 ? 'error' : contextPercent > 70 ? 'running' : 'ok';
   const cachePercent = hasCache ? Math.round(cache.ratio * 100) : 0;
-  const cacheTone = cachePercent >= 90 ? 'ok' : cachePercent >= 75 ? 'pending' : 'error';
+  const cacheTone = cachePercent >= 90 ? 'ok' : cachePercent >= 75 ? 'running' : 'error';
   const contextText = hasContext ? `${context.tokens} of ${context.window} tokens` : '';
   const cacheText = hasCache
     ? `Cache hit rate ${cachePercent}%, ${formatTokens(cache.tokens)} tokens read from cache`

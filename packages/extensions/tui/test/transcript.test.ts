@@ -88,7 +88,7 @@ test('messages have a bold lowercase sender above a tinted block with empty tint
   const text = raw.map(plain);
   assert.equal(text[0], ' '.repeat(40));
   assert.match(text[1], /^ you\s+$/);
-  assert.match(raw[1], /\x1b\[48;2;/);
+  assert.match(raw[1], /\x1b\[48;[25];/);
   assert.match(raw[1], /\x1b\[1myou\x1b\[22m/);
   assert.match(text[2], /^ hello\s+$/);
   assert.match(text[3], /^ world\s+$/);

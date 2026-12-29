@@ -20,7 +20,7 @@ slopq gui "$id"      # open it as a chat in browser
 unlike most agent harnesses that are apps that own the conversation, slopq session operates directly on files and listens to their changes
 
 - **sessions are files** - messages and events are NDJSON logs you can read, follow or grep
-- **no daemon** - a process runs only while an agent is working, and it keeps going after you close the terminal. no tmux session to keep alive
+- **no daemon** - a process runs only while an agent is working, and it keeps going after you close the terminal
 - **every step is a command** - nothing needs a terminal UI, and you, your scripts and other agents use the same commands
 - **plays well with pipes** - pipe a diff in, get an answer out
 - **agents are markdown** - a prompt and a list of tools, override any of them with your own file
