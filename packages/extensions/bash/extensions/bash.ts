@@ -126,10 +126,12 @@ export default function register(api: ExtensionAPI) {
         cancel();
       }, limit * 1000);
       signal?.addEventListener('abort', cancel, { once: true });
+      process.once('exit', cancel);
       try {
         const [code, killed] = await once(child, 'close').finally(() => {
           clearTimeout(timer);
           signal?.removeEventListener('abort', cancel);
+          process.off('exit', cancel);
         });
         if (signal?.aborted) throw new Error('Bash cancelled');
         const text = output.text();

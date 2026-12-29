@@ -82,7 +82,7 @@ test('a probe surviving SIGKILL of the observer keeps send behind the directory 
     await assert.rejects(s.start('wait', s.id), { signal: 'SIGKILL' });
     helper = readFileSync(s.file('probe-ready'), 'utf8').trim();
     s.hold('contend');
-    sender = s.start('send', s.id, 'after crash');
+    sender = s.start('send', s.id, 'after kill');
     await until(() => existsSync(s.file('send-blocked')) || s.pending().length);
     assert.ok(
       existsSync(s.file('send-blocked')),
@@ -266,7 +266,7 @@ test('wait and ls include a running grandchild below an idle worker', async (t) 
   assert.deepEqual(workerReport.sender, { id: grandchild.id, reason: 'stop' });
 });
 
-test('wait ignores worker failures and crashes but preserves the parent error', async (t) => {
+test('wait ignores worker failures and killed runs but preserves the parent error', async (t) => {
   const s = session(t);
   withEnv(t, s.env);
   const parent = await createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
@@ -296,8 +296,10 @@ test('wait ignores worker failures and crashes but preserves the parent error', 
 
   writeFileSync(
     join(sessionDir(worker.id), 'status.json'),
-    JSON.stringify({ state: 'running', runId: 'crashed', pid: 999999 }),
+    JSON.stringify({ state: 'running', runId: 'killed', pid: 999999 }),
   );
+  assert.equal((await listSessions()).find((row) => row.id === worker.id)?.state, 'killed');
+  await assert.rejects(client.wait(worker.id), /Previous run was killed/);
   await client.wait(parent.id);
 
   writeFileSync(join(sessionDir(worker.id), 'inbox', 'queued'), JSON.stringify({ text: 'work' }));

@@ -40,7 +40,7 @@ export function session(t: TestContext, agent = 'default') {
     pending: (target = id) => h.pending(target),
     idle: () => h.idle(id),
     events: (target = id) => h.events(target),
-    messages: () => h.messages(id),
+    messages: (target = id) => h.messages(target),
     send: (...args: string[]) => ok(['send', id, ...args]).trim(),
     hold: (name: string) => writeFileSync(file(name), ''),
     release: (name: string) => rmSync(file(name)),

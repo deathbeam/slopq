@@ -73,7 +73,7 @@ function firstRoot(rows) {
   );
 }
 
-export async function api(method, path, body) {
+export async function api(method, path, body, options = {}) {
   let response;
   try {
     response = await fetch(path, {
@@ -83,13 +83,18 @@ export async function api(method, path, body) {
         ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal: options.signal,
     });
-  } catch {
+  } catch (error) {
+    if (error && error.name === 'AbortError') throw error;
     markDisconnected();
     throw new Error(disconnectedMessage);
   }
   if (store.get().disconnected) store.set((prev) => ({ ...prev, disconnected: false }));
-  const data = await response.json().catch(() => ({}));
+  const data = await response.json().catch(() => {
+    if (response.ok) throw new Error('Invalid JSON response');
+    return {};
+  });
   if (!response.ok) {
     const error =
       typeof data.error === 'string' ? data.error : `Request failed (${response.status})`;

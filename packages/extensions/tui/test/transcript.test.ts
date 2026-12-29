@@ -639,51 +639,51 @@ test('row tones and icons distinguish running, finished, failed, interrupted and
   assert.equal(tone(lineWith(transcript, 'after-clear')), '2');
 });
 
-test('crash errors fail running calls and show an error row with the name error', async (t) => {
+test('killed-run errors fail running calls and show an error row with the name error', async (t) => {
   const { ok, path } = localHome(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const transcript = new Transcript();
-  const beforeCrash: EventFixture[] = [
+  const beforeKill: EventFixture[] = [
     { ...startEvent('a'), toolName: 'first' },
     { ...startEvent('b'), toolName: 'second' },
     { type: 'error', message: 'ordinary error' },
   ];
-  const crash: EventFixture = {
+  const killed: EventFixture = {
     type: 'error',
-    runId: 'crashed',
-    message: 'Previous run crashed',
+    runId: 'killed',
+    message: 'Previous run was killed',
   };
   const nextRun: EventFixture[] = [
     { type: 'run_start', runId: 'next' },
     { ...startEvent('c'), toolName: 'next' },
   ];
-  replay(transcript, ...beforeCrash);
+  replay(transcript, ...beforeKill);
   assert.deepEqual(
     [tone(lineWith(transcript, 'first')), tone(lineWith(transcript, 'second'))],
     ['3', '3'],
   );
-  replay(transcript, crash);
+  replay(transcript, killed);
   assert.deepEqual(
     [tone(lineWith(transcript, 'first')), tone(lineWith(transcript, 'second'))],
     ['1', '1'],
   );
   const errorLine = plain(lineWith(transcript, 'error'));
   assert.match(errorLine, /✗ error/);
-  assert.match(plain(output(transcript)).replace(/\s+/g, ' '), /Previous run crashed/);
+  assert.match(plain(output(transcript)).replace(/\s+/g, ' '), /Previous run was killed/);
   replay(transcript, ...nextRun);
   assert.equal(tone(lineWith(transcript, 'next')), '3');
 
-  writeFileSync(path(id, 'events.jsonl'), lines(...beforeCrash, crash, ...nextRun));
+  writeFileSync(path(id, 'events.jsonl'), lines(...beforeKill, killed, ...nextRun));
   const replayed = new Transcript();
   for await (const event of slopq.events(id)) replayed.apply({ type: 'event', event });
   assert.deepEqual(replayed.render(100), transcript.render(100));
 });
 
-test('crash errors keep a tool whose result was already saved', () => {
+test('killed-run errors keep a tool whose result was already saved', () => {
   const transcript = new Transcript();
   replay(transcript, startEvent('x'));
   send(transcript, toolResult('x', 'saved'));
-  replay(transcript, { type: 'error', runId: 'crash', message: 'crash' });
+  replay(transcript, { type: 'error', runId: 'kill', message: 'killed' });
   const line = lineWith(transcript, 'sample');
   assert.match(line, /\x1b\[38;5;2m/);
   assert.match(plain(line), /✓ sample/);

@@ -149,20 +149,45 @@ test('static files are a fixed set and request bodies are capped', async (t) => 
     origin: gui.origin,
     'content-type': 'application/json',
   };
-  const huge = JSON.stringify({ id: 'missing', text: 'a'.repeat(1024 * 1024) });
+  const huge = JSON.stringify({ id: 'missing', pad: 'a'.repeat(1024 * 1024) });
   assert.equal(
-    (await request(gui.port, '/api/send', { method: 'POST', headers, body: huge })).status,
+    (await request(gui.port, '/api/interrupt', { method: 'POST', headers, body: huge })).status,
     413,
   );
   assert.equal(
     (
-      await request(gui.port, '/api/send', {
+      await request(gui.port, '/api/interrupt', {
         method: 'POST',
         headers: { ...headers, 'transfer-encoding': 'chunked' },
         body: huge,
       })
     ).status,
     413,
+  );
+  const sendHuge = JSON.stringify({ id: 'missing', text: 'a'.repeat(1024 * 1024) });
+  assert.equal(
+    (await request(gui.port, '/api/send', { method: 'POST', headers, body: sendHuge })).status,
+    400,
+  );
+  assert.equal(
+    (
+      await request(gui.port, '/api/send', {
+        method: 'POST',
+        headers: { ...headers, 'x-slopq-token': 'wrong' },
+        body: sendHuge,
+      })
+    ).status,
+    401,
+  );
+  assert.equal(
+    (
+      await request(gui.port, '/api/send', {
+        method: 'POST',
+        headers: { ...headers, origin: 'http://evil.example' },
+        body: sendHuge,
+      })
+    ).status,
+    403,
   );
   for (const contentType of ['text/plain', 'application/jsonp', 'application/json-extra']) {
     assert.equal(

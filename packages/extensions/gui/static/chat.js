@@ -15,8 +15,10 @@ import {
   useStore,
 } from '/state.js';
 import {
+  addImage,
   formatDuration,
   formatTokens,
+  imagesInText,
   isTurnBoundary,
   rowDuration,
   rowName,
@@ -727,6 +729,20 @@ function StatusLine() {
 }
 
 const drafts = new Map();
+const pastedImages = new Map();
+
+function readPastedImage(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const value = String(reader.result);
+      const comma = value.indexOf(',');
+      resolve(comma < 0 ? '' : value.slice(comma + 1));
+    };
+    reader.onerror = () => reject(reader.error ?? new Error('Cannot read the pasted image'));
+    reader.readAsDataURL(file);
+  });
+}
 
 function Composer() {
   const selectedId = useStore(store, (state) => state.selectedId);
@@ -737,7 +753,7 @@ function Composer() {
   const commands = useStore(store, (state) => state.commands);
   const sessionError = useStreamError();
   const [text, setTextValue] = useState(() => drafts.get(selectedId) ?? '');
-  const [error, setError] = useState('');
+  const [error, setError] = useState(null);
   const [sending, setSending] = useState(false);
   const [menuClosed, setMenuClosed] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -745,7 +761,6 @@ function Composer() {
   const blocked = !selectedId || disconnected || Boolean(sessionError);
   useLayoutEffect(() => {
     setTextValue(drafts.get(selectedId) ?? '');
-    setError('');
     setMenuClosed(false);
     setActiveIndex(0);
   }, [selectedId]);
@@ -762,6 +777,21 @@ function Composer() {
     if ((drafts.get(id) ?? '') === value) drafts.delete(id);
     if (store.get().selectedId === id)
       setTextValue((current) => (current === value ? '' : current));
+  }
+  function restoreDraft(id, value) {
+    const typed = drafts.get(id) ?? '';
+    if (store.get().selectedId !== id) {
+      drafts.set(id, typed ? `${value}\n${typed}` : value);
+      return;
+    }
+    if (typed) {
+      const input = inputRef.current;
+      input.setRangeText(`${value}\n`, 0, 0, 'preserve');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      return;
+    }
+    drafts.set(id, value);
+    setTextValue(value);
   }
   const commandInput = text.startsWith('/') && !text.startsWith('//');
   const space = text.search(/\s/);
@@ -798,20 +828,23 @@ function Composer() {
     if (!allowed(value)) return;
     const id = selectedId;
     const isCommand = value.startsWith('/');
-    setError('');
+    const sessionImages = pastedImages.get(id);
+    const files = sessionImages ? imagesInText(value, sessionImages) : [];
+    setError((current) => (current?.id === id ? null : current));
     setSending(true);
     if (isCommand) {
       setPanel({ kind: 'command', sessionId: id, command: value, pending: true, text: '' });
       setMenuClosed(false);
     }
+    clearDraft(id, value);
     try {
-      const result = await api(
-        'POST',
-        isCommand ? '/api/command' : '/api/send',
-        isCommand ? { id, command: value } : { id, text: value },
-      );
-      if (!isCommand || result.sent || !result.error) clearDraft(id, value);
+      const images = await Promise.all(files.map(readPastedImage));
+      const result = await api('POST', isCommand ? '/api/command' : '/api/send', {
+        ...(isCommand ? { id, command: value } : { id, text: value }),
+        ...(images.length ? { images } : {}),
+      });
       if (!isCommand) return;
+      if (!result.sent && result.error) restoreDraft(id, value);
       const output = [result.output, result.error].filter(Boolean).join('\n');
       if (result.row) applySessionEvent({ upsert: [result.row] });
       const sessionId = result.sent || !result.sessionId ? id : result.sessionId;
@@ -822,6 +855,7 @@ function Composer() {
           : null,
       );
     } catch (caught) {
+      restoreDraft(id, value);
       if (store.get().disconnected) {
         if (isCommand) setPanel(null);
         return;
@@ -834,7 +868,7 @@ function Composer() {
           pending: false,
           text: messageOf(caught),
         });
-      else setError(messageOf(caught));
+      else setError({ id, text: messageOf(caught) });
     } finally {
       setSending(false);
       if (store.get().selectedId === id) inputRef.current?.focus();
@@ -842,17 +876,45 @@ function Composer() {
   }
   async function stop() {
     if (blocked) return;
-    setError('');
+    setError((current) => (current?.id === selectedId ? null : current));
     try {
       await api('POST', '/api/interrupt', { id: selectedId });
     } catch (caught) {
-      if (!store.get().disconnected) setError(messageOf(caught));
+      if (!store.get().disconnected) setError({ id: selectedId, text: messageOf(caught) });
     }
   }
   function onInput(event) {
     setText(event.currentTarget.value);
     setMenuClosed(false);
     setActiveIndex(0);
+  }
+  function insertPlaceholder(placeholder) {
+    if (document.execCommand('insertText', false, placeholder)) return;
+    const input = inputRef.current;
+    if (!input) return;
+    input.setRangeText(
+      placeholder,
+      input.selectionStart ?? input.value.length,
+      input.selectionEnd ?? input.value.length,
+      'end',
+    );
+    input.dispatchEvent(
+      new InputEvent('input', { bubbles: true, inputType: 'insertText', data: placeholder }),
+    );
+  }
+  function onPaste(event) {
+    const items = Array.from(event.clipboardData?.items ?? []);
+    const item = items.find((entry) => entry.kind === 'file' && entry.type.startsWith('image/'));
+    const file = item?.getAsFile();
+    if (!file) return;
+    event.preventDefault();
+    if (selectedId === null) return;
+    let sessionImages = pastedImages.get(selectedId);
+    if (!sessionImages) {
+      sessionImages = new Map();
+      pastedImages.set(selectedId, sessionImages);
+    }
+    insertPlaceholder(addImage(sessionImages, file));
   }
   function onKeyDown(event) {
     if (showMenu && ['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(event.key)) {
@@ -914,7 +976,11 @@ function Composer() {
       }}
     >
       <div class="pixel-inner composer-inner">
-        ${error ? html`<div class="error-line" id="form-error" role="alert">${error}</div>` : null}
+        ${
+          error?.id === selectedId
+            ? html`<div class="error-line" id="form-error" role="alert">${error.text}</div>`
+            : null
+        }
         ${
           showUsage
             ? html`<div class="command-usage" id="command-usage">${knownCommand.usage}</div>`
@@ -936,6 +1002,7 @@ function Composer() {
             aria-activedescendant=${showMenu ? `command-option-${matches[active].name}` : undefined}
             onInput=${onInput}
             onKeyDown=${onKeyDown}
+            onPaste=${onPaste}
           ></textarea>
           <div class="composer-actions">
             ${

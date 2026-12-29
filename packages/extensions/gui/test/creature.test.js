@@ -68,6 +68,7 @@ test('icons are compact pixel paths and reject unknown names', () => {
     'player',
     'menu',
     'info',
+    'search',
   ]) {
     const paths = iconPaths(name);
     assert.match(paths, /^<path /, name);

@@ -6,7 +6,7 @@ import { pipeline } from 'node:stream/promises';
 import { type LoginOptions, slopq } from '@slopq/cli';
 import { Argument, Command, CommanderError, Option } from 'commander';
 
-import type { PromptOptions } from '../src/api.ts';
+import type { ListSessionsOptions, PromptOptions } from '../src/api.ts';
 import {
   agentOption,
   cwdOption,
@@ -37,6 +37,27 @@ import { displayPath, sanitizeText, sessionSubject, table } from '../src/text.ts
 
 const activeStates = new Set(['running', 'pending', 'waiting']);
 const sessionColumns = ['id', 'agent', 'state', 'age', 'cwd', 'prompt'];
+const searchColumns = [...sessionColumns, 'excerpt'];
+
+type SessionFilterOptions = Omit<ListSessionsOptions, 'after' | 'before' | 'signal'> & {
+  after?: string;
+  before?: string;
+};
+
+let stdoutBroken = false;
+
+function isBrokenPipe(error: unknown) {
+  return error instanceof Error && 'code' in error && error.code === 'EPIPE';
+}
+
+function ignoreBrokenPipe(error: Error) {
+  if (isBrokenPipe(error)) {
+    stdoutBroken = true;
+    return;
+  }
+  process.stdout.off('error', ignoreBrokenPipe);
+  process.stdout.emit('error', error);
+}
 
 function display(text: string, stream: NodeJS.WriteStream = process.stdout) {
   return stream.isTTY ? sanitizeText(text) : text;
@@ -53,7 +74,7 @@ async function printLog(id: string, name: 'events' | 'messages', follow: boolean
       }
     }, process.stdout);
   } catch (error) {
-    if (!(error instanceof Error && 'code' in error && error.code === 'EPIPE')) throw error;
+    if (!isBrokenPipe(error)) throw error;
   }
 }
 
@@ -124,6 +145,48 @@ function activeSessions(sessions: readonly SessionSummary[]) {
   return sessions.filter((session) => activeStates.has(session.state) || session === latest);
 }
 
+function sessionFilterOptions(command: Command, context: CommandContext, { active = false } = {}) {
+  command
+    .addOption(cwdOption(context, 'filter by exact working directory'))
+    .addOption(
+      new Option('--state <state...>', 'match a session state (repeatable)').choices([
+        'running',
+        'pending',
+        'waiting',
+        'idle',
+        'error',
+        'killed',
+      ]),
+    );
+  if (active)
+    command.addOption(
+      new Option(
+        '--active',
+        'show all running, pending and waiting sessions, plus the latest top-level session by subtree activity',
+      ).conflicts('state'),
+    );
+  return command
+    .addOption(
+      withCompletion(new Option('--parent <id>', 'match parent and direct workers'), 'any-session'),
+    )
+    .addOption(new Option('--after <when>', 'match trees active at or after this time'))
+    .addOption(new Option('--before <when>', 'match trees active before this time'));
+}
+
+async function sessionFilters(
+  context: CommandContext,
+  { after, before, ...options }: SessionFilterOptions,
+): Promise<ListSessionsOptions> {
+  const reference = new Date();
+  return {
+    parent: context.session?.id,
+    ...options,
+    after: after === undefined ? undefined : await parseWhen(after, reference),
+    before: before === undefined ? undefined : await parseWhen(before, reference),
+    signal: context.signal,
+  };
+}
+
 function providerRows(statuses: readonly ProviderStatus[]) {
   const rows = statuses.map(({ provider, type, source }) => {
     const text = source?.trimEnd();
@@ -155,6 +218,7 @@ async function login(provider: string, options: LoginOptions & { signal?: AbortS
 }
 
 async function main() {
+  process.stdout.on('error', ignoreBrokenPipe);
   const command = process.argv[2];
   const quiet = command === 'install' || command === 'uninstall';
   const runtime = await getRuntime((error) => {
@@ -279,43 +343,37 @@ async function main() {
   builtin('ls', (command, context) => {
     withExamples(command, [['slopq ls --active', 'See what is running']])
       .helpGroup('Sessions:')
-      .description('List sessions')
-      .addOption(cwdOption(context, 'filter by exact working directory'))
-      .addOption(
-        new Option('--state <state...>', 'match a session state (repeatable)').choices([
-          'running',
-          'pending',
-          'waiting',
-          'idle',
-          'error',
-        ]),
-      )
-      .addOption(
-        new Option(
-          '--active',
-          'show all running, pending and waiting sessions, plus the latest top-level session by subtree activity',
-        ).conflicts('state'),
-      )
-      .addOption(
-        withCompletion(
-          new Option('--parent <id>', 'match parent and direct workers'),
-          'any-session',
-        ),
-      )
-      .addOption(new Option('--after <when>', 'match trees active at or after this time'))
-      .addOption(new Option('--before <when>', 'match trees active before this time'))
-      .action(async ({ active, after, before, ...options }) => {
-        const reference = new Date();
-        const sessions = await context.slopq.ls({
-          parent: context.session?.id,
-          ...options,
-          after: after === undefined ? undefined : await parseWhen(after, reference),
-          before: before === undefined ? undefined : await parseWhen(before, reference),
-          signal: context.signal,
-        });
+      .description('List sessions');
+    sessionFilterOptions(command, context, { active: true }).action(
+      async ({ active, after, before, ...options }) => {
+        const sessions = await context.slopq.ls(
+          await sessionFilters(context, { after, before, ...options }),
+        );
         for (const row of sessionRows(active ? activeSessions(sessions) : sessions))
           context.print(row);
-      });
+      },
+    );
+  });
+
+  builtin('search', (command, context) => {
+    command
+      .helpGroup('Sessions:')
+      .summary('Search sessions')
+      .description('Search sessions by folder, first prompt and message text')
+      .argument('<text>', 'text to find, case-insensitive');
+    sessionFilterOptions(command, context).action(
+      async (text: string, { after, before, ...options }) => {
+        const results = await context.slopq.search(
+          text,
+          await sessionFilters(context, { after, before, ...options }),
+        );
+        for (const row of table(
+          searchColumns,
+          results.map((result) => [...sessionFields(result), result.excerpt]),
+        ))
+          context.print(row);
+      },
+    );
   });
 
   builtin('interrupt', (command, context) => {
@@ -472,6 +530,7 @@ await main().catch((error: unknown) => {
     process.exitCode = error.exitCode;
     return;
   }
+  if (stdoutBroken && isBrokenPipe(error)) return;
   console.error(
     display(`slopq: ${error instanceof Error ? error.message : error}`, process.stderr),
   );

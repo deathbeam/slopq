@@ -30,6 +30,7 @@ import {
   type SessionState,
   type SessionUpdate,
 } from '@slopq/cli';
+import { addImage, imagesInText } from '@slopq/cli/transcript';
 import { Command } from 'commander';
 
 import { CompletionEditor, createCompletion, tokenize } from './completion.ts';
@@ -110,6 +111,7 @@ export function renderFooter({ width, state, agent, model, cwd, usage, theme }: 
     pending: pending.fg,
     waiting: pending.fg,
     error: failure.fg,
+    killed: failure.fg,
   }[state];
   function clean(text: string) {
     return sanitizeText(text).replace(/\s/g, ' ');
@@ -385,9 +387,7 @@ export async function attach(
 
   function send(text: string) {
     clearOutput();
-    const images = [...pastedImages]
-      .filter(([number]) => text.includes(`[image ${number}]`))
-      .map(([, image]) => image);
+    const images = imagesInText(text, pastedImages);
     context.slopq.send(id, text, images.length ? { images } : undefined).catch((error: unknown) => {
       if (signal.aborted) return;
       transcript.error(error instanceof Error ? error.message : undefined);
@@ -414,9 +414,7 @@ export async function attach(
       } else {
         await loadImage(content, { name: 'on the clipboard', signal });
         if (!running || signal.aborted) return;
-        const number = pastedImages.size + 1;
-        pastedImages.set(number, content);
-        editor.insertTextAtCursor(`[image ${number}]`);
+        editor.insertTextAtCursor(addImage(pastedImages, content));
       }
       tui.requestRender();
     } catch (error) {

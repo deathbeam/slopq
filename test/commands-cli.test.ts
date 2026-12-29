@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
@@ -12,6 +21,21 @@ import { attached } from './support/attach-helpers.ts';
 import { bin, home, localHome, scriptSync, until, writeAgent, writeSkill } from './support/home.ts';
 
 const pi = import.meta.resolve('@earendil-works/pi-ai');
+
+async function closedStdout(h: ReturnType<typeof home>, args: readonly string[]) {
+  const child = spawn(process.execPath, [bin, ...args], {
+    env: h.env,
+    cwd: h.env.HOME,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', (chunk) => {
+    stderr += chunk;
+  });
+  child.stdout.destroy();
+  const [code, signal] = await once(child, 'close', { signal: AbortSignal.timeout(15000) });
+  return { code, signal, stderr };
+}
 
 function localProvider(h: ReturnType<typeof home>, respond: string, register = '') {
   h.extension(
@@ -325,4 +349,54 @@ test('--dir is rejected as an unknown option', async (t) => {
   ]) {
     assert.match(fail(args), /unknown option '--dir'/);
   }
+});
+
+test('commands exit quietly when the stdout reader closes the pipe', async (t) => {
+  const h = home(t);
+  h.fake();
+  const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
+  const message = { role: 'user', content: [{ type: 'text', text: 'hello' }], timestamp: 1 };
+  const event = { seq: 1, type: 'run_start', runId: 'epipe-run' };
+  writeFileSync(h.path(id, 'messages.jsonl'), `${JSON.stringify(message)}\n`);
+  writeFileSync(h.path(id, 'events.jsonl'), `${JSON.stringify(event)}\n`);
+  for (const args of [['--help'], ['ls'], ['messages', id], ['events', id]]) {
+    const result = await closedStdout(h, args);
+    assert.equal(result.signal, null, args.join(' '));
+    assert.equal(result.code, 0, `${args.join(' ')}: ${result.stderr}`);
+    assert.equal(result.stderr, '', args.join(' '));
+  }
+  assert.equal(h.ok(['messages', id]), `${JSON.stringify(message)}\n`);
+
+  const sessions = join(h.env.XDG_STATE_HOME, 'slopq/sessions');
+  const before = readdirSync(sessions).length;
+  const created = await closedStdout(h, ['new', '--model', 'faux/faux-1']);
+  assert.equal(created.code, 0, created.stderr);
+  assert.equal(readdirSync(sessions).length, before + 1);
+
+  const target = h.ok(['new', '--model', 'faux/faux-1']).trim();
+  const sent = await closedStdout(h, ['send', target, 'from closed pipe']);
+  assert.equal(sent.code, 0, sent.stderr);
+  h.ok(['wait', target]);
+  assert.equal(h.ok(['last', target]), 'from closed pipe\n');
+
+  const ran = await closedStdout(h, ['run', '--model', 'faux/faux-1', 'hello']);
+  assert.equal(ran.code, 0, ran.stderr);
+});
+
+test('stdout errors other than EPIPE stay visible', async (t) => {
+  const h = home(t);
+  const fd = openSync('/dev/full', 'w');
+  const child = spawn(process.execPath, [bin, '--help'], {
+    env: h.env,
+    cwd: h.env.HOME,
+    stdio: ['ignore', fd, 'pipe'],
+  });
+  closeSync(fd);
+  let stderr = '';
+  child.stderr?.setEncoding('utf8').on('data', (chunk) => {
+    stderr += chunk;
+  });
+  const [code] = await once(child, 'close', { signal: AbortSignal.timeout(15000) });
+  assert.equal(code, 1);
+  assert.match(stderr, /ENOSPC|no space left/);
 });

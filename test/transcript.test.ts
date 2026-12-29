@@ -4,7 +4,9 @@ import test from 'node:test';
 import { fauxAssistantMessage, fauxThinking, fauxToolCall } from '@earendil-works/pi-ai';
 import { slopq } from '@slopq/cli';
 import {
+  addImage,
   createTranscript,
+  imagesInText,
   isTurnBoundary,
   rowDuration,
   rowName,
@@ -773,6 +775,25 @@ test('error state drops live text until a saved message fills it', () => {
     ['thinking', 'saved thought'],
     ['answer', 'saved answer'],
   ]);
+});
+
+test('killed state drops live text and fails running rows', () => {
+  const state = createTranscript();
+  apply(
+    state,
+    event({ type: 'user', text: 'go' }),
+    event({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'bash', time: 1000 }),
+    event({ type: 'text_start', id: 'm1:0', time: 1100 }),
+    { type: 'live', blocks: [{ id: 'm1:0', text: 'unsaved answer' }] },
+  );
+  assert.equal(apply(state, { type: 'state', state: 'killed' }), true);
+  const tool = rows(state.items).find((item) => item.name === 'bash');
+  assert.equal(tool?.status, 'failed');
+  assert.equal(tool?.body?.output, 'Run failed');
+  assert.equal(
+    state.items.some((item) => item.kind === 'answer'),
+    false,
+  );
 });
 
 test('live text survives an empty live update and run end until saved', () => {
@@ -1797,4 +1818,23 @@ test('turn boundaries are messages and dividers, not rows or answers', () => {
     false,
   );
   assert.equal(isTurnBoundary({ kind: 'answer', id: 'a', text: 'done' }), false);
+});
+
+test('pasted image placeholders number and select the images to send', () => {
+  const images = new Map<number, string>();
+  assert.equal(addImage(images, 'first'), '[image 1]');
+  assert.equal(addImage(images, 'second'), '[image 2]');
+  assert.deepEqual(
+    [...images],
+    [
+      [1, 'first'],
+      [2, 'second'],
+    ],
+  );
+  assert.equal(addImage(images, 'third'), '[image 3]');
+  assert.deepEqual(imagesInText('look [image 2] and [image 3] and [image 9]', images), [
+    'second',
+    'third',
+  ]);
+  assert.deepEqual(imagesInText('look', images), []);
 });

@@ -20,6 +20,7 @@ import type { EventInput, SessionEvent, SessionMessage } from './session.ts';
 
 export const logPollMs = 50;
 const blockSize = 64 * 1024;
+const firstRecordBlockSize = 4096;
 
 const imageExtensions: Record<string, string> = {
   'image/png': 'png',
@@ -168,7 +169,7 @@ export async function firstRecord(
     const chunks = [];
     for (;;) {
       signal?.throwIfAborted();
-      const buffer = Buffer.allocUnsafe(blockSize);
+      const buffer = Buffer.allocUnsafe(firstRecordBlockSize);
       const { bytesRead } = await file.read(buffer);
       const chunk = buffer.subarray(0, bytesRead);
       if (!chunk.length) return;

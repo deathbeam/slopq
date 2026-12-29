@@ -2822,7 +2822,7 @@ test('manual compaction ignores stale running status and hands off arriving send
   const session = await save(config, manualHistory());
   writeFileSync(
     join(sessionDir(session.id), 'status.json'),
-    JSON.stringify({ state: 'running', runId: 'crashed', pid: 999999 }),
+    JSON.stringify({ state: 'running', runId: 'killed', pid: 999999 }),
   );
   const compacting = compactSession(session.id);
   await until(() => summaryCalls(calls).length === 1);

@@ -11,6 +11,8 @@ export type {
   NextRequest,
   PromptOptions,
   RunOptions,
+  SearchMatch,
+  SearchResult,
   SendOptions,
   SessionOperation,
   SessionUpdate,
@@ -84,7 +86,7 @@ export type {
   SessionSummary,
 } from './session.ts';
 
-export { parseModel, sessionData } from './session.ts';
+export { parseModel, sessionData, sessionsDir } from './session.ts';
 
 export { displayPath, oneLine, sanitizeText, sessionSubject, table } from './text.ts';
 export { formatTokens } from './transcript.ts';

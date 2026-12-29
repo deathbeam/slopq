@@ -274,6 +274,7 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
     'wait',
     'last',
     'ls',
+    'search',
     'interrupt',
     'clear',
     'messages',

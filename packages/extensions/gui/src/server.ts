@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import { accessSync, constants, readFileSync } from 'node:fs';
+import { readdir, stat } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { stripTypeScriptTypes } from 'node:module';
 import { delimiter, join } from 'node:path';
@@ -13,16 +14,22 @@ import {
   resolvePath,
   type ExtensionAPI,
   type RegisteredCommand,
+  type SearchResult,
   type Session,
   type SessionState,
   type SessionSummary,
+  type SessionUpdate,
   type Slopq,
+  sessionsDir,
 } from '@slopq/cli';
 
 import { executeCommand, listCommands } from './commands.ts';
 
 const host = '127.0.0.1';
 const maxBodyBytes = 1024 * 1024;
+// shortcut: 32 MiB caps one send request, raise it if larger multi-image messages are needed.
+const maxSendBodyBytes = 32 * 1024 * 1024;
+const imageRoutes = new Set(['/api/send', '/api/command']);
 const maxPromptChars = 200;
 const activeStates = new Set<SessionState>(['running', 'pending', 'waiting']);
 const staticDir = join(import.meta.dirname, '..', 'static');
@@ -130,11 +137,15 @@ function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
+function shortPrompt(prompt: string) {
+  const text = prompt.replace(/\s+/g, ' ').trim();
+  return text.length > maxPromptChars ? `${text.slice(0, maxPromptChars - 1)}\u2026` : text;
+}
+
 function sessionRow(
   summary: SessionSummary,
   meta: Pick<Session, 'model' | 'thinking'>,
 ): SessionRow {
-  const prompt = summary.prompt.replace(/\s+/g, ' ').trim();
   return {
     id: summary.id,
     ...(summary.parentId === undefined ? {} : { parentId: summary.parentId }),
@@ -142,8 +153,7 @@ function sessionRow(
     cwd: summary.cwd,
     activity: summary.activity,
     state: summary.state,
-    prompt:
-      prompt.length > maxPromptChars ? `${prompt.slice(0, maxPromptChars - 1)}\u2026` : prompt,
+    prompt: shortPrompt(summary.prompt),
     model: meta.model,
     thinking: meta.thinking,
   };
@@ -189,7 +199,10 @@ async function drainRequest(req: IncomingMessage) {
   await once(req, 'end', { signal: AbortSignal.timeout(1000) }).catch(() => {});
 }
 
-async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+async function readJson(
+  req: IncomingMessage,
+  limit = maxBodyBytes,
+): Promise<Record<string, unknown>> {
   const contentType = req.headers['content-type'];
   const mediaType =
     typeof contentType === 'string' ? contentType.split(';', 1)[0].trim().toLowerCase() : '';
@@ -198,13 +211,13 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
   if (length !== undefined) {
     const bytes = Number(length);
     if (!Number.isInteger(bytes) || bytes < 0) throw statusError(400, 'Invalid Content-Length');
-    if (bytes > maxBodyBytes) throw statusError(413, 'Request body too large');
+    if (bytes > limit) throw statusError(413, 'Request body too large');
   }
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    if ((size += buffer.length) > maxBodyBytes) throw statusError(413, 'Request body too large');
+    if ((size += buffer.length) > limit) throw statusError(413, 'Request body too large');
     chunks.push(buffer);
   }
   let parsed: unknown;
@@ -216,6 +229,27 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed))
     throw statusError(400, 'Expected a JSON object');
   return parsed as Record<string, unknown>;
+}
+
+function decodeImages(body: Record<string, unknown>) {
+  if (body.images === undefined) return undefined;
+  if (
+    !Array.isArray(body.images) ||
+    !body.images.every((image): image is string => typeof image === 'string')
+  )
+    throw statusError(400, 'images must be an array of base64 strings');
+  return body.images.map((image) => Buffer.from(image, 'base64'));
+}
+
+function withoutImageData(update: SessionUpdate): SessionUpdate {
+  if (update.type !== 'message') return update;
+  const { message } = update;
+  if (!Array.isArray(message.content) || !message.content.some((block) => block.type === 'image'))
+    return update;
+  const content = message.content.map((block) =>
+    block.type === 'image' ? { ...block, data: null } : block,
+  );
+  return { ...update, message: { ...message, content } } as SessionUpdate;
 }
 
 function expandEnv(value: string) {
@@ -377,6 +411,8 @@ export async function runGui(options: GuiOptions): Promise<void> {
   let refreshPromise: Promise<void> | undefined;
   let refreshQueued = false;
   let refreshTimer: NodeJS.Timeout | undefined;
+  let searchQueue: Promise<unknown> = Promise.resolve();
+  let lastKey: string | undefined;
   function mergedSessions(sessions: SessionSummary[]) {
     const merged: SessionSummary[] = [...sessions];
     const seen = new Set(sessions.map(({ id }) => id));
@@ -395,13 +431,36 @@ export async function runGui(options: GuiOptions): Promise<void> {
     }
     return merged;
   }
+  async function sessionKey() {
+    const root = sessionsDir();
+    let names: string[];
+    try {
+      names = await readdir(root);
+    } catch {
+      return '';
+    }
+    const entries = await Promise.all(
+      names.map(async (name) => {
+        try {
+          return `${name}:${(await stat(join(root, name))).mtimeMs}`;
+        } catch {
+          return `${name}:0`;
+        }
+      }),
+    );
+    return entries.join('|');
+  }
   async function refreshOnce() {
+    const active = [...sessionRows.values()].some(({ state }) => activeStates.has(state));
+    const key = active ? undefined : await sessionKey();
+    if (!active && key === lastKey) return;
     let sessions: SessionSummary[];
     try {
       sessions = await slopq.ls({ signal });
     } catch {
       return;
     }
+    if (key !== undefined && !refreshQueued) lastKey = key;
     const next = new Map<string, SessionRow>();
     for (const summary of mergedSessions(sessions)) {
       const extra = extras.get(summary.id);
@@ -457,17 +516,14 @@ export async function runGui(options: GuiOptions): Promise<void> {
       refreshTimer = undefined;
     }
     if (signal.aborted || sessionClients.size === 0) return;
-    const active = [...sessionRows.values()].some(({ state }) => activeStates.has(state));
-    refreshTimer = setTimeout(
-      () => {
-        refreshTimer = undefined;
-        void requestSessionRefresh();
-      },
-      active ? 2000 : 5000,
-    );
+    refreshTimer = setTimeout(() => {
+      refreshTimer = undefined;
+      void requestSessionRefresh(false);
+    }, 2000);
   }
-  function requestSessionRefresh(): Promise<void> {
+  function requestSessionRefresh(reset = true): Promise<void> {
     if (signal.aborted) return Promise.resolve();
+    if (reset) lastKey = undefined;
     refreshQueued = true;
     if (refreshTimer !== undefined) {
       clearTimeout(refreshTimer);
@@ -561,7 +617,7 @@ export async function runGui(options: GuiOptions): Promise<void> {
       try {
         for await (const update of slopq.watch(id, { signal: controller.signal })) {
           if (controller.signal.aborted || res.destroyed || res.writableEnded) break;
-          batch += `data: ${JSON.stringify(update)}\n\n`;
+          batch += `data: ${JSON.stringify(withoutImageData(update))}\n\n`;
           if (batch.length >= 16 * 1024) await queueFlush();
           else scheduleFlush();
         }
@@ -607,6 +663,30 @@ export async function runGui(options: GuiOptions): Promise<void> {
       openEventStream(res);
       addSessionClient(res);
     }),
+    '/api/search': get(async (url, res) => {
+      const q = url.searchParams.get('q') ?? '';
+      if (!q.trim()) throw statusError(400, 'q must be nonempty text');
+      const controller = new AbortController();
+      const abort = controller.abort.bind(controller);
+      res.on('close', abort);
+      try {
+        const requestSignal = AbortSignal.any([signal, controller.signal]);
+        const next = searchQueue.then(() => {
+          requestSignal.throwIfAborted();
+          return slopq.search(q, { signal: requestSignal });
+        });
+        searchQueue = next.catch(() => {});
+        const results = await next;
+        return results.map((result: SearchResult) => ({
+          ...result,
+          prompt: shortPrompt(result.prompt),
+        }));
+      } catch (error) {
+        if (!controller.signal.aborted && !signal.aborted) operationError(error);
+      } finally {
+        res.off('close', abort);
+      }
+    }),
     '/api/agents': get((url) => {
       const cwdParam = url.searchParams.get('cwd') ?? cwd;
       if (cwdParam.length > 4096) throw statusError(400, 'cwd is too long');
@@ -632,6 +712,7 @@ export async function runGui(options: GuiOptions): Promise<void> {
       const id = stringField(body.id, 'id');
       const text = stringField(body.command, 'command');
       if (!text.startsWith('/')) throw statusError(400, 'command must start with /');
+      const images = decodeImages(body);
       let session: ReturnType<Slopq['session']>;
       try {
         session = slopq.session(id);
@@ -643,7 +724,7 @@ export async function runGui(options: GuiOptions): Promise<void> {
       const commandSignal = AbortSignal.any([signal, controller.signal]);
       try {
         if (text.startsWith('//')) {
-          await slopq.send(id, text.slice(1));
+          await slopq.send(id, text.slice(1), images?.length ? { images } : undefined);
           void requestSessionRefresh();
           return { sent: true };
         }
@@ -655,7 +736,7 @@ export async function runGui(options: GuiOptions): Promise<void> {
           text,
         });
         if (result.kind === 'prompt') {
-          await slopq.send(id, text);
+          await slopq.send(id, text, images?.length ? { images } : undefined);
           void requestSessionRefresh();
           return { sent: true };
         }
@@ -691,8 +772,9 @@ export async function runGui(options: GuiOptions): Promise<void> {
     '/api/send': post(async (_url, _res, body) => {
       const id = stringField(body.id, 'id');
       const text = stringField(body.text, 'text');
+      const images = decodeImages(body);
       try {
-        await slopq.send(id, text);
+        await slopq.send(id, text, images?.length ? { images } : undefined);
         void requestSessionRefresh();
         return {};
       } catch (error) {
@@ -734,7 +816,10 @@ export async function runGui(options: GuiOptions): Promise<void> {
     const route = routes[url.pathname];
     if (!route) throw statusError(404, 'Not found');
     if (req.method !== route.method) throw statusError(405, 'Method not allowed');
-    const body = route.method === 'POST' ? await readJson(req) : {};
+    const body =
+      route.method === 'POST'
+        ? await readJson(req, imageRoutes.has(url.pathname) ? maxSendBodyBytes : maxBodyBytes)
+        : {};
     const result = await route.handle(url, res, body);
     if (result !== undefined) sendJson(res, 200, result);
   }
@@ -772,10 +857,9 @@ export async function runGui(options: GuiOptions): Promise<void> {
         if (!res.writableEnded) res.end();
         return;
       }
-      if (status === 413) {
-        res.setHeader('Connection', 'close');
-        await drainRequest(req);
-      }
+      if (status === 413) res.setHeader('Connection', 'close');
+      // Drain unread request bodies so the client can receive the error instead of a write failure.
+      await drainRequest(req);
       if (url?.pathname.startsWith('/api/')) sendJson(res, status, { error: errorMessage(error) });
       else {
         const body = Buffer.from(

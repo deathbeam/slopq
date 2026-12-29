@@ -139,6 +139,12 @@ sqp() {
 sqp
 ```
 
+search sessions and attach to the first match:
+
+```sh
+slopq attach "$(slopq search 'failing tests' | cut -f1 | head -n1)"
+```
+
 wrap each bash command with your own script (like [sandbox](./scripts/sandbox)):
 
 ```json
@@ -166,6 +172,14 @@ if slopq wait "$id" && answer=$(slopq last "$id"); then
 else
   notify-send 'slopq failed' "see slopq attach $id"
 fi
+```
+
+resume killed sessions:
+
+```sh
+slopq ls --state killed | cut -f1 | while read -r id; do
+  slopq send "$id" 'you were cut off, check what is done and continue' </dev/null
+done
 ```
 
 ## extend

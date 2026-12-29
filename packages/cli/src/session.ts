@@ -68,12 +68,14 @@ export interface Session extends SessionMeta {
   id: string;
 }
 
-export type SessionStatus =
+/** `owesReport` is set while a worker still owes its parent a report. */
+export type SessionStatus = (
   | { state: 'idle' }
   | { state: 'running'; runId: string; pid: number }
-  | { state: 'error'; message?: string };
+  | { state: 'error'; message?: string }
+) & { owesReport?: true };
 
-export type SessionState = 'idle' | 'running' | 'error' | 'pending' | 'waiting';
+export type SessionState = 'idle' | 'running' | 'error' | 'killed' | 'pending' | 'waiting';
 
 export interface SessionSummary {
   id: string;

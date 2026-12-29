@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import cp from 'node:child_process';
+import { once } from 'node:events';
 import fs, {
   appendFileSync,
   existsSync,
@@ -11,11 +12,12 @@ import fs, {
 import fsp from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters as plain } from 'node:util';
 
-import { fauxAssistantMessage } from '@earendil-works/pi-ai';
+import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 import { slopq } from '@slopq/cli';
 
 import { listSessions, send, wait } from '../packages/cli/src/runner.ts';
@@ -24,7 +26,7 @@ import { Transcript } from '../packages/extensions/tui/src/transcript.ts';
 import { firstText, holdRunnerLock, home, localHome, until, withEnv } from './support/home.ts';
 import { session, running, rejects } from './support/runner-helpers.ts';
 
-test('crash during tool: repair torn logs, skip committed IDs, preserve unconsumed requests, never resume effects', async (t) => {
+test('kill -9 during tool: repair torn logs, skip committed IDs, preserve unconsumed requests, never resume effects', async (t) => {
   const s = session(t);
   s.hold('tool');
   const first = s.send('tool');
@@ -34,16 +36,16 @@ test('crash during tool: repair torn logs, skip committed IDs, preserve unconsum
   const waiter = assert.rejects(s.start('wait', s.id), {
     code: 1,
     stdout: '',
-    stderr: /Previous run crashed/,
+    stderr: /Previous run was killed/,
   });
   await s.wait('wait-busy');
   process.kill(running(s.status()).pid, 'SIGKILL');
   await waiter;
   await until(() => s.unlocked(s.id));
   s.release('tool');
-  rejects(s, /Previous run crashed/, s.id, ['last']);
+  rejects(s, /Previous run was killed/, s.id, ['last']);
   assert.deepEqual(s.pending(), [queued]);
-  // Also simulate a crash between the history append and inbox unlink.
+  // Also simulate a kill between the history append and inbox unlink.
   writeFileSync(s.path(`inbox/${first}`), JSON.stringify({ text: 'tool' }));
   for (const log of ['messages', 'events'])
     appendFileSync(s.path(`${log}.jsonl`), Buffer.from('{"torn":"😀').subarray(0, -1));
@@ -57,14 +59,17 @@ test('crash during tool: repair torn logs, skip committed IDs, preserve unconsum
       .map((m) => m.requestId),
     [first, queued, next],
   );
-  assert.match(s.events().find((e) => e.type === 'error')?.message ?? '', /Previous run crashed/);
+  assert.match(
+    s.events().find((e) => e.type === 'error')?.message ?? '',
+    /Previous run was killed/,
+  );
   assert.deepEqual(
     s.events().map((e) => e.seq),
     s.events().map((_, i) => i + 1),
   );
 });
 
-test('failed launch after a crash marks dead calls and clears reasoning', async (t) => {
+test('failed launch after a kill marks dead calls and clears reasoning', async (t) => {
   const s = session(t);
   const cwd = s.file('work');
   mkdirSync(cwd);
@@ -302,7 +307,7 @@ for (const [path, after] of [
   });
 }
 
-test('ls keeps a live runner running, shows a SIGKILLed runner as error, and stops waiting', async (t) => {
+test('ls keeps a live runner running, shows a SIGKILLed runner as killed, and stops waiting', async (t) => {
   const s = session(t);
   withEnv(t, s.env);
   const parent = await createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
@@ -321,7 +326,7 @@ test('ls keeps a live runner running, shows a SIGKILLed runner as error, and sto
   process.kill(pid, 'SIGKILL');
   await until(() => !existsSync(`/proc/${pid}`) && s.unlocked(worker.id));
   assert.equal(s.json(worker.id, 'status').state, 'running');
-  assert.equal(await stateOf(worker.id), 'error');
+  assert.equal(await stateOf(worker.id), 'killed');
   assert.equal(await stateOf(parent.id), 'idle');
 
   const missing = await createSession({ model: 'faux/faux-1' });
@@ -329,7 +334,7 @@ test('ls keeps a live runner running, shows a SIGKILLed runner as error, and sto
     join(sessionDir(missing.id), 'status.json'),
     JSON.stringify({ state: 'running', runId: 'stale', pid: 999999 }),
   );
-  assert.equal(await stateOf(missing.id), 'error');
+  assert.equal(await stateOf(missing.id), 'killed');
   assert.ok(!existsSync(join(sessionDir(missing.id), 'lock')));
 });
 
@@ -539,4 +544,601 @@ test('malformed settings leave non-combo input pending until the next send', asy
     ['user', 'user', 'assistant'],
   );
   assert.deepEqual(messages.map(firstText), ['original', 'wake', 'wake']);
+});
+
+async function parented(t: TestContext) {
+  const s = session(t);
+  withEnv(t, s.env);
+  const parent = await createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
+  s.setParent(s.id, parent.id);
+  return { s, parent };
+}
+
+function fromWorker(s: ReturnType<typeof session>, parentId: string, workerId: string) {
+  return s
+    .messages(parentId)
+    .filter((message) => message.role === 'user' && message.sender?.id === workerId);
+}
+
+function failingExtension(action: string) {
+  return `import { writeFileSync } from 'node:fs';
+export default api => {
+  api.on('beforeModelCall', async (_input, ctx) => {
+    if (ctx.session.id !== process.env.SLOPQ_FAIL_ID) return;
+    writeFileSync(process.env.HOME + '/runner-pid', String(process.pid));
+    ${action}
+    await new Promise(resolve => setTimeout(resolve, 60000));
+  });
+};`;
+}
+
+function failWhenFile(name: string) {
+  return `import { existsSync } from 'node:fs';
+export default api => api.on('beforeModelCall', async (_input, ctx) => {
+  if (ctx.session.id !== process.env.SLOPQ_FAIL_ID) return;
+  setInterval(() => {
+    if (existsSync(process.env.HOME + '/${name}')) throw new Error('late boom');
+  }, 5);
+});`;
+}
+
+async function runnerPid(s: ReturnType<typeof session>) {
+  const file = s.file('runner-pid');
+  await until(() => existsSync(file));
+  return Number(readFileSync(file, 'utf8'));
+}
+
+async function waitGone(s: ReturnType<typeof session>, id: string, pid: number, timeout = 5000) {
+  await until(() => !existsSync(`/proc/${pid}`) && s.unlocked(id), timeout);
+}
+
+async function idleOf(s: ReturnType<typeof session>, id: string) {
+  await until(
+    () => !s.pending(id).length && s.json(id, 'status').state === 'idle' && s.unlocked(id),
+  );
+}
+
+async function errorOf(s: ReturnType<typeof session>, id: string) {
+  await until(() => {
+    try {
+      const status = s.json(id, 'status');
+      return status.state === 'error' && !status.owesReport && s.unlocked(id);
+    } catch {
+      return false;
+    }
+  });
+}
+
+async function holdDirGate(t: TestContext, dir: string) {
+  const holder = cp.spawn('flock', ['-x', dir, 'bash', '-c', 'echo ready; read'], {
+    stdio: ['pipe', 'pipe', 'ignore'],
+  });
+  const closed = once(holder, 'close');
+  await once(holder.stdout, 'data');
+  let released = false;
+  async function release() {
+    if (released) return;
+    released = true;
+    holder.stdin?.end();
+    await Promise.race([closed, sleep(1000).then(() => holder.kill('SIGKILL'))]);
+    await closed;
+  }
+  t.after(release);
+  return { release };
+}
+
+async function blockedOnParent(t: TestContext) {
+  const { s, parent } = await parented(t);
+  const gate = await holdDirGate(t, sessionDir(parent.id));
+  await send(s.id, 'normal', { id: parent.id });
+  await until(() => s.events().some((event) => event.type === 'run_end'));
+  const { pid } = running(s.status());
+  return { s, parent, pid, gate };
+}
+
+test('an error inside slopq after the parent message is saved sends one error report', async (t) => {
+  const { s, parent } = await parented(t);
+  s.env.SLOPQ_FAIL_ID = s.id;
+  s.preload(`import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+if (process.argv[2] === process.env.SLOPQ_FAIL_ID)
+  fs.writeFileSync(process.env.HOME + '/runner-pid', String(process.pid));
+const appendFileSync = fs.appendFileSync;
+fs.appendFileSync = (path, data, ...rest) => {
+  if (typeof path === 'string' && path.includes('/sessions/' + process.env.SLOPQ_FAIL_ID + '/events.jsonl') && typeof data === 'string' && data.includes('"type":"run_end"'))
+    throw new Error('injected event write failure');
+  return appendFileSync(path, data, ...rest);
+};
+syncBuiltinESMExports();`);
+  await send(s.id, 'task', { id: parent.id });
+  const pid = await runnerPid(s);
+  await waitGone(s, s.id, pid);
+  await idleOf(s, parent.id);
+  const reports = fromWorker(s, parent.id, s.id);
+  assert.equal(reports.length, 1);
+  assert.deepEqual(reports[0]?.role === 'user' && reports[0].sender, {
+    id: s.id,
+    reason: 'error',
+  });
+  assert.equal(firstText(reports[0]), 'injected event write failure');
+  assert.deepEqual(s.status(), { state: 'error', message: 'injected event write failure' });
+  assert.equal((await listSessions()).find((row) => row.id === s.id)?.state, 'error');
+});
+
+test('an uncaught error from an extension timer sends one error report', async (t) => {
+  const { s, parent } = await parented(t);
+  s.env.SLOPQ_FAIL_ID = s.id;
+  s.extension(
+    'ztimer.mjs',
+    failingExtension(`setTimeout(() => { throw new Error('timer boom'); }, 10);`),
+  );
+  await send(s.id, 'task', { id: parent.id });
+  const pid = await runnerPid(s);
+  await waitGone(s, s.id, pid);
+  await idleOf(s, parent.id);
+  const reports = fromWorker(s, parent.id, s.id);
+  assert.equal(reports.length, 1);
+  assert.deepEqual(reports[0]?.role === 'user' && reports[0].sender, {
+    id: s.id,
+    reason: 'error',
+  });
+  assert.equal(firstText(reports[0]), 'timer boom');
+  assert.deepEqual(s.status(), { state: 'error', message: 'timer boom' });
+  assert.equal((await listSessions()).find((row) => row.id === s.id)?.state, 'error');
+});
+
+test('an extension timer that throws at load time sends one report and does not loop', async (t) => {
+  const { s, parent } = await parented(t);
+  s.env.SLOPQ_FAIL_ID = s.id;
+  s.extension(
+    'zload.mjs',
+    `export default () => {};
+if (process.argv[2] === process.env.SLOPQ_FAIL_ID)
+  setTimeout(() => { throw new Error('load timer boom'); }, 0);`,
+  );
+  await send(s.id, 'task', { id: parent.id });
+  await errorOf(s, s.id);
+  await idleOf(s, parent.id);
+  const reports = fromWorker(s, parent.id, s.id);
+  assert.equal(reports.length, 1);
+  assert.deepEqual(reports[0]?.role === 'user' && reports[0].sender, {
+    id: s.id,
+    reason: 'error',
+  });
+  assert.equal(firstText(reports[0]), 'load timer boom');
+  assert.deepEqual(s.status(), { state: 'error', message: 'load timer boom' });
+  assert.equal(s.events().filter((event) => event.type === 'error').length, 1);
+});
+
+test('an unhandled rejection sends one error report', async (t) => {
+  const { s, parent } = await parented(t);
+  s.env.SLOPQ_FAIL_ID = s.id;
+  s.extension('zreject.mjs', failingExtension(`void Promise.reject(new Error('rejection boom'));`));
+  await send(s.id, 'task', { id: parent.id });
+  const pid = await runnerPid(s);
+  await waitGone(s, s.id, pid);
+  await idleOf(s, parent.id);
+  const reports = fromWorker(s, parent.id, s.id);
+  assert.equal(reports.length, 1);
+  assert.deepEqual(reports[0]?.role === 'user' && reports[0].sender, {
+    id: s.id,
+    reason: 'error',
+  });
+  assert.equal(firstText(reports[0]), 'rejection boom');
+  assert.deepEqual(s.status(), { state: 'error', message: 'rejection boom' });
+});
+
+test('SIGTERM during a model call exits with code 1 and leaves the run killed until resumed', async (t) => {
+  const { s, parent } = await parented(t);
+  s.env.SLOPQ_FAIL_ID = s.id;
+  s.extension(
+    'zhang.mjs',
+    failingExtension(`writeFileSync(process.env.HOME + '/model-call-started', '');`),
+  );
+  writeFileSync(
+    s.path('inbox/000-parent'),
+    JSON.stringify({ text: 'task', sender: { id: parent.id } }),
+  );
+  const lockFd = fs.openSync(s.path('lock'), 'a', 0o600);
+  try {
+    const runner = fileURLToPath(new URL('../packages/cli/bin/runner.ts', import.meta.url));
+    const child = cp.spawn(process.execPath, [runner, s.id], {
+      cwd: s.env.HOME,
+      env: s.env,
+      stdio: ['ignore', 'ignore', 'ignore', lockFd],
+    });
+    const closed = once(child, 'close');
+    await until(() => existsSync(s.file('model-call-started')));
+    assert.equal(s.status().owesReport, true);
+    child.kill('SIGTERM');
+    const [code, signal] = await closed;
+    assert.equal(signal, null);
+    assert.equal(code, 1);
+  } finally {
+    fs.closeSync(lockFd);
+  }
+  assert.equal(s.status().state, 'running');
+  assert.equal(s.status().owesReport, true);
+  assert.equal((await listSessions()).find((row) => row.id === s.id)?.state, 'killed');
+  rejects(s, /Previous run was killed/, s.id, ['last']);
+  assert.equal(fromWorker(s, parent.id, s.id).length, 0);
+  delete s.env.SLOPQ_FAIL_ID;
+  await send(s.id, 'continue');
+  await s.idle();
+  await idleOf(s, parent.id);
+  const reports = fromWorker(s, parent.id, s.id);
+  assert.equal(reports.length, 1);
+  assert.deepEqual(reports[0]?.role === 'user' && reports[0].sender, {
+    id: s.id,
+    reason: 'stop',
+  });
+  assert.equal(firstText(reports[0]), 'continue');
+  assert.match(
+    s.events().find((event) => event.type === 'error')?.message ?? '',
+    /Previous run was killed/,
+  );
+});
+
+for (const [label, wrapper] of [
+  ['without wrapper', undefined],
+  ['with wrapper', ['/bin/sh', '-c', '"$@"', 'wrapper']],
+] as const) {
+  test(`SIGTERM kills a running bash tool ${label} and leaves the run killed`, async (t) => {
+    const s = session(t);
+    withEnv(t, s.env);
+    const parent = await createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
+    const worker = await createSession(
+      { agent: 'worker', model: 'faux/faux-1', cwd: s.env.HOME },
+      parent,
+    );
+    if (wrapper) s.settings({ bash: { wrapper } });
+    s.env.NODE_OPTIONS = `--import=${new URL('./support/tools-fixture.ts', import.meta.url)}`;
+    const command = `trap '' INT TERM; sleep 20 & echo "$$ $!" > pids; wait`;
+    await send(worker.id, JSON.stringify(fauxToolCall('bash', { command })), { id: parent.id });
+    const pidsFile = join(s.env.HOME, 'pids');
+    await until(() => existsSync(pidsFile) && readFileSync(pidsFile, 'utf8').includes('\n'));
+    const [shell, child] = readFileSync(pidsFile, 'utf8').trim().split(' ').map(Number);
+    const { pid } = running(s.json(worker.id, 'status'));
+    try {
+      process.kill(pid, 'SIGTERM');
+      await waitGone(s, worker.id, pid);
+      assert.ok(!existsSync(`/proc/${shell}`));
+      await until(() => !existsSync(`/proc/${child}`), 1000);
+      assert.equal(s.json(worker.id, 'status').state, 'running');
+      assert.equal(s.json(worker.id, 'status').owesReport, true);
+      assert.equal((await listSessions()).find((row) => row.id === worker.id)?.state, 'killed');
+      assert.equal(fromWorker(s, parent.id, worker.id).length, 0);
+    } finally {
+      for (const target of [-shell, shell, child]) {
+        try {
+          process.kill(target, 'SIGKILL');
+        } catch {}
+      }
+    }
+  });
+}
+
+test('SIGTERM while waiting for the parent gate leaves the report owed until the next send', async (t) => {
+  const { s, parent, pid, gate } = await blockedOnParent(t);
+  process.kill(pid, 'SIGTERM');
+  await until(() => !existsSync(`/proc/${pid}`));
+  await gate.release();
+  assert.equal(s.json(s.id, 'status').state, 'running');
+  assert.equal(s.json(s.id, 'status').owesReport, true);
+  assert.equal((await listSessions()).find((row) => row.id === s.id)?.state, 'killed');
+  assert.equal(fromWorker(s, parent.id, s.id).length, 0);
+  await send(s.id, 'continue');
+  await s.idle();
+  await idleOf(s, parent.id);
+  const reports = fromWorker(s, parent.id, s.id);
+  assert.equal(reports.length, 1);
+  assert.deepEqual(reports[0]?.role === 'user' && reports[0].sender, {
+    id: s.id,
+    reason: 'stop',
+  });
+  assert.equal(firstText(reports[0]), 'continue');
+});
+
+test('a message sent during a delayed replacement start runs once without another send', async (t) => {
+  const { s, parent } = await parented(t);
+  s.env.SLOPQ_FAIL_ID = s.id;
+  s.extension('zlatefail.mjs', failWhenFile('fail-now'));
+  s.preload(`import { writeFileSync } from 'node:fs';
+if (process.argv[3] === 'handover') {
+  writeFileSync(process.env.HOME + '/replacement-started', '');
+  const deadline = Date.now() + 400;
+  while (Date.now() < deadline) {}
+}`);
+  const gate = await holdDirGate(t, sessionDir(parent.id));
+  await send(s.id, 'normal', { id: parent.id });
+  await until(() => s.events().some((event) => event.type === 'run_end'));
+  s.hold('fail-now');
+  await s.wait('replacement-started');
+  s.release('fail-now');
+  assert.equal((await listSessions()).find((row) => row.id === s.id)?.state, 'running');
+  const during = await send(s.id, 'during');
+  assert.ok(during);
+  assert.deepEqual(s.pending(), [during]);
+  await gate.release();
+  await s.idle();
+  const users = s.messages().filter((message) => message.role === 'user');
+  assert.equal(users.filter((message) => firstText(message) === 'during').length, 1);
+  assert.deepEqual(users.map(firstText), ['normal', 'during']);
+  assert.equal(s.events().filter((event) => event.type === 'run_start').length, 2);
+  assert.equal(existsSync(join(sessionDir(s.id), 'handover')), false);
+  await idleOf(s, parent.id);
+  assert.equal(fromWorker(s, parent.id, s.id).length, 1);
+  assert.deepEqual(s.status(), { state: 'idle' });
+});
+
+test('a torn last line in messages.jsonl does not lose the owed report', async (t) => {
+  const { s, parent } = await parented(t);
+  s.hold('tool');
+  await send(s.id, 'tool', { id: parent.id });
+  await s.wait('tool-ready');
+  const { pid } = running(s.status());
+  process.kill(pid, 'SIGKILL');
+  await until(() => !existsSync(`/proc/${pid}`) && s.unlocked(s.id));
+  appendFileSync(s.path('messages.jsonl'), Buffer.from('{"torn":"😀').subarray(0, -1));
+  s.release('tool');
+  await send(s.id, 'continue');
+  await s.idle();
+  await idleOf(s, parent.id);
+  const reports = fromWorker(s, parent.id, s.id);
+  assert.equal(reports.length, 1);
+  assert.deepEqual(reports[0]?.role === 'user' && reports[0].sender, {
+    id: s.id,
+    reason: 'stop',
+  });
+  assert.equal(firstText(reports[0]), 'continue');
+  assert.deepEqual(s.status(), { state: 'idle' });
+});
+
+test('normal, interrupted and model-error worker reports are unchanged', async (t) => {
+  const { s, parent } = await parented(t);
+  await send(s.id, 'normal', { id: parent.id });
+  await s.idle();
+  await idleOf(s, parent.id);
+  assert.deepEqual(s.status(), { state: 'idle' });
+  assert.deepEqual(
+    fromWorker(s, parent.id, s.id).map(
+      (message) => message.role === 'user' && [firstText(message), message.sender?.reason],
+    ),
+    [['normal', 'stop']],
+  );
+
+  await send(s.id, 'live-long', { id: parent.id });
+  await s.idle();
+  await idleOf(s, parent.id);
+  assert.deepEqual(
+    fromWorker(s, parent.id, s.id)
+      .slice(-1)
+      .map((message) => message.role === 'user' && [firstText(message), message.sender?.reason]),
+    [['live failed', 'error']],
+  );
+  assert.deepEqual(s.status(), { state: 'idle' });
+
+  s.hold('tool');
+  await send(s.id, 'tool', { id: parent.id });
+  await s.wait('tool-ready');
+  s.ok(['interrupt', s.id]);
+  await s.wait('aborted');
+  s.release('tool');
+  await s.idle();
+  await idleOf(s, parent.id);
+  assert.deepEqual(s.status(), { state: 'idle' });
+  assert.deepEqual(
+    fromWorker(s, parent.id, s.id).map(
+      (message) => message.role === 'user' && [firstText(message), message.sender?.reason],
+    ),
+    [
+      ['normal', 'stop'],
+      ['live failed', 'error'],
+      ['', 'aborted'],
+    ],
+  );
+});
+
+test('a user message to a worker that owes nothing sends no report', async (t) => {
+  const { s, parent } = await parented(t);
+  await send(s.id, 'direct');
+  await s.idle();
+  assert.equal(s.messages().length, 2);
+  assert.equal(fromWorker(s, parent.id, s.id).length, 0);
+  assert.deepEqual(s.status(), { state: 'idle' });
+});
+
+test('two parent messages in one drain send one report', async (t) => {
+  const { s, parent } = await parented(t);
+  s.hold('tool');
+  await send(s.id, 'tool', { id: parent.id });
+  await s.wait('tool-ready');
+  const second = await send(s.id, 'second', { id: parent.id });
+  await s.wait(`steer-${second}`);
+  s.release('tool');
+  await s.idle();
+  await idleOf(s, parent.id);
+  const reports = fromWorker(s, parent.id, s.id);
+  assert.equal(reports.length, 1);
+  assert.deepEqual(reports[0]?.role === 'user' && reports[0].sender, {
+    id: s.id,
+    reason: 'stop',
+  });
+  assert.deepEqual(
+    s
+      .messages()
+      .filter((message) => message.role === 'user')
+      .map(firstText),
+    ['tool', 'second'],
+  );
+});
+
+test('a report to a deleted parent forgets the debt and keeps the first error', async (t) => {
+  const { s, parent } = await parented(t);
+  s.env.SLOPQ_FAIL_ID = s.id;
+  s.extension(
+    'ztimer.mjs',
+    failingExtension(`setTimeout(() => { throw new Error('timer boom'); }, 10);`),
+  );
+  rmSync(sessionDir(parent.id), { recursive: true, force: true });
+  await send(s.id, 'task', { id: parent.id });
+  const pid = await runnerPid(s);
+  await waitGone(s, s.id, pid);
+  assert.deepEqual(s.status(), {
+    state: 'error',
+    message: 'timer boom',
+  });
+});
+
+test('two user messages in a row to a worker whose parent is gone end idle', async (t) => {
+  const { s, parent } = await parented(t);
+  s.hold('tool');
+  await send(s.id, 'tool', { id: parent.id });
+  await s.wait('tool-ready');
+  const { pid } = running(s.status());
+  process.kill(pid, 'SIGKILL');
+  await until(() => !existsSync(`/proc/${pid}`) && s.unlocked(s.id));
+  s.release('tool');
+  rmSync(sessionDir(parent.id), { recursive: true, force: true });
+  await send(s.id, 'one');
+  await until(() => {
+    try {
+      return (
+        s.json(s.id, 'status').state !== 'running' &&
+        s.unlocked(s.id) &&
+        s.messages().filter((message) => message.role === 'user').length >= 2
+      );
+    } catch {
+      return false;
+    }
+  }, 5000);
+  assert.deepEqual(s.status(), { state: 'idle' });
+  await send(s.id, 'two');
+  await s.idle();
+  assert.deepEqual(s.status(), { state: 'idle' });
+  assert.deepEqual(
+    s
+      .messages()
+      .filter((message) => message.role === 'user')
+      .map(firstText),
+    ['tool', 'one', 'two'],
+  );
+  assert.equal(
+    s
+      .events()
+      .some((event) => event.type === 'error' && /Unknown session/.test(event.message ?? '')),
+    false,
+  );
+});
+
+test('an undeliverable report to an existing parent stays owed in the error status', async (t) => {
+  const { s, parent } = await parented(t);
+  s.hold('tool');
+  await send(s.id, 'tool', { id: parent.id });
+  await s.wait('tool-ready');
+  const { pid } = running(s.status());
+  process.kill(pid, 'SIGKILL');
+  await until(() => !existsSync(`/proc/${pid}`) && s.unlocked(s.id));
+  s.release('tool');
+  rmSync(join(sessionDir(parent.id), 'inbox'), { recursive: true, force: true });
+  await send(s.id, 'continue');
+  await until(() => {
+    try {
+      const status = s.status();
+      return (
+        status.state !== 'running' &&
+        s.unlocked(s.id) &&
+        s.messages().filter((message) => message.role === 'user').length >= 2
+      );
+    } catch {
+      return false;
+    }
+  }, 5000);
+  const status = s.status();
+  assert.equal(status.state, 'error');
+  assert.match(status.state === 'error' ? (status.message ?? '') : '', /ENOENT/);
+  assert.equal(status.owesReport, true);
+});
+
+test('a kill between the message and the debt write keeps the report owed', async (t) => {
+  const { s, parent } = await parented(t);
+  s.env.SLOPQ_FAIL_ID = s.id;
+  s.env.SLOPQ_PARENT_ID = parent.id;
+  s.preload(`import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const appendFileSync = fs.appendFileSync;
+let killed = false;
+fs.appendFileSync = (path, data, ...rest) => {
+  const result = appendFileSync(path, data, ...rest);
+  if (!killed && process.argv[2] === process.env.SLOPQ_FAIL_ID && typeof path === 'string' && path.endsWith('/messages.jsonl') && typeof data === 'string' && data.includes('"sender":{"id":"' + process.env.SLOPQ_PARENT_ID + '"')) {
+    killed = true;
+    process.kill(process.pid, 'SIGKILL');
+  }
+  return result;
+};
+syncBuiltinESMExports();`);
+  const request = await send(s.id, 'task', { id: parent.id });
+  let pid = 0;
+  await until(() => {
+    try {
+      const status = s.json(s.id, 'status');
+      if (status.state !== 'running') return false;
+      pid = status.pid;
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  await waitGone(s, s.id, pid);
+  assert.ok(request);
+  assert.ok(s.pending().includes(request));
+  await send(s.id, 'continue');
+  await s.idle();
+  await idleOf(s, parent.id);
+  const reports = fromWorker(s, parent.id, s.id);
+  assert.equal(reports.length, 1);
+  assert.deepEqual(reports[0]?.role === 'user' && reports[0].sender, {
+    id: s.id,
+    reason: 'stop',
+  });
+  assert.equal(firstText(reports[0]), 'continue');
+  assert.deepEqual(s.status(), { state: 'idle' });
+});
+
+test('a late timer after the run exits the runner without a replacement', async (t) => {
+  const { s, parent } = await parented(t);
+  s.env.SLOPQ_FAIL_ID = s.id;
+  s.extension(
+    'zlate.mjs',
+    `import { writeFileSync } from 'node:fs';
+export default api => api.on('beforeModelCall', async (_input, ctx) => {
+  if (ctx.session.id !== process.env.SLOPQ_FAIL_ID) return;
+  writeFileSync(process.env.HOME + '/runner-pid', String(process.pid));
+  setInterval(() => { throw new Error('late timer'); }, 1000);
+});`,
+  );
+  await send(s.id, 'quick');
+  await s.idle();
+  const pid = await runnerPid(s);
+  await waitGone(s, s.id, pid, 5000);
+  assert.deepEqual(s.status(), { state: 'idle' });
+  assert.equal(fromWorker(s, parent.id, s.id).length, 0);
+});
+
+test('clear drops an owed report', async (t) => {
+  const { s, parent } = await parented(t);
+  s.hold('tool');
+  await send(s.id, 'tool', { id: parent.id });
+  await s.wait('tool-ready');
+  const { pid } = running(s.status());
+  assert.equal(s.status().owesReport, true);
+  process.kill(pid, 'SIGKILL');
+  await until(() => !existsSync(`/proc/${pid}`) && s.unlocked(s.id));
+  s.release('tool');
+  s.ok(['clear', s.id]);
+  assert.deepEqual(s.status(), { state: 'idle' });
+  await send(s.id, 'after clear');
+  await s.idle();
+  assert.equal(fromWorker(s, parent.id, s.id).length, 0);
+  assert.deepEqual(s.status(), { state: 'idle' });
 });

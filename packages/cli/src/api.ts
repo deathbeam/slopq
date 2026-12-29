@@ -24,6 +24,7 @@ import {
   send,
   wait,
 } from './runner.ts';
+import { type SearchResult, searchSessions } from './search.ts';
 import {
   clearSessionData,
   createSession,
@@ -70,6 +71,8 @@ export interface ListSessionsOptions {
   before?: number;
   signal?: AbortSignal;
 }
+
+export type { SearchMatch, SearchResult } from './search.ts';
 
 export interface SendOptions {
   /** Image paths relative to the session cwd when scoped, else the process cwd, or image bytes. */
@@ -199,7 +202,9 @@ async function* watchSession(
     stateDue = Date.now() + statePollMs;
     const read = readSessionState(session, { nonblocking: true, signal: stopSignal })
       .then((next) => {
-        if (stateRead === read && next !== undefined) state = next;
+        if (stateRead !== read) return;
+        if (next !== undefined) state = next;
+        else if (state === undefined) stateDue = Date.now() + logPollMs;
       })
       .catch(() => {
         if (stateRead !== read || stopSignal.aborted || state !== undefined) return;
@@ -519,6 +524,15 @@ export function createSlopq(session?: SessionConfig | Session) {
         after,
         before,
         signal,
+      });
+    },
+    async search(
+      text: string,
+      { cwd, ...options }: ListSessionsOptions = {},
+    ): Promise<SearchResult[]> {
+      return searchSessions(text, persistentParent()?.id, {
+        ...options,
+        cwd: cwd === undefined ? undefined : resolveDirectory(cwd),
       });
     },
     /** Reads a session's metadata, enforcing the client's parent scope. */

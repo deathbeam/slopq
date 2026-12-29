@@ -171,14 +171,16 @@ test('ls leaves session files unchanged and probes only running or pending sessi
   assert.deepEqual(snapshot(), before);
 });
 
-test('ls shows error for a running status with no lock and does not create the lock', async (t) => {
-  const { path } = localHome(t);
+test('ls shows killed for a running status with no lock and does not create the lock', async (t) => {
+  const { ok, path } = localHome(t);
   const id = (await createUsedSession({ model: 'faux/faux-1' })).id;
   writeFileSync(
     path(id, 'status.json'),
     JSON.stringify({ state: 'running', runId: 'stale', pid: 999999 }),
   );
-  assert.equal((await listSessions()).find((row) => row.id === id)?.state, 'error');
+  assert.equal((await listSessions()).find((row) => row.id === id)?.state, 'killed');
+  assert.match(ok(['ls', '--state', 'killed']), new RegExp(id));
+  assert.equal(ok(['ls', '--state', 'error']), '');
   assert.ok(!existsSync(path(id, 'lock')));
 });
 
@@ -255,7 +257,10 @@ test('ls filters by cwd and state for API and CLI and validates before listing',
   const badState = cli(['ls', '--state', 'bogus']);
   assert.equal(badState.status, 1);
   assert.equal(badState.stdout, '');
-  assert.match(badState.stderr, /Allowed choices are running, pending, waiting, idle, error/);
+  assert.match(
+    badState.stderr,
+    /Allowed choices are running, pending, waiting, idle, error, killed/,
+  );
   for (const args of [
     ['ls', 'extra'],
     ['ls', '--bogus'],
@@ -699,7 +704,7 @@ test('pending input protects error and stale-running trees in date filters', asy
       utimesSync(path(root.id, name), old, old);
     assert.equal((await slopq.ls({ before: cutoff, parent: root.id })).length, 0);
     assert.equal((await slopq.ls({ after: cutoff, parent: root.id })).length, 1);
-    assert.equal((await slopq.ls({ parent: root.id }))[0].state, 'error');
+    assert.equal((await slopq.ls({ parent: root.id }))[0].state, index === 0 ? 'error' : 'killed');
   }
 });
 

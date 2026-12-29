@@ -104,12 +104,13 @@ test('selected worker keeps an old parent visible and opens its worker list', ()
   assert.deepEqual(treeIds(workers.tree), ['worker', 'nested']);
 });
 
-test('worker summary counts running, waiting, pending and failed and sorts active first', () => {
+test('worker summary counts running, waiting, pending, failed and killed and sorts active first', () => {
   const rows = [
     session('root'),
     session('w-idle', { parentId: 'root', activity: now - 100 }),
     session('w-old-running', { parentId: 'root', state: 'running', activity: now - 5000 }),
     session('w-failed', { parentId: 'root', state: 'error', activity: now - 10 }),
+    session('w-killed', { parentId: 'root', state: 'killed', activity: now - 20 }),
     session('w-waiting', { parentId: 'root', state: 'waiting', activity: now - 200 }),
     session('w-pending', { parentId: 'root', state: 'pending', activity: now - 50 }),
     session('w-newest-idle', { parentId: 'root', activity: now - 1 }),
@@ -117,16 +118,18 @@ test('worker summary counts running, waiting, pending and failed and sorts activ
   const sidebar = buildSidebar(rows, 'root', now);
   const workers = sidebar.workersByRoot.get('root');
   assert.ok(workers);
-  assert.equal(workers.summary, '6 workers, 1 running, 1 waiting, 1 pending, 1 failed');
+  assert.equal(workers.summary, '7 workers, 1 running, 1 waiting, 1 pending, 1 failed, 1 killed');
   assert.deepEqual(treeIds(workers.tree), [
     'w-pending',
     'w-waiting',
     'w-old-running',
     'w-newest-idle',
     'w-failed',
+    'w-killed',
     'w-idle',
   ]);
   assert.equal(workers.tree.find((worker) => worker.id === 'w-failed')?.displayState, 'error');
+  assert.equal(workers.tree.find((worker) => worker.id === 'w-killed')?.displayState, 'killed');
 });
 
 test('project rows get a dot only for meaningful state, including active workers', () => {
@@ -137,6 +140,8 @@ test('project rows get a dot only for meaningful state, including active workers
     session('child', { cwd: '/c', parentId: 'parent', state: 'running' }),
     session('error-parent', { cwd: '/d', state: 'idle' }),
     session('error-child', { cwd: '/d', parentId: 'error-parent', state: 'error' }),
+    session('killed-parent', { cwd: '/e', state: 'idle' }),
+    session('killed-child', { cwd: '/e', parentId: 'killed-parent', state: 'killed' }),
   ];
   const sidebar = buildSidebar(rows, null, now);
   const all = new Map(
@@ -146,6 +151,7 @@ test('project rows get a dot only for meaningful state, including active workers
   assert.equal(all.has('failed'), false);
   assert.equal(all.get('parent'), 'running');
   assert.equal(all.get('error-parent'), 'error');
+  assert.equal(all.get('killed-parent'), 'killed');
   assert.equal(sidebar.workersByRoot.get('parent')?.summary, '1 worker, 1 running');
   assert.equal(sidebar.workersByRoot.has('idle'), false);
 });
@@ -431,6 +437,11 @@ test('hidden empty sessions do not count towards newest five or Show more', () =
 
 test('stateView maps session states for markers', () => {
   assert.deepEqual(stateView('error'), { marker: 'failed', label: 'failed', tone: 'error' });
+  assert.deepEqual(stateView('killed'), {
+    marker: 'failed',
+    label: 'killed',
+    tone: 'error',
+  });
   assert.deepEqual(stateView('running'), { marker: 'running', label: 'running', tone: 'running' });
   assert.deepEqual(stateView('sideways'), {
     marker: 'pending',

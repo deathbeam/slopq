@@ -1,7 +1,17 @@
-import { buildSidebar, formatRelativeTime, groupEntries } from '/sessions.js';
-import { closeMobile, openNewPanel, selectSession, store, useStore } from '/state.js';
+import { buildSidebar, formatRelativeTime, groupEntries, stateView } from '/sessions.js';
+import {
+  api,
+  closeMobile,
+  messageOf,
+  openNewPanel,
+  selectSession,
+  store,
+  useStore,
+} from '/state.js';
 import { Creature, Icon, Marker, html } from '/ui.js';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+
+const emptySearch = { text: '', results: [], error: '' };
 
 function TreeRow({ node }) {
   const selected = Boolean(node.selected);
@@ -80,6 +90,16 @@ export function Sidebar() {
   const [showAll, setShowAll] = useState(new Set());
   const [openSessions, setOpenSessions] = useState(new Set());
   const [otherOpen, setOtherOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [search, setSearch] = useState(emptySearch);
+  const [retry, setRetry] = useState(0);
+  const trimmed = query.trim();
+  const searching = trimmed !== '';
+  const complete = search.text === trimmed;
+  const treeScroll = useRef(0);
+  const searchSelection = useRef(selectedId);
+  const searchResults = search.results.slice(0, 100);
+  const hasMore = search.results.length > searchResults.length;
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 30000);
     return () => clearInterval(timer);
@@ -101,15 +121,10 @@ export function Sidebar() {
       sidebar?.querySelector('button')
     )?.focus();
     function onKey(event) {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        closeMobile();
-        return;
-      }
       if (event.key !== 'Tab' || !sidebar) return;
-      const focusable = [...sidebar.querySelectorAll('button:not(:disabled)')].filter(
-        (element) => element.getClientRects().length > 0,
-      );
+      const focusable = [
+        ...sidebar.querySelectorAll('button:not(:disabled), input:not(:disabled)'),
+      ].filter((element) => element.getClientRects().length > 0);
       if (focusable.length === 0) return;
       const first = focusable[0];
       const last = focusable.at(-1);
@@ -125,6 +140,23 @@ export function Sidebar() {
     return () => document.removeEventListener('keydown', onKey);
   }, [mobileOpen]);
   useEffect(() => {
+    function onKey(event) {
+      if (event.key !== 'Escape' || event.isComposing) return;
+      const sidebar = document.getElementById('sidebar');
+      const input = sidebar?.querySelector('.search-input');
+      if (input?.value.trim() && sidebar.contains(document.activeElement)) {
+        event.preventDefault();
+        if (document.activeElement !== input) input?.focus();
+        setQuery('');
+      } else if (mobileOpen) {
+        event.preventDefault();
+        closeMobile();
+      }
+    }
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [mobileOpen]);
+  useEffect(() => {
     const media = matchMedia('(min-width: 761px)');
     function onChange(event) {
       if (event.matches) closeMobile();
@@ -132,6 +164,40 @@ export function Sidebar() {
     media.addEventListener('change', onChange);
     return () => media.removeEventListener('change', onChange);
   }, []);
+  function changeQuery(value) {
+    const nav = document.getElementById('sessions');
+    if (nav && value.trim() && !searching) treeScroll.current = nav.scrollTop;
+    setQuery(value);
+  }
+  useEffect(() => {
+    if (!trimmed) {
+      setSearch(emptySearch);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const url = `/api/search?q=${encodeURIComponent(trimmed)}`;
+        const results = await api('GET', url, undefined, { signal: controller.signal });
+        if (!controller.signal.aborted)
+          setSearch({ text: trimmed, results: results ?? [], error: '' });
+      } catch (error) {
+        if (!controller.signal.aborted)
+          setSearch({ text: trimmed, results: [], error: messageOf(error) });
+      }
+    }, 200);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [trimmed, disconnected, retry]);
+  useLayoutEffect(() => {
+    const nav = document.getElementById('sessions');
+    if (nav) nav.scrollTop = searching ? 0 : treeScroll.current;
+    if (searching) searchSelection.current = selectedId;
+    else if (nav && selectedId !== searchSelection.current)
+      nav.querySelector('.tree-row.selected')?.scrollIntoView({ block: 'nearest' });
+  }, [searching]);
   const orderRef = useRef();
   const sidebar = buildSidebar(sessions.rows, selectedId, now, orderRef.current);
   orderRef.current = sidebar.memory;
@@ -186,24 +252,31 @@ export function Sidebar() {
       projects: new Set([...memory.projects].filter((cwd) => cwd !== group.cwd)),
     };
   }
-  function treeNode(row, depth, worker = false) {
+  function treeNode(row, depth, worker = false, flat = false) {
     const task = (row.prompt || '').trim() || 'New session';
-    const workers = worker ? undefined : sidebar.workersByRoot.get(row.id);
-    const children = (worker ? row.children : (workers?.tree ?? [])).map((child) =>
-      treeNode(child, depth + 1, true),
-    );
+    const workers = worker || flat ? undefined : sidebar.workersByRoot.get(row.id);
+    const children = flat
+      ? []
+      : (worker ? row.children : (workers?.tree ?? [])).map((child) =>
+          treeNode(child, depth + 1, true),
+        );
     const agent = row.agent || 'default';
+    const excerpt =
+      flat && (row.match !== 'title' || row.excerpt?.startsWith('…')) ? row.excerpt : null;
+    const project = flat ? (row.cwd || '').split(/[\\/]/).filter(Boolean).pop() : '';
+    const displayState =
+      row.displayState ?? (flat && stateView(row.state)?.marker ? row.state : undefined);
     return {
       key: row.id,
       id: row.id,
       depth,
-      rowClass: worker ? 'worker' : 'session',
+      rowClass: `${worker ? 'worker' : 'session'}${flat ? ' result-row' : ''}`,
       marker: children.length > 0 ? 'arrow' : null,
       agent,
-      label: worker
-        ? html`<span class="worker-task">${task}</span>`
-        : html`<span class="session-title">${task}</span>`,
-      title: `${agent}: ${task}`,
+      label: html`<span class=${worker ? 'worker-task' : 'session-title'}>${task}</span>${
+          excerpt ? html`<span class="worker-task">${excerpt}</span>` : null
+        }`,
+      title: `${agent}: ${project ? `${project} — ` : ''}${task}`,
       selected: row.id === selectedId,
       expanded: openSessions.has(row.id),
       children,
@@ -213,8 +286,8 @@ export function Sidebar() {
             ? `${children.length} nested ${children.length === 1 ? 'worker' : 'workers'}`
             : workers.summary
           : undefined,
-      right: row.displayState
-        ? html`<${Marker} state=${row.displayState} />`
+      right: displayState
+        ? html`<${Marker} state=${displayState} />`
         : html`<span class="session-time">${formatRelativeTime(row.activity, now)}</span>`,
       onToggle: () => toggleIn(setOpenSessions, row.id),
       onSelect: () => selectSession(row.id),
@@ -271,6 +344,33 @@ export function Sidebar() {
       right: html`<span class="project-trail"><span>${sidebar.otherProjects.length}</span></span>`,
     });
   }
+  function renderSearch() {
+    const note = search.error
+      ? html`<li class="search-note search-error" role="alert">${search.error}</li>`
+      : search.results.length
+        ? null
+        : html`<li class="search-note">No matches</li>`;
+    return html`<ul
+      class=${`tree-list search-results${complete ? '' : ' dimmed'}`}
+      aria-busy=${complete ? 'false' : 'true'}
+    >
+      ${searchResults.map((result) => {
+        const live = sessions.rows.get(result.id);
+        return html`<${TreeRow}
+          key=${result.id}
+          node=${treeNode(live ? { ...result, ...live } : result, 0, Boolean(result.parentId), true)}
+        />`;
+      })}
+      ${complete ? note : null}
+      ${
+        hasMore
+          ? html`<li class="search-note">
+              Showing first 100 results. Refine the search to see more.
+            </li>`
+          : null
+      }
+    </ul>`;
+  }
   return html`<aside
     class=${`sidebar${mobileOpen ? ' open' : ''}`}
     id="sidebar"
@@ -291,10 +391,37 @@ export function Sidebar() {
       <span class="tree-marker"><${Icon} name="plus" /></span>
       <span class="tree-label">New session</span>
     </button>
+    <label class="tree-row search-row">
+      <span class="tree-marker"><${Icon} name="search" /></span>
+      <input
+        type="search"
+        class="search-input"
+        placeholder="Search"
+        aria-label="Search sessions"
+        autocomplete="off"
+        value=${query}
+        onInput=${(event) => changeQuery(event.currentTarget.value)}
+        onKeyDown=${(event) => {
+          if (event.key !== 'Enter' || event.isComposing) return;
+          if (search.error && complete) {
+            event.preventDefault();
+            setRetry((value) => value + 1);
+            return;
+          }
+          if (!complete || !search.results.length) return;
+          event.preventDefault();
+          selectSession(search.results[0].id);
+        }}
+      />
+    </label>
     <nav class="tree" id="sessions" aria-label="Projects and sessions">
-      <ul class="tree-list">
-        ${tree.map((node) => html`<${TreeRow} key=${node.key} node=${node} />`)}
-      </ul>
+      ${
+        searching
+          ? renderSearch()
+          : html`<ul class="tree-list">
+              ${tree.map((node) => html`<${TreeRow} key=${node.key} node=${node} />`)}
+            </ul>`
+      }
     </nav>
   </aside>`;
 }

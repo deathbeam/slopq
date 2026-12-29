@@ -222,7 +222,7 @@ function settleStopped(state: State, time: number | undefined, output = 'Run fai
   return changed;
 }
 
-function settleCrashed(state: State, time: number | undefined, output?: string) {
+function settleUnfinished(state: State, time: number | undefined, output?: string) {
   const settled = settleStopped(state, time, output);
   return dropLive(state) || settled;
 }
@@ -357,7 +357,7 @@ function applyEvent(state: State, event: SessionEvent) {
       break;
     }
     case 'error': {
-      if (event.runId) settleCrashed(state, time, event.message || 'Run failed');
+      if (event.runId) settleUnfinished(state, time, event.message || 'Run failed');
       else settleNotices(state, time);
       noticeRow(state, 'error', event.message ?? 'Unknown error', 'failed', time);
       break;
@@ -522,10 +522,15 @@ function applyUpdate(state: State, update: SessionUpdate) {
   if (update.type === 'state') {
     const changed = state.sessionState !== update.state;
     state.sessionState = update.state;
-    const settled = update.state === 'error' && settleCrashed(state, undefined);
+    const settled =
+      (update.state === 'error' || update.state === 'killed') && settleUnfinished(state, undefined);
     return changed || settled;
   }
   return false;
+}
+
+function imagePlaceholder(number: number) {
+  return `[image ${number}]`;
 }
 
 export function createTranscript(): Transcript {
@@ -562,6 +567,20 @@ export function createTranscript(): Transcript {
       return applyUpdate(state, update);
     },
   };
+}
+
+/** Stores an image under the next number and returns its placeholder text. */
+export function addImage<T>(images: Map<number, T>, image: T) {
+  const number = images.size + 1;
+  images.set(number, image);
+  return imagePlaceholder(number);
+}
+
+/** Images whose placeholder is still in the text. */
+export function imagesInText<T>(text: string, images: ReadonlyMap<number, T>): T[] {
+  return [...images]
+    .filter(([number]) => text.includes(imagePlaceholder(number)))
+    .map(([, image]) => image);
 }
 
 /** User and worker messages and dividers end the current agent turn. */

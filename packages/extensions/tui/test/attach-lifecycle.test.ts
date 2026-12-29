@@ -1211,7 +1211,14 @@ test('PTY help lists the attach commands', async (t) => {
       .filter((line) => /^\/\S/.test(line))
       .map((line) => line.split(/\s+/)[0]);
   }
-  assert.deepEqual(commandNames(sessions), ['/new', '/last', '/ls', '/interrupt', '/clear']);
+  assert.deepEqual(commandNames(sessions), [
+    '/new',
+    '/last',
+    '/ls',
+    '/search',
+    '/interrupt',
+    '/clear',
+  ]);
   assert.deepEqual(commandNames(agents), [
     '/agents',
     '/prompt',

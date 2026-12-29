@@ -4,6 +4,7 @@ const STATE_TABLE = {
   waiting: { marker: 'waiting', label: 'waiting', tone: 'waiting' },
   pending: { marker: 'pending', label: 'pending', tone: 'pending' },
   error: { marker: 'failed', label: 'failed', tone: 'error' },
+  killed: { marker: 'failed', label: 'killed', tone: 'error' },
 };
 
 export function stateView(state) {
@@ -14,7 +15,7 @@ export function stateView(state) {
 export const recentWindowMs = 7 * 24 * 60 * 60 * 1000;
 const projectSessionLimit = 5;
 const activeStates = new Set(['running', 'waiting', 'pending']);
-const meaningfulStates = new Set([...activeStates, 'error']);
+const meaningfulStates = new Set([...activeStates, 'error', 'killed']);
 const stateOrder = [...meaningfulStates];
 
 function pathParts(cwd) {
@@ -243,7 +244,7 @@ export function buildSidebar(
     nextWorkers.set(root.id, ordered);
     const byWorkerId = new Map(descendants.map((item) => [item.session.id, item]));
     const workers = ordered.map((id) => byWorkerId.get(id)).filter(Boolean);
-    const counts = { running: 0, waiting: 0, pending: 0, error: 0 };
+    const counts = { running: 0, waiting: 0, pending: 0, error: 0, killed: 0 };
     for (const item of workers) {
       if (item.session.state in counts) counts[item.session.state]++;
     }

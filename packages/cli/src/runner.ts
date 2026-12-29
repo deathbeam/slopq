@@ -79,7 +79,7 @@ async function ownerHeld(dir: string, lock: Lock) {
 
 async function marker(dir: string, state: SessionState, pending: string[]) {
   const events = await stat(join(dir, 'events.jsonl'));
-  // Runs and clear append events; inbox IDs mark queued requests; state marks crashes.
+  // Runs and clear append events; inbox IDs mark queued requests; state marks killed runs.
   return JSON.stringify([state, events.size, events.mtimeMs, pending]);
 }
 
@@ -91,7 +91,7 @@ function observe(dir: string, signal?: AbortSignal, expected?: string) {
       signal?.throwIfAborted();
       const current = readStatus(dir);
       if (current.state === 'error') throw new Error(current.message || 'Runner failed');
-      if (current.state === 'running') throw new Error('Previous run crashed');
+      if (current.state === 'running') throw new Error('Previous run was killed');
       if (inbox(dir).length) throw new Error('Queued messages are not being processed');
       if (expected && (await marker(dir, current.state, [])) !== expected) return false;
       const { record, torn } = await lastMessage(join(dir, 'messages.jsonl'), signal);
@@ -133,7 +133,7 @@ async function readState(dir: string, options: DirLockOptions): Promise<StateRea
       const state = deriveState(current, pending);
       if (state === 'idle' || state === 'error') return { state, pending, owned: false };
       const owned = await ownerHeld(dir, lock);
-      return { state: current.state === 'running' && !owned ? 'error' : state, pending, owned };
+      return { state: current.state === 'running' && !owned ? 'killed' : state, pending, owned };
     },
     options,
   );
@@ -206,7 +206,8 @@ async function readSessionStates(
       const reading = await readState(sessionDir(session.id), options);
       if (!reading) return undefined;
       const { state: current, pending, owned } = reading;
-      const active = current !== 'error' && (owned || activeWorkers.has(session.id));
+      const active =
+        current !== 'error' && current !== 'killed' && (owned || activeWorkers.has(session.id));
       const state = deriveWaiting(current, active);
       rows.push({ session, state, pending });
       if (session.parentId && active) activeWorkers.add(session.parentId);
@@ -226,7 +227,7 @@ async function snapshot(root: Session) {
       let current = row;
       while (current.session.id !== root.id) {
         const parent = current.session.parentId ? byId.get(current.session.parentId) : undefined;
-        if (!parent || parent.state === 'error') continue workers;
+        if (!parent || parent.state === 'error' || parent.state === 'killed') continue workers;
         current = parent;
       }
       const dir = sessionDir(row.session.id);
@@ -304,17 +305,32 @@ function liveBlocks(messageId: string, content: AssistantMessage['content']) {
   });
 }
 
+function fromParent(parentId: string | undefined, sender?: Sender) {
+  return sender !== undefined && sender.id === parentId && sender.reason === undefined;
+}
+
+async function sendReport(session: Session, text: string, reason: string) {
+  const parentId = session.parentId;
+  if (parentId && existsSync(join(sessionDir(parentId), 'meta.json')))
+    await send(parentId, text, { id: session.id, reason });
+}
+
+function writeStatus(dir: string, status: SessionStatus, owesReport: boolean) {
+  writeJsonAtomic(dir, 'status.json', owesReport ? { ...status, owesReport: true } : status);
+}
+
 async function drain(session: Session, dir: string) {
   removeLive(dir);
   const { getRuntime } = await import('./extensions.ts');
   const runtime = await getRuntime();
   const emit = createEventWriter(dir);
   const previous = readStatus(dir);
+  let owesReport = previous.owesReport === true;
   if (previous.state === 'running') {
     emit({
       type: 'error',
       runId: previous.runId,
-      message: 'Previous run crashed',
+      message: 'Previous run was killed',
     });
   }
   const { createAgent } = await import('./agent.ts');
@@ -338,7 +354,6 @@ async function drain(session: Session, dir: string) {
       // Display failures must not fail the run.
     }
   }
-  let reportTo: string | undefined;
   let contextWindow: number | undefined;
   const agent = await createAgent(
     session,
@@ -353,9 +368,18 @@ async function drain(session: Session, dir: string) {
   function path(id: string) {
     return join(dir, 'inbox', id);
   }
-  const committed = new Set(agent.state.messages.map(requestIdOf));
   for (const id of inbox(dir)) {
-    if (committed.has(id)) unlinkSync(path(id));
+    const message = agent.state.messages.find((message) => requestIdOf(message) === id);
+    if (
+      message &&
+      'sender' in message &&
+      fromParent(session.parentId, message.sender as Sender) &&
+      !owesReport
+    ) {
+      owesReport = true;
+      writeStatus(dir, previous, owesReport);
+    }
+    if (message) unlinkSync(path(id));
   }
 
   function request(requestId: string): RequestMessage {
@@ -409,11 +433,13 @@ async function drain(session: Session, dir: string) {
       const { message } = event;
       const requestId = requestIdOf(message);
       if (!requestId) throw new Error('Missing request ID');
-      // createAgent's earlier listener has committed this exact ID to messages.jsonl.
-      unlinkSync(path(requestId));
       const sender = 'sender' in message ? (message.sender as Sender | undefined) : undefined;
-      if (sender && sender.reason === undefined && sender.id === session.parentId)
-        reportTo ||= session.parentId;
+      // createAgent's earlier listener has committed this exact ID to messages.jsonl.
+      if (fromParent(session.parentId, sender) && !owesReport) {
+        owesReport = true;
+        writeStatus(dir, readStatus(dir), owesReport);
+      }
+      unlinkSync(path(requestId));
       emit({
         type: 'user',
         requestId,
@@ -479,13 +505,12 @@ async function drain(session: Session, dir: string) {
         flushLive(runId);
       }
     }
-    writeJsonAtomic(dir, 'status.json', { state: 'running', runId, pid: process.pid });
+    writeStatus(dir, { state: 'running', runId, pid: process.pid }, owesReport);
     for (const name of readdirSync(dir)) {
       if (name.startsWith('interrupt-') && name !== `interrupt-${runId}`)
         rmSync(join(dir, name), { force: true });
     }
     emit({ type: 'run_start', runId });
-    reportTo = undefined;
     const unsubscribe = agent.subscribe(({ type }) => {
       if (type === 'turn_end') poll();
     });
@@ -509,8 +534,8 @@ async function drain(session: Session, dir: string) {
     if (!last) throw new Error('Missing final message');
     const stopReason = last.role === 'assistant' ? last.stopReason : undefined;
     emit({ type: 'run_end', runId, stopReason });
-    // Only a committed delegation requests a report. Replies and ordinary sends don't.
-    if (reportTo) {
+    // Only a committed delegation or an unpaid debt requests a report. Replies and ordinary sends don't.
+    if (owesReport && session.parentId) {
       const reason = stopReason && stopReason !== 'toolUse' ? stopReason : 'error';
       const errorMessage =
         last.role === 'assistant' && last.stopReason === 'error' ? last.errorMessage : '';
@@ -520,10 +545,11 @@ async function drain(session: Session, dir: string) {
           : reason === 'error'
             ? errorMessage || 'Model failed'
             : '';
-      await send(reportTo, capText(text).trimEnd(), { id: session.id, reason });
+      await sendReport(session, capText(text).trimEnd(), reason);
+      owesReport = false;
     }
   }
-  writeJsonAtomic(dir, 'status.json', { state: 'idle' });
+  writeStatus(dir, { state: 'idle' }, owesReport);
 }
 
 export function readLive(dir: string, { runId, pid }: { runId: string; pid: number }) {
@@ -532,7 +558,7 @@ export function readLive(dir: string, { runId, pid }: { runId: string; pid: numb
       runId?: unknown;
       blocks?: unknown;
     };
-    process.kill(pid, 0); // Throws when the runner crashed and left the file behind.
+    process.kill(pid, 0); // Throws when the runner is gone and left the file behind.
     if (!value || value.runId !== runId || !Array.isArray(value.blocks)) return [];
     return value.blocks.flatMap((raw) => {
       const { id, text } = (raw ?? {}) as { id?: unknown; text?: unknown };
@@ -556,6 +582,7 @@ export async function runAsOwner(
   operation: OwnerOperation,
   request?: { data: InboxRequest },
   signal?: AbortSignal,
+  handover?: { message: string; blocked: string[] },
 ) {
   const dir = sessionDir(session.id);
   const fd = operation === 'run' ? 3 : openSync(join(dir, 'lock'), 'a', 0o600);
@@ -589,6 +616,10 @@ export async function runAsOwner(
       let retry = false;
       try {
         if (operation === 'run') {
+          if (handover !== undefined) {
+            operation = 'wake';
+            throw new Error(handover.message);
+          }
           await drain(session, dir);
         } else if (typeof operation === 'function') {
           const exclusive = operation;
@@ -602,40 +633,37 @@ export async function runAsOwner(
       } catch (error) {
         failure = error;
         let runId: string | undefined;
+        let owesReport = false;
         try {
           const current = readStatus(dir);
           if (current.state === 'running') runId = current.runId;
+          owesReport = current.owesReport === true;
         } catch {}
         removeLive(dir);
         // Include local publications already queued behind this wake in the same failure.
         if (operation === 'wake') await ownerGates.get(dir);
-        blocked = new Set(inbox(dir)); // Don't spin on a startup failure. A new send can retry.
+        blocked = new Set(handover?.blocked ?? inbox(dir)); // Don't spin on a startup failure. A new send can retry.
+        handover = undefined;
         const message = (error instanceof Error ? error.message : String(error)) || 'Runner failed';
-        writeJsonAtomic(dir, 'status.json', { state: 'error', message });
-        createEventWriter(dir)({ type: 'error', runId, message });
         const parentId = session.parentId;
-        function fromParent(sender?: Sender) {
-          return sender !== undefined && sender.id === parentId && sender.reason === undefined;
-        }
         // Only the sender that owns the wake sees the spawn error directly.
-        if (parentId && !fromParent(request?.data.sender)) {
-          for (const id of blocked) {
-            let queued: InboxRequest;
+        const canReport = parentId !== undefined && !fromParent(parentId, request?.data.sender);
+        if (canReport && !owesReport)
+          for (const id of blocked)
             try {
-              queued = parseInboxRequest(JSON.parse(readFileSync(join(dir, 'inbox', id), 'utf8')));
-            } catch {
-              continue;
-            }
-            if (!fromParent(queued.sender)) continue;
-            try {
-              await send(parentId, capText(message).trimEnd(), {
-                id: session.id,
-                reason: 'error',
-              });
-            } catch {
-              // Keep the worker's startup error if its parent cannot be reached.
-            }
-            break;
+              const queued = parseInboxRequest(
+                JSON.parse(readFileSync(join(dir, 'inbox', id), 'utf8')),
+              );
+              if (fromParent(parentId, queued.sender)) owesReport = true;
+            } catch {}
+        writeStatus(dir, { state: 'error', message }, owesReport);
+        createEventWriter(dir)({ type: 'error', runId, message });
+        if (canReport && owesReport) {
+          try {
+            await sendReport(session, capText(message).trimEnd(), 'error');
+            writeStatus(dir, { state: 'error', message }, false);
+          } catch {
+            // Keep the first error and the debt in the error status if its parent cannot be reached.
           }
         }
       } finally {
@@ -748,7 +776,7 @@ export async function listSessions(
     }
     const value = Math.max(
       newest.get(id) ?? 0,
-      pending || (state !== 'idle' && state !== 'error') ? now : activity,
+      pending || (state !== 'idle' && state !== 'error' && state !== 'killed') ? now : activity,
     );
     newest.set(id, value);
     if (session.parentId !== undefined && ids.has(session.parentId))

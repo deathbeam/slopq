@@ -84,6 +84,21 @@ test('footer percentage colours use the rounded value at every threshold', () =>
   }
 });
 
+test('footer shows killed in the error colour', () => {
+  const transcript = new Transcript();
+  const line = renderFooter({
+    width: 120,
+    state: 'killed',
+    agent: 'agent',
+    model: 'm',
+    cwd: '/tmp',
+    usage: transcript.usageStats,
+    theme: transcript.theme,
+  });
+  assert.ok(plain(line).startsWith('killed · '), JSON.stringify(plain(line)));
+  assert.ok(line.startsWith(transcript.theme.failure.fg('killed')), JSON.stringify(line));
+});
+
 test('footer sanitizes before colouring and resets colours truncated inside percentages', () => {
   const options = {
     state: 'idle' as const,
@@ -146,7 +161,7 @@ test('footer right-aligns the key hints and drops them whole when they do not fi
   assert.ok(visibleWidth(truncated) <= leftWidth - 1);
 });
 
-test('queued previews follow IDs through handoff, crash recovery and clear', async (t) => {
+test('queued previews follow IDs through handoff, kill recovery and clear', async (t) => {
   const h = localHome(t);
   const session = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
   function request(id: string, text: string) {
@@ -218,8 +233,8 @@ test('queued previews follow IDs through handoff, crash recovery and clear', asy
   assert.deepEqual(queuedIds(), ['queued-b', 'queued-c']);
 
   await stop();
-  request('d', 'committed crash');
-  commit('d', 'committed crash');
+  request('d', 'committed kill');
+  commit('d', 'committed kill');
   start();
   await until(() => queuedIds().length === 2);
   assert.deepEqual(queuedIds(), ['queued-b', 'queued-c']);
@@ -555,7 +570,7 @@ test('PTY shows sender agent names from sessions for reports and parent instruct
   await workerScreen.done();
 });
 
-test('PTY footer shows error when a running owner dies', async (t) => {
+test('PTY footer shows killed when a running owner dies', async (t) => {
   const h = localHome(t);
   const { env, path } = h;
   const session = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
@@ -570,7 +585,7 @@ test('PTY footer shows error when a running owner dies', async (t) => {
 
   before = screen.text().length;
   release();
-  await waitFooter(screen, 'error', before);
+  await waitFooter(screen, 'killed', before);
   screen.type('\x03');
   await screen.done();
 });
