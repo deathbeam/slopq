@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { join } from 'node:path';
 import test from 'node:test';
 
 import {
+  expectedPrompt,
   gitProject,
   localHome,
   reverseReadDir,
   shippedSkill,
   skillAt,
-  skillsFromPrompt,
   writeAgent,
   writeSkill,
 } from '../../../../test/support/home.ts';
@@ -19,7 +19,7 @@ import { sessionConfig } from '../../../cli/src/session.ts';
 
 async function skillsInPrompt(agentDir: string, cwd: string) {
   writeFileSync(join(agentDir, 'probe.md'), '---\ntools: [bash]\n---\nProbe');
-  return skillsFromPrompt(await createSlopq().prompt({ agent: 'probe', cwd }));
+  return createSlopq().prompt({ agent: 'probe', cwd });
 }
 
 test('skills prefer the nearest valid copy and follow symlinks', async (t) => {
@@ -72,40 +72,31 @@ test('skills prefer the nearest valid copy and follow symlinks', async (t) => {
   }
   const prompt = (await sessionConfig({ model: 'faux/faux-1', agent: 'caller', cwd: nested }))
     .systemPrompt;
-  const section = prompt.slice(
-    prompt.indexOf('<available_skills>'),
-    prompt.indexOf('</available_skills>'),
-  );
   function location(root: string, id: string) {
     return join(root, '.agents', 'skills', id, 'SKILL.md');
   }
-  assert.ok(
-    section.includes(
-      `<name>shared</name>\n<description>Nested shared</description>\n<location>${location(nested, 'shared')}</location>`,
-    ),
-  );
-  assert.ok(!section.includes('Root shared') && !section.includes('Global shared'));
-  assert.ok(
-    section.includes(`<name>root-only</name>`) &&
-      section.includes(`<location>${location(project, 'root-only')}</location>`),
-  );
-  assert.ok(
-    section.includes(`<name>global-only</name>`) &&
-      section.includes(`<location>${location(env.HOME, 'global-only')}</location>`),
-  );
-  assert.ok(
-    section.includes(`<name>empty-near</name>`) &&
-      section.includes(`<location>${location(project, 'empty-near')}</location>`),
-  );
-  assert.ok(!section.includes(location(nested, 'empty-near')));
-  assert.ok(
-    section.includes(`<name>linked</name>`) &&
-      section.includes(`<location>${location(nested, 'linked')}</location>`),
-  );
-  assert.ok(section.includes(location(project, 'masked')));
-  assert.ok(section.includes(location(project, 'mismatch')));
-  assert.ok(!section.includes('SECRET'));
-  if (process.getuid?.() !== 0) assert.ok(section.includes(location(project, 'unreadable')));
+  const expected = [
+    {
+      id: 'empty-near',
+      description: 'Root empty-near',
+      path: location(project, 'empty-near'),
+    },
+    { id: 'global-only', description: 'Global only', path: location(env.HOME, 'global-only') },
+    { id: 'linked', description: 'Linked skill', path: location(nested, 'linked') },
+    { id: 'masked', description: 'Root masked', path: location(project, 'masked') },
+    { id: 'mismatch', description: 'Root mismatch', path: location(project, 'mismatch') },
+    { id: 'root-only', description: 'Root only', path: location(project, 'root-only') },
+    { id: 'shared', description: 'Nested shared', path: location(nested, 'shared') },
+    shippedSkill(env),
+  ];
+  if (process.getuid?.() !== 0) {
+    expected.push({
+      id: 'unreadable',
+      description: 'Root unreadable',
+      path: location(project, 'unreadable'),
+    });
+  }
+  assert.equal(prompt, expectedPrompt('Caller', nested, { skills: expected }));
 });
 
 test('non-file skills fall back to lower copies without hanging', (t) => {
@@ -150,14 +141,44 @@ test('non-file skills fall back to lower copies without hanging', (t) => {
   assert.equal(child.error, undefined);
   assert.equal(child.status, 0, child.stderr);
   const prompt = JSON.parse(child.stdout);
-  const section = prompt.slice(
-    prompt.indexOf('<available_skills>'),
-    prompt.indexOf('</available_skills>'),
-  );
-  assert.ok(section.includes('<name>ok-skill</name>'));
-  for (const id of ['fifo-skill', 'link-skill', 'device-skill']) {
-    assert.ok(section.includes(`Lower ${id}`));
+  function lower(id: string) {
+    return {
+      id,
+      description: `Lower ${id}`,
+      path: join(env.HOME, '.agents', 'skills', id, 'SKILL.md'),
+    };
   }
+  assert.equal(
+    prompt,
+    expectedPrompt('Caller', project, {
+      skills: [
+        lower('device-skill'),
+        lower('fifo-skill'),
+        lower('link-skill'),
+        {
+          id: 'ok-skill',
+          description: 'OK skill',
+          path: join(project, '.agents', 'skills', 'ok-skill', 'SKILL.md'),
+        },
+        shippedSkill(env),
+      ],
+    }),
+  );
+});
+
+test('skills are listed without the bash tool', async (t) => {
+  const { env } = localHome(t);
+  const project = join(env.HOME, 'project');
+  mkdirSync(project);
+  writeAgent(env.HOME, 'plain', '---\nname: plain\ntools: []\n---\nPlain');
+  const path = writeSkill(project, 'demo', '---\nname: demo\ndescription: Demo\n---\nSECRET');
+  const prompt = await createSlopq().prompt({ agent: 'plain', cwd: project });
+  assert.equal(
+    prompt,
+    expectedPrompt('Plain', project, {
+      skills: [{ id: 'demo', description: 'Demo', path }, shippedSkill(env)],
+    }),
+  );
 });
 
 test('a skill folder is a leaf and a root SKILL.md is not a skill', async (t) => {
@@ -169,10 +190,12 @@ test('a skill folder is a leaf and a root SKILL.md is not a skill', async (t) =>
     join(project, '.agents', 'skills', 'SKILL.md'),
     '---\nname: skills\ndescription: Root\n---\nSECRET',
   );
-  assert.deepEqual(await skillsInPrompt(agentDir, project), [
-    { id: 'container', description: 'Container', path },
-    shippedSkill(env),
-  ]);
+  assert.equal(
+    await skillsInPrompt(agentDir, project),
+    expectedPrompt('Probe', project, {
+      skills: [{ id: 'container', description: 'Container', path }, shippedSkill(env)],
+    }),
+  );
 });
 
 test('a malformed shallow skill falls back to a deeper copy', async (t) => {
@@ -181,10 +204,12 @@ test('a malformed shallow skill falls back to a deeper copy', async (t) => {
   const malformed = skillAt(project, 'fallback', 'fallback', 'Malformed');
   writeFileSync(malformed, '---\nname: wrong\ndescription: Malformed\n---\nSECRET');
   const valid = skillAt(project, 'deep/fallback', 'fallback', 'Valid deeper');
-  assert.deepEqual(await skillsInPrompt(agentDir, project), [
-    { id: 'fallback', description: 'Valid deeper', path: valid },
-    shippedSkill(env),
-  ]);
+  assert.equal(
+    await skillsInPrompt(agentDir, project),
+    expectedPrompt('Probe', project, {
+      skills: [{ id: 'fallback', description: 'Valid deeper', path: valid }, shippedSkill(env)],
+    }),
+  );
 });
 
 test('recursive loading follows directory symlinks and ends cycles', async (t) => {
@@ -200,14 +225,19 @@ test('recursive loading follows directory symlinks and ends cycles', async (t) =
   mkdirSync(group, { recursive: true });
   symlinkSync(target, join(group, 'linked'), 'dir');
   symlinkSync(group, join(target, 'cycle'), 'dir');
-  assert.deepEqual(await skillsInPrompt(agentDir, project), [
-    {
-      id: 'linked',
-      description: 'Linked',
-      path: join(group, 'linked', 'linked', 'SKILL.md'),
-    },
-    shippedSkill(env),
-  ]);
+  assert.equal(
+    await skillsInPrompt(agentDir, project),
+    expectedPrompt('Probe', project, {
+      skills: [
+        {
+          id: 'linked',
+          description: 'Linked',
+          path: join(group, 'linked', 'linked', 'SKILL.md'),
+        },
+        shippedSkill(env),
+      ],
+    }),
+  );
 });
 
 test('bad entries are contained per entry for skills, including SKILL.md probes', async (t) => {
@@ -229,14 +259,17 @@ test('bad entries are contained per entry for skills, including SKILL.md probes'
   reverseReadDir(t);
   chmodSync(denied, 0o000);
   try {
-    const found = await skillsInPrompt(agentDir, project);
-    assert.deepEqual(
-      found.map(({ id }) => id),
-      ['0-child', '0-child-c', 'a-valid', 'slopq'],
+    assert.equal(
+      await skillsInPrompt(agentDir, project),
+      expectedPrompt('Probe', project, {
+        skills: [
+          { id: '0-child', description: 'Child B', path: childB },
+          { id: '0-child-c', description: 'Child C', path: childC },
+          { id: 'a-valid', description: 'Valid', path: valid },
+          shippedSkill(env),
+        ],
+      }),
     );
-    assert.equal(found.find(({ id }) => id === '0-child')?.path, childB);
-    assert.equal(found.find(({ id }) => id === '0-child-c')?.path, childC);
-    assert.equal(found.find(({ id }) => id === 'a-valid')?.path, valid);
   } finally {
     chmodSync(denied, 0o755);
   }
@@ -271,13 +304,16 @@ test('skills are listed sorted and skip malformed nearer copies', async (t) => {
   );
   writeSkill(nested, 'masked', "---\nname: other\ndescription: 'Nested mask'\n---\nSECRET");
   const prompt = await createSlopq().prompt({ agent: 'probe', cwd: nested });
-  const skills = skillsFromPrompt(prompt);
-  assert.deepEqual(skills, [
-    { id: 'global-only', description: 'Global only', path: globalOnly },
-    { id: 'masked', description: 'Root masked', path: rootMasked },
-    { id: 'near-only', description: 'Near only', path: nearOnly },
-    { id: 'shared', description: 'Nested shared', path: nestedShared },
-    shippedSkill(env),
-  ]);
-  assert.ok(skills.every((entry) => isAbsolute(entry.path)));
+  assert.equal(
+    prompt,
+    expectedPrompt('Probe', nested, {
+      skills: [
+        { id: 'global-only', description: 'Global only', path: globalOnly },
+        { id: 'masked', description: 'Root masked', path: rootMasked },
+        { id: 'near-only', description: 'Near only', path: nearOnly },
+        { id: 'shared', description: 'Nested shared', path: nestedShared },
+        shippedSkill(env),
+      ],
+    }),
+  );
 });

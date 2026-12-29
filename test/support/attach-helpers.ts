@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
 import { stripVTControlCharacters as plain } from 'node:util';
@@ -29,15 +29,6 @@ export function userTexts(messages: SessionMessage[]) {
     .map((message) => firstUserText([message]));
 }
 
-export function listedIds(output: string) {
-  return output
-    .trimEnd()
-    .split('\n')
-    .filter(Boolean)
-    .map((row) => row.split('\t')[0])
-    .sort();
-}
-
 export function holdReasoning(
   t: TestContext,
   path: ReturnType<typeof home>['path'],
@@ -48,7 +39,14 @@ export function holdReasoning(
     path(id, 'status.json'),
     JSON.stringify({ state: 'running', runId: 'held', pid: process.pid }),
   );
-  writeFileSync(path(id, 'thinking.json'), JSON.stringify({ runId: 'held', text }));
+  writeFileSync(
+    path(id, 'live.json'),
+    JSON.stringify({ runId: 'held', blocks: [{ id: 'm1:0', text }] }),
+  );
+  appendFileSync(
+    path(id, 'events.jsonl'),
+    `${JSON.stringify({ type: 'thinking_start', id: 'm1:0' })}\n`,
+  );
   return holdRunnerLock(t, path(id, 'lock'));
 }
 
@@ -114,7 +112,7 @@ export function tty(
     await until(() => plain(output).slice(before).includes(expected));
   }
   // Input typed between two screens is lost, so wait for output after the new one enables paste mode.
-  async function switches(input: string, expected = 'Ctrl+C detach') {
+  async function switches(input: string, expected = ' · ') {
     const before = output.length;
     child.stdin.write(input);
     await until(() => {
@@ -213,7 +211,7 @@ export function holdDirectoryGate(t: TestContext, dir: string, cwd: string) {
 
 export async function attached(t: TestContext, env: ReturnType<typeof home>['env'], id: string) {
   const screen = tty(t, env, id);
-  await screen.shows('', 'Ctrl+C detach');
+  await screen.shows('', ' · ');
   return { ...screen, text: () => plain(screen.text()) };
 }
 

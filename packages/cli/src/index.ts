@@ -33,6 +33,7 @@ export {
   cwdOption,
   getCompletion,
   installCommand,
+  mergeCommands,
   sessionArgument,
   withCompletion,
   withExamples,
@@ -73,6 +74,7 @@ export { attemptStream, streamWithRetry } from './retry.ts';
 
 export type {
   Notice,
+  Sender,
   Session,
   SessionConfig,
   SessionEvent,
@@ -84,6 +86,7 @@ export type {
 
 export { parseModel, sessionData } from './session.ts';
 
-export { displayPath, formatTokens, oneLine, sanitizeText, sessionSubject, table } from './text.ts';
+export { displayPath, oneLine, sanitizeText, sessionSubject, table } from './text.ts';
+export { formatTokens } from './transcript.ts';
 
 export { appendTruncationNote, createOutputCollector } from './truncate.ts';

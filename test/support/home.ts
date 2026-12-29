@@ -45,8 +45,52 @@ interface Logs {
 export const noFetch = `globalThis.fetch = async (url) => { throw new Error('unexpected fetch ' + String(url)); };`;
 export const bin = fileURLToPath(new URL('../../packages/cli/bin/slopq.ts', import.meta.url));
 const workspacePackages = fileURLToPath(new URL('../../packages/extensions/', import.meta.url));
+export const guidance = 'Project-specific instructions and guidelines:';
+export const agentsGuidance = 'Agents the worker tool can start:';
+export const skillsGuidance = 'Skills to read when a task matches their description:';
 
 const exec = promisify(execFile);
+
+function skillsSection(skills: { id: string; description: string; path: string }[]) {
+  return [
+    skillsGuidance,
+    '',
+    '<available_skills>',
+    ...skills.flatMap(({ id, description, path }) => [
+      '<skill>',
+      `<name>${id}</name>`,
+      `<description>${description}</description>`,
+      `<location>${path}</location>`,
+      '</skill>',
+    ]),
+    '</available_skills>',
+  ].join('\n');
+}
+
+function instructionsSection(blocks: [path: string, content: string][]) {
+  return [
+    guidance,
+    blocks
+      .map(([path, content]) => `<instructions source="${path}">\n${content}\n</instructions>`)
+      .join('\n\n'),
+  ].join('\n\n');
+}
+
+function agentsSection(agents: { id: string; description: string; tools: readonly string[] }[]) {
+  return [
+    agentsGuidance,
+    '',
+    '<available_agents>',
+    ...agents.flatMap(({ id, description, tools }) => [
+      '<agent>',
+      `<name>${id}</name>`,
+      `<description>${description}</description>`,
+      ...(tools.length ? [`<tools>${tools.join(', ')}</tools>`] : []),
+      '</agent>',
+    ]),
+    '</available_agents>',
+  ].join('\n');
+}
 
 export async function runChild(env: NodeJS.ProcessEnv, script: string, cwd = env.HOME) {
   const child = exec(process.execPath, ['--input-type=module', '-e', script], {
@@ -183,18 +227,6 @@ export function shippedSkill(env: { XDG_CONFIG_HOME: string }) {
   );
   const { frontmatter } = readMarkdown(path);
   return { id: 'slopq', description: String(frontmatter?.description).trim(), path };
-}
-
-export function skillsFromPrompt(prompt: string) {
-  return [
-    ...prompt.matchAll(
-      /<skill>\n<name>(.*?)<\/name>\n<description>(.*?)<\/description>\n<location>(.*?)<\/location>\n<\/skill>/g,
-    ),
-  ].map((match) => ({ id: match[1], description: match[2], path: match[3] }));
-}
-
-export function instructionsFromPrompt(prompt: string) {
-  return [...prompt.matchAll(/<instructions source="([^"]*)">/g)].map((match) => match[1]);
 }
 
 export function scriptSync(command: string, env: NodeJS.ProcessEnv, cwd?: string) {
@@ -356,7 +388,7 @@ export function home(t: TestContext, options: { packages?: boolean } = {}) {
     return readdirSync(path(id, 'inbox')).sort();
   }
   function markUsed(id: string) {
-    createEventWriter(path(id))({ type: 'text_delta', delta: '' });
+    createEventWriter(path(id))({ type: 'text_start', id: 'used:0' });
   }
   function setParent(id: string, parentId: string) {
     writeFileSync(path(id, 'meta.json'), JSON.stringify({ ...json(id, 'meta'), parentId }));
@@ -417,4 +449,23 @@ export function withEnvironment(prompt: string, cwd: string) {
   const day = String(now.getDate()).padStart(2, '0');
   const environment = `<environment>\ncwd: ${cwd}\nos: ${process.platform} (${process.arch})\ndate: ${year}-${month}-${day}\n</environment>`;
   return [prompt, environment].filter(Boolean).join('\n\n');
+}
+
+export function expectedPrompt(
+  prompt: string,
+  cwd: string,
+  sections: {
+    instructions?: [path: string, content: string][];
+    skills?: { id: string; description: string; path: string }[];
+    agents?: { id: string; description: string; tools: readonly string[] }[];
+  } = {},
+) {
+  return [
+    withEnvironment(prompt, cwd),
+    sections.instructions?.length ? instructionsSection(sections.instructions) : '',
+    sections.skills?.length ? skillsSection(sections.skills) : '',
+    sections.agents?.length ? agentsSection(sections.agents) : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 }

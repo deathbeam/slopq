@@ -85,40 +85,50 @@ export interface SessionSummary {
   prompt: string;
 }
 
+/** A message sender: without `reason` it is the parent session; with `reason` it is a worker report. */
+export interface Sender {
+  id: string;
+  reason?: string;
+}
+
 export interface InboxRequest {
   text: string;
-  parentId?: string;
+  sender?: Sender;
   images?: ImageContent[];
 }
 
 export interface RequestMessage extends UserMessage {
   requestId: string;
-  parentId?: string;
+  sender?: Sender;
   content: [TextContent, ...(TextContent | ImageContent)[]];
 }
 
+/** An assistant message saved in messages.jsonl. `id` is shared with its events; old logs omit it. */
+export type StoredAssistantMessage = AssistantMessage & { id?: string };
+
+/** A message saved in messages.jsonl. Old logs omit the optional fields added later. */
 export type SessionMessage =
-  | (UserMessage & { requestId?: string; parentId?: string })
-  | AssistantMessage
+  | (UserMessage & { requestId?: string; sender?: Sender })
+  | StoredAssistantMessage
   | ToolResultMessage;
 
-/** Frontends identify notice blocks by `title`: a later notice with the same title updates the running block,
- * and a block still running is shown as failed once an error, interrupt, clear or new run is logged. */
+/** A notice block. A later notice with the same `id` updates the block, and a block still running is shown as
+ * failed once an error, interrupt, clear or new run is logged. Old logs have no `id`, so each notice stands alone. */
 export interface Notice {
+  id?: string;
   title: string;
   text: string;
   state: 'running' | 'done' | 'failed';
 }
 
+/** Block event ids pair start, end and live blocks. `text_delta` is only in old logs, with `messageId` only on its first event. */
 export type EventInput =
-  | { type: 'user'; requestId: string; text: string }
-  | { type: 'text_delta'; delta: string }
-  | {
-      type: 'assistant_end';
-      stopReason: StopReason;
-      usage?: Usage;
-      contextWindow?: number;
-    }
+  | { type: 'user'; requestId: string; text: string; sender?: Sender }
+  | { type: 'thinking_start'; id: string }
+  | { type: 'thinking_end'; id: string }
+  | { type: 'text_start'; id: string }
+  | { type: 'text_delta'; delta: string; messageId?: string }
+  | { type: 'assistant_end'; stopReason: StopReason; usage?: Usage; contextWindow?: number }
   | { type: 'tool_execution_start'; toolName: string; toolCallId: string }
   | {
       type: 'tool_execution_end';
@@ -134,7 +144,8 @@ export type EventInput =
   | ({ type: 'notice' } & Notice)
   | { type: 'clear' };
 
-export type SessionEvent = { seq: number } & EventInput;
+/** An event saved in events.jsonl. `time` is Unix time in milliseconds when it was written; old logs omit it. */
+export type SessionEvent = { seq: number; time?: number } & EventInput;
 
 function parseSession(data: string, id: string, parentId?: string): Session {
   const meta: SessionMeta = JSON.parse(data);
@@ -146,6 +157,46 @@ function parseSession(data: string, id: string, parentId?: string): Session {
 function sessionError(error: unknown, id: string): never {
   if (isMissing(error)) throw unknownSession(id);
   throw error;
+}
+
+export function parseInboxRequest(value: unknown): InboxRequest {
+  if (typeof value !== 'object' || value === null || Array.isArray(value))
+    throw new TypeError('Invalid inbox request');
+  const request = value as {
+    text?: unknown;
+    sender?: unknown;
+    images?: unknown;
+  };
+  if (typeof request.text !== 'string') throw new TypeError('Expected prompt text');
+  let sender: Sender | undefined;
+  if (request.sender !== undefined) {
+    const candidate = request.sender as { id?: unknown; reason?: unknown };
+    if (
+      typeof candidate !== 'object' ||
+      candidate === null ||
+      typeof candidate.id !== 'string' ||
+      !candidate.id ||
+      (candidate.reason !== undefined && typeof candidate.reason !== 'string')
+    )
+      throw new TypeError('Invalid sender');
+    sender = candidate as Sender;
+  }
+  return {
+    text: request.text,
+    sender,
+    images: request.images as ImageContent[] | undefined,
+  };
+}
+
+export function modelText(text: string, sender?: Sender) {
+  if (sender?.reason === undefined) return text;
+  const prefix = `[worker ${sender.id} ${sender.reason}]`;
+  return text ? `${prefix} ${text}` : prefix;
+}
+
+/** Pairs the start, end and live blocks of one assistant content block with its saved block. */
+export function blockId(messageId: string, contentIndex: number) {
+  return `${messageId}:${contentIndex}`;
 }
 
 export function unknownSession(id: string) {

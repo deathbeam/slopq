@@ -30,22 +30,24 @@ A change is done when `npm run check` and `npm test` both pass. Do not format or
 - Slopq never loads extensions from project or home `.agents/` directories. Agents can write to project `.agents/` from inside the sandbox, and extensions run outside it with the user's full permissions.
 - Extension capabilities stay generic: hooks, named system-prompt sections, per-session data and owning a session with `withSession`.
 - Importing `@slopq/cli` must not install Node resolver hooks. The client and detached runner load extensions on demand.
-- The `@slopq/tui` package registers `attach` and holds the terminal UI. Only `packages/cli/bin/slopq.ts` loads `packages/cli/src/auth-prompt.ts`, for interactive login.
+- The `@slopq/tui` package registers `attach` and holds the terminal UI; `@slopq/gui` registers `gui` and holds the browser UI. Only `packages/cli/bin/slopq.ts` loads `packages/cli/src/auth-prompt.ts`, for interactive login.
 
 ## Rules
 
 - Node runs the TypeScript directly: use erasable syntax only and `.ts` in relative imports.
+- Browser code in `packages/extensions/gui/static/` is plain JavaScript and its tests are `.test.js`.
 - Static imports stay acyclic, including type imports.
 - Place top-level constants by hand above types and functions, except where load-time dependencies or side-effect order require otherwise.
 - Session files are shared between processes. Change them under the existing locks in `packages/cli/src/lock.ts` and `packages/cli/src/session.ts`.
+- Events say when something happens, saved messages say what. Text of an unfinished answer goes only to `live.json`, never into `events.jsonl`.
 - `meta.json` is authoritative for session ownership and cwd. Listings discover child and cwd entries from symlink names only and never resolve link targets.
 - Core caps executed tool results and tool-thrown errors at 50 KiB plus a marker, with 2 KiB of headroom before cutting. Image blocks, argument-validation errors, blocked calls and hook-thrown errors bypass the cap. Argument-validation errors can echo the full arguments. Tools that stream use `createOutputCollector`: it keeps the end and bounds the spill file at 10 MiB.
 - `bash.wrapper` wraps each bash child, not the runner, so the child gets the session cwd and `SLOPQ_AGENT`. The wrapper owns sandbox policy, and other tools and extensions stay in the slopq process.
 - The session system prompt is built once at creation from the agent prompt and the named sections returned by `buildSystemPrompt`, and never changes, so the cached prefix stays valid. Core runs these handlers once, also for `slopq prompt` and one-off `run`, before the session exists.
 - `buildSystemPrompt` handlers run in extension name order and see the sections collected so far. They return a record of section names: string values set or replace a section in place, and `null` values remove it. A failed extension load or a thrown handler error fails `new`, `prompt` and `run`; `slopq prompt` fails too rather than print a prompt without its instructions.
-- The `skills` extension opens only with the tool name `bash`, and the worker's available-agents section only with `worker`. A custom replacement tool opens neither.
+- The `skills` extension adds its section whenever there are skills. The worker's available-agents section needs the tool name `worker`; a custom replacement tool does not open it.
 - The orchestrator uses `cacheRetention: long` because it waits more than five minutes for workers between turns. Workers keep the default because a long cache would raise their input cost. Compaction summaries use `none`.
-- Overflow detection, event buffering and retry limits stay in `packages/cli/src/retry.ts`; stream wrappers supply only the overflow callback.
+- Retry classification, overflow detection, event buffering and retry limits stay in `packages/cli/src/retry.ts`. The agent supplies the overflow callback; combo supplies the response status and sets `failure` on its final error.
 - `beforeModelCall` handlers run in extension name order (filename without suffix), so a handler whose name sorts after `compaction` can grow the request again.
 - Extensions share one `ctx.data` key namespace, so use the extension name (filename without suffix) as the key.
 - Published extension packages ship JavaScript, because Node does not run TypeScript under `node_modules`. Local packages installed by path stay symlinked, so their `.ts` loads.
@@ -53,6 +55,7 @@ A change is done when `npm run check` and `npm test` both pass. Do not format or
 - Prefer deleting code, Node built-ins and installed dependencies over new abstractions or packages.
 - Publish every package from `dist/<name>/` with `publish.sh` in `.github/workflows/release.yml`; root `package.json` stays `private: true`, and each package has its own version.
 - Model inputs use `provider/model[:thinking]`; an omitted suffix means `off`.
+- Code reads facts from structured fields, ids, codes and statuses, never by matching text written for people or for the model. If a field is missing, add it where the text is written. Accepted exceptions: errors from model providers and pi-ai that exist only as text, and the `[image N]` placeholder in the TUI input box.
 - Comment only a reason the code cannot show, in one line.
 
 ## Tests

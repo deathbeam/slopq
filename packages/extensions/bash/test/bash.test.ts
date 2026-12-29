@@ -28,10 +28,9 @@ import {
   cap,
   directTools,
   imageLimit,
-  keptTail,
   runTool,
   runToolResult,
-  savedPath,
+  savedFile,
   toolHome,
 } from '../../../../test/support/tool-helpers.ts';
 import { createSession, type SessionMessage, sessionConfig } from '../../../cli/src/session.ts';
@@ -356,38 +355,53 @@ test('bash user cancellation still reports cancellation when a timeout is set', 
 test('bash saves the complete stream from its first byte', async (t) => {
   const { bash, spill } = await setup(t);
   const text = await bash("printf 'begin\\n'; printf '%60000s' x; printf '\\nend\\n'");
-  const path = savedPath(text);
-  assert.equal(readFileSync(path, 'utf8'), `begin\n${' '.repeat(59999)}x\nend\n`);
+  const full = `begin\n${' '.repeat(59999)}x\nend\n`;
+  const path = savedFile(spill, full);
   assert.equal(statSync(path).mode & 0o777, 0o600);
-  assert.ok(text.startsWith('[output truncated; full output: '));
-  assert.ok(text.endsWith('\nend\n'));
-  assert.ok(Buffer.byteLength(keptTail(text)) <= cap);
+  assert.equal(text, `[output truncated; full output: ${path}]\n${full.slice(-cap)}`);
   assert.ok(Buffer.byteLength(text) <= cap + 2048);
   assert.equal(readdirSync(spill).length, 1);
 });
 
 test('bash bounds its streaming file at 10 MiB', async (t) => {
-  const { bash } = await setup(t);
+  const { bash, spill } = await setup(t);
   const text = await bash(
     "for i in {1..11}; do printf '%1048576s' x; done; printf '\\nlatest summary\\n'",
   );
-  const path = savedPath(text);
-  assert.match(text, /only the first 10 MiB were saved/);
+  const files = readdirSync(spill);
+  assert.equal(files.length, 1);
+  const path = join(spill, files[0]);
+  const block = `${' '.repeat(1048575)}x`;
+  const full = `${block.repeat(11)}\nlatest summary\n`;
+  assert.equal(
+    text,
+    `[output truncated; full output: ${path}; only the first 10 MiB were saved]\n${full.slice(-cap)}`,
+  );
   assert.equal(statSync(path).size, 10 * 1024 * 1024);
-  assert.ok(text.endsWith('\nlatest summary\n'));
-  assert.ok(Buffer.byteLength(keptTail(text)) <= cap);
   assert.ok(Buffer.byteLength(text) <= cap + 2048);
 });
 
 test('bash reports a file limit only past 10 MiB', async (t) => {
-  const { bash } = await setup(t);
+  const { bash, spill } = await setup(t);
   const command = "for i in {1..10}; do printf '%1048576s' x; done";
   const exact = await bash(command);
-  assert.equal(statSync(savedPath(exact)).size, 10 * 1024 * 1024);
-  assert.doesNotMatch(exact, /only the first/);
+  const first = readdirSync(spill).map((name) => join(spill, name));
+  assert.equal(first.length, 1);
+  const exactPath = first[0];
+  const block = `${' '.repeat(1048575)}x`;
+  const full = block.repeat(10);
+  assert.equal(statSync(exactPath).size, 10 * 1024 * 1024);
+  assert.equal(readFileSync(exactPath, 'utf8'), full);
+  assert.equal(exact, `[output truncated; full output: ${exactPath}]\n${full.slice(-cap)}`);
   const limited = await bash(`${command}; printf y`);
-  assert.match(limited, /only the first 10 MiB were saved/);
-  assert.ok(limited.endsWith('y'));
+  const paths = readdirSync(spill).map((name) => join(spill, name));
+  assert.equal(paths.length, 2);
+  const limitedPath = paths.find((path) => path !== exactPath);
+  assert.ok(limitedPath);
+  assert.equal(
+    limited,
+    `[output truncated; full output: ${limitedPath}; only the first 10 MiB were saved]\n${`${full}y`.slice(-cap)}`,
+  );
 });
 
 test('bash nonzero exit keeps its status, last-line error and one saved file', async (t) => {
@@ -395,11 +409,12 @@ test('bash nonzero exit keeps its status, last-line error and one saved file', a
   const command = "printf '%60000s' x; printf '\\nfinal failure\\n' >&2; exit 23";
   await assert.rejects(bash(command), (error: unknown) => {
     assert.ok(error instanceof Error);
-    assert.match(error.message, /^Bash exited with 23\n\[output truncated; full output: /);
-    assert.ok(error.message.endsWith('\nfinal failure\n'));
-    assert.ok(Buffer.byteLength(keptTail(error.message)) <= cap);
-    const path = savedPath(error.message);
-    assert.equal(readFileSync(path, 'utf8'), `${' '.repeat(59999)}x\nfinal failure\n`);
+    const full = `${' '.repeat(59999)}x\nfinal failure\n`;
+    const path = savedFile(spill, full);
+    assert.equal(
+      error.message,
+      `Bash exited with 23\n[output truncated; full output: ${path}]\n${full.slice(-cap)}`,
+    );
     assert.equal(readdirSync(spill).length, 1);
     return true;
   });
@@ -412,10 +427,10 @@ test('bash follows the newest output when saving fails', async (t) => {
   mockedTemp.mock.mockImplementation(() => notDirectory);
   syncBuiltinESMExports();
   const text = await bash("printf '%60000s' x; printf '\\nlatest summary\\n'");
-  assert.match(text, /^\[output truncated; could not save full output: /);
+  const full = `${' '.repeat(59999)}x\nlatest summary\n`;
+  assert.ok(text.startsWith('[output truncated; could not save full output: '));
   assert.match(text, /ENOTDIR|not a directory/i);
-  assert.ok(text.endsWith('\nlatest summary\n'));
-  assert.ok(Buffer.byteLength(keptTail(text)) <= cap);
+  assert.ok(text.endsWith(`\n${full.slice(-cap)}`));
   assert.deepEqual(readdirSync(spill), []);
 });
 
@@ -684,7 +699,8 @@ test('bash long output keeps its cap and image note order through capToolResult'
   const output = result.content[0];
   assert.ok(output?.type === 'text');
   assert.ok(Buffer.byteLength(output.text) <= cap + 2048);
-  assert.equal(readFileSync(savedPath(output.text), 'utf8').length, 60000);
+  const saved = savedFile(spill, `${' '.repeat(59999)}x`);
+  assert.equal(readFileSync(saved, 'utf8').length, 60000);
   assert.deepEqual(result.content.slice(1), [
     { type: 'text', text: 'Read image file good.png [image/png]' },
     { type: 'image', data: png, mimeType: 'image/png' },
@@ -833,5 +849,7 @@ test('interrupt kills the bash group even after the shell exits with a child hol
   assert.equal(last?.type, 'run_end');
   assert.equal(last.stopReason, 'aborted');
   await idle(parent);
-  assert.equal(text(messages(parent).at(-2)), `[worker ${id} aborted]`);
+  const report = messages(parent).at(-2);
+  assert.equal(text(report), '');
+  assert.deepEqual(report?.role === 'user' && report.sender, { id, reason: 'aborted' });
 });

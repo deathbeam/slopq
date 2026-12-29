@@ -3,12 +3,18 @@ import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
-import { Agent, type PrepareRequestContext } from '@earendil-works/pi-agent-core';
+import {
+  Agent,
+  type AgentMessage,
+  type PrepareRequestContext,
+} from '@earendil-works/pi-agent-core';
 import {
   contentText,
   type ImageContent,
   lazyStream,
+  type Message,
   normalizeContext,
+  type UserMessage,
 } from '@earendil-works/pi-ai';
 
 import { createSlopq, type ExtensionContext } from './api.ts';
@@ -24,15 +30,39 @@ import { loadCachedModels } from './models.ts';
 import { readRetrySettings, streamWithRetry } from './retry.ts';
 import {
   clearSessionData,
+  modelText,
   type Notice,
+  type Sender,
   type Session,
   type SessionConfig,
   type SessionMessage,
+  type StoredAssistantMessage,
   sessionData,
   sessionDir,
 } from './session.ts';
 import { sanitizeText } from './text.ts';
 import { capToolResult } from './truncate.ts';
+
+function toModelMessage(message: AgentMessage): Message | undefined {
+  if (message.role === 'assistant') {
+    const { id: _, ...assistant } = message as StoredAssistantMessage;
+    return assistant;
+  }
+  if (message.role === 'system' || message.role === 'toolResult') return message;
+  if (message.role !== 'user') return undefined;
+  const { sender, ...user } = message as UserMessage & { sender?: Sender };
+  if (sender?.reason === undefined) return user;
+  const content =
+    typeof user.content === 'string'
+      ? modelText(user.content, sender)
+      : user.content[0]?.type === 'text'
+        ? [
+            { ...user.content[0], text: modelText(user.content[0].text, sender) },
+            ...user.content.slice(1),
+          ]
+        : [{ type: 'text' as const, text: modelText('', sender) }, ...user.content];
+  return { ...user, content };
+}
 
 async function buildAgent(
   session: SessionConfig | Session,
@@ -54,7 +84,11 @@ async function buildAgent(
     slopq: createSlopq(session),
     registry,
     data: sessionData(sessionId),
-    notify,
+    notify: (notice) => {
+      const id = notice.id ?? randomUUID();
+      notify({ ...notice, id });
+      return id;
+    },
     get messages() {
       return agent.state.messages;
     },
@@ -132,6 +166,8 @@ async function buildAgent(
         streamOptions.signal,
       );
     },
+    convertToLlm: (messages) =>
+      messages.map(toModelMessage).filter((message): message is Message => message !== undefined),
     initialState: {
       systemPrompt: session.systemPrompt,
       model,
@@ -186,8 +222,14 @@ async function buildAgent(
     if (event.type === 'agent_start') overflowUsed = false;
   });
   if (history) {
+    let assistantId: string | undefined;
     agent.subscribe((event) => {
-      if (event.type === 'message_end' && event.message.role !== 'system') {
+      if (event.type === 'message_start' && event.message.role === 'assistant') {
+        assistantId = randomUUID();
+        (event.message as StoredAssistantMessage).id = assistantId;
+      } else if (event.type === 'message_end' && event.message.role !== 'system') {
+        if (event.message.role === 'assistant')
+          (event.message as StoredAssistantMessage).id = assistantId;
         appendFileSync(history, `${JSON.stringify(saveImages(event.message))}\n`);
       }
     });

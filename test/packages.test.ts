@@ -87,7 +87,6 @@ test('an installed package provides a tool, command, agent and skill', (t) => {
   const installed = h.cli(['install', dir]);
   assert.equal(installed.status, 0, installed.stderr);
   assert.match(installed.stdout, /added 1 package/);
-  assert.doesNotMatch(installed.stdout, /Restart attach/);
   assert.equal(manifest(h).private, true);
   assert.ok(manifest(h).dependencies?.['slopq-fixture']);
   assert.ok(manifest(h).dependencies?.['@slopq/skills']);
@@ -370,7 +369,7 @@ test('installed packages load in extension-name order', (t) => {
   assert.equal(h.ok(['run', 'test', '--model', 'faux/faux-1']), 'test-alpha-zed\n');
 });
 
-test('attach /install shows npm output in the command panel and asks to restart', async (t) => {
+test('attach /install shows npm output in the command panel', async (t) => {
   const h = home(t);
   h.fake();
   const dir = fixture(
@@ -384,12 +383,9 @@ test('attach /install shows npm output in the command panel and asks to restart'
   function frame() {
     return plain(screen.rawFrame());
   }
-  await until(() => frame().includes('Ctrl+C detach'));
+  await until(() => frame().includes(' · '));
   screen.type(`/install ${dir}\r`);
-  await until(
-    () =>
-      frame().includes('added 1 package') && frame().includes('Restart attach to use the change'),
-  );
+  await until(() => frame().includes('added 1 package'));
   assert.match(frame(), /added 1 package/);
   assert.ok(manifest(h).dependencies?.['slopq-attach']);
   for (const [input, expected] of [
@@ -399,7 +395,6 @@ test('attach /install shows npm output in the command panel and asks to restart'
     const before = screen.text().length;
     screen.type(`${input}\r`);
     await until(() => screen.text().slice(before).includes(expected));
-    assert.doesNotMatch(screen.text().slice(before), /Restart attach to use the change/);
   }
   screen.type('\x03');
   await screen.done();

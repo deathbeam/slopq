@@ -17,9 +17,9 @@ import {
   interrupt,
   last,
   listSessions,
-  readLiveThinking,
+  readLive,
   readSessionState,
-  removeThinking,
+  removeLive,
   runAsOwner,
   send,
   wait,
@@ -28,10 +28,11 @@ import {
   clearSessionData,
   createSession,
   type ExtensionData,
-  type InboxRequest,
   loadSession,
+  parseInboxRequest,
   type Notice,
   readStatus,
+  type Sender,
   type Session,
   type SessionConfig,
   type SessionEvent,
@@ -88,11 +89,17 @@ export interface EventsOptions {
  *   After a `clear` event, no message from before the clear is yielded, and messages restart from the new log.
  * - Messages inline image data like `messages()` does; a stored image whose file is missing becomes an
  *   `[image no longer available]` text block.
- * - `state`, `queued` and `thinking` are yielded only when they change, not from every poll. `state` comes
- *   from the nonblocking session state read in the background, so watching never blocks a runner and a
- *   slow state read never delays events. `queued` is the full current list of uncommitted prompts in inbox
- *   order, each with its request `id` (the ID `send` returns) and raw `text`; `thinking` is the full live
- *   thinking text, empty when the run ends.
+ * - `state`, `queued` and `live` are yielded only when they change, not from every poll. `state` is
+ *   yielded only at the end of a complete pass over events, messages, queued prompts and live blocks; a
+ *   pass that sees a `clear` starts over before yielding state; a `clear` or `run_start` forgets the
+ *   known state and starts a new state read immediately. `state` comes from the nonblocking session
+ *   state read in the background, so watching never blocks a runner and a slow state read never delays
+ *   events; if that read fails, `state` falls back to the session's status file. `queued` is the
+ *   full current list of uncommitted prompts in inbox order, each with its request `id` (the ID `send`
+ *   returns), raw `text`
+ *   and optional `sender`; `live` is the non-empty thinking and text blocks `{ id, text }` of the
+ *   assistant message being written, empty when idle. Block ids match `thinking_start`, `text_start`
+ *   and the saved message.
  * - The iterator ends normally when the session is deleted, when a watched session file (event log, message
  *   log, inbox or status) is missing (`ENOENT`), or when `signal` aborts, matching `events({ follow })`.
  *   It rejects for an unknown session or one outside the client's parent scope. Breaking out of the loop
@@ -104,8 +111,8 @@ export type SessionUpdate =
   | { type: 'event'; event: SessionEvent }
   | { type: 'message'; message: SessionMessage }
   | { type: 'state'; state: SessionState }
-  | { type: 'queued'; prompts: { id: string; text: string }[] }
-  | { type: 'thinking'; text: string };
+  | { type: 'queued'; prompts: { id: string; text: string; sender?: Sender }[] }
+  | { type: 'live'; blocks: { id: string; text: string }[] };
 
 export type Slopq = ReturnType<typeof createSlopq>;
 
@@ -130,9 +137,10 @@ export interface ExtensionContext extends SlopqContext {
   readonly data: ExtensionData;
   /**
    * Appends a `notice` event to the running session's event log, which a frontend shows and `slopq events`
-   * prints. Does nothing outside a runner, i.e. for one-off `run` and in `withSession`.
+   * prints. Returns the notice `id`; pass it as `id` in a later notice to update the same block. Without an
+   * `id`, a new one is assigned. Does nothing outside a runner, i.e. for one-off `run` and in `withSession`.
    */
-  notify(notice: Notice): void;
+  notify(notice: Notice): string;
 }
 
 /** Next model request for the owned session. Valid only while a `SessionOperation` runs. */
@@ -178,28 +186,34 @@ async function* watchSession(
   let messageOffset = 0;
   let generation = 0;
   let committed = new Set<string>();
-  let inbox = new Map<string, string | undefined>();
+  let inbox = new Map<string, { text: string; sender?: Sender } | undefined>();
   let state: SessionState | undefined;
-  const states: SessionState[] = [];
-  let queued: { id: string; text: string }[] = [];
-  let thinking = '';
+  let lastState: SessionState | undefined;
+  let queued: { id: string; text: string; sender?: Sender }[] = [];
+  let live: { id: string; text: string }[] = [];
   let stateDue = 0;
   let stateRead: Promise<void> | undefined;
 
   function startStateRead() {
-    if (stateRead || stopSignal.aborted || Date.now() < stateDue) return;
+    if (stopSignal.aborted || stateRead || Date.now() < stateDue) return;
     stateDue = Date.now() + statePollMs;
-    stateRead = readSessionState(session, { nonblocking: true, signal: stopSignal })
+    const read = readSessionState(session, { nonblocking: true, signal: stopSignal })
       .then((next) => {
-        if (next === undefined || next === state) return;
-        state = next;
-        states.push(next);
+        if (stateRead === read && next !== undefined) state = next;
       })
-      .catch(() => {})
+      .catch(() => {
+        if (stateRead !== read || stopSignal.aborted || state !== undefined) return;
+        try {
+          state = readStatus(dir).state;
+        } catch {
+          state = 'error';
+        }
+      })
       .finally(() => {
-        stateRead = undefined;
+        if (stateRead === read) stateRead = undefined;
         wake?.();
       });
+    stateRead = read;
   }
 
   async function* drainEvents(): AsyncGenerator<SessionUpdate, void, void> {
@@ -208,12 +222,15 @@ async function* watchSession(
       offset: eventOffset,
       signal: stopSignal,
     })) {
-      yield* yieldStates();
       for (const event of parseRecords<SessionEvent>(data)) {
-        if (event.type === 'clear') {
-          generation++;
-          messageOffset = 0;
-          committed = new Set();
+        if (event.type === 'clear' || event.type === 'run_start') {
+          state = stateRead = undefined;
+          stateDue = 0;
+          if (event.type === 'clear') {
+            generation++;
+            messageOffset = 0;
+            committed = new Set();
+          }
         }
         yield { type: 'event', event };
       }
@@ -229,7 +246,6 @@ async function* watchSession(
       signal: stopSignal,
     })) {
       yield* drainEvents();
-      yield* yieldStates();
       // A clear during the event drain may have replaced the bytes under our cursor.
       if (current !== generation) return;
       for (const message of parseRecords<SessionMessage>(data)) {
@@ -244,7 +260,7 @@ async function* watchSession(
 
   async function readPrompts() {
     const ids = (await readdir(join(dir, 'inbox'))).sort();
-    const cache = new Map<string, string | undefined>();
+    const cache = new Map<string, { text: string; sender?: Sender } | undefined>();
     // Publications are immutable until unlink, so each ID needs only one read.
     for (const id of ids) {
       if (inbox.has(id)) {
@@ -252,10 +268,11 @@ async function* watchSession(
         continue;
       }
       try {
-        const request = JSON.parse(
-          await readFile(join(dir, 'inbox', id), { encoding: 'utf8', signal: stopSignal }),
-        ) as Partial<InboxRequest> | null;
-        cache.set(id, typeof request?.text === 'string' ? request.text : undefined);
+        const path = join(dir, 'inbox', id);
+        const { text, sender } = parseInboxRequest(
+          JSON.parse(await readFile(path, { encoding: 'utf8', signal: stopSignal })),
+        );
+        cache.set(id, sender ? { text, sender } : { text });
       } catch {
         if (stopSignal.aborted) break;
         // A handoff can unlink a request between readdir and readFile.
@@ -264,9 +281,8 @@ async function* watchSession(
     inbox = cache;
     if (stopSignal.aborted) return [];
     return ids.flatMap((id) => {
-      if (committed.has(id)) return [];
-      const text = inbox.get(id);
-      return text === undefined ? [] : [{ id, text }];
+      const prompt = inbox.get(id);
+      return committed.has(id) || prompt === undefined ? [] : [{ id, ...prompt }];
     });
   }
 
@@ -297,7 +313,7 @@ async function* watchSession(
     // File events only wake the loop; with none, still poll state when it is due, at least logPollMs apart.
     const started = Date.now();
     while (!stopSignal.aborted && watchers.length) {
-      if (states.length) return;
+      if (state !== undefined && state !== lastState) return;
       const waiting = !changed;
       if (waiting && stateRead) {
         await waitWake();
@@ -319,14 +335,10 @@ async function* watchSession(
         break;
       }
     }
-  function* yieldStates(): Generator<SessionUpdate, void, void> {
-    for (const next of states.splice(0)) yield { type: 'state', state: next };
-  }
   try {
     while (!stopSignal.aborted) {
+      const passGeneration = generation;
       changed = false;
-      startStateRead();
-      yield* yieldStates();
       yield* drainEvents();
       yield* drainMessages();
       const prompts = await readPrompts();
@@ -335,10 +347,17 @@ async function* watchSession(
         yield { type: 'queued', prompts };
       }
       const status = readStatus(dir);
-      const nextThinking = status.state === 'running' ? readLiveThinking(dir, status) : '';
-      if (nextThinking !== thinking) {
-        thinking = nextThinking;
-        yield { type: 'thinking', text: thinking };
+      const nextLive = status.state === 'running' ? readLive(dir, status) : [];
+      if (JSON.stringify(nextLive) !== JSON.stringify(live)) {
+        live = nextLive;
+        yield { type: 'live', blocks: live };
+      }
+      yield* drainEvents();
+      if (generation !== passGeneration) continue;
+      startStateRead();
+      if (state !== undefined && state !== lastState) {
+        lastState = state;
+        yield { type: 'state', state };
       }
       await pause();
     }
@@ -430,7 +449,7 @@ export async function clear(id: string, parentId?: string, signal?: AbortSignal)
       clearSessionData(session.id);
       const emit = createEventWriter(dir);
       truncateSync(join(dir, 'messages.jsonl'));
-      removeThinking(dir);
+      removeLive(dir);
       emit({ type: 'clear' });
       writeJsonAtomic(dir, 'status.json', { state: 'idle' });
     },
@@ -518,7 +537,12 @@ export function createSlopq(session?: SessionConfig | Session) {
     ): Promise<string | undefined> {
       const parentId = persistentParent()?.id;
       requireDirectory(loadSession(id, parentId).cwd);
-      return send(id, text, parentId, await loadPromptImages(text, images));
+      return send(
+        id,
+        text,
+        parentId ? { id: parentId } : undefined,
+        await loadPromptImages(text, images),
+      );
     },
     async wait(id: string): Promise<void> {
       return wait(id, persistentParent()?.id);

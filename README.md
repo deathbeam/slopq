@@ -18,11 +18,13 @@ slopq gui "$id"      # open it as a chat in browser
 unlike most agent harnesses that are apps that own the conversation, slopq session operates directly on files and listens to their changes
 
 - **sessions are files** - messages and events are NDJSON logs you can read, follow or grep
-- **no daemon** - a process runs only while an agent is working, and it keeps going after you close the terminal
+- **no daemon** - a process runs only while an agent is working, and it keeps going after you close the terminal. no tmux session to keep alive
 - **every step is a command** - nothing needs a terminal UI, and you, your scripts and other agents use the same commands
 - **plays well with pipes** - pipe a diff in, get an answer out
 - **agents are markdown** - a prompt and a list of tools, override any of them with your own file
 - **extensible** - tools, commands and providers are small extensions you can read or replace
+
+built on the [pi](https://github.com/earendil-works/pi) libraries for models, the agent loop and the terminal UI.
 
 ## install
 
@@ -30,7 +32,7 @@ needs node `^22.19.0 || >=24.3.0`, bash, and flock.
 
 ```sh
 npm install -g @slopq/cli
-slopq install @slopq/{bash,combo,compaction,environment,instructions,plan,skills,tui,usage,web,worker}
+slopq install @slopq/{bash,combo,compaction,environment,gui,instructions,plan,skills,tui,usage,web,worker}
 ```
 
 see [packages](#packages) for the full list.
@@ -82,6 +84,7 @@ put that to `settings.json` and then `slopq login anthropic`. the `combo` settin
 - `@slopq/combo` - `combo` provider that tries models in order, with settings under `combo`
 - `@slopq/compaction` - `compact` command and automatic context compaction, with settings under `compaction`
 - `@slopq/environment` - `<environment>` system prompt section with cwd, os and date
+- `@slopq/gui` - `gui` command and browser UI for viewing and steering a session
 - `@slopq/inferhub` - `inferhub` provider with a live model catalog
 - `@slopq/instructions` - `AGENTS.md` system prompt section and the `slopq instructions` command
 - `@slopq/mistral` - conversation affinity and live models for the built-in `mistral` provider

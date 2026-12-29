@@ -4,23 +4,23 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import {
+  expectedPrompt,
   gitProject,
-  instructionsFromPrompt,
   localHome,
-  withEnvironment,
+  shippedSkill,
   writeAgents,
 } from '../../../../test/support/home.ts';
 import { sessionConfig } from '../../../cli/src/session.ts';
 
 const guidance = 'Project-specific instructions and guidelines:';
 
-function block(path: string, content: string) {
-  return `<instructions source="${path}">\n${content}\n</instructions>`;
-}
-
-function compose(agentPrompt: string, cwd: string, blocks: string[]) {
-  const instructions = blocks.length ? [guidance, ...blocks].join('\n\n') : '';
-  return [agentPrompt, withEnvironment('', cwd), instructions].filter(Boolean).join('\n\n');
+function compose(
+  env: { XDG_CONFIG_HOME: string },
+  agentPrompt: string,
+  cwd: string,
+  instructions: [string, string][] = [],
+) {
+  return expectedPrompt(agentPrompt, cwd, { instructions, skills: [shippedSkill(env)] });
 }
 
 test('composes global then Git root through nested AGENTS.md blocks after the agent prompt', async (t) => {
@@ -42,10 +42,10 @@ test('composes global then Git root through nested AGENTS.md blocks after the ag
   assert.deepEqual(config.tools, []);
   assert.equal(
     config.systemPrompt,
-    compose('You are a helpful assistant.', nested, [
-      block(global, 'Global & home'),
-      block(root, '# Root\nRoot rules'),
-      block(leaf, 'Nested rules'),
+    compose(env, 'You are a helpful assistant.', nested, [
+      [global, 'Global & home'],
+      [root, '# Root\nRoot rules'],
+      [leaf, 'Nested rules'],
     ]),
   );
 });
@@ -61,7 +61,7 @@ test('non-Git lookup uses only cwd and ignores ancestors and siblings', async (t
   const config = await sessionConfig({ model: 'faux/faux-1', cwd });
   assert.equal(
     config.systemPrompt,
-    compose('You are a helpful assistant.', cwd, [block(join(cwd, 'AGENTS.md'), 'CHILD')]),
+    compose(env, 'You are a helpful assistant.', cwd, [[join(cwd, 'AGENTS.md'), 'CHILD']]),
   );
 });
 
@@ -74,8 +74,8 @@ test('preserves raw instruction text and source paths', async (t) => {
   const config = await sessionConfig({ model: 'faux/faux-1', cwd });
   assert.equal(
     config.systemPrompt,
-    compose('You are a helpful assistant.', cwd, [
-      block(`${env.HOME}/p&<>"'\n\t/AGENTS.md`, 'A & B < C > D "double" \'single\'\n# Heading'),
+    compose(env, 'You are a helpful assistant.', cwd, [
+      [`${env.HOME}/p&<>"'\n\t/AGENTS.md`, 'A & B < C > D "double" \'single\'\n# Heading'],
     ]),
   );
 });
@@ -88,21 +88,21 @@ test('skips missing, non-file and whitespace-only AGENTS.md and surfaces read er
   mkdirSync(missing);
   assert.equal(
     (await sessionConfig({ model: 'faux/faux-1', agent: 'plain', cwd: missing })).systemPrompt,
-    withEnvironment('Plain prompt', missing),
+    compose(env, 'Plain prompt', missing, []),
   );
   const nonFile = join(env.HOME, 'non-file');
   mkdirSync(nonFile);
   mkdirSync(join(nonFile, 'AGENTS.md'));
   assert.equal(
     (await sessionConfig({ model: 'faux/faux-1', agent: 'plain', cwd: nonFile })).systemPrompt,
-    withEnvironment('Plain prompt', nonFile),
+    compose(env, 'Plain prompt', nonFile, []),
   );
   const blank = join(env.HOME, 'blank');
   mkdirSync(blank);
   writeFileSync(join(blank, 'AGENTS.md'), ' \n\t ');
   assert.equal(
     (await sessionConfig({ model: 'faux/faux-1', agent: 'plain', cwd: blank })).systemPrompt,
-    withEnvironment('Plain prompt', blank),
+    compose(env, 'Plain prompt', blank, []),
   );
   const denied = join(env.HOME, 'denied');
   mkdirSync(denied);
@@ -155,14 +155,14 @@ test('composes instructions for agents without tools and avoids leading blank li
   const empty = await sessionConfig({ model: 'faux/faux-1', agent: 'empty', cwd: project });
   assert.equal(
     empty.systemPrompt,
-    compose('', project, [block(join(project, 'AGENTS.md'), 'Project rules')]),
+    compose(env, '', project, [[join(project, 'AGENTS.md'), 'Project rules']]),
   );
   assert.ok(!empty.systemPrompt.startsWith('\n'));
   const bare = join(env.HOME, 'bare');
   mkdirSync(bare);
   assert.equal(
     (await sessionConfig({ model: 'faux/faux-1', agent: 'empty', cwd: bare })).systemPrompt,
-    withEnvironment('', bare),
+    compose(env, '', bare, []),
   );
 });
 
@@ -190,9 +190,14 @@ test('keeps a project AGENTS.md symlink after the global AGENTS.md block', async
   symlinkSync(global, leaf);
   const expected = [global, root, leaf];
   const config = await sessionConfig({ model: 'faux/faux-1', cwd: nested });
-  assert.deepEqual(instructionsFromPrompt(config.systemPrompt), expected);
-  assert.ok(config.systemPrompt.includes('Global rules\n</instructions>'));
-  assert.ok(config.systemPrompt.includes('Root rules\n</instructions>'));
+  assert.equal(
+    config.systemPrompt,
+    compose(env, 'You are a helpful assistant.', nested, [
+      [global, 'Global rules'],
+      [root, 'Root rules'],
+      [leaf, 'Global rules'],
+    ]),
+  );
   assert.equal(ok(['instructions', '--cwd', nested]), `${expected.join('\n')}\n`);
 });
 
@@ -210,7 +215,14 @@ test('instructions command lists contributing AGENTS.md paths in prompt order', 
   const expected = [global, root, leaf];
   assert.equal(ok(['instructions', '--cwd', nested]), `${expected.join('\n')}\n`);
   const prompt = (await sessionConfig({ model: 'faux/faux-1', cwd: nested })).systemPrompt;
-  assert.deepEqual(instructionsFromPrompt(prompt), expected);
+  assert.equal(
+    prompt,
+    compose(env, 'You are a helpful assistant.', nested, [
+      [global, 'Global rules'],
+      [root, 'Root rules'],
+      [leaf, 'Nested rules'],
+    ]),
+  );
 
   const plain = join(env.HOME, 'plain');
   mkdirSync(plain);

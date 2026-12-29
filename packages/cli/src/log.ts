@@ -228,5 +228,5 @@ export function createEventWriter(dir: string) {
   if (torn) truncateSync(path, end);
   let seq = record?.seq ?? 0;
   return (event: EventInput) =>
-    appendFileSync(path, `${JSON.stringify({ seq: ++seq, ...event })}\n`);
+    appendFileSync(path, `${JSON.stringify({ seq: ++seq, time: Date.now(), ...event })}\n`);
 }

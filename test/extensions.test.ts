@@ -493,12 +493,15 @@ test('throwing message observers cannot undo a commit, lose a worker report or c
     messages(child).map((m) => m.role),
     ['user', 'assistant'],
   );
+  const parentUsers = messages(parent).filter((m) => m.role === 'user');
   assert.deepEqual(
-    messages(parent)
-      .filter((m) => m.role === 'user')
-      .map((m) => contentText(m.content)),
-    ['start', `[worker ${child} stop] task`],
+    parentUsers.map((m) => contentText(m.content)),
+    ['start', 'task'],
   );
+  assert.deepEqual(parentUsers[1]?.role === 'user' && parentUsers[1].sender, {
+    id: child,
+    reason: 'stop',
+  });
 });
 
 test('extensions load in extension name order', async (t) => {

@@ -11,6 +11,7 @@ import { packageDirs } from './packages.ts';
 export interface AgentInfo {
   readonly id: string;
   readonly description?: string;
+  readonly model?: string;
   readonly tools: readonly string[];
   readonly path: string;
 }
@@ -112,14 +113,16 @@ function agentFileInDir(agent: string, dir: string, cache?: WalkCache): string |
 function mergeAgentLayers(agent: string, layers: AgentLayer[]) {
   const nearest = layers[0];
   if (!nearest) throw new Error(`Unknown agent: ${agent}`);
+  const model = layers.find((layer) => layer.model !== undefined)?.model;
   return {
     agent: {
       id: agent,
       description: layers.find((layer) => layer.agent.description !== undefined)?.agent.description,
+      ...(typeof model === 'string' ? { model } : {}),
       tools: [...new Set(layers.toReversed().flatMap((layer) => layer.agent.tools))],
       path: nearest.agent.path,
     },
-    model: layers.find((layer) => layer.model !== undefined)?.model,
+    model,
     cacheRetention: layers.find((layer) => layer.cacheRetention !== undefined)?.cacheRetention,
     systemPrompt: layers.at(-1)!.systemPrompt,
   };

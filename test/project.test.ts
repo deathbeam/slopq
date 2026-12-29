@@ -15,16 +15,18 @@ import { oneLine, sanitizeText } from '../packages/cli/src/text.ts';
 import { freshAgent } from './support/agent.ts';
 import { faux } from './support/faux.ts';
 import {
+  agentsGuidance,
   bin,
+  expectedPrompt,
   gitProject,
+  guidance,
   home,
-  instructionsFromPrompt,
   localHome,
   reverseReadDir,
   scriptSync,
   shippedSkill,
   skillAt,
-  skillsFromPrompt,
+  skillsGuidance,
   until,
   withEnvironment,
   writeAgent,
@@ -34,11 +36,9 @@ import {
 import { planTools } from './support/plan-fixture.ts';
 import { toolHome } from './support/tool-helpers.ts';
 
-const guidance = 'Project-specific instructions and guidelines:';
-
-const agentsGuidance = 'Agents the worker tool can start:';
-
-const skillsGuidance = 'Skills to read when a task matches their description:';
+function withShippedSkill(env: { XDG_CONFIG_HOME: string }, prompt: string, cwd: string) {
+  return expectedPrompt(prompt, cwd, { skills: [shippedSkill(env)] });
+}
 
 function agentAt(root: string, folder: string, id: string, description = id) {
   const dir = join(root, '.agents', 'agents', folder);
@@ -135,7 +135,7 @@ test('a session resumed on a later day sends exactly its saved prompt', async (t
   t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 0, 2, 12).getTime() });
   const created = await createSession({ model: 'faux/faux-1', cwd: env.HOME });
   const saved = json(created.id, 'meta').systemPrompt;
-  assert.ok(saved.endsWith('date: 2026-01-02\n</environment>'));
+  assert.ok(saved.includes('date: 2026-01-02\n</environment>'));
   let sent = '';
   faux.setResponses([
     (context) => {
@@ -339,12 +339,12 @@ test('appends sorted agent and skill catalogs with raw descriptions for gated to
   ).systemPrompt;
   assert.ok(noTools.includes('<instructions source='));
   assert.ok(!noTools.includes(agentsGuidance));
-  assert.ok(!noTools.includes(skillsGuidance));
+  assert.ok(noTools.includes(skillsGuidance));
   assert.ok(!noTools.includes('<available_agents>'));
-  assert.ok(!noTools.includes('<available_skills>'));
+  assert.ok(noTools.includes('<available_skills>'));
 });
 
-test('catalogs are independent and gated by bash and worker', async (t) => {
+test('skills are always listed and the agent catalog is gated by worker', async (t) => {
   const { env, agentDir } = localHome(t);
   const cwd = join(env.HOME, 'project');
   mkdirSync(cwd);
@@ -381,13 +381,19 @@ test('catalogs are independent and gated by bash and worker', async (t) => {
   const workerOnly = await prompt('worker-only');
   assert.ok(workerOnly.includes(agentsGuidance));
   assert.ok(workerOnly.includes('<available_agents>'));
-  assert.ok(!workerOnly.includes(skillsGuidance));
-  assert.ok(!workerOnly.includes('<available_skills>'));
+  assert.ok(workerOnly.includes(skillsGuidance));
+  assert.ok(workerOnly.includes('<available_skills>'));
 
   const both = await prompt('both');
   assert.ok(both.includes(agentsGuidance) && both.includes(skillsGuidance));
   assert.ok(both.indexOf(skillsGuidance) < both.indexOf(agentsGuidance));
-  assert.equal(await prompt('neither'), withEnvironment('neither prompt', cwd));
+
+  const neither = await prompt('neither');
+  assert.ok(neither.startsWith(withEnvironment('neither prompt', cwd)));
+  assert.ok(neither.includes(skillsGuidance));
+  assert.ok(neither.includes('<available_skills>'));
+  assert.ok(!neither.includes(agentsGuidance));
+  assert.ok(!neither.includes('<available_agents>'));
 });
 
 test('omits catalog guidance when both catalogs are empty', async (t) => {
@@ -439,8 +445,7 @@ test('skips unlistable agent directories while direct unreadable agents still fa
   try {
     const prompt = (await sessionConfig({ model: 'faux/faux-1', agent: 'caller', cwd: project }))
       .systemPrompt;
-    assert.ok(prompt.startsWith(withEnvironment('Caller', project)));
-    assert.deepEqual(skillsFromPrompt(prompt), [shippedSkill(env)]);
+    assert.equal(prompt, withShippedSkill(env, 'Caller', project));
     const unreadable = join(agentDir, 'unreadable.md');
     writeFileSync(unreadable, 'Secret');
     chmodSync(unreadable, 0o000);
@@ -484,17 +489,16 @@ test('nested skills and agents are listed, cataloged and usable for new sessions
       cwd: project,
     })
   ).systemPrompt;
-  assert.deepEqual(skillsFromPrompt(prompt), [
-    shippedSkill(env),
-    { id: 'unslop', description: 'Nested skill', path: skillPath },
-  ]);
-  assert.ok(
-    prompt.includes(
-      `<name>unslop</name>\n<description>Nested skill</description>\n<location>${skillPath}</location>`,
-    ),
-  );
-  assert.ok(
-    prompt.includes('<name>nested-reviewer</name>\n<description>Nested reviewer</description>'),
+  const described = scope
+    .agents({ cwd: project })
+    .filter(({ id, description }) => id !== 'caller' && description)
+    .map(({ id, description, tools }) => ({ id, description: description ?? '', tools }));
+  assert.equal(
+    prompt,
+    expectedPrompt('Caller', project, {
+      skills: [shippedSkill(env), { id: 'unslop', description: 'Nested skill', path: skillPath }],
+      agents: described,
+    }),
   );
   const id = ok([
     'new',
@@ -505,7 +509,9 @@ test('nested skills and agents are listed, cataloged and usable for new sessions
     '--model',
     'faux/faux-1',
   ]).trim();
-  assert.equal(json(id, 'meta').systemPrompt, withEnvironment('Nested reviewer prompt', project));
+  assert.ok(
+    json(id, 'meta').systemPrompt.startsWith(withEnvironment('Nested reviewer prompt', project)),
+  );
 });
 
 test('recursive loading skips dot-folders and node_modules', async (t) => {
@@ -523,10 +529,15 @@ test('recursive loading skips dot-folders and node_modules', async (t) => {
   const skillPath = skillAt(project, 'visible/visible-skill', 'visible-skill');
   const agentPath = agentAt(project, 'visible', 'visible-agent');
   const scope = createSlopq();
-  assert.deepEqual(skillsFromPrompt(await scope.prompt({ agent: 'probe', cwd: project })), [
-    shippedSkill(env),
-    { id: 'visible-skill', description: 'visible-skill', path: skillPath },
-  ]);
+  assert.equal(
+    await scope.prompt({ agent: 'probe', cwd: project }),
+    expectedPrompt('Probe', project, {
+      skills: [
+        shippedSkill(env),
+        { id: 'visible-skill', description: 'visible-skill', path: skillPath },
+      ],
+    }),
+  );
   const agents = scope.agents({ cwd: project });
   assert.equal(agents.find((agent) => agent.id === 'visible-agent')?.path, agentPath);
   for (const id of ['hidden-agent', 'module-agent', 'nested-hidden-agent', 'nested-module-agent'])
@@ -551,17 +562,25 @@ test('recursive duplicates prefer nearer sources, then shallowest and alphabetic
   agentAt(project, 'b', 'tie', 'Second agent');
   reverseReadDir(t);
   const scope = createSlopq();
-  const skills = skillsFromPrompt(await scope.prompt({ agent: 'probe', cwd: nested }));
-  assert.equal(skills.find((skill) => skill.id === 'source')?.path, nearSkill);
-  assert.equal(skills.find((skill) => skill.id === 'shallow')?.path, shallowSkill);
-  assert.equal(skills.find((skill) => skill.id === 'tie')?.path, firstSkill);
+  assert.equal(
+    await scope.prompt({ agent: 'probe', cwd: nested }),
+    expectedPrompt('Probe', nested, {
+      skills: [
+        { id: 'shallow', description: 'Shallow skill', path: shallowSkill },
+        shippedSkill(env),
+        { id: 'source', description: 'Near skill', path: nearSkill },
+        { id: 'tie', description: 'First skill', path: firstSkill },
+      ],
+    }),
+  );
   const agents = scope.agents({ cwd: nested });
   assert.equal(agents.find((agent) => agent.id === 'source')?.path, nearAgent);
   assert.equal(agents.find((agent) => agent.id === 'shallow')?.path, shallowAgent);
   assert.equal(agents.find((agent) => agent.id === 'tie')?.path, firstAgent);
-  assert.equal(
-    (await sessionConfig({ model: 'faux/faux-1', agent: 'source', cwd: nested })).systemPrompt,
-    withEnvironment('Near agent prompt', nested),
+  assert.ok(
+    (
+      await sessionConfig({ model: 'faux/faux-1', agent: 'source', cwd: nested })
+    ).systemPrompt.startsWith(withEnvironment('Near agent prompt', nested)),
   );
 });
 
@@ -576,18 +595,21 @@ test('aliased directories are revisited for skills and agents', async (t) => {
   const agents = join(project, '.agents', 'agents');
   symlinkSync(join(agents, 'zteam'), join(agents, 'ateam'), 'dir');
   const scope = createSlopq();
-  assert.deepEqual(skillsFromPrompt(await scope.prompt({ agent: 'probe', cwd: project })), [
-    shippedSkill(env),
-    { id: 'unslop', description: 'Aliased skill', path: skillPath },
-  ]);
+  assert.equal(
+    await scope.prompt({ agent: 'probe', cwd: project }),
+    expectedPrompt('Probe', project, {
+      skills: [shippedSkill(env), { id: 'unslop', description: 'Aliased skill', path: skillPath }],
+    }),
+  );
   const aliasedAgent = join(agents, 'ateam', 'reviewer.md');
   assert.equal(
     scope.agents({ cwd: project }).find((agent) => agent.id === 'reviewer')?.path,
     aliasedAgent,
   );
-  assert.equal(
-    (await sessionConfig({ model: 'faux/faux-1', agent: 'reviewer', cwd: project })).systemPrompt,
-    withEnvironment('Aliased agent prompt', project),
+  assert.ok(
+    (
+      await sessionConfig({ model: 'faux/faux-1', agent: 'reviewer', cwd: project })
+    ).systemPrompt.startsWith(withEnvironment('Aliased agent prompt', project)),
   );
 });
 
@@ -602,7 +624,10 @@ test('a nested agent overrides a bundled agent with the same name', async (t) =>
     path,
   );
   const id = ok(['new', '--agent', 'worker', '--cwd', project, '--model', 'faux/faux-1']).trim();
-  assert.equal(json(id, 'meta').systemPrompt, withEnvironment('Nested worker prompt', project));
+  assert.equal(
+    json(id, 'meta').systemPrompt,
+    withShippedSkill(env, 'Nested worker prompt', project),
+  );
 });
 
 test('unreadable nested folders do not break other recursive loading', async (t) => {
@@ -622,8 +647,13 @@ test('unreadable nested folders do not break other recursive loading', async (t)
     const scope = createSlopq();
     const prompt = await scope.prompt({ agent: 'probe', cwd: project });
     assert.equal(
-      skillsFromPrompt(prompt).find(({ id }) => id === 'visible-skill')?.path,
-      skillPath,
+      prompt,
+      expectedPrompt('Probe', project, {
+        skills: [
+          shippedSkill(env),
+          { id: 'visible-skill', description: 'visible-skill', path: skillPath },
+        ],
+      }),
     );
     assert.equal(
       scope.agents({ cwd: project }).find((agent) => agent.id === 'visible-agent')?.path,
@@ -660,7 +690,7 @@ test('bad entries are contained per entry for agents and matching errors still m
     assert.throws(() => readAgent('y-denied', project), /EACCES/);
     assert.equal(
       (await sessionConfig({ model: 'faux/faux-1', agent: 'a-valid', cwd: project })).systemPrompt,
-      withEnvironment('Valid agent prompt', project),
+      withShippedSkill(env, 'Valid agent prompt', project),
     );
   } finally {
     chmodSync(denied, 0o755);
@@ -716,12 +746,12 @@ test('a dangling direct agent masks farther copies consistently', async (t) => {
 });
 
 test('agent metadata validates optional matching name and nonempty description without storing it', async (t) => {
-  const { cli, ok, agentDir, json } = home(t);
+  const { env, cli, ok, agentDir, json } = home(t);
   writeFileSync(join(agentDir, 'good.md'), '---\nname: good\ndescription: Good agent\n---\nPrompt');
   const id = ok(['new', '--agent', 'good', '--model', 'faux/faux-1']).trim();
   const meta = json(id, 'meta');
   assert.deepEqual(meta.tools, []);
-  assert.equal(meta.systemPrompt, withEnvironment('Prompt', meta.cwd));
+  assert.equal(meta.systemPrompt, withShippedSkill(env, 'Prompt', meta.cwd));
   assert.ok(!('name' in meta));
   assert.ok(!('description' in meta));
   for (const [agent, source, message] of [
@@ -774,7 +804,7 @@ test('agent lookup uses the Git root through cwd for .git directories and files'
   ] as const) {
     assert.equal(
       (await sessionConfig({ model: 'faux/faux-1', agent: id, cwd: nested })).systemPrompt,
-      withEnvironment(prompt, nested),
+      withShippedSkill(env, prompt, nested),
     );
   }
   await assert.rejects(
@@ -797,12 +827,12 @@ test('agent lookup uses the Git root through cwd for .git directories and files'
   assert.equal(
     (await sessionConfig({ model: 'faux/faux-1', agent: 'file-root', cwd: worktreeNested }))
       .systemPrompt,
-    withEnvironment('File root prompt', worktreeNested),
+    withShippedSkill(env, 'File root prompt', worktreeNested),
   );
   assert.equal(
     (await sessionConfig({ model: 'faux/faux-1', agent: 'file-leaf', cwd: worktreeNested }))
       .systemPrompt,
-    withEnvironment('File leaf prompt', worktreeNested),
+    withShippedSkill(env, 'File leaf prompt', worktreeNested),
   );
   await assert.rejects(
     sessionConfig({ model: 'faux/faux-1', agent: 'file-outside', cwd: worktreeNested }),
@@ -825,7 +855,7 @@ test('agent lookup without Git uses only cwd and ignores parent .agents', async 
   );
   assert.equal(
     (await sessionConfig({ model: 'faux/faux-1', agent: 'child-only', cwd: child })).systemPrompt,
-    withEnvironment('Child prompt', child),
+    withShippedSkill(env, 'Child prompt', child),
   );
   const listed = listAgents(child).map((agent) => agent.id);
   assert.ok(listed.includes('child-only'));
@@ -841,15 +871,25 @@ test('agent lookup precedence is nearest local, parent project, global, then bun
   }
   assert.match(await prompt(nested), /You are a delegated coding agent/);
   writeFileSync(join(agentDir, 'worker.md'), '---\ndescription: Global worker\n---\nGlobal prompt');
-  assert.equal(await prompt(nested), withEnvironment('Global prompt', nested));
+  assert.equal(await prompt(nested), withShippedSkill(env, 'Global prompt', nested));
   writeAgent(project, 'worker', '---\ndescription: Root worker\n---\nRoot prompt');
-  assert.equal(await prompt(nested), withEnvironment('Root prompt', nested));
+  assert.equal(await prompt(nested), withShippedSkill(env, 'Root prompt', nested));
   writeAgent(nested, 'worker', '---\ndescription: Leaf worker\n---\nLeaf prompt');
-  assert.equal(await prompt(nested), withEnvironment('Leaf prompt', nested));
+  assert.equal(await prompt(nested), withShippedSkill(env, 'Leaf prompt', nested));
   assert.equal(
     listAgents(nested).find((agent) => agent.id === 'worker')?.description,
     'Leaf worker',
   );
+});
+
+test('listAgents exposes an optional model and omits it when the agent has none', (t) => {
+  const { env } = localHome(t);
+  const { project } = gitProject(env.HOME);
+  writeAgent(env.HOME, 'with-model', '---\nmodel: faux/faux-1\n---\nPrompt');
+  writeAgent(env.HOME, 'without-model', 'Plain prompt');
+  const agents = listAgents(project);
+  assert.equal(agents.find((agent) => agent.id === 'with-model')?.model, 'faux/faux-1');
+  assert.equal(agents.find((agent) => agent.id === 'without-model')?.model, undefined);
 });
 
 test('a body-less agent file overlays the next same-name file by adding tools', (t) => {
@@ -865,6 +905,7 @@ test('a body-less agent file overlays the next same-name file by adding tools', 
   assert.deepEqual(read.agent, {
     id: 'worker',
     description: 'Lower worker',
+    model: 'faux/faux-1',
     tools: ['bash', 'plan_get', 'extra'],
     path: overlay,
   });
@@ -890,6 +931,7 @@ test('a body-less agent file overriding only the model keeps the lower fields an
   assert.deepEqual(read.agent, {
     id: 'worker',
     description: 'Lower worker',
+    model: 'faux/faux-2',
     tools: ['bash'],
     path: overlay,
   });
@@ -919,6 +961,7 @@ test('a body-less agent file overrides description and cacheRetention from the l
   assert.deepEqual(read.agent, {
     id: 'worker',
     description: 'Overlay worker',
+    model: 'faux/faux-1',
     tools: ['bash'],
     path: overlay,
   });
@@ -949,6 +992,7 @@ test('body-less agent files stack until a file with a body', (t) => {
   assert.deepEqual(read.agent, {
     id: 'worker',
     description: 'Project worker',
+    model: 'faux/faux-1',
     tools: ['bash', 'plan_get', 'global_tool', 'project_tool', 'nested_tool'],
     path: overlay,
   });
@@ -998,6 +1042,7 @@ test('a body-less agent file without a same-name file below keeps working', (t) 
   assert.deepEqual(read.agent, {
     id: 'solo',
     description: 'Solo worker',
+    model: 'faux/faux-1',
     tools: ['bash'],
     path,
   });
@@ -1269,7 +1314,7 @@ test('regular .agents files do not break agent discovery', async (t) => {
   for (const cwd of [agentsFile, agentsDirFile]) {
     assert.equal(
       (await sessionConfig({ model: 'faux/faux-1', agent: 'shared', cwd })).systemPrompt,
-      withEnvironment('Shared prompt', cwd),
+      withShippedSkill(env, 'Shared prompt', cwd),
     );
     assert.match(
       (await sessionConfig({ model: 'faux/faux-1', agent: 'worker', cwd })).systemPrompt,
@@ -1411,6 +1456,7 @@ test('agents() reports effective agents sorted by ID with paths and masks invali
       id: 'worker',
       description:
         'Multi-step implementation, debugging loops (reproduce, fix, verify), wide repetitive edits, and test or build runs whose output you need summarized.',
+      model: 'combo/cheap:high',
       tools: ['bash', 'plan_get'],
       path: bundled('worker.md'),
     },
@@ -1436,25 +1482,28 @@ test('inventory agrees with composed prompts for agents, skills and instructions
   const scope = createSlopq(config);
   const prompt = config.systemPrompt;
   assert.equal(await scope.prompt({ agent: 'caller' }), prompt);
-  assert.deepEqual(instructionsFromPrompt(prompt), [global, root, leaf]);
-  assert.deepEqual(skillsFromPrompt(prompt), [
-    { id: 'a-skill', description: 'Alpha skill', path: alphaSkill },
-    { id: 'b-skill', description: 'Beta skill', path: betaSkill },
-    { id: 'global-skill', description: 'Global skill', path: globalSkill },
-    shippedSkill(env),
-  ]);
   const agents = scope.agents();
   assert.ok(agents.some((entry) => entry.id === 'caller'));
   assert.ok(agents.some((entry) => entry.id === 'plain' && entry.description === undefined));
-  assert.deepEqual(
-    [
-      ...prompt.matchAll(
-        /<agent>\n<name>(.*?)<\/name>\n<description>(.*?)<\/description>\n(?:<tools>.*?<\/tools>\n)?<\/agent>/g,
-      ),
-    ].map((match) => ({ id: match[1], description: match[2] })),
-    agents
-      .filter(({ id, description }) => id !== 'caller' && description)
-      .map(({ id, description }) => ({ id, description })),
+  const described = agents
+    .filter(({ id, description }) => id !== 'caller' && description)
+    .map(({ id, description, tools }) => ({ id, description: description ?? '', tools }));
+  assert.equal(
+    prompt,
+    expectedPrompt('Secret caller', nested, {
+      instructions: [
+        [global, 'Global rules'],
+        [root, 'Root rules'],
+        [leaf, 'Nested rules'],
+      ],
+      skills: [
+        { id: 'a-skill', description: 'Alpha skill', path: alphaSkill },
+        { id: 'b-skill', description: 'Beta skill', path: betaSkill },
+        { id: 'global-skill', description: 'Global skill', path: globalSkill },
+        shippedSkill(env),
+      ],
+      agents: described,
+    }),
   );
 });
 
@@ -1466,51 +1515,45 @@ test('inventory uses bound session cwd, explicit cwd or process cwd and validate
   mkdirSync(other);
   writeFileSync(join(agentDir, 'probe.md'), '---\ntools: [bash]\n---\nProbe');
   describedAgent(project, 'local-only', 'Local agent', []);
-  describedSkill(project, 'local-skill', 'Local skill');
+  const localSkill = describedSkill(project, 'local-skill', 'Local skill');
   writeAgents(project, 'Project rules');
   describedAgent(other, 'other-only', 'Other agent', []);
-  describedSkill(other, 'other-skill', 'Other skill');
+  const otherSkill = describedSkill(other, 'other-skill', 'Other skill');
   writeAgents(other, 'Other rules');
+  const projectPrompt = expectedPrompt('Probe', project, {
+    instructions: [[join(project, 'AGENTS.md'), 'Project rules']],
+    skills: [
+      { id: 'local-skill', description: 'Local skill', path: localSkill },
+      shippedSkill(env),
+    ],
+  });
+  const otherPrompt = expectedPrompt('Probe', other, {
+    instructions: [[join(other, 'AGENTS.md'), 'Other rules']],
+    skills: [
+      { id: 'other-skill', description: 'Other skill', path: otherSkill },
+      shippedSkill(env),
+    ],
+  });
 
   const bound = createSlopq(await sessionConfig({ model: 'faux/faux-1', cwd: project }));
   assert.ok(bound.agents().some((entry) => entry.id === 'local-only'));
-  assert.deepEqual(
-    skillsFromPrompt(await bound.prompt({ agent: 'probe' })).map((entry) => entry.id),
-    ['local-skill', 'slopq'],
-  );
-  assert.deepEqual(instructionsFromPrompt(await bound.prompt({ agent: 'probe' })), [
-    join(project, 'AGENTS.md'),
-  ]);
+  assert.equal(await bound.prompt({ agent: 'probe' }), projectPrompt);
 
   assert.ok(bound.agents({ cwd: other }).some((entry) => entry.id === 'other-only'));
   assert.ok(!bound.agents({ cwd: other }).some((entry) => entry.id === 'local-only'));
-  assert.deepEqual(
-    skillsFromPrompt(await bound.prompt({ agent: 'probe', cwd: other })).map((entry) => entry.id),
-    ['other-skill', 'slopq'],
-  );
-  assert.deepEqual(instructionsFromPrompt(await bound.prompt({ agent: 'probe', cwd: other })), [
-    join(other, 'AGENTS.md'),
-  ]);
+  assert.equal(await bound.prompt({ agent: 'probe', cwd: other }), otherPrompt);
 
   const id = ok(['new', '--cwd', project, '--model', 'faux/faux-1']).trim();
   const loaded = createSlopq(loadSession(id));
   assert.ok(loaded.agents().some((entry) => entry.id === 'local-only'));
-  assert.deepEqual(instructionsFromPrompt(await loaded.prompt({ agent: 'probe' })), [
-    join(project, 'AGENTS.md'),
-  ]);
+  assert.equal(await loaded.prompt({ agent: 'probe' }), projectPrompt);
 
   const previous = process.cwd();
   process.chdir(other);
   try {
     assert.ok(slopq.agents().some((entry) => entry.id === 'other-only'));
     assert.ok(!slopq.agents().some((entry) => entry.id === 'local-only'));
-    assert.deepEqual(
-      skillsFromPrompt(await slopq.prompt({ agent: 'probe' })).map((entry) => entry.id),
-      ['other-skill', 'slopq'],
-    );
-    assert.deepEqual(instructionsFromPrompt(await slopq.prompt({ agent: 'probe' })), [
-      join(other, 'AGENTS.md'),
-    ]);
+    assert.equal(await slopq.prompt({ agent: 'probe' }), otherPrompt);
   } finally {
     process.chdir(previous);
   }

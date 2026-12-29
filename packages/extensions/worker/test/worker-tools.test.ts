@@ -472,7 +472,11 @@ test('worker_list is child-scoped and worker_cancel preserves queued input', asy
     ['assigned task', 'queued after cancel'],
   );
   assert.equal(events(worker).filter((event) => event.type === 'interrupt').length, 1);
-  assert.deepEqual(reports(messages(parent), worker), [`[worker ${worker} aborted]`]);
+  assert.deepEqual(reports(messages(parent), worker), ['']);
+  const report = messages(parent).find(
+    (message) => message.role === 'user' && message.sender?.id === worker,
+  );
+  assert.deepEqual(report?.role === 'user' && report.sender, { id: worker, reason: 'aborted' });
 });
 
 for (const [model, error, thrown = error] of [
@@ -510,7 +514,7 @@ for (const [model, error, thrown = error] of [
       assert.equal(json(worker, 'status').state, 'error');
       assert.equal(pending(worker).length, 1);
       assert.equal(errors()[0]?.message, error);
-      assert.deepEqual(parentReports(), [`[worker ${worker} error] ${error}`]);
+      assert.deepEqual(parentReports(), [error]);
       assert.deepEqual(messages(worker), []);
 
       const metaPath = h.path(worker, 'meta.json');
@@ -531,7 +535,7 @@ for (const [model, error, thrown = error] of [
         ['first task', 'second task'],
       );
       assert.equal(parentReports().length, 2);
-      assert.equal(parentReports().at(-1), `[worker ${worker} stop] ack`);
+      assert.equal(parentReports().at(-1), 'ack');
       return;
     }
 
@@ -548,7 +552,7 @@ for (const [model, error, thrown = error] of [
     await idle(parent);
     assert.equal(errors().length, 2);
     assert.equal(parentReports().length, 2);
-    for (const report of parentReports()) assert.equal(report, `[worker ${worker} error] ${error}`);
+    for (const report of parentReports()) assert.equal(report, error);
     for (const event of errors()) assert.equal(event.message, error);
     assert.deepEqual(json(worker, 'status'), { state: 'error', message: error });
     assert.equal(pending(worker).length, 2);

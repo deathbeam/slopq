@@ -22,7 +22,7 @@ import { listSessions, send, wait } from '../packages/cli/src/runner.ts';
 import { createSession, loadSession, sessionDir } from '../packages/cli/src/session.ts';
 import { Transcript } from '../packages/extensions/tui/src/transcript.ts';
 import { firstText, holdRunnerLock, home, localHome, until, withEnv } from './support/home.ts';
-import { session, running, liveText, rejects } from './support/runner-helpers.ts';
+import { session, running, rejects } from './support/runner-helpers.ts';
 
 test('crash during tool: repair torn logs, skip committed IDs, preserve unconsumed requests, never resume effects', async (t) => {
   const s = session(t);
@@ -76,7 +76,7 @@ test('failed launch after a crash marks dead calls and clears reasoning', async 
   s.hold('tool');
   s.send('live-tool');
   await s.wait('tool-ready');
-  await until(() => liveText(s) === 'tool thought');
+  assert.equal(existsSync(s.path('live.json')), false);
   appendFileSync(
     s.path('events.jsonl'),
     `${JSON.stringify({ seq: s.events().length + 1, type: 'tool_execution_end', toolCallId: 'done', toolName: 'done', isError: false })}\n`,
@@ -94,7 +94,7 @@ test('failed launch after a crash marks dead calls and clears reasoning', async 
   assert.ok(failure?.type === 'error');
   assert.match(failure.message ?? '', /EISDIR/);
   assert.equal(failure.runId, runId);
-  assert.equal(existsSync(s.path('thinking.json')), false);
+  assert.equal(existsSync(s.path('live.json')), false);
 
   rmSync(log, { recursive: true });
   rmSync(s.file('tool-ready'));
@@ -102,8 +102,8 @@ test('failed launch after a crash marks dead calls and clears reasoning', async 
   await s.wait('tool-ready');
   withEnv(t, s.env);
   const transcript = new Transcript();
-  for await (const event of slopq.events(s.id)) transcript.event(event);
-  for await (const message of slopq.messages(s.id)) transcript.message(message);
+  for await (const event of slopq.events(s.id)) transcript.apply({ type: 'event', event });
+  for await (const message of slopq.messages(s.id)) transcript.apply({ type: 'message', message });
   const rows = transcript.render(120);
   function tones(name: string) {
     return rows
@@ -157,9 +157,11 @@ test('missing cwd, model and runner startup failures are visible and release own
   rejects(s, /Unknown model/, bad);
   assert.ok(s.unlocked(bad));
   assert.match(s.cli(['clear', bad]).stderr, /busy/);
-  assert.deepEqual(s.events(bad), [
-    { seq: 1, type: 'error', message: 'Unknown model: faux/missing' },
-  ]);
+  assert.deepEqual(
+    s.events(bad).map(({ time: _time, ...event }) => event),
+    [{ seq: 1, type: 'error', message: 'Unknown model: faux/missing' }],
+  );
+  assert.equal(typeof s.events(bad)[0]?.time, 'number');
   assert.equal(s.pending(bad).length, 1);
   assert.match(s.ok(['ls']), new RegExp(`^${bad}\\tdefault\\terror\\t`, 'm'));
 });
@@ -185,6 +187,15 @@ test('background retry diagnostics sanitize non-TTY runner.log output', async (t
     false,
   );
   assert.equal(await s.start('last', s.id), 'recovered');
+  const events = s.events();
+  assert.equal(events.filter((event) => event.type === 'text_delta').length, 0);
+  const saved = s.messages().at(-1);
+  assert.ok(saved?.role === 'assistant' && saved.id);
+  assert.deepEqual(
+    events.filter((event) => event.type === 'text_start').map((event) => event.id),
+    [`${saved.id}:0`],
+  );
+  assert.equal(existsSync(s.path('live.json')), false);
 });
 
 test('ls reports waiting, then pending and running after a worker report arrives', async (t) => {
@@ -206,7 +217,7 @@ test('ls reports waiting, then pending and running after a worker report arrives
   release();
 
   s.hold('tool');
-  await send(worker.id, 'tool', parent.id);
+  await send(worker.id, 'tool', { id: parent.id });
   await s.wait('tool-ready');
   assert.equal(await stateOf(worker.id), 'running');
   assert.equal(await stateOf(parent.id), 'waiting');
@@ -302,7 +313,7 @@ test('ls keeps a live runner running, shows a SIGKILLed runner as error, and sto
     return (await listSessions()).find((row) => row.id === id)?.state;
   }
   s.hold('tool');
-  await send(worker.id, 'tool', parent.id);
+  await send(worker.id, 'tool', { id: parent.id });
   await s.wait('tool-ready');
   assert.equal(await stateOf(worker.id), 'running');
   assert.equal(await stateOf(parent.id), 'waiting');
@@ -391,7 +402,7 @@ test('a delegated spawn fails directly even when the parent is gone', async (t) 
   rmSync(cwd, { recursive: true });
   rmSync(sessionDir(parent.id), { recursive: true });
 
-  await assert.rejects(send(worker.id, 'delegated', parent.id), /spawn.*ENOENT/);
+  await assert.rejects(send(worker.id, 'delegated', { id: parent.id }), /spawn.*ENOENT/);
   assert.equal(s.pending(worker.id).length, 1);
   assert.equal(s.unlocked(worker.id), true);
 });
@@ -421,7 +432,7 @@ test('a failed direct wake reports a concurrent delegated request once', async (
   try {
     [, delegated] = await Promise.all([
       assert.rejects(send(worker.id, 'direct'), /spawn.*ENOENT/),
-      send(worker.id, 'delegated', parent.id),
+      send(worker.id, 'delegated', { id: parent.id }),
     ]);
   } finally {
     t.mock.restoreAll();
@@ -433,10 +444,11 @@ test('a failed direct wake reports a concurrent delegated request once', async (
   await h.idle(parent.id);
   const reports = h.messages(parent.id).filter((message) => message.role === 'user');
   assert.equal(reports.length, 1);
-  assert.match(
-    firstText(reports[0]),
-    new RegExp(`^\\[worker ${worker.id} error\\].*spawn.*ENOENT`),
-  );
+  assert.match(firstText(reports[0]), /spawn.*ENOENT/);
+  assert.deepEqual(reports[0].role === 'user' && reports[0].sender, {
+    id: worker.id,
+    reason: 'error',
+  });
 });
 
 test('a detached startup report stays queued once when the parent cannot start', async (t) => {
@@ -450,14 +462,15 @@ test('a detached startup report stays queued once when the parent cannot start',
   rmSync(cwd, { recursive: true });
   writeFileSync(h.path(worker.id, 'inbox/00-direct'), JSON.stringify({ text: 'older direct' }));
 
-  const request = await send(worker.id, 'delegated', parent.id);
+  const request = await send(worker.id, 'delegated', { id: parent.id });
   assert.ok(request);
   await until(() => h.json(worker.id, 'status').state === 'error' && h.unlocked(worker.id));
   assert.deepEqual(h.pending(worker.id), ['00-direct', request].sort());
   const parentPending = h.pending(parent.id);
   assert.equal(parentPending.length, 1);
   const report = JSON.parse(readFileSync(h.path(parent.id, `inbox/${parentPending[0]}`), 'utf8'));
-  assert.match(report.text, new RegExp(`^\\[worker ${worker.id} error\\].*Unknown model`));
+  assert.match(report.text, /Unknown model/);
+  assert.deepEqual(report.sender, { id: worker.id, reason: 'error' });
   assert.equal(h.unlocked(worker.id), true);
   assert.equal(h.unlocked(parent.id), true);
 });

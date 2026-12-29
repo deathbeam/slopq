@@ -8,7 +8,7 @@ import test, { type TestContext } from 'node:test';
 import { fauxToolCall, type JsonObject, validateToolArguments } from '@earendil-works/pi-ai';
 
 import { localHome } from '../../../../test/support/home.ts';
-import { cap, directTools, savedPath, suffix } from '../../../../test/support/tool-helpers.ts';
+import { cap, directTools, suffix } from '../../../../test/support/tool-helpers.ts';
 import { sessionConfig } from '../../../cli/src/session.ts';
 import { capToolResult } from '../../../cli/src/truncate.ts';
 
@@ -408,15 +408,13 @@ test('web_fetch saves over-cap core text once when the page was already shortene
   const capped = capToolResult(result) ?? result;
   const part = capped.content[0];
   assert.ok(part.type === 'text');
-  assert.ok(part.text.startsWith(`# u\nu\n\n${'a'.repeat(100)}`));
-  const path = savedPath(part.text);
-  assert.ok(part.text.endsWith(`[output truncated; full output: ${path}]`));
-  assert.equal(part.text.split('[output truncated').length - 1, 1);
-  const head = part.text.slice(0, part.text.lastIndexOf('\n[output truncated;'));
-  assert.equal(Buffer.byteLength(head), cap);
-  assert.equal(readFileSync(path, 'utf8'), `# u\nu\n\n${content}${suffix}`);
+  const files = readdirSync(dir);
+  assert.equal(files.length, 1);
+  const path = join(dir, files[0]);
+  const full = `# u\nu\n\n${content}${suffix}`;
+  assert.equal(part.text, `${full.slice(0, cap)}\n[output truncated; full output: ${path}]`);
+  assert.equal(readFileSync(path, 'utf8'), full);
   assert.equal(statSync(path).mode & 0o777, 0o600);
-  assert.equal(readdirSync(dir).length, 1);
 });
 
 test('HTTP errors include exactly the status and first 300 body characters without retries', async (t) => {
@@ -501,15 +499,13 @@ test('web_search uses the shared core cap and saves over-cap text', async (t) =>
   const source = `${prefix}${exact}${extra}`;
   current = await search(`${exact}${extra}`);
   assert.notEqual(current.capped, current.result);
-  const path = savedPath(current.text);
-  assert.ok(current.text.endsWith(`[output truncated; full output: ${path}]`));
-  const head = current.text.slice(0, current.text.lastIndexOf('\n[output truncated;'));
-  assert.equal(Buffer.byteLength(head), cap);
-  assert.ok(source.startsWith(head));
+  const files = readdirSync(dir);
+  assert.equal(files.length, 1);
+  const path = join(dir, files[0]);
+  assert.equal(current.text, `${prefix}${exact}\n[output truncated; full output: ${path}]`);
+  assert.ok(source.startsWith(prefix + exact));
   assert.ok(!current.text.includes('\uFFFD'));
-  assert.equal(current.text.split('[output truncated').length - 1, 1);
   assert.doesNotMatch(current.text, /Output truncated:|Full output saved|pi-web-search/);
   assert.equal(readFileSync(path, 'utf8'), source);
   assert.equal(statSync(path).mode & 0o777, 0o600);
-  assert.equal(readdirSync(dir).length, 1);
 });

@@ -27,12 +27,24 @@ function removeDeclarations(path: string) {
   }
 }
 
+function buildExportTarget(target: unknown) {
+  if (typeof target !== 'string') return target;
+  const exports = target.replace(/\.ts$/, '.js');
+  return { types: exports.replace(/\.js$/, '.d.ts'), default: exports };
+}
+
 function buildManifest(source: Record<string, unknown>) {
   const manifest = { ...source };
-  if (typeof manifest.exports === 'string') {
-    const exports = manifest.exports.replace(/\.ts$/, '.js');
+  if (manifest.exports && typeof manifest.exports === 'object') {
+    const exports = Object.fromEntries(
+      Object.entries(manifest.exports as Record<string, unknown>).map(([path, target]) => [
+        path,
+        buildExportTarget(target),
+      ]),
+    );
     manifest.exports = exports;
-    manifest.types = exports.replace(/\.js$/, '.d.ts');
+    const root = exports['.'] as { types?: string } | undefined;
+    if (root?.types) manifest.types = root.types;
   }
   if (manifest.bin) {
     const bin = manifest.bin as Record<string, string>;

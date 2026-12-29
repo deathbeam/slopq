@@ -4,30 +4,28 @@ import { promisify } from 'node:util';
 
 import type { Models } from '@earendil-works/pi-ai';
 import {
-  Container,
+  type Component,
   getNativeClipboard,
   isKeyRelease,
   matchesKey,
   ProcessTerminal,
-  Spacer,
   type TerminalColors,
-  Text,
   TuiMainScreen,
   truncateToWidth,
+  visibleWidth,
 } from '@earendil-works/pi-tui';
 import {
+  displayPath,
   formatTokens,
   installCommand,
   isMissing,
   loadImage,
-  oneLine,
+  mergeCommands,
   sanitizeText,
-  sessionSubject,
   withCompletion,
   type CommandContext,
   type CommandRegistrar,
   type LoginOptions,
-  type RegisteredCommand,
   type Session,
   type SessionState,
   type SessionUpdate,
@@ -35,7 +33,7 @@ import {
 import { Command } from 'commander';
 
 import { CompletionEditor, createCompletion, tokenize } from './completion.ts';
-import { dim, errorText, Panel, Transcript } from './transcript.ts';
+import { Transcript } from './transcript.ts';
 
 const clipboardTimeoutMs = 2000;
 const maxClipboardBytes = 4.5 * 1024 * 1024;
@@ -104,16 +102,8 @@ async function readClipboard(signal: AbortSignal): Promise<Uint8Array | string |
   return text || null;
 }
 
-export class PendingInputs extends Container {
-  set(prompts: readonly { text: string }[], theme: Transcript['theme']) {
-    this.clear();
-    for (const { text } of prompts)
-      this.children.push(new Panel(theme.pending, '…', sessionSubject(text)), new Spacer());
-  }
-}
-
 export function renderFooter({ width, state, agent, model, cwd, usage, theme }: FooterOptions) {
-  const { failure, success, input, pending } = theme;
+  const { failure, success, input, pending, quiet } = theme;
   const stateColor = {
     idle: success.fg,
     running: pending.fg,
@@ -125,30 +115,34 @@ export function renderFooter({ width, state, agent, model, cwd, usage, theme }: 
     return sanitizeText(text).replace(/\s/g, ' ');
   }
   const { context, cache, cacheTokens } = usage;
-  let contextField: string | undefined;
+  const usageParts: string[] = [];
   if (context) {
     const percent = Math.round((context.tokens / context.window) * 100);
     const color = percent > 90 ? failure.fg : percent > 70 ? pending.fg : success.fg;
-    contextField = `ctx ${formatTokens(context.tokens)}/${formatTokens(context.window)} ${color(`${percent}%`)}`;
+    usageParts.push(
+      `${formatTokens(context.tokens)}/${formatTokens(context.window)} ${color(`${percent}%`)}`,
+    );
   }
-  let cacheField: string | undefined;
   if (cache !== undefined) {
     const percent = Math.round(cache * 100);
     const color = percent >= 90 ? success.fg : percent >= 75 ? pending.fg : failure.fg;
-    cacheField = `cache ${formatTokens(cacheTokens)} ${color(`${percent}%`)}`;
+    const cacheText = `${formatTokens(cacheTokens)} ${color(`${percent}%`)} cached`;
+    usageParts.push(context ? `(${cacheText})` : cacheText);
   }
-  const fields: (string | undefined)[] = [
-    state && stateColor(clean(state)),
+  const separator = quiet(' · ');
+  const left = [
+    stateColor(clean(state)),
+    usageParts.length ? usageParts.join(' ') : undefined,
     agent && clean(agent),
     model && input.fg(clean(model)),
-    contextField,
-    cacheField,
-    dim('Ctrl+C detach'),
-    dim('Ctrl+O details'),
-    clean(cwd),
-  ];
-  const footer = fields.flatMap((text) => (text ? [text] : [])).join(dim(' · '));
-  return truncateToWidth(footer, width);
+    clean(displayPath(cwd)),
+  ]
+    .filter((text): text is string => Boolean(text))
+    .join(separator);
+  const hints = [quiet('Ctrl+C detach'), quiet('Ctrl+O details')].join(separator);
+  const gap = width - visibleWidth(left) - visibleWidth(hints);
+  if (gap >= 0) return `${left}${' '.repeat(gap)}${hints}`;
+  return truncateToWidth(left, width);
 }
 
 /** Runs until the user detaches or the session is deleted. Returns the session to attach next, if any. */
@@ -194,25 +188,23 @@ export async function attach(
   }
   const tui = new Screen(new ProcessTerminal());
   const blankFrame = tui.captureRenderState();
-  const transcript = new Transcript();
+  const transcript = new Transcript((senderId) => {
+    try {
+      return base.slopq.session(senderId).agent;
+    } catch {
+      return undefined;
+    }
+  }, agent);
   const theme = transcript.theme;
-  const pinned = new Container();
-  const liveThinking = new Text('', 1, 0, dim);
-  const thinkingGap = new Spacer(0);
-  let liveThinkingText = '';
-  const pending = new PendingInputs();
-  const commandOutput = new Container();
-  pinned.children.push(liveThinking, thinkingGap, pending, commandOutput);
+  transcript.onChange = () => tui.requestRender();
   const editor = new CompletionEditor(tui, theme.editor, { paddingX: 1 });
   const pastedImages = new Map<number, Uint8Array>();
   let pasting = false;
   let activeTask: ReturnType<typeof runCommand> | undefined;
   let state: SessionState | undefined;
+  let ready = false;
   let running = false;
-  tui.addChild(transcript);
-  tui.addChild(pinned);
-  tui.addChild(editor);
-  tui.addChild({
+  const footer: Component = {
     render(width) {
       if (!state) return [''];
       return [
@@ -228,29 +220,36 @@ export async function attach(
       ];
     },
     invalidate() {},
-  });
+  };
+  const root: Component = {
+    render(width) {
+      const content = ready ? transcript.render(width) : [];
+      const lines = [...content];
+      if (content.length) lines.push('');
+      lines.push(...editor.render(width), ...footer.render(width));
+      if (ready) transcript.setViewport(lines.length, tui.terminal.rows);
+      return lines;
+    },
+    invalidate() {
+      transcript.invalidate();
+      editor.invalidate();
+      footer.invalidate?.();
+    },
+  };
+  tui.addChild(root);
   tui.setFocus(editor);
   function clearOutput() {
-    if (!commandOutput.children.length) return;
-    commandOutput.clear();
+    if (!transcript.clearCommand()) return;
     tui.requestRender();
   }
   function showPending(command: string) {
     if (!running || signal.aborted) return;
-    commandOutput.clear();
-    commandOutput.addChild(new Panel(theme.pending, '…', sanitizeText(oneLine(command))));
-    commandOutput.addChild(new Spacer());
+    transcript.commandPending(command);
     tui.requestRender();
   }
   function showOutput(command: string, output: string, error?: string) {
     if (!running || signal.aborted) return;
-    const text = sanitizeText(output).trimEnd();
-    const title = sanitizeText(oneLine(command));
-    commandOutput.clear();
-    if (text.trim()) commandOutput.addChild(new Panel(theme.report, title, `\n\n${text}`));
-    if (error !== undefined)
-      commandOutput.addChild(new Panel(theme.failure, 'Error:', errorText(error)));
-    if (commandOutput.children.length) commandOutput.addChild(new Spacer());
+    transcript.commandOutput(command, output, error);
     tui.requestRender();
   }
   async function login(provider: string, options: LoginOptions & { signal?: AbortSignal }) {
@@ -258,9 +257,10 @@ export async function attach(
     stop.throwIfAborted();
     try {
       // The auth prompt owns stdin and stdout until the editor resumes.
+      transcript.stop();
       tui.stop();
       running = false;
-      commandOutput.clear();
+      transcript.clearCommand();
       await base.login(provider, { ...options, signal: stop });
     } finally {
       if (!running && !signal.aborted) {
@@ -280,23 +280,7 @@ export async function attach(
       .addArgument(withCompletion(command.createArgument('<id>', 'session ID'), 'related-session'))
       .action((target: string) => switchTo(target));
   };
-  const selfAttach: RegisteredCommand = { name: 'attach', source: '', registrar: attachRegistrar };
-  const commands: RegisteredCommand[] = base.commands.map((item) =>
-    item.name === 'attach' ? selfAttach : item,
-  );
-  const context: CommandContext = {
-    ...base,
-    cwd,
-    session,
-    signal,
-    commands,
-    print() {},
-    login,
-  };
-  function getOutHelpWidth() {
-    return Math.max(1, tui.terminal.columns - 2);
-  }
-  const definitions = new Command('slopq').configureOutput({ getOutHelpWidth });
+  const definitions = new Command('slopq');
   const helpCommand: CommandRegistrar = (command, ctx) => {
     command
       .description('List commands')
@@ -316,7 +300,24 @@ export async function attach(
         target.configureOutput({ writeOut: ctx.print }).outputHelp();
       });
   };
-  const registrations = [...commands, { name: 'help', source: '', registrar: helpCommand }];
+  const registrations = mergeCommands(base.commands, [
+    { name: 'attach', source: '', registrar: attachRegistrar },
+    { name: 'help', source: '', registrar: helpCommand },
+  ]);
+  const context: CommandContext = {
+    ...base,
+    cwd,
+    session,
+    signal,
+    commands: registrations,
+    print() {},
+    open: (target) => switchTo(target),
+    login,
+  };
+  function getOutHelpWidth() {
+    return Math.max(1, tui.terminal.columns - 2);
+  }
+  definitions.configureOutput({ getOutHelpWidth });
   for (const command of registrations) {
     try {
       installCommand(definitions, command, context);
@@ -373,15 +374,6 @@ export async function attach(
       try {
         installCommand(parser, registered, { ...context, print });
         await parser.parseAsync(args, { from: 'user' });
-        if (registered.name === 'new') {
-          const target = output.trim();
-          if (target) switchTo(target);
-        } else if (
-          !registered.source &&
-          (registered.name === 'install' || registered.name === 'uninstall')
-        ) {
-          output += 'Restart attach to use the change\n';
-        }
       } catch (error: unknown) {
         if (isCommanderError(error)) return;
         const message = error instanceof Error ? error.message : String(error);
@@ -473,31 +465,11 @@ export async function attach(
   for (const name of signals) process.on(name, detach);
   process.stdin.on('end', detach).on('close', detach).on('error', fail);
   process.stdout.on('error', fail);
-  function updateThinking(text: string) {
-    const next = sanitizeText(text).trimEnd();
-    if (next === liveThinkingText) return false;
-    liveThinkingText = next;
-    liveThinking.setText(next);
-    thinkingGap.setLines(next.trim() ? 1 : 0);
-    return true;
-  }
   function applyUpdate(update: SessionUpdate) {
-    switch (update.type) {
-      case 'event':
-        transcript.event(update.event);
-        return true;
-      case 'message':
-        transcript.message(update.message);
-        return true;
-      case 'state':
-        state = update.state;
-        return true;
-      case 'queued':
-        pending.set(update.prompts, theme);
-        return true;
-      case 'thinking':
-        return updateThinking(update.text);
-    }
+    const changed = transcript.apply(update);
+    state = transcript.state.state;
+    if (state) ready = true;
+    return changed;
   }
   try {
     running = true;
@@ -505,13 +477,12 @@ export async function attach(
     function apply(colors: TerminalColors) {
       if (signal.aborted || !theme.apply(colors)) return;
       transcript.invalidate();
-      pinned.invalidate();
       tui.requestRender();
     }
     tui.queryTerminalColors({ timeoutMs: 0, onLateReply: apply }).then(apply, () => {});
     try {
       for await (const update of base.slopq.watch(id, { signal })) {
-        if (applyUpdate(update)) tui.requestRender();
+        if (applyUpdate(update) && ready) tui.requestRender();
       }
     } catch (error) {
       if (!isMissing(error)) throw error;
@@ -520,9 +491,13 @@ export async function attach(
     else deleted = true;
   } finally {
     editor.setAutocompleteProvider(autocomplete);
-    if (running && !signal.aborted) tui.renderNow();
+    if (running && !signal.aborted) {
+      ready = true;
+      tui.renderNow();
+    }
     controller.abort();
     if (activeTask) await Promise.race([activeTask, sleep(100)]);
+    transcript.stop();
     if (running) tui.stop();
     running = false;
     for (const name of signals) process.off(name, detach);

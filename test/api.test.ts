@@ -39,7 +39,7 @@ test('package and CLI share sessions, but only a scoped send requests a worker r
   const [message] = messages(child);
   assert.equal(message.role, 'user');
   assert.equal(message.requestId, request);
-  assert.equal(message.parentId, id);
+  assert.deepEqual(message.sender, { id });
   assert.equal(await children.last(child), 'task');
   assert.equal(ok(['last', id]), `[worker ${child} stop] task\n`);
   assert.deepEqual(await Array.fromAsync(children.events(child)), events(child));
@@ -238,7 +238,7 @@ test('shell and JS clients steer a worker and collect its report without attach'
   const task = ok(['plans', plan, 't1']);
   assert.match(task, /Check tags/);
   assert.equal(ok(['last', worker]), task);
-  const report = `[worker ${worker} stop] ${task.trimEnd()}`;
+  const report = task.trimEnd();
   function inputs(id: string) {
     return messages(id)
       .filter((message) => message.role === 'user')
@@ -246,6 +246,11 @@ test('shell and JS clients steer a worker and collect its report without attach'
   }
   await until(() => inputs(parent).includes(report));
   await idle(parent);
+  const savedReport = messages(parent).find(
+    (message) => message.role === 'user' && message.sender?.id === worker,
+  );
+  assert.ok(savedReport?.role === 'user');
+  assert.deepEqual(savedReport.sender, { id: worker, reason: 'stop' });
 
   const finish = call('plan_update', { plan, task: 't1', status: 'completed' });
   await slopq.send(parent, finish);

@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { Text } from '@earendil-works/pi-tui';
+import { visibleWidth } from '@earendil-works/pi-tui';
 import { slopq } from '@slopq/cli';
 
 import {
@@ -66,22 +66,20 @@ test('PTY command output is replaced, survives model output, and clears when emp
   );
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const screen = await attached(t, env, id);
-  await screen.shows('/output --value first\r', 'note-first');
+  await screen.shows('/output --value First\r', 'note-First');
   await screen.resize(10, 71);
   const outputRows = screen.frame().split('\n');
-  const title = outputRows.findIndex((row) => row.includes('/output --value first'));
+  const title = outputRows.findIndex((row) => row.includes('/output --value First'));
   assert.ok(title >= 0);
-  assert.equal(outputRows[title + 1]?.trim(), '');
-  assert.match(outputRows[title + 2] ?? '', /note-first/);
-  for (const word of ['/output', '--value', 'first'])
-    assert.ok(screen.rawFrame().includes(`\x1b[38;5;5m\x1b[1m${word}\x1b[22m`));
-  assert.ok(screen.frame().indexOf('note-first') < screen.frame().indexOf('─'));
+  assert.match(outputRows[title + 1] ?? '', /note-First/);
+  assert.ok(screen.rawFrame().includes('\x1b[38;5;5m\x1b[1m/output --value First\x1b[22m'));
+  assert.ok(screen.frame().indexOf('note-First') < screen.frame().indexOf('─'));
 
   await screen.shows('/output --value second\r', 'note-second');
   await screen.resize(10, 70);
   assert.match(screen.frame(), /note-second/);
-  assert.doesNotMatch(screen.frame(), /note-first/);
-  assert.doesNotMatch(screen.frame(), /\/output --value first/);
+  assert.doesNotMatch(screen.frame(), /note-First/);
+  assert.doesNotMatch(screen.frame(), /\/output --value First/);
 
   ok(['send', id, 'outside']);
   await idle(id);
@@ -152,47 +150,47 @@ test('PTY shows a pending command while it runs, replaces it, and clears it when
   writeFileSync(gate, '');
   const slow = text().length;
   screen.type('/slow\r');
-  await until(() => text().slice(slow).includes('… /slow'));
+  await until(() => /[◐◓◑◒] \/slow/.test(text().slice(slow)));
   assert.doesNotMatch(text().slice(slow), /slow-output/);
   rmSync(gate);
   await until(() => text().slice(slow).includes('slow-output'));
   await screen.resize(10, 71);
   assert.match(screen.frame(), /slow-output/);
-  assert.doesNotMatch(screen.frame(), /… \/slow/);
+  assert.doesNotMatch(screen.frame(), /[◐◓◑◒] \/slow/);
 
   writeFileSync(gate, '');
   const failed = text().length;
   screen.type('/slowfail\r');
-  await until(() => text().slice(failed).includes('… /slowfail'));
+  await until(() => /[◐◓◑◒] \/slowfail/.test(text().slice(failed)));
   rmSync(gate);
   await until(() => text().slice(failed).includes('slow-failure'));
   await screen.resize(10, 70);
-  assert.match(screen.frame(), /Error:/);
+  assert.match(screen.frame(), /✗ error/);
   assert.match(screen.frame(), /slow-failure/);
-  assert.doesNotMatch(screen.frame(), /… \/slowfail/);
+  assert.doesNotMatch(screen.frame(), /[◐◓◑◒] \/slowfail/);
 
   writeFileSync(gate, '');
   const quiet = text().length;
   screen.type('/quiet\r');
-  await until(() => text().slice(quiet).includes('… /quiet'));
+  await until(() => /[◐◓◑◒] \/quiet/.test(text().slice(quiet)));
   rmSync(gate);
   await until(() => existsSync(done));
   await screen.resize(10, 71);
-  assert.doesNotMatch(screen.frame(), /… \/quiet|\/quiet/);
+  assert.doesNotMatch(screen.frame(), /[◐◓◑◒] \/quiet|\/quiet/);
 
   writeFileSync(gate, '');
   const escaped = text().length;
   screen.type('/slow\r');
-  await until(() => text().slice(escaped).includes('… /slow'));
+  await until(() => /[◐◓◑◒] \/slow/.test(text().slice(escaped)));
   await screen.pressEscape();
   await screen.resize(10, 70);
-  assert.doesNotMatch(screen.frame(), /… \/slow/);
+  assert.doesNotMatch(screen.frame(), /[◐◓◑◒] \/slow/);
   rmSync(gate);
   const afterEscape = text().length;
   await until(() => text().slice(afterEscape).includes('slow-output'));
   await screen.resize(10, 71);
   assert.match(screen.frame(), /slow-output/);
-  assert.doesNotMatch(screen.frame(), /… \/slow/);
+  assert.doesNotMatch(screen.frame(), /[◐◓◑◒] \/slow/);
 
   screen.type('\x03');
   await screen.done();
@@ -272,8 +270,8 @@ test('PTY command output and thrown errors share a transient error-styled panel'
   await screen.resize(10, 71);
   const frame = screen.frame().replace(/\s+/g, ' ');
   assert.match(frame, /printed-before-failure/);
-  assert.match(frame, /Error:.*panel boom/);
-  assert.match(screen.rawFrame(), /\x1b\[38;5;1m.*Error:/);
+  assert.match(frame, /✗ error.*panel boom/);
+  assert.match(screen.rawFrame(), /\x1b\[38;5;1m.*error/);
 
   await screen.pressEscape();
   await screen.resize(10, 70);
@@ -282,7 +280,7 @@ test('PTY command output and thrown errors share a transient error-styled panel'
   await screen.done();
 });
 
-test('PTY failed sends clear the panel but stay in the transcript', async (t) => {
+test('PTY failed sends replace the panel with an error row until cleared', async (t) => {
   const h = localHome(t);
   const { env, ok, path } = h;
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
@@ -307,7 +305,7 @@ test('PTY failed sends clear the panel but stay in the transcript', async (t) =>
 
   await screen.pressEscape();
   await screen.resize(10, 70);
-  assert.match(screen.frame(), /Session has no model/);
+  assert.doesNotMatch(screen.frame(), /Session has no model/);
   screen.type('\x03');
   await screen.done();
 });
@@ -382,7 +380,7 @@ test('PTY output taller than the terminal stays pinned and Esc restores the edit
   let rows = screen.frame().trimEnd().split('\n');
   assert.match(screen.frame(), /tall-20/);
   assert.match(rows.at(-2) ?? '', /─/);
-  assert.match(rows.at(-1) ?? '', /Ctrl\+C detach/);
+  assert.match(rows.at(-1) ?? '', /default · faux\/faux-1/);
 
   const before = screen.text().length;
   appendFileSync(log, lines({ type: 'text_delta', delta: 'streamed-while-pinned' }));
@@ -392,7 +390,7 @@ test('PTY output taller than the terminal stays pinned and Esc restores the edit
   assert.match(screen.frame(), /tall-20/);
   assert.match(screen.frame(), /streamed-while-pinned/);
   assert.match(rows.at(-2) ?? '', /─/);
-  assert.match(rows.at(-1) ?? '', /Ctrl\+C detach/);
+  assert.match(rows.at(-1) ?? '', /default · faux\/faux-1/);
 
   await screen.pressEscape();
   await screen.resize(10, 73);
@@ -401,7 +399,7 @@ test('PTY output taller than the terminal stays pinned and Esc restores the edit
   assert.doesNotMatch(screen.frame(), /\/tall/);
   assert.match(screen.frame(), /streamed-while-pinned/);
   assert.match(rows.at(-2) ?? '', /─/);
-  assert.match(rows.at(-1) ?? '', /Ctrl\+C detach/);
+  assert.match(rows.at(-1) ?? '', /default · faux\/faux-1/);
   await screen.shows('/short\r', 'short-output');
   screen.type('\x03');
   await screen.done();
@@ -464,7 +462,7 @@ test('PTY command output rerenders after the terminal shrinks', async (t) => {
   const screen = await attached(t, env, id);
   await screen.shows('/wrap\r', 'resize-');
   await screen.resize(4, 20);
-  assert.ok(screen.frame().replace(/\s/g, '').includes(wrapped));
+  assert.ok(screen.frame().replace(/[│\s]/g, '').includes(wrapped));
   assert.doesNotMatch(screen.frame(), /Rendered line|exceeds terminal width/);
 
   screen.type('/empty\r');
@@ -496,7 +494,7 @@ for (const [scheme, background, foreground, high, low, reportInk] of [
       lines(
         { type: 'user', text: 'question' },
         { ...start('running'), toolName: 'running' },
-        { type: 'user', text: '[worker 123 stop] report' },
+        { type: 'user', text: 'report', sender: { id: '123', reason: 'stop' } },
         end('x'),
         { ...end('y'), isError: true },
         { type: 'error', message: 'oops' },
@@ -513,19 +511,17 @@ for (const [scheme, background, foreground, high, low, reportInk] of [
     function hasColoredLine(output: string, text: string, color: string) {
       return output.split('\n').some((line) => plain(line).includes(text) && line.includes(color));
     }
-    function exactLine(output: string, text: string) {
-      return output.split('\n').find((line) => plain(line).trim() === text);
-    }
-    assert.ok(plain(fallback).includes(' > question'));
+    assert.ok(plain(fallback).includes('question'));
+    assert.ok(plain(fallback).includes('worker'));
     assert.match(fallback, /\x1b\]11;\?\x07/);
     assert.match(fallback, /\x1b\]4;15;\?\x07/);
-    assert.ok(exactLine(fallback, 'sample')?.includes('\x1b[38;5;2m'));
-    assert.ok(exactLine(fallback, 'running …')?.includes('\x1b[38;5;3m'));
-    assert.ok(exactLine(fallback, 'sample failed')?.includes('\x1b[38;5;1m'));
-    assert.ok(hasColoredLine(fallback, '… queued', '\x1b[38;5;3m'));
-    assert.match(fallback, /\x1b\[38;5;1m.*Error:/);
+    assert.ok(hasColoredLine(fallback, 'sample', '\x1b[38;5;2m'));
+    assert.ok(hasColoredLine(fallback, 'running', '\x1b[38;5;3m'));
+    assert.ok(hasColoredLine(fallback, '✗ sample', '\x1b[38;5;1m'));
+    assert.ok(hasColoredLine(fallback, 'queued', '\x1b[38;5;3m'));
+    assert.ok(hasColoredLine(fallback, 'error', '\x1b[38;5;1m'));
     assert.match(fallback, /\x1b\[38;5;3minline/);
-    assert.doesNotMatch(fallback, /\x1b\[48;|\x1b\[38;2;/);
+    assert.doesNotMatch(fallback, /\x1b\[38;2;/);
 
     screen.type('draft');
     await until(() => screen.text().includes('draft'));
@@ -544,33 +540,33 @@ for (const [scheme, background, foreground, high, low, reportInk] of [
     function tint(r: number, g: number, b: number) {
       return `\x1b[48;2;${r};${g};${b}m`;
     }
-    assert.ok(hasColoredLine(redraw, '> question', tint(low, low, high)));
+    assert.ok(hasColoredLine(redraw, 'question', tint(low, low, high)));
+    assert.ok(hasColoredLine(redraw, 'worker', tint(high, low, high)));
+    assert.ok(plain(redraw).includes('command-output'));
+    assert.ok(plain(redraw).includes('oops'));
     for (const [text, color] of [
-      ['sample', tint(low, high, low)],
-      ['running …', tint(high, high, low)],
-      ['sample failed', tint(high, low, low)],
-    ] as const)
-      assert.ok(exactLine(redraw, text)?.includes(color), text);
-    for (const [text, color] of [
-      ['question', tint(low, low, high)],
-      ['worker', tint(high, low, high)],
-      ['… queued', tint(high, high, low)],
-      ['command-output', tint(high, low, high)],
-      ['oops', tint(high, low, low)],
-    ])
-      assert.ok(hasColoredLine(redraw, text, color), text);
+      ['sample', '\x1b[38;2;'],
+      ['running', '\x1b[38;2;'],
+      ['✗ sample', '\x1b[38;2;'],
+      ['queued', '\x1b[38;2;'],
+    ]) {
+      const row = redraw.split('\n').find((line) => plain(line).includes(text));
+      assert.ok(row?.includes(color), text);
+      assert.doesNotMatch(row ?? '', /\x1b\[38;5;/);
+    }
     assert.match(redraw, /\x1b\[38;2;\d+;\d+;\d+minline/);
     assert.doesNotMatch(redraw, /\x1b\[38;5;/);
     const commandTitle = redraw.split('\n').find((line) => line.includes('/output'));
     assert.ok(commandTitle?.includes(`\x1b[38;2;${reportInk}m\x1b[1m/output`), commandTitle);
-    assert.ok(commandTitle?.includes(tint(high, low, high)), commandTitle);
+    assert.doesNotMatch(commandTitle ?? '', /\x1b\[48;/);
     const reasoning = redraw.split('\n').find((line) => line.includes('pinned-reasoning'));
-    assert.ok(reasoning?.includes('\x1b[2m'), reasoning);
-    assert.doesNotMatch(reasoning ?? '', /\x1b\[48;/);
+    const quiet = scheme === 'dark' ? '200;200;200' : '56;56;56';
+    assert.ok(reasoning?.includes(`\x1b[38;2;${quiet}m`), reasoning);
+    assert.doesNotMatch(reasoning ?? '', /\x1b\[(?:2|48);/);
 
     release();
     writeFileSync(path(id, 'status.json'), JSON.stringify({ state: 'idle' }));
-    rmSync(path(id, 'thinking.json'));
+    rmSync(path(id, 'live.json'));
     rmSync(path(id, 'inbox/queued'));
     appendFileSync(path(id, 'events.jsonl'), lines({ ...end('running'), toolName: 'running' }));
     screen.type(' intact\r');
@@ -599,7 +595,7 @@ test('PTY streams while editing, expands offscreen details, and detaches without
   );
   env.NODE_OPTIONS = `--import=${new URL('../../../../test/support/runner-fixture.ts', import.meta.url)}`;
   const screen = tty(t, env, id);
-  await until(() => screen.text().includes('Took 2.5s'));
+  await until(() => screen.text().includes('2.5s'));
   assert.ok(!screen.text().includes('hidden detail'));
   const before = screen.text().length;
   screen.type('draft\x04\x0f');
@@ -638,14 +634,15 @@ test('PTY reasoning wraps without extra styled rows', async (t) => {
   const release = holdReasoning(t, path, id, thinking);
   const screen = tty(t, env, id);
   await until(() => plain(screen.text()).includes('9012'));
+  await screen.resize(10, 20);
+  assert.match(plain(screen.frame()), /thinking 123/);
   await screen.resize(10, 4);
   const rows = screen.frame().replaceAll('\r', '').split('\n');
-  const editor = rows.findIndex((row) => row.includes('─'));
-  const expected = [...new Text(thinking, 1, 0).render(4).map(plain), ''];
-  assert.deepEqual(
-    rows.slice(0, editor).map((row) => row.trimEnd()),
-    expected.map((row) => row.trimEnd()),
+  assert.ok(
+    rows.every((row) => visibleWidth(row) <= 4),
+    screen.frame(),
   );
+  assert.match(plain(screen.frame()), /[◐◓◑◒]/);
   release();
   screen.type('\x03');
   await screen.done();
@@ -663,27 +660,36 @@ test('PTY shows all live thinking above the editor until the answer starts', asy
   writeFileSync(gate('hold-text_start-1'), '');
   ok(['send', id, 'live-lines']);
   await until(() => existsSync(gate('thinking_end-0-ready')));
-  await until(() => existsSync(path(id, 'thinking.json')));
+  await until(() => existsSync(path(id, 'live.json')));
 
   const screen = tty(t, env, id);
   function text() {
     return plain(screen.text());
   }
-  await until(() => text().includes('THOUGHT-12.') && text().includes('running'));
+  await until(
+    () =>
+      text().includes('THOUGHT-1.') && text().includes('thinking') && text().includes('running'),
+  );
   const raw = screen.text();
   const frame = plain(raw.slice(Math.max(0, raw.lastIndexOf(fullRedraw))));
   const rows = frame.split('\n');
-  // Twelve lines on a ten-row terminal.
-  for (let i = 1; i <= 12; i++) assert.ok(frame.includes(`THOUGHT-${i}.`), frame);
-  const last = rows.findIndex((row) => row.includes('THOUGHT-12.'));
-  assert.ok(rows.findIndex((row, index) => index > last && row.includes('─')) > last, frame);
+  assert.equal(rows.filter((row) => row.includes('THOUGHT-')).length, 1, frame);
+  assert.match(frame, /[✻◐◓◑◒] thinking/);
+  const thoughtRow = rows.findIndex((row) => row.includes('THOUGHT-'));
+  assert.ok(
+    rows.findIndex((row, index) => index > thoughtRow && row.includes('─')) > thoughtRow,
+    frame,
+  );
+
+  const opened = screen.text().length;
+  screen.type('\x0f');
+  await until(() => plain(screen.text().slice(opened)).includes('THOUGHT-12.'));
+  screen.type('\x0f');
 
   const before = screen.text().length;
   rmSync(gate('hold-thinking_end-0'));
   await until(() => existsSync(gate('text_start-1-ready')));
   await until(() => plain(screen.text().slice(before)).includes('running'));
-  const redraw = plain(screen.text().slice(before));
-  assert.ok(!redraw.includes('THOUGHT-'), redraw);
   rmSync(gate('hold-text_start-1'));
   await until(() => text().includes('answer'));
   await idle(id);
@@ -696,8 +702,8 @@ test('PTY shows all live thinking above the editor until the answer starts', asy
     JSON.stringify({ state: 'running', runId: 'stale', pid: 999999 }),
   );
   writeFileSync(
-    path(id, 'thinking.json'),
-    JSON.stringify({ runId: 'stale', text: 'THOUGHT-STALE' }),
+    path(id, 'live.json'),
+    JSON.stringify({ runId: 'stale', blocks: [{ id: 'm1:0', text: 'THOUGHT-STALE' }] }),
   );
   holdRunnerLock(t, path(id, 'lock'));
   const reattached = tty(t, env, id);
@@ -705,7 +711,7 @@ test('PTY shows all live thinking above the editor until the answer starts', asy
     return plain(reattached.text());
   }
   await until(() => replay().includes('running'));
-  assert.ok(!replay().includes('THOUGHT-'), replay());
+  assert.ok(!replay().includes('THOUGHT-STALE'), replay());
   reattached.type('\x03');
   await reattached.done();
 });
@@ -713,7 +719,7 @@ test('PTY shows all live thinking above the editor until the answer starts', asy
 test('PTY restores terminal settings on SIGTERM', async (t) => {
   const { ok, env } = home(t);
   const screen = tty(t, env, ok(['new', '--model', 'faux/faux-1']).trim());
-  await until(() => screen.text().includes('Ctrl+C detach'));
+  await until(() => screen.text().includes(' · '));
   process.kill(Number(readFileSync(join(env.HOME, 'pid'), 'utf8')), 'SIGTERM');
   await screen.done();
 });
@@ -730,7 +736,7 @@ test('PTY restores terminal settings after log errors', async (t) => {
   assert.ok(!existsSync(path(id, 'lock')));
   assert.ok(!existsSync(path(id, 'runner.log')));
   const screen = tty(t, env, id);
-  await until(() => screen.text().includes('Ctrl+C detach'));
+  await until(() => screen.text().includes(' · '));
   const log = path(id, 'events.jsonl');
   appendFileSync(log, lines({ type: 'text_delta', delta: '**first' }));
   await until(() => screen.text().includes('first'));

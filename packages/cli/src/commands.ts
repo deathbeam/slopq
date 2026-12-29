@@ -120,6 +120,17 @@ export function installCommand(
   return installed;
 }
 
+/**
+ * Returns the base commands with any command of the same name replaced by a supplied command.
+ * Supplied commands with new names are appended.
+ */
+export function mergeCommands(
+  base: readonly RegisteredCommand[],
+  supplied: readonly RegisteredCommand[],
+) {
+  return [...new Map([...base, ...supplied].map((command) => [command.name, command])).values()];
+}
+
 export async function withSignal<T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController();
   function cancel(signal: NodeJS.Signals) {

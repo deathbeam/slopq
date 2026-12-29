@@ -293,6 +293,7 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
   ]);
   assert.deepEqual(names(extensions), [
     'compact',
+    'gui',
     'instructions',
     'plans',
     'skills',
@@ -307,7 +308,7 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
   assert.match(commandsHelp, /^\s+help \[command\]\s+display help for command$/m);
   assert.equal(
     help.slice(examplesAt),
-    '\n\nExamples:\n  slopq run "Explain this project"           Ask once\n  git diff | slopq run "Review this change"  Ask about piped input\n  slopq send <id> "Fix the failing tests"    Send work to a session\n  slopq wait <id> && slopq last <id>         Wait and print the answer\n  slopq ls --active                          See what is running\n  slopq attach "$(slopq new)"                Start a chat\n  slopq attach                               Continue the last chat here\n',
+    '\n\nExamples:\n  slopq run "Explain this project"           Ask once\n  git diff | slopq run "Review this change"  Ask about piped input\n  slopq send <id> "Fix the failing tests"    Send work to a session\n  slopq wait <id> && slopq last <id>         Wait and print the answer\n  slopq ls --active                          See what is running\n  slopq gui                                  Open the GUI on the newest session\n  slopq gui "$id"                            Open the GUI on a session\n  slopq attach "$(slopq new)"                Start a chat\n  slopq attach                               Continue the last chat here\n',
   );
   assert.doesNotMatch(helpText(['run', '--help']), /Examples:|slopq ls --active/);
   const flat = help.replace(/\s+/g, ' ');
@@ -494,7 +495,7 @@ test('compact CLI prints results and preserves state when a summary fails', asyn
     history.map((message) => `${JSON.stringify(message)}\n`).join(''),
   );
   fake([fauxAssistantMessage('cli summary')]);
-  assert.equal(ok(['compact', id]), `Compacted ${id}: ~48 to ~58 tokens\n`);
+  assert.equal(ok(['compact', id]), `Compacted ${id}: ~167 to ~177 tokens\n`);
   const cachePath = path(id, 'extension-data/compaction.json');
   assert.equal(JSON.parse(readFileSync(cachePath, 'utf8')).summary, 'cli summary');
   assert.equal(ok(['compact', id]), `Nothing to compact in ${id}\n`);

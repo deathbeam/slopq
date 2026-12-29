@@ -12,11 +12,12 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
+import { slopq } from '@slopq/cli';
+
 import {
   attached,
   erase,
   holdDirectoryGate,
-  listedIds,
   userTexts,
 } from '../../../../test/support/attach-helpers.ts';
 import { writeAuth } from '../../../../test/support/auth-fixture.ts';
@@ -175,7 +176,7 @@ test('PTY directory completion preserves plain listing behavior', async (t) => {
 });
 
 test('PTY attach expands home in path options and completed paths', async (t) => {
-  const h = home(t);
+  const h = localHome(t);
   const { env, fake, ok } = h;
   fake();
   const project = join(env.HOME, 'project');
@@ -207,20 +208,20 @@ test('PTY attach expands home in path options and completed paths', async (t) =>
   const joined = createdSession(h, known);
   assert.equal(h.json(joined, 'meta').cwd, foo);
 
-  function homeIds() {
-    return listedIds(ok(['ls', '--cwd', env.HOME]));
+  async function homeIds() {
+    return (await slopq.ls({ cwd: env.HOME })).map(({ id }) => id);
   }
   await screen.switches('/new --cwd ~\r');
   const firstHomeId = createdSession(h, known);
-  assert.deepEqual(homeIds(), []);
+  assert.deepEqual(await homeIds(), []);
   h.markUsed(firstHomeId);
-  assert.equal(homeIds().length, 1);
+  assert.equal((await homeIds()).length, 1);
   await screen.switches('/new --cwd "~"\r');
   const secondHomeId = createdSession(h, known);
-  assert.equal(homeIds().length, 1);
+  assert.equal((await homeIds()).length, 1);
   h.markUsed(secondHomeId);
-  assert.equal(homeIds().length, 2);
-  for (const homeId of homeIds()) assert.equal(h.json(homeId, 'meta').cwd, env.HOME);
+  assert.equal((await homeIds()).length, 2);
+  for (const homeId of await homeIds()) assert.equal(h.json(homeId, 'meta').cwd, env.HOME);
   screen.type('\x03');
   await screen.done();
 });

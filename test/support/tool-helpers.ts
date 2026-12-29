@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { TestContext } from 'node:test';
 
 import {
@@ -17,18 +19,6 @@ export const cap = 50 * 1024;
 export const imageLimit = 4.5 * 1024 * 1024;
 export const marker = '[output truncated]';
 export const suffix = `\n${marker}`;
-
-export function savedPath(text: string) {
-  const match = /\[output truncated; full output: ([^\n]+)\]/.exec(text);
-  assert.ok(match, text.slice(-300));
-  return match[1].replace(/; only the first 10 MiB were saved$/, '');
-}
-
-export function keptTail(text: string) {
-  const match = /\[output truncated[^\n]*\]\n/.exec(text);
-  assert.ok(match, text.slice(0, 300));
-  return text.slice(match.index + match[0].length);
-}
 
 export function toolHome(t: TestContext) {
   const h = home(t);
@@ -55,7 +45,7 @@ export async function directTools(
     slopq,
     registry,
     data: sessionData(session.id),
-    notify: () => {},
+    notify: () => '',
     messages: [],
     signal: undefined,
   });
@@ -99,7 +89,19 @@ export function toolText(messages: SessionMessage[], name: string) {
 
 export function reports(messages: SessionMessage[], worker: string) {
   return messages
-    .filter((message) => message.role === 'user')
-    .map(text)
-    .filter((value) => value.startsWith(`[worker ${worker}`));
+    .filter(
+      (message) =>
+        message.role === 'user' &&
+        message.sender?.id === worker &&
+        message.sender.reason !== undefined,
+    )
+    .map(text);
+}
+
+export function savedFile(spill: string, fullText: string) {
+  const path = readdirSync(spill)
+    .map((name) => join(spill, name))
+    .find((file) => readFileSync(file, 'utf8') === fullText);
+  assert.ok(path, `no saved file in ${spill} matches the full output`);
+  return path;
 }

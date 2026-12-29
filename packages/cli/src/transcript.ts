@@ -1,0 +1,609 @@
+// Served to the browser as /transcript.js, so this file has no runtime imports.
+
+import type { TextContent, Usage } from '@earendil-works/pi-ai';
+
+import type { SessionUpdate } from './api.ts';
+import type {
+  Sender,
+  SessionEvent,
+  SessionMessage,
+  SessionState,
+  StoredAssistantMessage,
+} from './session.ts';
+
+export type RowType = 'tool' | 'thinking' | 'notice' | 'queued';
+
+export interface RowArg {
+  key: string;
+  text: string;
+  format: 'text' | 'pre';
+}
+
+/** One conversation row. It carries facts only; each UI picks icons, colours and words. */
+export interface RowItem {
+  kind: 'row';
+  id: string;
+  type: RowType;
+  status: 'running' | 'done' | 'failed' | 'queued';
+  name: string;
+  preview: string;
+  /** Undefined when the row has nothing to open. */
+  body?: { args?: RowArg[]; output?: string; text?: string };
+  /** Unix time in milliseconds when the work started, when the log recorded it. */
+  startedAt?: number;
+  /** Total time in milliseconds once known. */
+  durationMs?: number;
+  sender?: Sender;
+}
+
+export interface UserItem {
+  kind: 'user';
+  id: string;
+  text: string;
+  sender?: Sender;
+}
+
+export interface AnswerItem {
+  kind: 'answer';
+  id: string;
+  text: string;
+}
+
+export interface DividerItem {
+  kind: 'divider';
+  id: string;
+  text: string;
+}
+
+export type ChatItem = RowItem | UserItem | AnswerItem | DividerItem;
+
+export interface ContextUsage {
+  tokens: number;
+  window: number;
+}
+
+export interface CacheUsage {
+  ratio: number;
+  tokens: number;
+}
+
+interface TokenTotals {
+  input: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
+interface ToolGroup {
+  blocks: (RowItem | undefined)[];
+  starts: number;
+  calls: number;
+}
+
+/** What to draw, in order; queued prompts come last. */
+export interface Transcript {
+  readonly items: readonly ChatItem[];
+  readonly usage: { context?: ContextUsage; cache?: CacheUsage };
+  readonly state?: SessionState;
+  /** Applies one update from `slopq.watch`. Returns whether something to draw changed. */
+  apply(update: SessionUpdate): boolean;
+}
+
+interface State {
+  items: ChatItem[];
+  toolGroups: Map<string, ToolGroup>;
+  openNotices: Map<string, RowItem>;
+  answerItem: AnswerItem | null;
+  nextId: number;
+  usage: { context?: ContextUsage; cache?: CacheUsage };
+  totals: TokenTotals;
+  queued: RowItem[];
+  saved: Set<string>;
+  live: Map<string, string>;
+  sessionState?: SessionState;
+}
+
+type QueuedPrompt = Extract<SessionUpdate, { type: 'queued' }>['prompts'][number];
+
+function blockId(messageId: string, contentIndex: number) {
+  return `${messageId}:${contentIndex}`;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function emptyArg(value: unknown) {
+  if (value == null) return true;
+  if (typeof value === 'string') return value.trim() === '';
+  if (Array.isArray(value)) return value.length === 0;
+  return typeof value === 'object' && Object.keys(value).length === 0;
+}
+
+function nextItemId(state: State, prefix: string) {
+  return `${prefix}-${state.nextId++}`;
+}
+
+function oneLine(value: string) {
+  return value.replace(/\s+/g, ' ').trim();
+}
+
+function pushItem<T extends ChatItem>(state: State, item: T) {
+  state.items.push(item);
+  return item;
+}
+
+function findRow(state: State, id: string) {
+  return state.items.find((item): item is RowItem => item.kind === 'row' && item.id === id);
+}
+
+function bodyOf(item: RowItem, patch: { args?: RowArg[]; output?: string; text?: string }) {
+  const body = { ...item.body, ...patch };
+  if (!body.args?.length) delete body.args;
+  if (!body.output) delete body.output;
+  if (!body.text) delete body.text;
+  item.body = body.args || body.output || body.text ? body : undefined;
+}
+
+function row(
+  state: State,
+  type: RowType,
+  fields: Pick<RowItem, 'status'> & Partial<Omit<RowItem, 'kind' | 'id' | 'type' | 'status'>>,
+): RowItem {
+  const { name = '', ...rest } = fields;
+  return {
+    kind: 'row',
+    type,
+    id: nextItemId(state, type),
+    name: type === 'tool' ? name : name.toLowerCase(),
+    preview: '',
+    ...rest,
+  };
+}
+
+function toolGroup(state: State, id: string) {
+  const group = state.toolGroups.get(id) ?? { blocks: [], starts: 0, calls: 0 };
+  state.toolGroups.set(id, group);
+  return group;
+}
+
+function toolBlock(state: State, group: ToolGroup, index: number) {
+  let item = group.blocks[index];
+  if (item) return item;
+  item = row(state, 'tool', { name: 'tool', status: 'done' });
+  pushItem(state, item);
+  group.blocks[index] = item;
+  return item;
+}
+
+function noticeRow(
+  state: State,
+  title: string,
+  text: string,
+  status: RowItem['status'],
+  time: number | undefined,
+) {
+  return pushItem(
+    state,
+    row(state, 'notice', {
+      name: title,
+      preview: oneLine(text),
+      status,
+      ...(text ? { body: { text } } : {}),
+      ...(status === 'running' && time !== undefined ? { startedAt: time } : {}),
+    }),
+  );
+}
+
+function settleRow(item: RowItem, status: RowItem['status'], time: number | undefined) {
+  const duration =
+    time !== undefined && item.startedAt !== undefined && item.durationMs === undefined
+      ? Math.max(0, time - item.startedAt)
+      : item.durationMs;
+  const changed = item.status !== status || item.durationMs !== duration;
+  item.status = status;
+  if (duration !== undefined) item.durationMs = duration;
+  return changed;
+}
+
+function settleNotices(state: State, time: number | undefined) {
+  for (const item of state.openNotices.values()) settleRow(item, 'failed', time);
+  state.openNotices.clear();
+}
+
+function settleStopped(state: State, time: number | undefined, output = 'Run failed') {
+  let changed = false;
+  for (const item of state.items) {
+    if (item.kind !== 'row' || item.status !== 'running') continue;
+    if (item.type === 'tool' && !item.body?.output) bodyOf(item, { output });
+    settleRow(item, 'failed', time);
+    changed = true;
+  }
+  state.openNotices.clear();
+  return changed;
+}
+
+function settleCrashed(state: State, time: number | undefined, output?: string) {
+  const settled = settleStopped(state, time, output);
+  return dropLive(state) || settled;
+}
+
+function thinkingPreview(text: string) {
+  return oneLine(text.trimStart().slice(0, 640)).slice(0, 160);
+}
+
+function queuedRow(prompt: QueuedPrompt): RowItem {
+  return {
+    kind: 'row',
+    id: `queued-${prompt.id}`,
+    type: 'queued',
+    status: 'queued',
+    name: '',
+    preview: oneLine(prompt.text),
+    ...(prompt.text ? { body: { text: prompt.text } } : {}),
+    ...(prompt.sender ? { sender: prompt.sender } : {}),
+  };
+}
+
+function applyAssistantMessage(state: State, message: StoredAssistantMessage) {
+  const blocks = message.content;
+  const aborted = message.stopReason === 'error' || message.stopReason === 'aborted';
+  for (const call of blocks) {
+    if (call.type !== 'toolCall' || aborted) continue;
+    const group = toolGroup(state, call.id);
+    const item = toolBlock(state, group, group.calls++);
+    item.name = call.name || item.name || 'tool';
+    const args =
+      call.arguments == null
+        ? undefined
+        : isRecord(call.arguments)
+          ? call.arguments
+          : { value: call.arguments };
+    const parts: RowArg[] = [];
+    const preview: string[] = [];
+    if (isRecord(args))
+      for (const [key, value] of Object.entries(args)) {
+        if (emptyArg(value)) continue;
+        if (typeof value === 'string') parts.push({ key, text: value, format: 'text' });
+        else
+          parts.push({ key, text: JSON.stringify(value, null, 2) ?? String(value), format: 'pre' });
+        preview.push(typeof value === 'string' ? value : (JSON.stringify(value) ?? ''));
+      }
+    item.preview = preview.join(' ').replace(/\s+/g, ' ').slice(0, 160);
+    bodyOf(item, { args: parts });
+  }
+  const messageId = message.id;
+  if (!messageId) return;
+  for (const [index, block] of blocks.entries()) {
+    if (block.type !== 'thinking' && block.type !== 'text') continue;
+    const id = blockId(messageId, index);
+    state.saved.add(id);
+    state.live.delete(id);
+    const text = block.type === 'thinking' ? (block.redacted ? '' : block.thinking) : block.text;
+    if (text.trim()) setBlockText(state, id, text, block.type === 'thinking');
+  }
+}
+
+function applyEvent(state: State, event: SessionEvent) {
+  const type = event.type;
+  const time = event.time;
+  // Old logs only.
+  if (type === 'text_delta') {
+    const { delta } = event;
+    if (!delta) return;
+    const messageId = event.messageId || '';
+    if (!state.answerItem || (messageId && state.answerItem.id !== messageId)) {
+      state.answerItem = pushItem(state, {
+        kind: 'answer',
+        id: messageId || nextItemId(state, 'answer'),
+        text: '',
+      });
+    }
+    state.answerItem.text += delta;
+    return;
+  }
+  if (type !== 'notice') state.answerItem = null;
+  switch (type) {
+    case 'text_start': {
+      if (!state.items.some((item) => item.kind === 'answer' && item.id === event.id))
+        pushItem(state, { kind: 'answer', id: event.id, text: '' });
+      fillLive(state, event.id);
+      break;
+    }
+    case 'thinking_start': {
+      const item =
+        findRow(state, event.id) ??
+        pushItem(state, {
+          ...row(state, 'thinking', { name: 'Thinking', status: 'running' }),
+          id: event.id,
+        });
+      if (time !== undefined) item.startedAt ??= time;
+      fillLive(state, event.id);
+      break;
+    }
+    case 'thinking_end': {
+      const item = findRow(state, event.id);
+      if (item) settleRow(item, 'done', time);
+      break;
+    }
+    case 'user': {
+      const sender = event.sender;
+      pushItem(state, {
+        kind: 'user',
+        id: nextItemId(state, sender ? 'agent' : 'user'),
+        text: event.text,
+        ...(sender ? { sender } : {}),
+      });
+      state.queued = state.queued.filter((item) => item.id !== `queued-${event.requestId}`);
+      break;
+    }
+    case 'tool_execution_start': {
+      const group = toolGroup(state, event.toolCallId);
+      const item = toolBlock(state, group, group.starts++);
+      item.name = event.toolName || 'tool';
+      item.status = 'running';
+      if (time !== undefined) item.startedAt = time;
+      break;
+    }
+    case 'tool_execution_end': {
+      const group = toolGroup(state, event.toolCallId);
+      const name = event.toolName || 'tool';
+      let item = group.blocks.findLast(
+        (block) => block?.status === 'running' && block.name === name,
+      );
+      if (!item) item = toolBlock(state, group, group.starts++);
+      item.name = name;
+      if (event.isError) bodyOf(item, { output: event.error || 'Tool failed' });
+      settleRow(item, event.isError ? 'failed' : 'done', time);
+      break;
+    }
+    case 'error': {
+      if (event.runId) settleCrashed(state, time, event.message || 'Run failed');
+      else settleNotices(state, time);
+      noticeRow(state, 'error', event.message ?? 'Unknown error', 'failed', time);
+      break;
+    }
+    case 'assistant_end': {
+      if (event.stopReason === 'error' || event.stopReason === 'aborted')
+        settleNotices(state, time);
+      updateUsage(state, event.usage, event.contextWindow);
+      break;
+    }
+    case 'interrupt': {
+      settleNotices(state, time);
+      pushItem(state, { kind: 'divider', id: nextItemId(state, 'divider'), text: '[interrupted]' });
+      break;
+    }
+    case 'notice': {
+      const noticeId = event.id || '';
+      const status = !noticeId && event.state === 'running' ? 'done' : event.state;
+      let item = noticeId ? state.openNotices.get(noticeId) : undefined;
+      if (noticeId && status !== 'running') state.openNotices.delete(noticeId);
+      if (!item) {
+        item = noticeRow(state, event.title, event.text, status, time);
+        if (noticeId && status === 'running') state.openNotices.set(noticeId, item);
+        break;
+      }
+      item.name = event.title.toLowerCase();
+      item.preview = oneLine(event.text);
+      bodyOf(item, { text: event.text });
+      if (status === 'running') {
+        if (item.startedAt === undefined && time !== undefined) item.startedAt = time;
+        item.status = status;
+      } else {
+        settleRow(item, status, time);
+      }
+      break;
+    }
+    case 'run_end':
+      settleStopped(state, time);
+      break;
+    case 'run_start':
+      settleNotices(state, time);
+      break;
+    case 'clear': {
+      settleNotices(state, time);
+      state.answerItem = null;
+      delete state.usage.context;
+      delete state.usage.cache;
+      state.totals = { input: 0, cacheRead: 0, cacheWrite: 0 };
+      for (const item of state.items)
+        if (item.kind === 'row' && item.status === 'running') settleRow(item, 'done', time);
+      state.toolGroups = new Map();
+      state.saved = new Set();
+      state.live = new Map();
+      pushItem(state, {
+        kind: 'divider',
+        id: nextItemId(state, 'divider'),
+        text: '[cleared]',
+      });
+      break;
+    }
+  }
+}
+
+function applyMessage(state: State, message: SessionMessage) {
+  if (message.role === 'user') return;
+  if (message.role === 'assistant') return applyAssistantMessage(state, message);
+  const group = toolGroup(state, message.toolCallId);
+  const item = toolBlock(state, group, Math.max(0, group.calls - 1));
+  const text = message.content
+    .filter((block): block is TextContent => block.type === 'text')
+    .map((block) => block.text)
+    .join('\n');
+  if (text) bodyOf(item, { output: text });
+  item.status = message.isError || item.status === 'failed' ? 'failed' : 'done';
+  if (message.durationMs !== undefined) item.durationMs = message.durationMs;
+}
+
+function setBlockText(state: State, id: string, text: string, done = false) {
+  const item = state.items.find((entry) => entry.id === id);
+  if (item?.kind === 'answer') {
+    if (item.text === text) return false;
+    item.text = text;
+    return true;
+  }
+  if (item?.kind !== 'row' || item.type !== 'thinking') return false;
+  const changed = item.body?.text !== text || (done && item.status !== 'done');
+  if (item.body?.text !== text) {
+    item.preview = thinkingPreview(text);
+    bodyOf(item, { text });
+  }
+  if (done) item.status = 'done';
+  return changed;
+}
+
+function fillLive(state: State, id: string) {
+  const text = state.live.get(id);
+  if (text) setBlockText(state, id, text);
+}
+
+function applyLive(state: State, update: Extract<SessionUpdate, { type: 'live' }>) {
+  let changed = false;
+  for (const { id, text } of update.blocks) {
+    if (!id || !text.trim() || state.saved.has(id)) continue;
+    state.live.set(id, text);
+    changed = setBlockText(state, id, text) || changed;
+  }
+  return changed;
+}
+
+function dropLive(state: State) {
+  let changed = false;
+  for (const id of state.live.keys()) changed = setBlockText(state, id, '') || changed;
+  state.live.clear();
+  return changed;
+}
+
+function promptTokens(usage: Pick<Usage, 'input' | 'cacheRead' | 'cacheWrite'>) {
+  return usage.input + usage.cacheRead + usage.cacheWrite;
+}
+
+function contextUsage(usage: Usage, contextWindow: number | undefined): ContextUsage | undefined {
+  const prompt = promptTokens(usage);
+  if (prompt <= 0 || contextWindow === undefined || contextWindow <= 0) return undefined;
+  return { tokens: prompt + usage.output, window: contextWindow };
+}
+
+function cacheUsage(totals: TokenTotals): CacheUsage | undefined {
+  const prompt = promptTokens(totals);
+  if (prompt <= 0 || !(totals.cacheRead > 0 || totals.cacheWrite > 0)) return undefined;
+  return { ratio: totals.cacheRead / prompt, tokens: totals.cacheRead };
+}
+
+function updateUsage(state: State, usage: Usage | undefined, contextWindow?: number) {
+  if (!usage || promptTokens(usage) <= 0) return;
+  const context = contextUsage(usage, contextWindow);
+  if (context) state.usage.context = context;
+  else delete state.usage.context;
+  state.totals.input += usage.input;
+  state.totals.cacheRead += usage.cacheRead;
+  state.totals.cacheWrite += usage.cacheWrite;
+  const cache = cacheUsage(state.totals);
+  if (cache) state.usage.cache = cache;
+  else delete state.usage.cache;
+}
+
+function applyUpdate(state: State, update: SessionUpdate) {
+  if (update.type === 'event') {
+    applyEvent(state, update.event);
+    return true;
+  }
+  if (update.type === 'message') {
+    applyMessage(state, update.message);
+    return true;
+  }
+  if (update.type === 'live') return applyLive(state, update);
+  if (update.type === 'queued') {
+    const queued = update.prompts.map(queuedRow);
+    if (JSON.stringify(queued) === JSON.stringify(state.queued)) return false;
+    state.queued = queued;
+    return true;
+  }
+  if (update.type === 'state') {
+    const changed = state.sessionState !== update.state;
+    state.sessionState = update.state;
+    const settled = update.state === 'error' && settleCrashed(state, undefined);
+    return changed || settled;
+  }
+  return false;
+}
+
+export function createTranscript(): Transcript {
+  const state: State = {
+    items: [],
+    toolGroups: new Map(),
+    openNotices: new Map(),
+    answerItem: null,
+    nextId: 1,
+    usage: {},
+    totals: { input: 0, cacheRead: 0, cacheWrite: 0 },
+    queued: [],
+    saved: new Set(),
+    live: new Map(),
+  };
+  return {
+    get items() {
+      return [
+        ...state.items.filter((item) => {
+          if (item.kind === 'row' && item.type === 'thinking')
+            return item.status === 'running' || Boolean(item.preview);
+          return item.kind !== 'answer' || Boolean(item.text);
+        }),
+        ...state.queued,
+      ];
+    },
+    get usage() {
+      return state.usage;
+    },
+    get state() {
+      return state.sessionState;
+    },
+    apply(update) {
+      return applyUpdate(state, update);
+    },
+  };
+}
+
+/** User and worker messages and dividers end the current agent turn. */
+export function isTurnBoundary(item: ChatItem) {
+  return item.kind === 'user' || item.kind === 'divider';
+}
+
+/** Total time of a finished row, or elapsed time of a running one. Undefined when times are unknown. */
+export function rowDuration(row: RowItem, now: number): number | undefined {
+  if (row.durationMs !== undefined) return row.durationMs;
+  if (row.status !== 'running' || row.startedAt === undefined) return undefined;
+  return Math.max(0, now - row.startedAt);
+}
+
+export function formatDuration(ms: number | undefined) {
+  if (ms === undefined) return '';
+  return ms < 1000 ? `${Math.max(1, Math.round(ms))}ms` : `${(ms / 1000).toFixed(1)}s`;
+}
+
+export function formatTokens(count: number) {
+  if (count < 1000) return String(count);
+  if (count < 10000) return `${Number((count / 1000).toFixed(1))}k`;
+  if (count < 1000000) return `${Math.round(count / 1000)}k`;
+  if (count < 10000000) return `${Number((count / 1000000).toFixed(1))}M`;
+  if (count < 1000000000) return `${Math.round(count / 1000000)}M`;
+  return `${Number((count / 1000000000).toFixed(1))}B`;
+}
+
+/** Display name for a message sender: "You", a session's agent name, or a fallback. */
+export function senderName(
+  sender: Sender | undefined,
+  agentOf: (id: string) => string | undefined = () => undefined,
+) {
+  if (!sender) return 'You';
+  return agentOf(sender.id) || (sender.reason === undefined ? 'parent' : 'worker');
+}
+
+/** Row label: row() lowercases stored names; queued rows show their lowercase sender. */
+export function rowName(
+  row: RowItem,
+  agentOf: (id: string) => string | undefined = () => undefined,
+) {
+  if (row.type === 'queued') return senderName(row.sender, agentOf).toLowerCase();
+  return row.name;
+}

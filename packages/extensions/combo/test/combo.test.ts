@@ -23,6 +23,7 @@ import {
 import { freshAgent } from '../../../../test/support/agent.ts';
 import { home, until, writeAgent } from '../../../../test/support/home.ts';
 import {
+  captureWarnings,
   earlyError,
   generatedStream,
   script,
@@ -31,6 +32,7 @@ import {
 import { run } from '../../../cli/src/agent.ts';
 import { createRuntime } from '../../../cli/src/extensions.ts';
 import { type createRegistry, FileModelsStore, loadCachedModels } from '../../../cli/src/models.ts';
+import { streamWithRetry } from '../../../cli/src/retry.ts';
 import {
   createSession,
   loadSession,
@@ -74,6 +76,33 @@ function eventProvider(faux: FauxProviderHandle, events: AssistantMessageEvent[]
   };
 }
 
+function statusErrorProvider(
+  faux: FauxProviderHandle,
+  status: number,
+  message: string,
+  onCall?: () => void,
+): Provider {
+  return {
+    ...faux.provider,
+    streamSimple: (model, _context, options) => {
+      onCall?.();
+      const stream = createAssistantMessageEventStream();
+      queueMicrotask(async () => {
+        await options?.onResponse?.({ status, headers: {} }, model);
+        const failure = {
+          ...earlyError(message),
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+        };
+        stream.push({ type: 'error', reason: 'error', error: failure });
+        stream.end(failure);
+      });
+      return stream;
+    },
+  };
+}
+
 async function setup(t: TestContext, value: unknown, providers: Provider[] = []) {
   const h = streamHome(t, providers, value);
   const { registry: models } = await createRuntime();
@@ -96,6 +125,28 @@ async function request(
     method === 'stream'
       ? models.stream(model, context, options as StreamOptions)
       : models.streamSimple(model, context, options);
+  const events: AssistantMessageEvent[] = [];
+  for await (const event of stream) events.push(event);
+  return { message: await stream.result(), events };
+}
+
+async function retriedCombo(
+  models: ReturnType<typeof createRegistry>,
+  maxRetries: number,
+  options?: SimpleStreamOptions,
+) {
+  const model = models.getModel('combo', 'cheap');
+  assert.ok(model);
+  const context = {
+    messages: [{ role: 'user' as const, content: 'question', timestamp: Date.now() }],
+  };
+  const stream = streamWithRetry(
+    model,
+    options,
+    (streamOptions) => models.streamSimple(model, context, streamOptions),
+    undefined,
+    { maxRetries, baseDelayMs: 0, maxDelayMs: 0 },
+  );
   const events: AssistantMessageEvent[] = [];
   for await (const event of stream) events.push(event);
   return { message: await stream.result(), events };
@@ -328,11 +379,14 @@ test('2. metadata uses available members, common capabilities and thinking suffi
 
 test('2. a combo with no available members names the combo and every configured member', async (t) => {
   const { models } = await setup(t, settings('missing/a', 'also-missing/b/c'));
-  const { message } = await request(models);
+  const warnings = captureWarnings(t);
+  const { message } = await retriedCombo(models, 1);
   assert.equal(message.stopReason, 'error');
   assert.match(message.errorMessage ?? '', /Combo cheap has no available members/);
   assert.match(message.errorMessage ?? '', /missing\/a/);
   assert.match(message.errorMessage ?? '', /also-missing\/b\/c/);
+  assert.equal('failure' in message, false);
+  assert.deepEqual(warnings, []);
 });
 
 test('3. members run in order with pinned and requested thinking', async (t) => {
@@ -410,11 +464,11 @@ test('3. full stream applies pinned thinking and off through simple member optio
 test('3. a real agent hook keeps member auth and headers isolated', async (t) => {
   const first = fauxProvider({
     provider: 'hook-a',
-    models: [{ id: 'one', maxTokens: 40, contextWindow: 41 }],
+    models: [{ id: 'one', maxTokens: 40, contextWindow: 1000 }],
   });
   const second = fauxProvider({
     provider: 'hook-b',
-    models: [{ id: 'two', maxTokens: 100, contextWindow: 200 }],
+    models: [{ id: 'two', maxTokens: 100, contextWindow: 2000 }],
   });
   const seen: unknown[] = [];
   for (const [faux, name, fails] of [
@@ -457,7 +511,7 @@ test('3. a real agent hook keeps member auth and headers isolated', async (t) =>
     `export default api => {
       api.on('prepareRequest', ({ model }) => {
         model.maxTokens = 42;
-        model.contextWindow = 43;
+        model.contextWindow = 1001;
         model.headers = { 'x-hook': 'yes', authorization: 'combo-must-not-win' };
       });
     };`,
@@ -475,7 +529,7 @@ test('3. a real agent hook keeps member auth and headers isolated', async (t) =>
     {
       provider: 'hook-a',
       maxTokens: 40,
-      contextWindow: 41,
+      contextWindow: 1000,
       apiKey: 'fake-key-a',
       authorization: 'auth-a',
       member: 'a',
@@ -488,7 +542,7 @@ test('3. a real agent hook keeps member auth and headers isolated', async (t) =>
     {
       provider: 'hook-b',
       maxTokens: 42,
-      contextWindow: 43,
+      contextWindow: 1001,
       apiKey: 'fake-key-b',
       authorization: 'auth-b',
       member: 'b',
@@ -1162,10 +1216,6 @@ for (const [index, [name, terminal]] of (
         }),
       },
     ],
-    [
-      'explicit cancellation text',
-      { type: 'error', reason: 'error', error: earlyError('This operation was aborted') },
-    ],
   ] as const
 ).entries()) {
   test(`4. abort ${name} is final with inconsistent metadata`, async (t) => {
@@ -1183,6 +1233,59 @@ for (const [index, [name, terminal]] of (
     assert.equal(second.state.callCount, 0);
   });
 }
+
+test('4. a timeout without an aborted signal is retried and makes combo try the next member', async (t) => {
+  const first = fauxProvider({ provider: 'timeout-a', models: [{ id: 'one' }] });
+  const second = fauxProvider({ provider: 'timeout-b', models: [{ id: 'two' }] });
+  const firstCalls = script(first, () => earlyError('This operation was aborted'));
+  const secondCalls = script(second, () =>
+    secondCalls.length === 1
+      ? earlyError('This operation was aborted')
+      : fauxAssistantMessage('recovered'),
+  );
+  const { models } = await setup(t, settings('timeout-a/one', 'timeout-b/two'), [
+    first.provider,
+    second.provider,
+  ]);
+  const warnings = captureWarnings(t);
+  const { message } = await retriedCombo(models, 1);
+  assert.equal(contentText(message.content), 'recovered');
+  assert.equal(firstCalls.length, 2);
+  assert.equal(secondCalls.length, 2);
+  assert.ok(warnings.some((line) => line.includes('This operation was aborted')));
+});
+
+test('4. a cancelled signal stops at once with the same error text', async (t) => {
+  const first = fauxProvider({ provider: 'cancel-text-a', models: [{ id: 'one' }] });
+  const second = fauxProvider({ provider: 'cancel-text-b', models: [{ id: 'two' }] });
+  const parent = new AbortController();
+  let firstCalls = 0;
+  const firstProvider: Provider = {
+    ...first.provider,
+    streamSimple: (model, _context, options) => {
+      firstCalls++;
+      return generatedStream(model, options, async function* () {
+        parent.abort();
+        yield {
+          type: 'error',
+          reason: 'error',
+          error: earlyError('This operation was aborted'),
+        } as AssistantMessageEvent;
+      });
+    },
+  };
+  const { models } = await setup(t, settings('cancel-text-a/one', 'cancel-text-b/two'), [
+    firstProvider,
+    second.provider,
+  ]);
+  const warnings = captureWarnings(t);
+  const { message } = await retriedCombo(models, 3, { signal: parent.signal });
+  assert.equal(firstCalls, 1);
+  assert.equal(second.state.callCount, 0);
+  assert.equal(message.stopReason, 'error');
+  assert.equal(message.errorMessage, 'This operation was aborted');
+  assert.deepEqual(warnings, []);
+});
 
 test('7. models lists combo IDs and combo models never implicitly select a model', async (t) => {
   const h = home(t);
@@ -1217,10 +1320,14 @@ test('8. combo notifies the first member, a fallback, and ignores failed and rep
     undefined,
     (notice) => notices.push(notice),
   );
+  function fields(notice: Notice | undefined) {
+    assert.ok(notice?.id);
+    return { title: notice.title, text: notice.text, state: notice.state };
+  }
   await agent.prompt('one');
-  assert.deepEqual(notices, [{ title: 'Model', text: 'notify-a/one', state: 'done' }]);
+  assert.deepEqual(notices.map(fields), [{ title: 'Model', text: 'notify-a/one', state: 'done' }]);
   await agent.prompt('two');
-  assert.deepEqual(notices.at(-1), {
+  assert.deepEqual(fields(notices.at(-1)), {
     title: 'Model',
     text: 'notify-a/one → notify-b/two',
     state: 'done',
@@ -1231,8 +1338,88 @@ test('8. combo notifies the first member, a fallback, and ignores failed and rep
   await agent.prompt('four');
   assert.equal(notices.length, afterFallback);
   await agent.prompt('five');
-  assert.deepEqual(notices.slice(-1), [
+  assert.deepEqual(notices.slice(-1).map(fields), [
     { title: 'Model', text: 'notify-b/two → notify-a/one', state: 'done' },
   ]);
   assert.equal(notices.length, afterFallback + 1);
+  assert.equal(new Set(notices.map((notice) => notice.id)).size, notices.length);
+});
+
+test('6. combo passes the classification and error data from the same member', async (t) => {
+  const first = fauxProvider({ provider: 'field-a', models: [{ id: 'one' }] });
+  const second = fauxProvider({ provider: 'field-b', models: [{ id: 'two' }] });
+  const { models } = await setup(t, settings('field-a/one', 'field-b/two'), [
+    statusErrorProvider(first, 500, 'first temporary'),
+    statusErrorProvider(second, 400, 'second permanent'),
+  ]);
+  const { message } = await request(models);
+  assert.equal(message.stopReason, 'error');
+  assert.equal(message.provider, 'field-a');
+  assert.equal(message.model, 'one');
+  assert.equal(message.errorMessage, 'Combo cheap failed: field-a/one: first temporary');
+  assert.equal((message as { failure?: string }).failure, 'retryable');
+});
+
+test('6. combo retries when a retryable member is followed by a permanent member', async (t) => {
+  const first = fauxProvider({ provider: 'field-mixed-a', models: [{ id: 'one' }] });
+  const second = fauxProvider({ provider: 'field-mixed-b', models: [{ id: 'two' }] });
+  first.setResponses([fauxAssistantMessage('recovered')]);
+  let firstCalls = 0;
+  const firstProvider: Provider = {
+    ...first.provider,
+    streamSimple: (model, context, options) => {
+      firstCalls++;
+      if (firstCalls > 1) return first.provider.streamSimple(model, context, options);
+      const stream = createAssistantMessageEventStream();
+      queueMicrotask(async () => {
+        await options?.onResponse?.({ status: 500, headers: {} }, model);
+        const failure = earlyError('first temporary');
+        stream.push({ type: 'error', reason: 'error', error: failure });
+        stream.end(failure);
+      });
+      return stream;
+    },
+  };
+  let secondCalls = 0;
+  const { models } = await setup(
+    t,
+    {
+      ...settings('field-mixed-a/one', 'field-mixed-b/two'),
+      retry: { maxRetries: 1, baseDelayMs: 0, maxDelayMs: 0 },
+    },
+    [
+      firstProvider,
+      statusErrorProvider(second, 400, 'second permanent', () => {
+        secondCalls++;
+      }),
+    ],
+  );
+  const warnings = captureWarnings(t);
+  const { message } = await retriedCombo(models, 1);
+  assert.equal(contentText(message.content), 'recovered');
+  assert.equal(firstCalls, 2);
+  assert.equal(secondCalls, 1);
+  assert.ok(warnings.some((line) => line.includes('first temporary')));
+});
+
+test('6. combo does not retry members that fail with permanent statuses', async (t) => {
+  const first = fauxProvider({ provider: 'field-permanent-a', models: [{ id: 'one' }] });
+  const second = fauxProvider({ provider: 'field-permanent-b', models: [{ id: 'two' }] });
+  let firstCalls = 0;
+  let secondCalls = 0;
+  const { models } = await setup(t, settings('field-permanent-a/one', 'field-permanent-b/two'), [
+    statusErrorProvider(first, 400, 'odd gateway blip', () => {
+      firstCalls++;
+    }),
+    statusErrorProvider(second, 404, 'another odd blip', () => {
+      secondCalls++;
+    }),
+  ]);
+  captureWarnings(t);
+  const { message } = await retriedCombo(models, 1);
+  assert.equal(message.stopReason, 'error');
+  assert.equal(firstCalls, 1);
+  assert.equal(secondCalls, 1);
+  assert.match(message.errorMessage ?? '', /field-permanent-a\/one: odd gateway blip/);
+  assert.match(message.errorMessage ?? '', /field-permanent-b\/two: another odd blip/);
 });

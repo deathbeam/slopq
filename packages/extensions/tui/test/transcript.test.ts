@@ -4,29 +4,47 @@ import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { stripVTControlCharacters as plain } from 'node:util';
 
-import type { JsonObject } from '@earendil-works/pi-ai';
-import { getCapabilities, setCapabilities, Text, visibleWidth } from '@earendil-works/pi-tui';
+import { getCapabilities, setCapabilities, visibleWidth } from '@earendil-works/pi-tui';
 import { slopq } from '@slopq/cli';
 
 import { localHome, until } from '../../../../test/support/home.ts';
-import {
-  assistant,
-  call,
-  type EventFixture,
-  end,
-  lines,
-  result,
-  start,
-  usage,
-} from '../../../../test/support/transcript-fixture.ts';
+import { lines, type EventFixture, usage } from '../../../../test/support/transcript-fixture.ts';
 import { parseRecords } from '../../../cli/src/log.ts';
 import type { SessionEvent } from '../../../cli/src/session.ts';
-import { Panel, Transcript } from '../src/transcript.ts';
+import { Transcript } from '../src/transcript.ts';
 
-// Replay intentionally incomplete log records, including legacy assistant_end text.
+function updateMessage(value: unknown) {
+  return { type: 'message' as const, message: value as any };
+}
+
 function replay(transcript: Transcript, ...events: EventFixture[]) {
   for (const event of parseRecords<SessionEvent>(Buffer.from(lines(...events))))
-    transcript.event(event);
+    transcript.apply({ type: 'event', event });
+}
+
+function send(transcript: Transcript, message: Record<string, unknown>) {
+  transcript.apply(updateMessage(message));
+}
+
+function rows(transcript: Transcript, width = 100) {
+  return transcript.render(width).map(plain);
+}
+
+function output(transcript: Transcript, width = 100) {
+  return transcript.render(width).join('\n');
+}
+
+function lineWith(transcript: Transcript, text: string, width = 100) {
+  const line = transcript.render(width).find((item) => plain(item).includes(text));
+  assert.ok(
+    line,
+    `missing line with ${JSON.stringify(text)} in:\n${rows(transcript, width).join('\n')}`,
+  );
+  return line;
+}
+
+function tone(line: string) {
+  return line.match(/\x1b\[38;5;(\d+)m/)?.[1];
 }
 
 test('theme names the five color categories', () => {
@@ -59,111 +77,171 @@ test('background tints use 0.2 in truecolor and 256-color fallback', async (t) =
   }
 });
 
-test('panel labels wrap like unstyled text', () => {
-  const theme = new Transcript().theme;
-  const label = '/1234 5678 9012 /abcdefghijklmnopqrstuvwxyz';
-  const body = '\n\noutput words';
-  const widths = [1, 4, 5, 8, 12, 20];
-  for (const width of widths) {
-    const expected = new Text(`${label} ${body}`, 1, 1).render(width).map(plain);
-    assert.deepEqual(
-      new Panel(theme.report, label, body).render(width).map(plain),
-      expected,
-      `width ${width}`,
-    );
-  }
-
-  const worker = `[worker ${'a'.repeat(30)} stop]`;
-  const transcript = new Transcript();
-  replay(transcript, { type: 'user', text: `${worker} report` });
-  transcript.toggle();
-  for (const width of widths) {
-    const expected = new Text(worker, 1, 1).render(width).map(plain);
-    const rows = transcript.render(width).map(plain);
-    assert.deepEqual(rows.slice(0, expected.length), expected, `worker width ${width}`);
-  }
-});
-
-test('user panels keep their prefix when tinted', () => {
+test('messages have a bold lowercase sender above a tinted block with empty tinted edges', () => {
   const transcript = new Transcript();
   transcript.theme.apply({
     palette: Array.from({ length: 6 }, () => ({ r: 0, g: 0, b: 0 })),
     background: { r: 0, g: 0, b: 0 },
   });
-  const panel = new Panel(transcript.theme.input, '>', 'question');
-  for (const width of [1, 4, 8, 20]) {
-    assert.deepEqual(
-      panel.render(width).map(plain),
-      new Text('> question', 1, 1).render(width).map(plain),
-      `width ${width}`,
-    );
-  }
+  replay(transcript, { type: 'user', text: 'hello\nworld' });
+  const raw = transcript.render(40);
+  const text = raw.map(plain);
+  assert.equal(text[0], ' '.repeat(40));
+  assert.match(text[1], /^ you\s+$/);
+  assert.match(raw[1], /\x1b\[48;2;/);
+  assert.match(raw[1], /\x1b\[1myou\x1b\[22m/);
+  assert.match(text[2], /^ hello\s+$/);
+  assert.match(text[3], /^ world\s+$/);
+  assert.equal(text[4], ' '.repeat(40));
+  assert.ok(raw.every((line) => visibleWidth(line) <= 40));
 });
 
-test('streamed Markdown, ANSI labels and expandable reports are safe at narrow widths', () => {
+test('senders show their session agent name while pasted prefixes stay user text', () => {
+  const transcript = new Transcript((id) =>
+    id === 'worker-1' ? 'reviewer' : id === 'parent-1' ? 'orchestrator' : undefined,
+  );
+  replay(
+    transcript,
+    { type: 'user', text: '[worker 1234-5678 stop] pasted' },
+    { type: 'user', text: 'report', sender: { id: 'worker-1', reason: 'stop' } },
+    { type: 'user', text: 'instruction', sender: { id: 'parent-1' } },
+  );
+  const raw = transcript.render(100);
+  const text = raw.map(plain);
+  assert.ok(text.some((line) => line.trim() === 'you'));
+  assert.ok(text.some((line) => line.trim() === 'reviewer'));
+  assert.ok(text.some((line) => line.trim() === 'orchestrator'));
+  assert.ok(text.some((line) => line.includes('[worker 1234-5678 stop] pasted')));
+  assert.ok(text.some((line) => line.includes('instruction')));
+  assert.ok(tone(lineWith(transcript, 'reviewer')) === '5');
+  assert.ok(tone(lineWith(transcript, 'you')) === '4');
+  assert.match(lineWith(transcript, 'reviewer'), /\x1b\[1mreviewer\x1b\[22m/);
+  assert.doesNotMatch(output(transcript), /^ *> /m);
+});
+
+test('streamed Markdown, ANSI labels and errors are safe at narrow widths', () => {
   const transcript = new Transcript();
   replay(
     transcript,
     { type: 'user', text: '⚡ question\x1b]52;c;secret\x07' },
     { type: 'text_delta', delta: '**first' },
   );
-  assert.match(plain(transcript.render(55).join('')), /first/);
+  assert.match(plain(output(transcript, 55)), /first/);
   replay(
     transcript,
     { type: 'text_delta', delta: ' answer** [link](file:///tmp/demo)\x1b' },
     { type: 'text_delta', delta: '[3J\u202e' },
     { type: 'assistant_end', text: 'private' },
-    { type: 'user', text: '[worker 1234-5678 stop] 1\n2\n3\n4\n5\nlast line' },
+    {
+      type: 'user',
+      text: '1\n2\n3\n4\n5\nlast line',
+      sender: { id: '1234-5678', reason: 'stop' },
+    },
   );
-  const output = transcript.render(55).join('\n');
-  assert.match(output, /\x1b\[38;5;4m.*>.*\x1b\[39m ⚡ question/);
-  assert.match(output, /\x1b\[38;5;5m.*worker/);
-  assert.doesNotMatch(output, /\x1b\[48;/);
-  assert.match(output, /\x1b\[1mfirst answer/);
-  assert.doesNotMatch(output, /secret|private|last line|\x1b\]|\x1b\[3J|\u202e/);
+  const raw = output(transcript, 55);
+  assert.match(raw, /\x1b\[1mfirst answer/);
+  assert.doesNotMatch(raw, /secret|private|\x1b\]|\x1b\[3J|\u202e/);
+  assert.match(plain(output(transcript, 55)), /last line/);
   transcript.toggle();
-  assert.match(plain(transcript.render(55).join('')), /last line/);
   for (const width of [4, 9, 21, 40]) {
-    assert.ok(transcript.render(width).every((line) => visibleWidth(line) <= width));
+    assert.ok(
+      transcript.render(width).every((line) => visibleWidth(line) <= width),
+      `width ${width}`,
+    );
   }
 });
 
-test('streamed paragraphs and tool output keep only the intended row gaps', () => {
+test('spacing is one empty line between items and none between two closed rows', () => {
   const transcript = new Transcript();
-  function rows() {
-    return transcript.render(50).map((line) => plain(line).trim());
-  }
-  replay(transcript, { type: 'text_delta', delta: 'first\n\n' });
-  assert.deepEqual(rows(), ['first', '']);
-  replay(transcript, { type: 'text_delta', delta: 'second\n\n' }, end('x'));
-  transcript.message(result('x', '1\n2\n3\n4\n5\n', 0));
-  const expected = [
-    'first',
-    '',
-    'second',
-    '',
-    '',
-    'sample',
-    '',
-    '1',
-    '2',
-    '3',
-    '4',
-    '5',
-    '',
-    'Took 0.0s',
-    '',
-    '',
-  ];
-  assert.deepEqual(rows(), expected);
+  replay(
+    transcript,
+    { type: 'text_delta', delta: 'first\n\n' },
+    { type: 'text_delta', delta: 'second\n\n' },
+    { type: 'tool_execution_end', toolCallId: 'x', toolName: 'sample' },
+  );
+  send(transcript, {
+    role: 'toolResult',
+    toolCallId: 'x',
+    content: [{ type: 'text', text: 'ok' }],
+    durationMs: 1,
+  });
+  replay(
+    transcript,
+    { type: 'tool_execution_end', toolCallId: 'y', toolName: 'other' },
+    { type: 'text_delta', delta: 'last' },
+  );
+  const text = rows(transcript, 50);
+  const trimmed = text.map((line) => line.trim());
+  const first = trimmed.indexOf('first');
+  const second = trimmed.indexOf('second');
+  const sample = trimmed.findIndex((line) => line.includes('✓ sample'));
+  const other = trimmed.findIndex((line) => line.includes('✓ other'));
+  const last = trimmed.indexOf('last');
+  assert.ok(first >= 0 && second > first && sample > second && other > sample && last > other);
+  assert.equal(trimmed.slice(first, second).filter((line) => line === '').length, 1);
+  assert.equal(trimmed.slice(second, sample).filter((line) => line === '').length, 1);
+  assert.equal(trimmed.slice(sample + 1, other).filter((line) => line === '').length, 0);
+  assert.equal(trimmed.slice(other, last).filter((line) => line === '').length, 1);
   transcript.toggle();
-  assert.deepEqual(rows(), expected);
+  assert.match(plain(output(transcript, 50)), /output/);
 });
 
-test('tool arguments omit empty values and expand as labeled lines', () => {
+test('rows put the icon in column one, text in column three, the time before the arrow', () => {
   const transcript = new Transcript();
+  replay(
+    transcript,
+    { type: 'tool_execution_end', toolCallId: 'a', toolName: 'BashTool' },
+    { type: 'notice', title: 'Compaction', text: 'smaller', state: 'done' },
+  );
+  transcript.apply({ type: 'queued', prompts: [{ id: 'q', text: 'later' }] });
+  transcript.apply({
+    type: 'event',
+    event: { seq: 1, type: 'thinking_start', id: 'm1:0', time: 1000 },
+  });
+  transcript.apply({ type: 'live', blocks: [{ id: 'm1:0', text: 'hmm' }] });
+  transcript.apply({
+    type: 'event',
+    event: { seq: 2, type: 'thinking_end', id: 'm1:0', time: 1200 },
+  });
+  send(transcript, {
+    role: 'toolResult',
+    toolCallId: 'a',
+    content: [{ type: 'text', text: 'ok' }],
+    durationMs: 12,
+  });
+  const raw = transcript.render(80);
+  const text = raw.map(plain);
+  const tool = raw.find((line) => plain(line).includes('BashTool'))!;
+  assert.equal(plain(tool).indexOf('✓'), 1);
+  assert.equal(plain(tool).indexOf('BashTool'), 3);
+  assert.match(plain(tool), /12ms ▸$/);
+  assert.equal(visibleWidth(plain(tool)), 79);
+  assert.ok(tool.includes('\x1b[38;5;2m'));
+  const notice = raw.find((line) => plain(line).includes('compaction'))!;
+  assert.equal(plain(notice).indexOf('i'), 1);
+  assert.equal(plain(notice).indexOf('compaction'), 3);
+  assert.ok(notice.includes('\x1b[38;5;5m'));
+  const thinking = raw.find((line) => plain(line).includes('thinking'))!;
+  assert.equal(plain(thinking).indexOf('✻'), 1);
+  assert.match(plain(thinking), /✻ thinking hmm\s+200ms ▸$/);
+  assert.ok(thinking.includes('\x1b[38;5;5m'));
+  const queued = raw.find((line) => plain(line).includes('you') && plain(line).includes('○'))!;
+  assert.equal(plain(queued).indexOf('you'), 3);
+  assert.doesNotMatch(plain(queued), /[◐◓◑◒]|\d+(?:ms|\.\ds)/);
+  assert.ok(text.some((line) => line.includes('later')));
+  transcript.toggle();
+  assert.match(plain(output(transcript, 80)), / │ hmm/);
+});
+
+test('tool arguments omit empty values and open without an arguments heading', () => {
+  const transcript = new Transcript();
+  transcript.theme.apply({
+    palette: Array.from({ length: 6 }, () => ({ r: 128, g: 128, b: 128 })),
+    background: { r: 0, g: 0, b: 0 },
+    foreground: { r: 255, g: 255, b: 255 },
+  });
   const command = 'echo "bash is working" && uname -a && pwd';
-  const args: JsonObject[] = [
+  const args: Record<string, unknown>[] = [
     { command, empty: '', whitespace: ' ', nil: null, list: [], object: {} },
     {},
     { count: 0, nil: null },
@@ -181,68 +259,213 @@ test('tool arguments omit empty values and expand as labeled lines', () => {
   ];
   for (const [index, fields] of args.entries()) {
     const id = String(index);
-    replay(transcript, end(id));
-    transcript.message(assistant(call(id, fields)));
-    transcript.message(result(id, ''));
+    replay(transcript, { type: 'tool_execution_end', toolCallId: id, toolName: 'sample' });
+    send(transcript, {
+      role: 'assistant',
+      content: [{ type: 'toolCall', id, name: 'sample', arguments: fields }],
+    });
+    send(transcript, {
+      role: 'toolResult',
+      toolCallId: id,
+      content: [{ type: 'text', text: '' }],
+    });
   }
-  function rows() {
-    return transcript
-      .render(160)
-      .map((line) => plain(line).slice(1).trimEnd())
-      .filter(Boolean);
-  }
-  assert.deepEqual(rows(), [
-    `sample ${command}`,
-    'sample',
-    'sample 0',
-    'sample text two words  flag false  data {"a":[1,2]}  w multi…',
-    'sample',
-  ]);
-  const collapsed = transcript.render(160).join('\n');
-  assert.match(collapsed, /\x1b\[1mtext\x1b\[22m two words/);
-  assert.match(collapsed, /\x1b\[1mflag\x1b\[22m false/);
-  assert.doesNotMatch(collapsed, /\x1b\[1m(?:command|count)\x1b\[22m/);
-
+  const closed = rows(transcript, 160)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  assert.ok(closed.some((line) => line.includes('sample') && line.includes(command)));
+  assert.ok(closed.filter((line) => line.includes('sample')).length === 5);
+  assert.ok(!closed.some((line) => line.includes('arguments')));
   transcript.toggle();
-  assert.equal(
-    rows().join('\n'),
-    [
-      `sample\n${command}`,
-      'sample',
-      'sample\n0',
-      'sample\ntext two words\nflag false\ndata {"a":[1,2]}\nw multi\nline',
-      'sample',
-    ].join('\n'),
-  );
-  const expanded = transcript.render(160).join('\n');
-  assert.match(expanded, /\x1b\[1mw\x1b\[22m multi/);
-  assert.doesNotMatch(expanded, /\x1b\[1m(?:command|count)\x1b\[22m/);
-  const continuation = transcript.render(160).find((line) => plain(line).trim() === 'line');
-  assert.ok(continuation && !continuation.includes('\x1b[1m'));
+  const open = rows(transcript, 160).map((line) => line.trimEnd());
+  assert.ok(!open.some((line) => line.trim() === 'arguments'));
+  assert.ok(open.some((line) => line === ` │ ${command}`));
+  assert.ok(open.some((line) => line === ' │ 0'));
+  assert.ok(open.some((line) => line === ' │ text  two words'));
+  assert.ok(open.some((line) => line === ' │ flag  false'));
+  assert.ok(open.some((line) => line === ' │ data'));
+  assert.ok(open.some((line) => line === ' │ w'));
+  assert.ok(open.some((line) => line === ' │ multi'));
+  assert.ok(open.some((line) => line === ' │ line'));
+  const openRaw = output(transcript, 160);
+  assert.ok(openRaw.includes(`\x1b[1mtext\x1b[22m`));
+  assert.ok(openRaw.includes(transcript.theme.quiet('two words')));
+  assert.doesNotMatch(openRaw, /\x1b\[2m/);
 });
 
-test('tool previews sanitize untrusted keys and multiline values', () => {
+test('row bodies handle none, one and several arguments, output headings and failed red output', () => {
   const transcript = new Transcript();
-  replay(transcript, start('x'));
-  const args = { 'key\nextra': '⚡\ttext\r\nhidden', other: '\x1b[3Jok\u202e\u2028more' };
-  transcript.message(assistant(call('x', args)));
-  for (const width of [80, 16, 4]) {
-    const rows = transcript.render(width);
-    assert.ok(rows.every((line) => visibleWidth(line) <= width));
-    assert.doesNotMatch(rows.join(''), /\x1b\[3J|\u202e|\u2028|\r|\n/);
-    const text = rows.map((line) => plain(line).trim()).filter(Boolean);
-    assert.equal(text.length, 1);
-    if (width === 80) assert.equal(text[0], 'sample … key… ⚡ text…  other ok…');
+  transcript.theme.apply({
+    palette: Array.from({ length: 6 }, () => ({ r: 128, g: 128, b: 128 })),
+    background: { r: 0, g: 0, b: 0 },
+    foreground: { r: 255, g: 255, b: 255 },
+  });
+  function add(id: string, args: Record<string, unknown>, result: string, failed = false) {
+    send(transcript, {
+      role: 'assistant',
+      content: [{ type: 'toolCall', id, name: 'sample', arguments: args }],
+    });
+    send(transcript, {
+      role: 'toolResult',
+      toolCallId: id,
+      content: [{ type: 'text', text: result }],
+      ...(failed ? { isError: true } : {}),
+    });
   }
+  add('none', {}, 'only output');
+  add('one', { command: 'ls --help' }, 'help text');
+  add(
+    'many',
+    {
+      id: 'w-1',
+      note: 'short',
+      path: 'packages/extensions/tui/src/transcript.ts',
+      task: 'first\nsecond',
+    },
+    'done',
+  );
+  add('failed', { command: 'false' }, 'boom', true);
   transcript.toggle();
-  for (const width of [80, 16, 4]) {
-    const rows = transcript.render(width);
-    assert.ok(rows.every((line) => visibleWidth(line) <= width));
-    assert.doesNotMatch(rows.join(''), /\x1b\[3J|\u202e|\u2028|\r|\n/);
-  }
+  const lines = rows(transcript, 80).map((line) => line.trimEnd());
+  // No arguments: output heading directly under the title, with no empty pipe line.
+  const onlyOutput = lines.findIndex((line) => line === ' │ only output');
+  assert.ok(onlyOutput > 0);
+  assert.equal(lines[onlyOutput - 1], ' │ output');
+  assert.ok(lines[onlyOutput - 2].includes('✓ sample'));
+  assert.ok(!lines.slice(0, onlyOutput).some((line) => line.trim() === '│'));
+  // One argument: no name, value directly under the title, one pipe-only line before output.
+  const oneValue = lines.findIndex((line) => line === ' │ ls --help');
+  assert.ok(oneValue > 0);
+  assert.ok(lines[oneValue - 1].includes('✓ sample'));
+  assert.equal(lines[oneValue + 1], ' │');
+  assert.equal(lines[oneValue + 2], ' │ output');
+  assert.equal(lines[oneValue + 3], ' │ help text');
+  assert.ok(!lines.some((line) => line.includes('command')));
+  // Several arguments: one-line values align; multi-line and too-long values drop below names.
+  const idLine = lines.find((line) => line.includes('w-1'))!;
+  const noteLine = lines.find((line) => line.includes('short'))!;
+  const pathLine = lines.find((line) =>
+    line.includes('packages/extensions/tui/src/transcript.ts'),
+  )!;
+  assert.equal(idLine.indexOf('w-1'), 9);
+  assert.equal(noteLine.indexOf('short'), 9);
+  assert.equal(pathLine.indexOf('packages/extensions/tui/src/transcript.ts'), 9);
+  const taskKey = lines.findIndex((line) => line === ' │ task');
+  assert.ok(taskKey >= 0);
+  assert.equal(lines[taskKey + 1], ' │ first');
+  assert.equal(lines[taskKey + 2], ' │ second');
+  // Narrow width drops a one-line value that no longer fits beside its name.
+  const narrow = rows(transcript, 40).map((line) => line.trimEnd());
+  const narrowPath = narrow.findIndex((line) => line === ' │ path');
+  assert.ok(narrowPath > 0);
+  assert.match(narrow[narrowPath + 1]!, /^ │ packages\/extensions\/tui\/src\/transcri/);
+  assert.ok(!narrow.some((line) => line.includes(' │ path  packages')));
+  const raw = transcript.render(80);
+  assert.ok(raw.some((line) => line.includes(transcript.theme.failure.fg('boom'))));
+  const boom = lines.findIndex((line) => line.includes('boom'));
+  assert.equal(lines[boom - 1], ' │ output');
 });
 
-test('incremental replay pairs parallel calls, late results and reused IDs across clear', async (t) => {
+test('turn names start each agent turn without repeating, and skip commands and queued rows', () => {
+  const transcript = new Transcript(undefined, 'Orchestrator');
+  replay(transcript, { type: 'text_delta', delta: 'start' });
+  replay(transcript, { type: 'tool_execution_end', toolCallId: 't', toolName: 'sample' });
+  replay(transcript, { type: 'user', text: 'question' });
+  replay(transcript, { type: 'text_delta', delta: 'answer two' });
+  replay(transcript, { type: 'user', text: 'worker report', sender: { id: 'w', reason: 'stop' } });
+  replay(transcript, { type: 'text_delta', delta: 'after worker' });
+  replay(transcript, { type: 'interrupt' });
+  replay(transcript, { type: 'text_delta', delta: 'after divider' });
+  const text = rows(transcript, 60).map((line) => line.trimEnd());
+  const names = text
+    .map((line, index) => ({ line, index }))
+    .filter(({ line }) => line.trim() === 'orchestrator');
+  assert.equal(names.length, 4);
+  assert.equal(text[0], ' orchestrator');
+  assert.equal(text[1], ' start');
+  for (const { index } of names.slice(1)) {
+    assert.equal(text[index - 1], '');
+    assert.match(text[index + 1]!, /^ (answer two|after worker|after divider|\[interrupted\])/);
+  }
+  assert.equal(text.filter((line) => line.trim() === 'orchestrator').length, 4);
+  const queued = new Transcript(undefined, 'Orchestrator');
+  queued.apply({ type: 'queued', prompts: [{ id: 'q', text: 'later' }] });
+  assert.doesNotMatch(plain(output(queued, 60)), /orchestrator/);
+  const commands = new Transcript(undefined, 'Orchestrator');
+  commands.commandPending('/new --cwd ~/Work');
+  const commandText = plain(output(commands, 60));
+  assert.match(commandText, /[◐◓◑◒] \/new --cwd ~\/Work/);
+  assert.doesNotMatch(commandText, /^ orchestrator$/m);
+});
+
+test('messages, answers and dividers start in column one while rows keep columns one and three', () => {
+  const transcript = new Transcript();
+  transcript.theme.apply({
+    palette: Array.from({ length: 6 }, () => ({ r: 0, g: 0, b: 0 })),
+    background: { r: 0, g: 0, b: 0 },
+  });
+  replay(transcript, { type: 'user', text: 'hello' }, { type: 'text_delta', delta: 'answer text' });
+  const raw = transcript.render(60);
+  const text = raw.map(plain);
+  const you = text.find((line) => line.trim() === 'you')!;
+  assert.equal(you.indexOf('you'), 1);
+  const hello = text.find((line) => line.trim() === 'hello')!;
+  assert.equal(hello.indexOf('hello'), 1);
+  const answer = text.find((line) => line.includes('answer text'))!;
+  assert.equal(answer.indexOf('answer text'), 1);
+  assert.ok(!raw.find((line) => plain(line).includes('answer text'))!.includes('\x1b[48;'));
+  replay(transcript, { type: 'text_delta', delta: ' more' });
+  const streamed = rows(transcript, 60);
+  assert.equal(streamed[0], text[0]);
+  assert.ok(streamed.some((line) => line.includes('answer text more')));
+  replay(
+    transcript,
+    { type: 'tool_execution_end', toolCallId: 'a', toolName: 'sample' },
+    { type: 'interrupt' },
+  );
+  send(transcript, {
+    role: 'assistant',
+    content: [{ type: 'toolCall', id: 'a', name: 'sample', arguments: { command: 'ls' } }],
+  });
+  send(transcript, {
+    role: 'toolResult',
+    toolCallId: 'a',
+    content: [{ type: 'text', text: 'ok' }],
+  });
+  const after = rows(transcript, 60);
+  const divider = after.find((line) => line.includes('[interrupted]'))!;
+  assert.equal(divider.indexOf('[interrupted]'), 1);
+  const tool = after.find((line) => line.includes('✓ sample'))!;
+  assert.equal(tool.indexOf('✓'), 1);
+  assert.equal(tool.indexOf('sample'), 3);
+  transcript.toggle();
+  const open = rows(transcript, 60).map((line) => line.trimEnd());
+  const body = open.find((line) => line.includes('ls'))!;
+  assert.equal(body.indexOf('ls'), 3);
+  assert.equal(open.find((line) => line.trim() === '│')!.indexOf('│'), 1);
+  assert.ok(rows(transcript, 60).every((line) => visibleWidth(line) <= 60));
+});
+
+test('theme mixes one quiet shade from terminal colors and invalidates cached views', () => {
+  const transcript = new Transcript();
+  assert.equal(transcript.theme.quiet('x'), '\x1b[2mx\x1b[22m');
+  replay(transcript, { type: 'text_delta', delta: 'answer' });
+  replay(transcript, { type: 'user', text: 'hello' });
+  replay(transcript, { type: 'interrupt' });
+  assert.ok(output(transcript, 40).includes('\x1b[2m'));
+  transcript.theme.apply({
+    palette: Array.from({ length: 6 }, () => ({ r: 128, g: 128, b: 128 })),
+    background: { r: 0, g: 0, b: 0 },
+    foreground: { r: 255, g: 255, b: 255 },
+  });
+  transcript.invalidate();
+  const raw = output(transcript, 40);
+  assert.doesNotMatch(raw, /\x1b\[2m/);
+  assert.ok(raw.includes(transcript.theme.quiet('[interrupted]')));
+  assert.ok(transcript.theme.quiet('x').startsWith('\x1b[38;'));
+});
+
+test('parallel tools, late results and reused IDs across clear keep separate rows', async (t) => {
   const { ok, path } = localHome(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const log = path(id, 'events.jsonl'),
@@ -251,10 +474,8 @@ test('incremental replay pairs parallel calls, late results and reused IDs acros
   function watchInto(target: Transcript) {
     const controller = new AbortController();
     const done = (async () => {
-      for await (const update of slopq.watch(id, { signal: controller.signal })) {
-        if (update.type === 'event') target.event(update.event);
-        else if (update.type === 'message') target.message(update.message);
-      }
+      for await (const update of slopq.watch(id, { signal: controller.signal }))
+        target.apply(update);
     })();
     return async () => {
       controller.abort();
@@ -264,61 +485,132 @@ test('incremental replay pairs parallel calls, late results and reused IDs acros
   function render(target = transcript) {
     return plain(target.render(50).join('\n')).replace(/\s+/g, ' ');
   }
-  appendFileSync(log, lines(start('a'), start('b'), end('b'), end('a')));
+  appendFileSync(log, lines(startEvent('a'), startEvent('b'), endEvent('b'), endEvent('a')));
   const calls = lines(
-    { role: 'assistant', stopReason: 'aborted', content: [call('a', { value: 'discarded' })] },
-    { role: 'assistant', stopReason: 'error', content: [call('b', { value: 'discarded' })] },
+    {
+      role: 'assistant',
+      stopReason: 'aborted',
+      content: [{ type: 'toolCall', id: 'a', name: 'sample', arguments: { value: 'discarded' } }],
+    },
+    {
+      role: 'assistant',
+      stopReason: 'error',
+      content: [{ type: 'toolCall', id: 'b', name: 'sample', arguments: { value: 'discarded' } }],
+    },
     {
       role: 'assistant',
       stopReason: 'toolUse',
-      content: [call('a', { value: 'one' }), call('b', { value: 'two' })],
+      content: [
+        { type: 'toolCall', id: 'a', name: 'sample', arguments: { value: 'one' } },
+        { type: 'toolCall', id: 'b', name: 'sample', arguments: { value: 'two' } },
+      ],
     },
   );
-  const results = lines(result('a', 'first\x1b[3J', 1230), result('b', 'second', 0));
+  const results = lines(toolResult('a', 'first\x1b[3J', 1230), toolResult('b', 'second', 0));
   writeFileSync(history, calls + results.slice(0, 50));
   const stop = watchInto(transcript);
   t.after(stop);
-  await until(() => /sample .*one.*sample .*two/.test(render()));
-  assert.doesNotMatch(render(), /discarded|Took/);
+  await until(() => /sample one.*sample two/.test(render()));
+  assert.doesNotMatch(render(), /discarded/);
   assert.equal(readFileSync(history, 'utf8'), calls + results.slice(0, 50));
   appendFileSync(history, results.slice(50));
-  await until(() => /one.*first Took 1.2s sample .*two.*second Took 0.0s/.test(render()));
+  await until(() => /1\.2s/.test(render()) && /1ms/.test(render()));
   const settled = render();
   await sleep(150);
   assert.equal(render(), settled);
-  appendFileSync(log, lines(start('a'), { ...end('a'), isError: true, error: 'failed\x07' }));
+  assert.doesNotMatch(settled, /discarded|Took|private|\x07|\x1b\[3J/);
+  transcript.toggle();
+  const open = render();
+  assert.match(open, /✓ sample 1\.2s ▾ │ one │ │ output │ first/);
+  assert.match(open, /✓ sample 1ms ▾ │ two │ │ output │ second/);
+
+  appendFileSync(
+    log,
+    lines(
+      { ...startEvent('a'), toolName: 'sample' },
+      { ...endEvent('a'), toolName: 'sample', isError: true, error: 'failed\x07' },
+    ),
+  );
   appendFileSync(
     history,
-    lines(assistant(call('a', { value: 'three' })), result('a', 'third', 350)),
+    lines(
+      {
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'a', name: 'sample', arguments: { value: 'three' } }],
+      },
+      toolResult('a', 'third', 350),
+    ),
   );
-  await until(() => /sample failed.*three.*third/.test(render()));
-  transcript.toggle();
-  assert.match(render(), /one.*first.*two.*second.*sample failed.*three.*third/);
+  await until(() =>
+    transcript.state.items.some(
+      (item) =>
+        item.kind === 'row' &&
+        item.status === 'failed' &&
+        item.body?.args?.some((part) => part.text.includes('three')),
+    ),
+  );
+  const failed = render();
+  assert.match(failed, /✗ sample/);
+  assert.match(failed, /three/);
+  assert.match(failed, /third/);
   assert.doesNotMatch(transcript.render(50).join(''), /private|\x07|\x1b\[3J/);
 
   writeFileSync(
     history,
-    lines(assistant(call('a', { value: 'after' })), result('a', 'new result', 100)),
+    lines(
+      {
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'a', name: 'sample', arguments: { value: 'after' } }],
+      },
+      toolResult('a', 'new result', 100),
+    ),
   );
-  appendFileSync(log, lines({ type: 'clear' }, start('a'), end('a')));
-  await until(() => /\[cleared\] sample .*after.*new result/.test(render()));
-  assert.doesNotMatch(render(), /first|second|third/);
-  const replay = new Transcript();
-  const stopReplay = watchInto(replay);
-  await until(() => render(replay).includes('new result'));
-  await stopReplay();
-  replay.toggle();
-  assert.deepEqual(replay.render(50), transcript.render(50));
+  appendFileSync(log, lines({ type: 'clear' }, startEvent('a'), endEvent('a')));
+  await until(() =>
+    transcript.state.items.some(
+      (item) =>
+        item.kind === 'row' &&
+        item.name === 'sample' &&
+        item.body?.output === 'new result' &&
+        item.body?.args?.some((part) => part.text === 'after'),
+    ),
+  );
+  const cleared = render();
+  assert.match(cleared, /\[cleared\]/);
+  assert.equal(
+    transcript.state.items.filter((item) => item.kind === 'divider').at(-1)?.text,
+    '[cleared]',
+  );
+  const rowsAfterClear = transcript.state.items.filter((item) => item.kind === 'row');
+  assert.ok(rowsAfterClear.length >= 3);
+  assert.notEqual(rowsAfterClear.at(-1)?.id, rowsAfterClear[0]?.id);
   await stop();
 });
 
-test('tool tones distinguish running, finished, failed, interrupted and cleared calls', () => {
+function startEvent(id: string) {
+  return { type: 'tool_execution_start' as const, toolCallId: id, toolName: 'sample' };
+}
+
+function endEvent(id: string) {
+  return { type: 'tool_execution_end' as const, toolCallId: id, toolName: 'sample' };
+}
+
+function toolResult(toolCallId: string, text: string, durationMs?: number) {
+  return {
+    role: 'toolResult' as const,
+    toolCallId,
+    content: [{ type: 'text' as const, text }],
+    ...(durationMs === undefined ? {} : { durationMs }),
+  };
+}
+
+test('row tones and icons distinguish running, finished, failed, interrupted and cleared calls', () => {
   const transcript = new Transcript();
   function namedStart(id: string, toolName: string) {
-    return { ...start(id), toolName };
+    return { ...startEvent(id), toolName };
   }
   function namedEnd(id: string, toolName: string) {
-    return { ...end(id), toolName };
+    return { ...endEvent(id), toolName };
   }
   replay(
     transcript,
@@ -331,31 +623,29 @@ test('tool tones distinguish running, finished, failed, interrupted and cleared 
     { type: 'interrupt', runId: 'held' },
     { ...namedEnd('interrupted', 'interrupted'), isError: true, error: 'cancelled' },
   );
-  function tone(label: string) {
-    const line = transcript.render(100).find((line) => plain(line).trim() === label);
-    assert.ok(line, label);
-    return line.match(/\x1b\[38;5;(\d+)m/)?.[1];
-  }
-  assert.equal(tone('running …'), '3');
-  assert.equal(tone('finished'), '2');
-  assert.equal(tone('failed failed'), '1');
-  assert.equal(tone('interrupted failed'), '1');
+  assert.equal(tone(lineWith(transcript, 'running')), '3');
+  assert.match(plain(lineWith(transcript, 'running')), /[◐◓◑◒]/);
+  assert.equal(tone(lineWith(transcript, 'finished')), '2');
+  assert.match(plain(lineWith(transcript, 'finished')), /✓/);
+  assert.equal(tone(lineWith(transcript, 'failed')), '1');
+  assert.match(plain(lineWith(transcript, 'failed')), /✗/);
+  assert.match(plain(output(transcript)).replace(/\s+/g, ' '), /\[interrupted\]/);
 
   replay(transcript, { type: 'clear' });
-  assert.equal(tone('running'), '2');
+  assert.equal(tone(lineWith(transcript, 'running')), '2');
   replay(transcript, namedStart('after', 'after-clear'));
-  assert.equal(tone('after-clear …'), '3');
+  assert.equal(tone(lineWith(transcript, 'after-clear')), '3');
   replay(transcript, namedEnd('after', 'after-clear'));
-  assert.equal(tone('after-clear'), '2');
+  assert.equal(tone(lineWith(transcript, 'after-clear')), '2');
 });
 
-test('crash errors fail running calls without affecting the next run', async (t) => {
+test('crash errors fail running calls and show an error row with the name error', async (t) => {
   const { ok, path } = localHome(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const transcript = new Transcript();
   const beforeCrash: EventFixture[] = [
-    { ...start('a'), toolName: 'first' },
-    { ...start('b'), toolName: 'second' },
+    { ...startEvent('a'), toolName: 'first' },
+    { ...startEvent('b'), toolName: 'second' },
     { type: 'error', message: 'ordinary error' },
   ];
   const crash: EventFixture = {
@@ -365,216 +655,194 @@ test('crash errors fail running calls without affecting the next run', async (t)
   };
   const nextRun: EventFixture[] = [
     { type: 'run_start', runId: 'next' },
-    { ...start('c'), toolName: 'next' },
+    { ...startEvent('c'), toolName: 'next' },
   ];
-  function tone(name: string) {
-    const line = transcript.render(100).find((line) => plain(line).includes(name));
-    assert.ok(line, name);
-    return line.match(/\x1b\[38;5;(\d+)m/)?.[1];
-  }
-
   replay(transcript, ...beforeCrash);
-  assert.deepEqual([tone('first'), tone('second')], ['3', '3']);
+  assert.deepEqual(
+    [tone(lineWith(transcript, 'first')), tone(lineWith(transcript, 'second'))],
+    ['3', '3'],
+  );
   replay(transcript, crash);
-  assert.deepEqual([tone('first'), tone('second')], ['1', '1']);
-  assert.match(plain(transcript.render(100).join(' ')), /Error: Previous run crashed/);
+  assert.deepEqual(
+    [tone(lineWith(transcript, 'first')), tone(lineWith(transcript, 'second'))],
+    ['1', '1'],
+  );
+  const errorLine = plain(lineWith(transcript, 'error'));
+  assert.match(errorLine, /✗ error/);
+  assert.match(plain(output(transcript)).replace(/\s+/g, ' '), /Previous run crashed/);
   replay(transcript, ...nextRun);
-  assert.equal(tone('next'), '3');
+  assert.equal(tone(lineWith(transcript, 'next')), '3');
 
   writeFileSync(path(id, 'events.jsonl'), lines(...beforeCrash, crash, ...nextRun));
   const replayed = new Transcript();
-  for await (const event of slopq.events(id)) replayed.event(event);
+  for await (const event of slopq.events(id)) replayed.apply({ type: 'event', event });
   assert.deepEqual(replayed.render(100), transcript.render(100));
 });
 
-test('crash errors include running calls whose results arrived first', () => {
+test('crash errors keep a tool whose result was already saved', () => {
   const transcript = new Transcript();
-  replay(transcript, start('x'));
-  transcript.message(result('x', 'saved'));
+  replay(transcript, startEvent('x'));
+  send(transcript, toolResult('x', 'saved'));
   replay(transcript, { type: 'error', runId: 'crash', message: 'crash' });
-  const line = transcript.render(80).find((line) => plain(line).includes('sample'));
-  assert.ok(line?.includes('\x1b[38;5;1m') && plain(line).includes('sample failed'), line);
+  const line = lineWith(transcript, 'sample');
+  assert.match(line, /\x1b\[38;5;2m/);
+  assert.match(plain(line), /✓ sample/);
+  transcript.toggle();
+  assert.match(plain(output(transcript)).replace(/\s+/g, ' '), /saved/);
 });
 
 test('usage replay sums cache tokens, ignores empty responses and resets on clear', () => {
   const transcript = new Transcript();
-  replay(transcript, { type: 'assistant_end', stopReason: 'stop' });
+  function assistantEnd(value: any, contextWindow?: number) {
+    replay(transcript, {
+      type: 'assistant_end',
+      stopReason: 'stop',
+      ...(value === undefined ? {} : { usage: value }),
+      ...(contextWindow === undefined ? {} : { contextWindow }),
+    });
+  }
+  assistantEnd(undefined);
   assert.deepEqual(transcript.usageStats, { context: undefined, cache: undefined, cacheTokens: 0 });
-
-  replay(transcript, {
-    type: 'assistant_end',
-    stopReason: 'stop',
-    contextWindow: 200000,
-    usage: usage(100, 20, 0, 0),
-  });
-  assert.deepEqual(transcript.usageStats, {
-    context: { tokens: 120, window: 200000 },
-    cache: undefined,
-    cacheTokens: 0,
-  });
-  replay(transcript, { type: 'clear' });
-
-  replay(transcript, {
-    type: 'assistant_end',
-    stopReason: 'stop',
-    contextWindow: 200000,
-    usage: usage(0, 10000, 0, 50000),
-  });
+  assistantEnd(usage(0, 10000, 0, 50000), 200000);
   assert.deepEqual(transcript.usageStats, {
     context: { tokens: 60000, window: 200000 },
     cache: 0,
     cacheTokens: 0,
   });
-
-  replay(transcript, {
-    type: 'assistant_end',
-    stopReason: 'stop',
-    contextWindow: 200000,
-    usage: usage(1000, 24000, 99000, 0),
-  });
+  assistantEnd(usage(1000, 24000, 99000, 0), 200000);
   assert.deepEqual(transcript.usageStats, {
     context: { tokens: 124000, window: 200000 },
     cache: 0.66,
     cacheTokens: 99000,
   });
-
   const before = transcript.usageStats;
-  replay(
-    transcript,
-    {
-      type: 'assistant_end',
-      stopReason: 'error',
-      contextWindow: 200000,
-      usage: usage(0, 500, 0, 0),
-    },
-    {
-      type: 'assistant_end',
-      stopReason: 'aborted',
-      contextWindow: 200000,
-      usage: usage(0, 0, 0, 0),
-    },
-  );
+  replay(transcript, {
+    type: 'assistant_end',
+    stopReason: 'error',
+    contextWindow: 200000,
+    usage: usage(0, 500, 0, 0),
+  });
   assert.deepEqual(transcript.usageStats, before);
-
   replay(transcript, { type: 'clear' });
-  assert.deepEqual(transcript.usageStats, { context: undefined, cache: undefined, cacheTokens: 0 });
-  replay(transcript, { type: 'assistant_end', stopReason: 'stop' });
   assert.deepEqual(transcript.usageStats, { context: undefined, cache: undefined, cacheTokens: 0 });
 });
 
-test('notice blocks update in place with pending, report and failure tones', () => {
-  function lineWith(transcript: Transcript, text: string) {
-    const line = transcript.render(100).find((line) => plain(line).includes(text));
-    assert.ok(line, text);
-    return line;
-  }
-  function tone(line: string) {
-    return line.match(/\x1b\[38;5;(\d+)m/)?.[1];
-  }
+test('old session events without times or ids render without times', () => {
+  const transcript = new Transcript();
+  replay(
+    transcript,
+    { type: 'user', text: 'old question' },
+    { type: 'tool_execution_start', toolCallId: 'old', toolName: 'bash' },
+    { type: 'tool_execution_end', toolCallId: 'old', toolName: 'bash' },
+  );
+  send(transcript, toolResult('old', 'old output'));
+  replay(
+    transcript,
+    { type: 'text_delta', delta: 'old answer' },
+    { type: 'assistant_end', stopReason: 'stop' },
+  );
+  const text = plain(output(transcript));
+  assert.match(text, /old question/);
+  assert.match(text, /bash/);
+  assert.match(text, /old answer/);
+  assert.doesNotMatch(text, /old output/);
+  assert.doesNotMatch(text, /\d+(?:ms|\.\ds)/);
+  transcript.toggle();
+  assert.match(plain(output(transcript)), /old output/);
+});
+
+test('notice rows update in place with spinner, notice and failure icons and open failed rows', () => {
   const running: EventFixture = {
     type: 'notice',
+    id: 'compact-1',
     title: 'Compaction',
     text: '~240k tokens',
     state: 'running',
   };
-
   const completed = new Transcript();
   replay(completed, running);
-  assert.equal(tone(lineWith(completed, 'Compaction')), '3');
-  assert.equal(plain(lineWith(completed, 'Compaction')).trim(), 'Compaction … ~240k tokens');
+  assert.equal(tone(lineWith(completed, 'compaction')), '3');
+  assert.match(plain(lineWith(completed, 'compaction')), /[◐◓◑◒] compaction ~240k tokens/);
   replay(completed, {
     type: 'notice',
+    id: 'compact-1',
     title: 'Compaction',
     text: '~240k to ~40k tokens',
     state: 'done',
   });
-  const doneRows = completed.render(100).map(plain);
-  assert.equal(doneRows.filter((line) => line.includes('Compaction')).length, 1);
-  assert.equal(tone(lineWith(completed, 'Compaction')), '5');
-  assert.equal(plain(lineWith(completed, 'Compaction')).trim(), 'Compaction ~240k to ~40k tokens');
-  assert.doesNotMatch(doneRows.join('\n'), /~240k tokens/);
+  assert.equal(rows(completed).filter((line) => line.includes('compaction')).length, 1);
+  assert.equal(tone(lineWith(completed, 'compaction')), '5');
+  assert.match(plain(lineWith(completed, 'compaction')), /i compaction ~240k to ~40k tokens/);
+  assert.doesNotMatch(plain(output(completed)), /~240k tokens/);
 
   const reason = 'Model returned an empty compaction summary ' + 'boom '.repeat(20);
   const failed = new Transcript();
   replay(failed, running);
   replay(failed, {
     type: 'notice',
+    id: 'compact-1',
     title: 'Compaction',
     text: reason,
     state: 'failed',
   });
-  assert.equal(failed.render(100).filter((line) => plain(line).includes('Compaction')).length, 1);
-  assert.equal(tone(lineWith(failed, 'Compaction')), '1');
-  assert.match(plain(lineWith(failed, 'Compaction')).trim(), /^Compaction failed .*…$/);
-  assert.ok(!plain(failed.render(100).join('\n')).includes(reason.trim()));
-  failed.toggle();
-  assert.ok(plain(failed.render(100).join(' ')).replaceAll(/\s+/g, ' ').includes(reason.trim()));
-
-  const standalone = new Transcript();
-  replay(
-    standalone,
-    { type: 'notice', title: 'Solo done', text: 'first', state: 'done' },
-    { type: 'notice', title: 'Solo two', text: 'second', state: 'failed' },
+  assert.equal(
+    rows(failed).filter((line) => /(?:^|\s)[✗◐◓◑◒✓i] compaction\b/.test(line)).length,
+    1,
   );
-  assert.equal(tone(lineWith(standalone, 'Solo done')), '5');
-  assert.equal(tone(lineWith(standalone, 'Solo two')), '1');
-  assert.equal(plain(lineWith(standalone, 'Solo done')).trim(), 'Solo done first');
-  assert.equal(plain(lineWith(standalone, 'Solo two')).trim(), 'Solo two failed second');
+  assert.equal(tone(lineWith(failed, 'compaction')), '1');
+  const failedText = plain(output(failed)).replace(/\s+/g, ' ');
+  assert.match(failedText, /✗ compaction/);
+  assert.match(failedText, /Model returned an empty compaction summary/);
 });
 
-test('interrupt, errors, clear and run start settle a running notice as failed', () => {
-  const settleEvents: EventFixture[] = [
-    { type: 'interrupt', runId: 'run' },
-    { type: 'error', message: 'boom' },
-    { type: 'assistant_end', stopReason: 'error' },
-    { type: 'assistant_end', stopReason: 'aborted' },
-    { type: 'clear' },
-    { type: 'run_start', runId: 'next' },
-  ];
-  for (const settle of settleEvents) {
-    const transcript = new Transcript();
-    replay(
-      transcript,
-      { type: 'notice', title: 'Compaction', text: '~240k tokens', state: 'running' },
-      settle,
-    );
-    const line = transcript.render(100).find((row) => plain(row).includes('Compaction'));
-    assert.ok(line, settle.type);
-    assert.equal(line.match(/\x1b\[38;5;(\d+)m/)?.[1], '1', settle.type);
-    assert.match(plain(line), /Compaction failed/, settle.type);
-    assert.doesNotMatch(plain(line), /…/, settle.type);
-  }
-});
-
-test('a notice between text deltas keeps one streamed answer block', () => {
+test('command rows keep capitals and open with their output', () => {
   const transcript = new Transcript();
-  replay(
-    transcript,
-    { type: 'text_delta', delta: 'first ' },
-    { type: 'notice', title: 'Compaction', text: '~240k tokens', state: 'running' },
-    { type: 'text_delta', delta: 'second' },
+  transcript.commandPending('/new --cwd ~/Work');
+  let text = plain(output(transcript));
+  assert.match(text, /[◐◓◑◒] \/new --cwd ~\/Work/);
+  assert.doesNotMatch(text, /~\/work/);
+  transcript.commandOutput('/new --cwd ~/Work', 'Created ~/Work/Notes');
+  text = plain(output(transcript));
+  assert.match(text, /\/new --cwd ~\/Work/);
+  assert.match(text, /Created ~\/Work\/Notes/);
+  assert.doesNotMatch(text, /~\/work/);
+  assert.doesNotMatch(text, /[◐◓◑◒]/);
+});
+
+test('queued messages use their sender as the name with a static marker and no time', () => {
+  const transcript = new Transcript((id) =>
+    id === 'parent-1' ? 'Orchestrator' : id === 'worker-1' ? 'Reviewer' : undefined,
   );
-  assert.equal(transcript.children.length, 4);
-  const output = plain(transcript.render(100).join('\n'));
-  assert.match(output, /first second/);
-  assert.match(output, /Compaction …/);
-});
-
-test('notice titles and text are sanitized', () => {
-  const transcript = new Transcript();
-  replay(transcript, {
-    type: 'notice',
-    title: 'Comp\x1b]52;c;secret\x07action\u202e',
-    text: '~240k\x1b[3J tokens\u202e\x07',
-    state: 'running',
+  transcript.apply({
+    type: 'queued',
+    prompts: [
+      { id: 'q1', text: 'from you' },
+      { id: 'q2', text: 'from parent', sender: { id: 'parent-1' } },
+      { id: 'q3', text: 'from worker', sender: { id: 'worker-1', reason: 'stop' } },
+    ],
   });
-  const output = transcript.render(100).join('\n');
-  assert.doesNotMatch(output, /secret|\x1b\]|\x1b\[3J|\u202e|\x07/);
-  assert.match(plain(output), /Compaction …/);
-  assert.match(plain(output), /~240k tokens/);
+  const raw = transcript.render(80);
+  const text = raw.map(plain);
+  for (const [sender, preview] of [
+    ['you', 'from you'],
+    ['orchestrator', 'from parent'],
+    ['reviewer', 'from worker'],
+  ] as const) {
+    const line = text.find((row) => row.includes(preview))!;
+    assert.ok(line, preview);
+    assert.equal(line.indexOf(sender), 3, line);
+    assert.match(line, /○/);
+    assert.doesNotMatch(line, /[◐◓◑◒]|\d+(?:ms|\.\ds)/);
+    assert.match(line, /▸$/);
+  }
+  transcript.toggle();
+  const open = plain(output(transcript));
+  assert.match(open, / │ from you/);
+  assert.match(open, / │ from parent/);
+  assert.match(open, / │ from worker/);
 });
 
-test('missing tool names and errors use the same defaults as plain attach', () => {
+test('clear and interrupt keep ordering and missing tool names use the plain attach defaults', () => {
   const transcript = new Transcript();
   replay(
     transcript,
@@ -582,8 +850,225 @@ test('missing tool names and errors use the same defaults as plain attach', () =
     { type: 'tool_execution_end', isError: true },
     { type: 'error' },
   );
-  assert.match(
-    plain(transcript.render(50).join(' ')),
-    /tool failed\s+unknown error\s+Error: unknown error/,
+  const text = plain(output(transcript)).replace(/\s+/g, ' ');
+  assert.match(text, /✗ tool/);
+  assert.match(text, /Tool failed/);
+  assert.match(text, /✗ error/);
+  assert.match(text, /Unknown error/);
+});
+
+test('narrow terminals keep rows within width, keep the time readable and cut wide characters cleanly', () => {
+  const transcript = new Transcript();
+  const wide = '日本語のプレビューと终端界面' + 'x'.repeat(80);
+  replay(
+    transcript,
+    { type: 'user', text: wide },
+    { type: 'tool_execution_end', toolCallId: 'w', toolName: 'bash' },
+    { type: 'text_delta', delta: wide },
   );
+  send(transcript, {
+    role: 'assistant',
+    content: [{ type: 'toolCall', id: 'w', name: 'bash', arguments: { text: wide } }],
+  });
+  send(transcript, {
+    role: 'toolResult',
+    toolCallId: 'w',
+    content: [{ type: 'text', text: wide }],
+    durationMs: 1200,
+  });
+  for (const width of [4, 9, 20, 40, 80]) {
+    const linesRaw = transcript.render(width);
+    assert.ok(
+      linesRaw.every((line) => visibleWidth(line) <= width),
+      `width ${width}`,
+    );
+  }
+  for (const width of [8, 10, 20, 40]) {
+    const line = rows(transcript, width).find((item) => item.includes('1.2s'));
+    assert.ok(line, `time at width ${width}`);
+    assert.match(line, /1\.2s/, `time at width ${width}: ${line}`);
+    assert.ok(visibleWidth(line) <= width - 1, `right margin at width ${width}`);
+  }
+  assert.match(plain(lineWith(transcript, 'bash', 20)), /…/);
+  const initial = transcript.render(80);
+  const narrow = transcript.render(40);
+  assert.notDeepEqual(initial, narrow);
+  transcript.render(80);
+  assert.deepEqual(transcript.render(80), initial);
+});
+
+test('Ctrl+O opens all rows, opens failed rows by default and closes all when all are open', () => {
+  const transcript = new Transcript();
+  replay(
+    transcript,
+    { type: 'tool_execution_start', toolCallId: 'ok', toolName: 'done' },
+    { type: 'tool_execution_end', toolCallId: 'ok', toolName: 'done' },
+    { type: 'tool_execution_start', toolCallId: 'bad', toolName: 'bad' },
+    {
+      type: 'tool_execution_end',
+      toolCallId: 'bad',
+      toolName: 'bad',
+      isError: true,
+      error: 'boom',
+    },
+    { type: 'user', text: 'go' },
+  );
+  send(transcript, toolResult('ok', 'ok output'));
+  let raw = transcript.render(80);
+  assert.equal(raw.filter((line) => plain(line).includes('▾')).length, 1);
+  assert.match(plain(lineWith(transcript, 'bad')), /▾/);
+  assert.match(plain(lineWith(transcript, 'done')), /▸/);
+  assert.doesNotMatch(plain(output(transcript)), /ok output/);
+  transcript.toggle();
+  raw = transcript.render(80);
+  assert.equal(raw.filter((line) => plain(line).includes('▾')).length, 2);
+  assert.match(plain(output(transcript)), /ok output/);
+  assert.match(plain(output(transcript)), /boom/);
+  transcript.toggle();
+  raw = transcript.render(80);
+  assert.equal(raw.filter((line) => plain(line).includes('▾')).length, 0);
+  assert.doesNotMatch(plain(output(transcript)), /ok output|boom/);
+});
+
+test('the timer runs only while an unfinished row is visible and one empty line separates open rows', async (t) => {
+  const transcript = new Transcript();
+  let changes = 0;
+  transcript.onChange = () => changes++;
+  t.after(() => transcript.stop());
+  const now = Date.now();
+  replay(transcript, {
+    type: 'tool_execution_start',
+    toolCallId: 't',
+    toolName: 'bash',
+    time: now - 1000,
+  } as EventFixture);
+  let linesRaw = transcript.render(80);
+  transcript.setViewport(linesRaw.length, 24);
+  await until(() => changes > 0, 2000);
+  const first = plain(linesRaw.find((line) => line.includes('bash'))!);
+  assert.match(first, /[◐◓◑◒]/);
+  assert.match(first, /\d+(?:ms|\.\ds)/);
+  transcript.setViewport(linesRaw.length + 100, 24);
+  const settled = changes;
+  await sleep(220);
+  assert.equal(changes, settled);
+  transcript.setViewport(linesRaw.length, 24);
+  await until(() => changes > settled, 2000);
+  replay(transcript, {
+    type: 'tool_execution_end',
+    toolCallId: 't',
+    toolName: 'bash',
+    time: Date.now(),
+  } as EventFixture);
+  linesRaw = transcript.render(80);
+  transcript.setViewport(linesRaw.length, 24);
+  const stopped = changes;
+  await sleep(450);
+  assert.equal(changes, stopped);
+  assert.match(plain(linesRaw.find((line) => line.includes('bash'))!), /✓/);
+});
+
+test('a running row above the screen is not ticked and updates once when it finishes', async (t) => {
+  const transcript = new Transcript();
+  let changes = 0;
+  transcript.onChange = () => changes++;
+  t.after(() => transcript.stop());
+  replay(transcript, {
+    type: 'tool_execution_start',
+    toolCallId: 'above',
+    toolName: 'bash',
+    time: 1000,
+  } as EventFixture);
+  for (let i = 0; i < 20; i++)
+    replay(transcript, {
+      type: 'tool_execution_end',
+      toolCallId: `row-${i}`,
+      toolName: 'done',
+      time: 2000,
+    } as EventFixture);
+  function linesAt() {
+    return transcript.render(80);
+  }
+  const before = linesAt();
+  assert.match(plain(before[0]!), /[◐◓◑◒] bash/);
+  transcript.setViewport(before.length, 5);
+  await sleep(250);
+  assert.equal(changes, 0);
+  assert.deepEqual(linesAt(), before);
+  replay(transcript, {
+    type: 'tool_execution_end',
+    toolCallId: 'above',
+    toolName: 'bash',
+    time: 2500,
+  } as EventFixture);
+  const after = linesAt();
+  assert.match(plain(after[0]!), /✓ bash/);
+  assert.match(plain(after[0]!), /1\.5s/);
+  transcript.setViewport(after.length, 5);
+  await sleep(250);
+  assert.equal(changes, 0);
+  assert.deepEqual(linesAt(), after);
+});
+
+test('a queued row in an error session does not start the timer', async (t) => {
+  const setInterval = t.mock.method(globalThis, 'setInterval');
+  const transcript = new Transcript();
+  t.after(() => transcript.stop());
+  transcript.apply({ type: 'state', state: 'error' });
+  transcript.apply({ type: 'queued', prompts: [{ id: 'q', text: 'waiting' }] });
+  const lines = transcript.render(80);
+  assert.match(plain(lines.find((line) => line.includes('waiting'))!), /○ you/);
+  transcript.setViewport(lines.length, 24);
+  assert.equal(setInterval.mock.callCount(), 0);
+  await sleep(250);
+  assert.equal(setInterval.mock.callCount(), 0);
+});
+
+test('all session text is sanitized before it reaches the terminal', () => {
+  const transcript = new Transcript((id) =>
+    id === 'w' ? 'evil\x1b]52;c;secret\x07agent' : undefined,
+  );
+  const unsafe = 'text\x1b[3J\x1b]52;c;secret\x07\u202e\u2028\r\nsecond';
+  replay(
+    transcript,
+    { type: 'user', text: unsafe, sender: { id: 'w', reason: 'stop' } },
+    { type: 'tool_execution_start', toolCallId: 't', toolName: `\x1b[3Jtool${unsafe}` },
+    {
+      type: 'notice',
+      id: 'n',
+      title: `\x1b]52;c;secret\x07Notice${unsafe}`,
+      text: unsafe,
+      state: 'running',
+    },
+    { type: 'text_delta', delta: `**${unsafe}**` },
+  );
+  transcript.apply({
+    type: 'event',
+    event: { seq: 99, type: 'thinking_start', id: 'm1:0', time: 1 },
+  });
+  transcript.apply({ type: 'live', blocks: [{ id: 'm1:0', text: unsafe }] });
+  send(transcript, {
+    role: 'assistant',
+    content: [
+      {
+        type: 'toolCall',
+        id: 't',
+        name: `\x1b[3Jtool${unsafe}`,
+        arguments: { [`key${unsafe}`]: unsafe, other: unsafe },
+      },
+    ],
+  });
+  send(transcript, {
+    role: 'toolResult',
+    toolCallId: 't',
+    content: [{ type: 'text', text: unsafe }],
+  });
+  transcript.apply({ type: 'queued', prompts: [{ id: 'q', text: unsafe, sender: { id: 'w' } }] });
+  for (const open of [false, true]) {
+    if (open) transcript.toggle();
+    const raw = transcript.render(60).join('\n');
+    assert.doesNotMatch(raw, /secret|\x1b\]|\x1b\[3J|\u202e|\u2028|\x07/);
+  }
+  const text = plain(transcript.render(60).join('\n'));
+  assert.ok(text.includes('second'));
 });

@@ -1,0 +1,47 @@
+{
+  "name": "@slopq/gui",
+  "version": "0.0.1",
+  "description": "Browser GUI for viewing and steering sessions",
+  "keywords": [
+    "slopq-package"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/deathbeam/slopq.git",
+    "directory": "packages/extensions/gui"
+  },
+  "files": [
+    "extensions",
+    "src",
+    "static",
+    "README.md",
+    "LICENSE"
+  ],
+  "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@fontsource/atkinson-hyperlegible-next": "6.0.0",
+    "@fontsource/silkscreen": "6.0.0",
+    "htm": "3.1.1",
+    "markdown-it": "15.2.2",
+    "preact": "11.3.0"
+  },
+  "peerDependencies": {
+    "@slopq/cli": "*",
+    "commander": "*"
+  },
+  "peerDependenciesMeta": {
+    "@slopq/cli": {
+      "optional": true
+    },
+    "commander": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24.3.0"
+  }
+}

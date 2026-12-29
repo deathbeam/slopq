@@ -91,7 +91,7 @@ test('sessions with missing tools remain readable and work after installing the 
   h.ok(['uninstall', '@slopq/bash']);
   assert.match(h.ok(['ls']), new RegExp(`^${id}\tworker\tidle`, 'm'));
   assert.equal(h.ok(['messages', id]), '');
-  assert.ok(h.ok(['events', id]).includes('text_delta'));
+  assert.ok(h.ok(['events', id]).includes('text_start'));
   assert.deepEqual(h.json(id, 'meta').tools, ['bash', 'plan_get']);
   h.ok(['send', id, 'hello']);
   h.ok(['wait', id]);
@@ -110,27 +110,35 @@ test('sessions with missing tools remain readable and work after installing the 
   assert.equal(h.ok(['ls']), '');
 });
 
-test('prompt omits skills when the bash tool is missing', (t) => {
+test('prompt keeps skills when the bash tool is missing', (t) => {
   const h = home(t);
   const cwd = join(h.env.HOME, 'project');
   mkdirSync(cwd);
   writeSkill(cwd, 'demo', '---\nname: demo\ndescription: Demo skill\n---\nDemo');
   assert.match(h.ok(['prompt', '--agent', 'worker', '--cwd', cwd]), /<available_skills>/);
   h.ok(['uninstall', '@slopq/bash']);
-  assert.doesNotMatch(
+  assert.match(
     h.ok(['prompt', '--agent', 'worker', '--cwd', cwd]),
     /Skills to read|available_skills/,
   );
   const id = h.ok(['new', '--agent', 'worker', '--cwd', cwd, '--model', 'faux/faux-1']).trim();
-  assert.doesNotMatch(h.json(id, 'meta').systemPrompt, /available_skills/);
+  assert.match(h.json(id, 'meta').systemPrompt, /available_skills/);
   localProvider(
     h,
     `getCurrentSystemPrompt(messages).includes('Skills to read') ? 'skills' : 'no-skills'`,
   );
   assert.equal(
     h.ok(['run', 'hello', '--agent', 'worker', '--cwd', cwd, '--model', 'local/one']),
-    'no-skills\n',
+    'skills\n',
   );
+});
+
+test('new prints only the session id in the shell', (t) => {
+  const h = home(t);
+  const output = h.ok(['new', '--model', 'faux/faux-1']);
+  const id = output.trim();
+  assert.equal(output, `${id}\n`);
+  assert.ok(existsSync(h.path(id, 'meta.json')));
 });
 
 test('prompt prints the composed prompt without a model or session', async (t) => {

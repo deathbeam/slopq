@@ -168,6 +168,9 @@ async function main() {
     signal: undefined,
     commands,
     print: (text) => console.log(display(text)),
+    open(id) {
+      this.print(id);
+    },
     login,
   };
 
@@ -234,7 +237,7 @@ async function main() {
           ...options,
           ...(session ? { cwd: options.cwd ?? session.cwd } : {}),
         });
-        context.print(id);
+        context.open(id);
       });
   });
 

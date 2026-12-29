@@ -1,5 +1,13 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
@@ -19,6 +27,7 @@ import {
   toolText,
   workerById,
 } from '../../../../test/support/tool-helpers.ts';
+import { createSlopq } from '../../../cli/src/api.ts';
 import { send } from '../../../cli/src/runner.ts';
 import { createSession, loadSession } from '../../../cli/src/session.ts';
 
@@ -49,9 +58,9 @@ test('startup failure ignores direct sends and reports a delegated retry once wi
   writeFileSync(h.path(worker.id, 'inbox/zz-direct'), JSON.stringify({ text: 'queued direct' }));
   writeFileSync(
     h.path(worker.id, 'inbox/zz-delegated'),
-    JSON.stringify({ text: 'queued delegated', parentId: parent.id }),
+    JSON.stringify({ text: 'queued delegated', sender: { id: parent.id } }),
   );
-  await send(worker.id, 'delegated retry', parent.id);
+  await send(worker.id, 'delegated retry', { id: parent.id });
   await until(() => errors().length === 2 && h.unlocked(worker.id));
   await h.idle(parent.id);
   const beforeMessage = h.messages(parent.id).length;
@@ -154,8 +163,10 @@ test('worker returns before completion; only the short worker result wakes the i
   assert.equal(reply.model, 'faux-1');
   assert.doesNotMatch(JSON.stringify(workerMessages), /parent private/);
   assert.doesNotMatch(JSON.stringify(messages(parent)), /worker private/);
-  const report = `[worker ${id} stop] done${'.'.repeat(3000)}`;
-  assert.deepEqual(messages(parent).slice(-2).map(firstText), [report, 'ack']);
+  const report = `done${'.'.repeat(3000)}`;
+  const saved = messages(parent).slice(-2);
+  assert.deepEqual(saved.map(firstText), [report, 'ack']);
+  assert.deepEqual(saved[0]?.role === 'user' && saved[0].sender, { id, reason: 'stop' });
   assert.equal(events(parent).filter((e) => e.type === 'run_start').length, 3);
   ok(['send', id, 'ordinary message']);
   await idle(id);
@@ -215,6 +226,7 @@ test('the final worker result steers a busy parent once without cancelling bash'
   const report = history.at(-2);
   assert.equal(report?.role, 'user');
   assert.equal(report.requestId, requestId);
+  assert.deepEqual(report.role === 'user' && report.sender, { id, reason: 'stop' });
   assert.deepEqual(
     history.map((m) => {
       const first = m.content[0];
@@ -225,7 +237,7 @@ test('the final worker result steers a busy parent once without cancelling bash'
       ['user', task],
       ['assistant', 'bash'],
       ['toolResult', 'finished'],
-      ['user', `[worker ${id} stop] corrected`],
+      ['user', 'corrected'],
       ['assistant', 'ack'],
     ],
   );
@@ -241,7 +253,9 @@ test('failed worker reports status without presenting a partial answer as succes
   await idle(id);
   await idle(parent);
   assert.equal(events(id).find((e) => e.type === 'error')?.message, 'failed');
-  assert.equal(firstText(messages(parent).at(-2)), `[worker ${id} error] failed`);
+  const failed = messages(parent).at(-2);
+  assert.equal(firstText(failed), 'failed');
+  assert.deepEqual(failed?.role === 'user' && failed.sender, { id, reason: 'error' });
 
   ok(['send', parent, call('worker', { task: 'fail-empty', model: 'faux/faux-1' })]);
   await until(() => messages(parent).filter((m) => m.role === 'toolResult').length === 2);
@@ -249,7 +263,12 @@ test('failed worker reports status without presenting a partial answer as succes
   await idle(emptyId);
   await idle(parent);
   assert.equal(events(emptyId).find((e) => e.type === 'error')?.message, 'Model failed');
-  assert.equal(firstText(messages(parent).at(-2)), `[worker ${emptyId} error] Model failed`);
+  const failedEmpty = messages(parent).at(-2);
+  assert.equal(firstText(failedEmpty), 'Model failed');
+  assert.deepEqual(failedEmpty?.role === 'user' && failedEmpty.sender, {
+    id: emptyId,
+    reason: 'error',
+  });
 });
 
 test('worker starts a selected described agent and receives its report', async (t) => {
@@ -278,12 +297,16 @@ test('worker starts a selected described agent and receives its report', async (
   const answer = reply.content.find((block) => block.type === 'text');
   assert.equal(answer?.type, 'text');
   assert.match(answer.text, /^done\.+$/);
-  const report = `[worker ${id} stop] done${'.'.repeat(3000)}`;
-  assert.deepEqual(messages(parent).slice(-2).map(firstText), [report, 'ack']);
+  const report = `done${'.'.repeat(3000)}`;
+  const saved = messages(parent).slice(-2);
+  assert.deepEqual(saved.map(firstText), [report, 'ack']);
+  assert.deepEqual(saved[0]?.role === 'user' && saved[0].sender, { id, reason: 'stop' });
 });
 
 test('worker tool defaults to the worker agent without a description and refuses delegation from a child worker', async (t) => {
-  const { env, agentDir, ok, idle, messages, events, json } = toolHome(t);
+  const h = toolHome(t);
+  withEnv(t, h.env);
+  const { env, agentDir, ok, idle, messages, events, json } = h;
   writeFileSync(
     join(agentDir, 'reviewer.md'),
     '---\nname: reviewer\ndescription: Reviews tasks\ntools: [bash]\n---\nReview.',
@@ -299,24 +322,19 @@ test('worker tool defaults to the worker agent without a description and refuses
   writeFileSync(join(env.HOME, 'release'), '');
   await idle(child);
   await idle(parent);
-  assert.equal(
-    firstText(messages(parent).at(-2)),
-    `[worker ${child} stop] done${'.'.repeat(3000)}`,
-  );
+  const childReport = messages(parent).at(-2);
+  assert.equal(firstText(childReport), `done${'.'.repeat(3000)}`);
+  assert.deepEqual(childReport?.role === 'user' && childReport.sender, {
+    id: child,
+    reason: 'stop',
+  });
   ok(['send', child, worker('nested task', 'reviewer')]);
   await idle(child);
   const end = events(child).find((event) => event.type === 'tool_execution_end');
   assert.ok(end);
   assert.equal(end.isError, true);
   assert.match(end.error ?? '', /Workers cannot delegate/);
-  assert.deepEqual(
-    ok(['ls'])
-      .trim()
-      .split('\n')
-      .map((row) => row.split('\t')[0])
-      .sort(),
-    [parent, child].sort(),
-  );
+  assert.deepEqual((await createSlopq().ls()).map((row) => row.id).sort(), [parent, child].sort());
 });
 
 test('worker with id continues an idle or running worker and reports once per run', async (t) => {
@@ -347,10 +365,12 @@ test('worker with id continues an idle or running worker and reports once per ru
   function reports() {
     return messages(parent)
       .filter((message) => message.role === 'user')
-      .map(firstText)
-      .filter((value) => value.startsWith(`[worker ${worker}`));
+      .filter((message) => message.sender?.id === worker);
   }
-  assert.deepEqual(reports(), [`[worker ${worker} stop] ack`]);
+  assert.deepEqual(
+    reports().map((message) => [firstText(message), message.sender?.reason]),
+    [['ack', 'stop']],
+  );
 
   ok(['send', parent, workerById(worker, 'idle follow up')]);
   await idle(parent);
@@ -364,11 +384,19 @@ test('worker with id continues an idle or running worker and reports once per ru
       .map(firstText),
     ['assigned task', 'steered task', 'idle follow up'],
   );
-  assert.deepEqual(reports(), [`[worker ${worker} stop] ack`, `[worker ${worker} stop] ack`]);
+  assert.deepEqual(
+    reports().map((message) => [firstText(message), message.sender?.reason]),
+    [
+      ['ack', 'stop'],
+      ['ack', 'stop'],
+    ],
+  );
 });
 
 test('worker with id rejects creation options, unknown ids and another parent', async (t) => {
-  const { ok, idle, messages, events, markUsed } = toolHome(t);
+  const h = toolHome(t);
+  withEnv(t, h.env);
+  const { ok, idle, messages, events, markUsed } = h;
   const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
   const other = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
   markUsed(other);
@@ -377,16 +405,11 @@ test('worker with id rejects creation options, unknown ids and another parent', 
   const worker = firstText(messages(parent).find((message) => message.role === 'toolResult'));
   await idle(worker);
   await idle(parent);
-  function sessions() {
-    return ok(['ls'])
-      .trim()
-      .split('\n')
-      .filter(Boolean)
-      .map((row) => row.split('\t')[0])
-      .sort();
+  async function sessions() {
+    return (await createSlopq().ls()).map((row) => row.id).sort();
   }
   const before = [parent, other, worker].sort();
-  assert.deepEqual(sessions(), before);
+  assert.deepEqual(await sessions(), before);
   async function attempt(args: ToolCall['arguments']) {
     const count = events(other).filter((event) => event.type === 'tool_execution_end').length;
     ok(['send', other, call('worker', args)]);
@@ -396,7 +419,7 @@ test('worker with id rejects creation options, unknown ids and another parent', 
     const end = ends.at(-1);
     if (end?.type !== 'tool_execution_end') assert.fail('expected tool_execution_end');
     assert.equal(end.isError, true);
-    assert.deepEqual(sessions(), before);
+    assert.deepEqual(await sessions(), before);
     return end.error ?? '';
   }
   for (const options of [
@@ -451,10 +474,12 @@ test('worker tool resolves the worker agent from inherited session cwd and passe
   writeFileSync(join(meta.cwd, 'release'), '');
   await idle(child);
   await idle(parent);
-  assert.equal(
-    firstText(messages(parent).at(-2)),
-    `[worker ${child} stop] done${'.'.repeat(3000)}`,
-  );
+  const childReport = messages(parent).at(-2);
+  assert.equal(firstText(childReport), `done${'.'.repeat(3000)}`);
+  assert.deepEqual(childReport?.role === 'user' && childReport.sender, {
+    id: child,
+    reason: 'stop',
+  });
 });
 
 test('worker saves long reports and the parent can read them after worker removal', async (t) => {
@@ -469,18 +494,21 @@ test('worker saves long reports and the parent can read them after worker remova
   function reports() {
     return messages(parent)
       .filter((message) => message.role === 'user')
-      .map(firstText)
-      .filter((value) => value.startsWith(`[worker ${worker}`));
+      .filter((message) => message.sender?.id === worker);
   }
   await until(() => reports().length === 1);
   await idle(worker);
   await idle(parent);
 
-  const first = reports()[0];
-  const match = /\[output truncated; full output: ([^\n]+)\]/.exec(first);
-  assert.ok(match, first.slice(-300));
-  const path = match[1];
-  const full = `[worker ${worker} stop] done${'.'.repeat(50 * 1024)}`;
+  const [saved] = reports();
+  assert.ok(saved?.role === 'user');
+  assert.deepEqual(saved.sender, { id: worker, reason: 'stop' });
+  const first = firstText(saved);
+  const files = readdirSync(spill);
+  assert.equal(files.length, 1);
+  const path = join(spill, files[0]);
+  assert.ok(first.endsWith(`\n[output truncated; full output: ${path}]`));
+  const full = `done${'.'.repeat(50 * 1024)}`;
   assert.equal(readFileSync(path, 'utf8'), full);
   assert.equal(statSync(path).mode & 0o777, 0o600);
   assert.ok(Buffer.byteLength(first) <= 50 * 1024 + 2048);
@@ -511,17 +539,20 @@ test('worker startup errors use the same saved cap', async (t) => {
   function reports() {
     return messages(parent)
       .filter((entry) => entry.role === 'user')
-      .map(firstText)
-      .filter((value) => value.startsWith(`[worker ${worker}`));
+      .filter((entry) => entry.sender?.id === worker);
   }
   await until(() => reports().length === 1 && unlocked(worker));
   await idle(parent);
 
-  const first = reports()[0];
-  const match = /\[output truncated; full output: ([^\n]+)\]/.exec(first);
-  assert.ok(match, first.slice(-300));
-  const path = match[1];
-  const full = `[worker ${worker} error] ${message}`;
+  const [saved] = reports();
+  assert.ok(saved?.role === 'user');
+  assert.deepEqual(saved.sender, { id: worker, reason: 'error' });
+  const first = firstText(saved);
+  const files = readdirSync(spill);
+  assert.equal(files.length, 1);
+  const path = join(spill, files[0]);
+  assert.ok(first.endsWith(`\n[output truncated; full output: ${path}]`));
+  const full = message;
   assert.equal(readFileSync(path, 'utf8'), full);
   assert.equal(statSync(path).mode & 0o777, 0o600);
 });

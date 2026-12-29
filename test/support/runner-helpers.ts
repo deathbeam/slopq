@@ -53,13 +53,27 @@ export function running(status: SessionStatus) {
   return status;
 }
 
-export function liveText(s: ReturnType<typeof session>) {
+export function liveBlocks(s: ReturnType<typeof session>) {
   try {
-    const value = JSON.parse(readFileSync(s.path('thinking.json'), 'utf8')) as { text?: unknown };
-    return typeof value.text === 'string' ? value.text : '';
+    const value = JSON.parse(readFileSync(s.path('live.json'), 'utf8')) as {
+      blocks?: { id?: unknown; text?: unknown }[];
+    };
+    return Array.isArray(value.blocks)
+      ? value.blocks.flatMap((block) =>
+          typeof block?.id === 'string' && typeof block?.text === 'string'
+            ? [{ id: block.id, text: block.text }]
+            : [],
+        )
+      : [];
   } catch {
-    return '';
+    return [];
   }
+}
+
+export function liveText(s: ReturnType<typeof session>) {
+  return liveBlocks(s)
+    .map((block) => block.text)
+    .join('');
 }
 
 export function rejects(

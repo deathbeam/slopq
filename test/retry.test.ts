@@ -16,12 +16,16 @@ import {
   fauxThinking,
   fauxToolCall,
   type Model,
+  normalizeContext,
+  type OAuthAuth,
+  type Provider,
   type SimpleStreamOptions,
 } from '@earendil-works/pi-ai';
+import { streamSimple as openaiStreamSimple } from '@earendil-works/pi-ai/api/openai-completions';
 
 import { configDir, readSettings } from '../packages/cli/src/config.ts';
 import { createRuntime } from '../packages/cli/src/extensions.ts';
-import { builtins } from '../packages/cli/src/models.ts';
+import { builtins, createRegistry } from '../packages/cli/src/models.ts';
 import {
   attemptStream,
   type RetrySettings,
@@ -30,6 +34,7 @@ import {
 } from '../packages/cli/src/retry.ts';
 import { createSession } from '../packages/cli/src/session.ts';
 import { freshAgent } from './support/agent.ts';
+import { writeAuth } from './support/auth-fixture.ts';
 import { localHome, until, writeAgent } from './support/home.ts';
 import {
   captureWarnings,
@@ -81,6 +86,53 @@ async function customRetry(
 }
 
 const noWait = { maxRetries: 1, baseDelayMs: 0, maxDelayMs: 0 } as const;
+const retryOnce = { maxRetries: 1, baseDelayMs: 0, maxDelayMs: 0 } as const;
+
+type StatusAttempt = {
+  status?: number;
+  message?: string;
+  failure?: 'retryable' | 'permanent';
+  events?: AssistantMessageEvent[];
+};
+
+async function statusRetry(
+  attempts: StatusAttempt[],
+  settings: RetrySettings = retryOnce,
+  options?: SimpleStreamOptions,
+  onOverflow?: (message: AssistantMessage) => Promise<boolean>,
+) {
+  const model = fauxProvider({ models: [{ id: 'main', contextWindow: 1000 }] }).models[0];
+  assert.ok(model);
+  let calls = 0;
+  const stream = streamWithRetry(
+    model,
+    options,
+    (requestOptions) => {
+      const attempt = attempts[Math.min(calls, attempts.length - 1)];
+      assert.ok(attempt);
+      calls++;
+      return generatedStream(model, requestOptions, async function* () {
+        if (attempt.status !== undefined)
+          await requestOptions.onResponse?.({ status: attempt.status, headers: {} }, model);
+        if (attempt.events) yield* attempt.events;
+        else if (attempt.message === undefined) {
+          yield { type: 'done', reason: 'stop', message: fauxAssistantMessage('ok') };
+        } else {
+          const error: AssistantMessage & { failure?: StatusAttempt['failure'] } = {
+            ...earlyError(attempt.message),
+            ...(attempt.failure ? { failure: attempt.failure } : {}),
+          };
+          yield { type: 'error', reason: 'error', error };
+        }
+      });
+    },
+    onOverflow,
+    settings,
+  );
+  const events: AssistantMessageEvent[] = [];
+  for await (const event of stream) events.push(event);
+  return { calls, events, message: await stream.result() };
+}
 
 test('an unknown error is retried by default with one history message and one client start', async (t) => {
   const { h, faux } = environment(t);
@@ -170,30 +222,34 @@ test('a retry after a tool step does not repeat the tool or user message', async
   );
 });
 
-for (const [name, errorMessage] of [
-  ['quota', 'insufficient_quota: billing limit'],
-  ['invalid key', '401 Invalid API key'],
-  ['invalid key code', 'invalid_api_key'],
-  ['incorrect key', 'Incorrect API key'],
-  ['unauthorized', '401 Unauthorized'],
-  ['unknown model', 'model not found: faux/main'],
-  ['unknown model code', 'unknown_model'],
-  ['unknown provider', 'Unknown provider: missing'],
-  ['missing credentials', 'Provider is not configured: faux'],
-  ['empty combo', 'Combo cheap has no available members: missing/a'],
-  ['explicit abort', 'This operation was aborted'],
-] as const) {
-  test(`${name} is not retried`, async (t) => {
-    const { h, faux } = environment(t, { maxRetries: 3, baseDelayMs: 0, maxDelayMs: 0 });
+test('quota is not retried', async (t) => {
+  const { h, faux } = environment(t, { maxRetries: 3, baseDelayMs: 0, maxDelayMs: 0 });
+  captureWarnings(t);
+  const calls = script(faux, () => earlyError('insufficient_quota: billing limit'));
+  const session = await createSession({ model: 'faux/main', cwd: h.env.HOME });
+  const agent = await freshAgent(session);
+  await agent.prompt('goal');
+  assert.equal(calls.length, 1);
+  const last = agent.state.messages.at(-1);
+  assert.ok(last?.role === 'assistant');
+  assert.equal(last.errorMessage, 'insufficient_quota: billing limit');
+});
+
+for (const errorMessage of [
+  'Unknown provider: missing',
+  'Provider is not configured: faux',
+  'No API key for provider: faux',
+  'No credentials for provider: faux',
+]) {
+  test(`a no-response error "${errorMessage}" is not retried`, async (t) => {
     captureWarnings(t);
-    const calls = script(faux, () => earlyError(errorMessage));
-    const session = await createSession({ model: 'faux/main', cwd: h.env.HOME });
-    const agent = await freshAgent(session);
-    await agent.prompt('goal');
-    assert.equal(calls.length, 1);
-    const last = agent.state.messages.at(-1);
-    assert.ok(last?.role === 'assistant');
-    assert.equal(last.errorMessage, errorMessage);
+    const result = await statusRetry([{ message: errorMessage }], {
+      maxRetries: 3,
+      baseDelayMs: 0,
+      maxDelayMs: 0,
+    });
+    assert.equal(result.calls, 1);
+    assert.equal(result.message.errorMessage, errorMessage);
   });
 }
 
@@ -560,4 +616,217 @@ test('stopping attemptStream early closes the source and drops held events', asy
   }
   assert.equal(closed, true);
   assert.deepEqual(events, [start]);
+});
+
+for (const [status, expected, first, second] of [
+  [400, 'permanent', 'odd gateway blip', 'Invalid API key'],
+  [401, 'permanent', 'odd gateway blip', 'Unauthorized'],
+  [403, 'permanent', 'odd gateway blip', 'model not found'],
+  [404, 'permanent', 'odd gateway blip', 'model not found'],
+  [408, 'retryable', 'Invalid API key', 'model not found'],
+  [409, 'retryable', 'Invalid API key', 'model not found'],
+  [413, 'overflow', 'odd gateway blip', 'Invalid request body'],
+  [422, 'permanent', 'odd gateway blip', 'Invalid API key'],
+  [500, 'retryable', 'Invalid API key', 'model not found'],
+  [503, 'retryable', 'Invalid API key', 'model not found'],
+] as const) {
+  test(`status ${status} decides the same for different error text`, async (t) => {
+    captureWarnings(t);
+    for (const message of [first, second]) {
+      let overflows = 0;
+      const result = await statusRetry([{ status, message }], retryOnce, undefined, async () => {
+        overflows++;
+        return false;
+      });
+      assert.equal(overflows, expected === 'overflow' ? 1 : 0, `${status} ${message} overflow`);
+      assert.equal(result.calls, expected === 'retryable' ? 2 : 1, `${status} ${message} calls`);
+    }
+  });
+}
+
+test('429 is retried unless pi-ai recognises a quota error', async (t) => {
+  captureWarnings(t);
+  for (const message of ['odd gateway blip', 'too many requests']) {
+    const result = await statusRetry([{ status: 429, message }]);
+    assert.equal(result.calls, 2, message);
+  }
+  for (const message of ['insufficient_quota', 'billing limit', 'quota exceeded']) {
+    const result = await statusRetry([{ status: 429, message }]);
+    assert.equal(result.calls, 1, message);
+  }
+});
+
+test('an explicit failure field beats overflow text', async (t) => {
+  captureWarnings(t);
+  let overflows = 0;
+  const result = await statusRetry(
+    [{ message: 'prompt is too long: 200 tokens > 100 maximum', failure: 'retryable' }],
+    retryOnce,
+    undefined,
+    async () => {
+      overflows++;
+      return false;
+    },
+  );
+  assert.equal(overflows, 0);
+  assert.equal(result.calls, 2);
+});
+
+test('pi-ai overflow detection runs before any status', async () => {
+  let overflows = 0;
+  for (const status of [400, 413, 422, 500]) {
+    const result = await statusRetry(
+      [{ status, message: 'prompt is too long: 200 tokens > 100 maximum' }],
+      retryOnce,
+      undefined,
+      async () => {
+        overflows++;
+        return false;
+      },
+    );
+    assert.equal(result.calls, 1, `status ${status}`);
+  }
+  assert.equal(overflows, 4);
+});
+
+test('a status from an earlier attempt never affects a later one', async (t) => {
+  captureWarnings(t);
+  const result = await statusRetry(
+    [{ status: 429, message: 'slow down' }, { message: 'Provider is not configured: faux' }],
+    { maxRetries: 3, baseDelayMs: 0, maxDelayMs: 0 },
+  );
+  assert.equal(result.calls, 2);
+  assert.equal(result.message.errorMessage, 'Provider is not configured: faux');
+
+  const changed = await statusRetry(
+    [
+      { status: 500, message: 'odd gateway blip' },
+      { status: 400, message: 'odd gateway blip' },
+    ],
+    { maxRetries: 3, baseDelayMs: 0, maxDelayMs: 0 },
+  );
+  assert.equal(changed.calls, 2);
+  assert.equal(changed.message.errorMessage, 'odd gateway blip');
+});
+
+test('a caller onResponse callback still sees every response', async (t) => {
+  captureWarnings(t);
+  const statuses: number[] = [];
+  const result = await statusRetry(
+    [{ status: 503, message: 'odd gateway blip' }, { status: 200 }],
+    retryOnce,
+    {
+      onResponse: async (response) => {
+        statuses.push(response.status);
+      },
+    },
+  );
+  assert.deepEqual(statuses, [503, 200]);
+  assert.equal(result.calls, 2);
+  assert.equal(contentText(result.message.content), 'ok');
+});
+
+test('a real pi-ai adapter reports its HTTP status to the retry decision', async (t) => {
+  captureWarnings(t);
+  const model: Model<'openai-completions'> = {
+    id: 'test-model',
+    name: 'Test',
+    api: 'openai-completions',
+    provider: 'openai',
+    baseUrl: 'https://example.invalid/v1',
+    input: ['text'],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    reasoning: false,
+    contextWindow: 1000,
+    maxTokens: 100,
+  };
+  const context = normalizeContext({
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }], timestamp: 1 }],
+  });
+  function reply(status: number, message: string) {
+    return new Response(JSON.stringify({ error: { message, type: 'invalid_request_error' } }), {
+      status,
+      headers: { 'content-type': 'application/json' },
+    });
+  }
+  async function decision(status: number, message: string) {
+    let fetches = 0;
+    const stream = streamWithRetry(
+      model,
+      {
+        apiKey: 'sk-test',
+        fetch: async () => {
+          fetches++;
+          return reply(status, message);
+        },
+      },
+      (options) => openaiStreamSimple(model, context, options),
+      undefined,
+      retryOnce,
+    );
+    for await (const _event of stream) {
+      // drain
+    }
+    const result = await stream.result();
+    assert.equal(result.stopReason, 'error');
+    return fetches;
+  }
+  assert.equal(await decision(400, 'odd gateway blip'), 1);
+  assert.equal(await decision(503, 'model not found'), 2);
+});
+
+test('a network failure while refreshing an OAuth token is retried', async (t) => {
+  const h = localHome(t);
+  const warnings = captureWarnings(t);
+  let refreshAttempts = 0;
+  const faux = fauxProvider({ provider: 'oauth', models: [{ id: 'm' }] });
+  faux.setResponses([fauxAssistantMessage('ok')]);
+  const oauth: OAuthAuth = {
+    name: 'Test OAuth',
+    login: async () => {
+      throw new Error('unused');
+    },
+    refresh: async (credential) => {
+      refreshAttempts++;
+      if (refreshAttempts === 1) throw new TypeError('fetch failed');
+      return {
+        ...credential,
+        access: 'fresh',
+        refresh: 'fresh',
+        expires: Date.now() + 3_600_000,
+      };
+    },
+    toAuth: async (credential) => ({ apiKey: credential.access }),
+  };
+  const provider: Provider = { ...faux.provider, auth: { oauth } };
+  writeAuth(
+    h.env,
+    JSON.stringify({
+      oauth: { type: 'oauth', access: 'old', refresh: 'old', expires: Date.now() - 1000 },
+    }),
+  );
+  t.mock.method(builtins, 'providers', () => [provider]);
+  t.mock.method(globalThis, 'fetch', async () => {
+    throw new Error('Unexpected network request');
+  });
+  const registry = createRegistry();
+  const model = registry.getModel('oauth', 'm');
+  assert.ok(model);
+  const context = normalizeContext({
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }], timestamp: 1 }],
+  });
+  const stream = streamWithRetry(
+    model,
+    undefined,
+    (options) => registry.streamSimple(model, context, options),
+    undefined,
+    retryOnce,
+  );
+  for await (const _event of stream) {
+    // drain
+  }
+  assert.equal(refreshAttempts, 2);
+  assert.equal(contentText((await stream.result()).content), 'ok');
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0] ?? '', /OAuth refresh failed for oauth/);
 });

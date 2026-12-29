@@ -307,6 +307,50 @@ test('compacts content, preserves raw logs, and reuses then extends the private 
   assert.equal(h.messages(session.id).filter((message) => message.role === 'user').length, 5);
 });
 
+test('worker report senders stay in model and summary text while stored text stays plain', async (t) => {
+  const { h, faux, config } = environment(t, 300, {
+    retry: { maxRetries: 0 },
+    compaction: { threshold: 0.75 },
+  });
+  const calls = script(faux, (call) =>
+    fauxAssistantMessage(isSummary(call) ? 'summary' : 'answer'),
+  );
+  const history: SessionMessage[] = [
+    {
+      role: 'user',
+      content: [{ type: 'text', text: `done ${'u'.repeat(400)}` }],
+      timestamp: 1,
+      sender: { id: 'worker-1', reason: 'stop' },
+    },
+    fauxAssistantMessage(`old answer ${'a'.repeat(400)}`, { timestamp: 2 }),
+  ];
+  const session = await save(config, history);
+  await (await freshAgent(session)).prompt('new goal');
+  assert.equal(summaryCalls(calls).length, 1);
+  assert.match(requestText(summaryCalls(calls)[0]), /\[worker worker-1 stop\] done /);
+  assert.doesNotMatch(JSON.stringify(h.messages(session.id)[0]), /\[worker/);
+
+  const manual = await save(config, [
+    {
+      role: 'user',
+      content: [{ type: 'text', text: `done ${'u'.repeat(400)}` }],
+      timestamp: 1,
+      sender: { id: 'worker-1', reason: 'stop' },
+    },
+    fauxAssistantMessage(`old answer ${'a'.repeat(400)}`, { timestamp: 2 }),
+    {
+      role: 'user',
+      content: [{ type: 'text', text: 'latest question' }],
+      timestamp: 3,
+    },
+    fauxAssistantMessage('latest answer', { timestamp: 4 }),
+  ]);
+  assert.ok(await compactSession(manual.id, undefined, undefined, await createRuntime()));
+  assert.equal(summaryCalls(calls).length, 2);
+  assert.match(requestText(summaryCalls(calls)[1]), /\[worker worker-1 stop\] done /);
+  assert.doesNotMatch(JSON.stringify(h.messages(manual.id)[0]), /\[worker/);
+});
+
 test('a legacy sidecar is ignored and the next summary uses extension data', async (t) => {
   const { faux, config } = environment(t);
   const calls = script(faux, (call) =>
@@ -641,6 +685,22 @@ test('covered-message edits invalidate the cache and clear removes it', async (t
   assert.equal(existsSync(cachePath), false);
   assert.equal(readFileSync(messagesPath, 'utf8'), '');
   assert.ok(h.events(session.id).some((event) => event.type === 'clear'));
+});
+
+test('a saved assistant id does not invalidate the compaction cache', async (t) => {
+  const { faux, config } = environment(t);
+  const calls = script(faux, (call) =>
+    fauxAssistantMessage(isSummary(call) ? `summary ${summaryCalls(calls).length}` : 'answer'),
+  );
+  const session = await save(config, largeHistory());
+  await (await freshAgent(session)).prompt('first');
+  assert.equal(summaryCalls(calls).length, 1);
+  const messages = readMessages(session.id);
+  for (const [index, message] of messages.entries())
+    if (message.role === 'assistant') message.id = `saved-${index}`;
+  writeMessages(session.id, messages);
+  await (await freshAgent(loadSession(session.id))).prompt('second');
+  assert.equal(summaryCalls(calls).length, 1);
 });
 
 for (const [name, text, usage] of [
@@ -1051,6 +1111,8 @@ test('runner compaction writes the running notice before the summary resolves an
       ['Compaction', 'done'],
     ],
   );
+  assert.ok(notices[0].id);
+  assert.equal(notices[1].id, notices[0].id);
   assert.match(notices[1].text, /^~\d+ to ~\d+ tokens$/);
 });
 

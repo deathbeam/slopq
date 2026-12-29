@@ -327,8 +327,9 @@ for (const [name, responses, expected] of cacheMissCases) {
     );
     for (let i = 0; i < responses.length; i++) await agent.prompt(`prompt ${i}`);
     assert.deepEqual(
-      notices.map((notice) => ({ ...notice })),
+      notices.map(({ title, text, state }) => ({ title, text, state })),
       expected.map((text) => ({ title: 'Cache miss', text, state: 'done' })),
     );
+    assert.ok(notices.every((notice) => typeof notice.id === 'string' && notice.id));
   });
 }

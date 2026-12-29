@@ -59,7 +59,7 @@ function watcher(t: TestContext, scope: Slopq, id: string, signal?: AbortSignal)
       updates.flatMap((update) => (update.type === 'message' ? [update.message] : [])),
     states: () => updates.flatMap((update) => (update.type === 'state' ? [update.state] : [])),
     queued: () => updates.flatMap((update) => (update.type === 'queued' ? [update.prompts] : [])),
-    thinking: () => updates.flatMap((update) => (update.type === 'thinking' ? [update.text] : [])),
+    live: () => updates.flatMap((update) => (update.type === 'live' ? [update.blocks] : [])),
     async stop() {
       controller.abort();
       await finished;
@@ -137,6 +137,42 @@ function openFdsUnder(dir: string) {
       return [];
     }
   });
+}
+
+function holdStateRead(
+  h: ReturnType<typeof localHome>,
+  basePath: string | undefined,
+  dir: string,
+  name: string,
+) {
+  const release = join(h.env.HOME, `${name}-release`);
+  const done = join(h.env.HOME, `${name}-done`);
+  const pidFile = join(h.env.HOME, `${name}-pid`);
+  const wrapper = join(h.env.HOME, `${name}-flock`);
+  const real = execFileSync('sh', ['-c', 'command -v flock'], { encoding: 'utf8' }).trim();
+  mkdirSync(wrapper);
+  writeFileSync(
+    join(wrapper, 'flock'),
+    `#!/bin/sh
+if test "$1" = "-n" && test "$(readlink /proc/self/fd/3)" = ${JSON.stringify(dir)}; then
+  echo $$ > ${JSON.stringify(pidFile)}
+  while ! test -e ${JSON.stringify(release)}; do sleep 0.01; done
+  ${JSON.stringify(real)} "$@"
+  status=$?
+  : > ${JSON.stringify(done)}
+  exit $status
+fi
+exec ${JSON.stringify(real)} "$@"
+`,
+    { mode: 0o755 },
+  );
+  h.env.PATH = `${wrapper}:${basePath}`;
+  return async () => {
+    writeFileSync(release, '');
+    await until(() => existsSync(done), 2000);
+    await until(() => !existsSync(`/proc/${readFileSync(pidFile, 'utf8').trim()}`), 2000);
+    await sleep(0);
+  };
 }
 
 test('watch replays events and messages then follows live, yielding state only on change', async (t) => {
@@ -344,9 +380,12 @@ test('watch drops pre-clear messages and restarts after a clear during a read', 
   appendFileSync(history, lines(after));
 
   const deadline = Date.now() + 5000;
-  while (!messagesOf(collected).some((message) => textOf(message) === 'after-clear')) {
-    assert.ok(Date.now() < deadline, 'Timed out waiting for the message after clear');
-    const next = await bounded(iterator.next(), 'message after clear');
+  while (
+    !messagesOf(collected).some((message) => textOf(message) === 'after-clear') ||
+    !collected.some((update) => update.type === 'state')
+  ) {
+    assert.ok(Date.now() < deadline, 'Timed out waiting for messages after clear');
+    const next = await bounded(iterator.next(), 'state after clear');
     assert.ok(!next.done);
     collected.push(next.value);
   }
@@ -359,10 +398,169 @@ test('watch drops pre-clear messages and restarts after a clear during a read', 
   const before = messagesOf(collected.slice(0, clearIndex)).map(textOf);
   assert.ok(before.length > 0);
   assert.ok(before.every((text) => text?.startsWith('old-')));
+  const afterClear = collected.slice(clearIndex + 1);
   assert.deepEqual(
-    messagesOf(collected.slice(clearIndex + 1)).map((message) => textOf(message)),
+    messagesOf(afterClear).map((message) => textOf(message)),
     ['new', 'after-clear'],
   );
+  const stateIndex = afterClear.findIndex((update) => update.type === 'state');
+  const lastMessageIndex = afterClear.findLastIndex((update) => update.type === 'message');
+  assert.ok(stateIndex > lastMessageIndex, 'first state arrived before messages after clear');
+
+  // A clear after the first pass's event but before its empty message log is read.
+  const empty = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
+  const emptyEvents = h.path(empty.id, 'events.jsonl');
+  const emptyHistory = h.path(empty.id, 'messages.jsonl');
+  writeFileSync(emptyHistory, lines(...old));
+  writeFileSync(emptyEvents, lines({ type: 'user', requestId: 'old', text: 'old' }));
+  const firstPass = openWatch(t, createSlopq(), empty.id);
+  const firstUpdate = await bounded(firstPass.next(), 'clear after first update');
+  assert.ok(!firstUpdate.done);
+  assert.equal(firstUpdate.value.type, 'event');
+  writeFileSync(emptyHistory, '');
+  appendFileSync(emptyEvents, lines({ type: 'clear' }));
+  const afterFirst: SessionUpdate[] = [firstUpdate.value];
+  while (
+    !afterFirst.some((update) => update.type === 'state') ||
+    !afterFirst.some((update) => update.type === 'event' && update.event.type === 'clear')
+  ) {
+    const next = await bounded(firstPass.next(), 'clear after first pass');
+    assert.ok(!next.done);
+    afterFirst.push(next.value);
+  }
+  await firstPass.return();
+  const clearAt = afterFirst.findIndex(
+    (update) => update.type === 'event' && update.event.type === 'clear',
+  );
+  const stateAt = afterFirst.findIndex((update) => update.type === 'state');
+  assert.ok(clearAt >= 0 && stateAt > clearAt, 'state arrived before clear after the first pass');
+});
+
+test('watch forgets a state read started before a run_start', async (t) => {
+  const h = localHome(t);
+  const session = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
+  const dir = h.path(session.id);
+  const events = join(dir, 'events.jsonl');
+  const lockPath = join(dir, 'lock');
+  writeFileSync(lockPath, '');
+  writeFileSync(
+    join(dir, 'status.json'),
+    JSON.stringify({ state: 'running', runId: 'old-run', pid: process.pid }),
+  );
+  const real = execFileSync('sh', ['-c', 'command -v flock'], { encoding: 'utf8' }).trim();
+  const bin = join(h.env.HOME, 'probe-bin');
+  mkdirSync(bin);
+  const started = join(h.env.HOME, 'probe-started');
+  const release = join(h.env.HOME, 'probe-release');
+  const checked = join(h.env.HOME, 'probe-checked');
+  const resume = join(h.env.HOME, 'probe-resume');
+  writeFileSync(
+    join(bin, 'flock'),
+    `#!/bin/sh
+if test "$1" = "-n" && test "$(readlink /proc/self/fd/3)" = ${JSON.stringify(lockPath)}; then
+  : > ${JSON.stringify(started)}
+  while ! test -e ${JSON.stringify(release)}; do sleep 0.01; done
+  ${JSON.stringify(real)} "$@"
+  status=$?
+  if test "$status" = 0; then ${JSON.stringify(real)} -u 3; fi
+  : > ${JSON.stringify(checked)}
+  while ! test -e ${JSON.stringify(resume)}; do sleep 0.01; done
+  exit $status
+fi
+exec ${JSON.stringify(real)} "$@"
+`,
+    { mode: 0o755 },
+  );
+  h.env.PATH = `${bin}:${h.env.PATH}`;
+  const iterator = openWatch(t, createSlopq(), session.id);
+  const pending = bounded(iterator.next(), 'updates after run_start');
+  await until(() => existsSync(started), 2000);
+  const runId = 'new-run';
+  appendFileSync(events, lines({ type: 'run_start', runId }, { type: 'text_start', id: 'new:0' }));
+  writeFileSync(
+    join(dir, 'status.json'),
+    JSON.stringify({ state: 'running', runId, pid: process.pid }),
+  );
+  writeFileSync(
+    join(dir, 'live.json'),
+    JSON.stringify({ runId, blocks: [{ id: 'new:0', text: 'new live' }] }),
+  );
+  writeFileSync(release, '');
+  await until(() => existsSync(checked), 2000);
+  holdRunnerLock(t, lockPath);
+  writeFileSync(resume, '');
+  const collected: SessionUpdate[] = [];
+  const startedAt = performance.now();
+  const first = await pending;
+  assert.ok(!first.done);
+  collected.push(first.value);
+  while (
+    !collected.some((update) => update.type === 'state') ||
+    !collected.some((update) => update.type === 'live' && update.blocks.length > 0)
+  ) {
+    const next = await bounded(iterator.next(), 'updates after run_start');
+    assert.ok(!next.done);
+    collected.push(next.value);
+  }
+  const elapsed = performance.now() - startedAt;
+  await bounded(iterator.return(), 'close watch after run_start');
+  const runStartIndex = collected.findIndex(
+    (update) => update.type === 'event' && update.event.type === 'run_start',
+  );
+  assert.ok(runStartIndex >= 0);
+  assert.deepEqual(
+    collected.slice(runStartIndex + 1).filter((update) => update.type === 'state'),
+    [{ type: 'state', state: 'running' }],
+  );
+  assert.ok(elapsed < 400, `state after run_start took ${elapsed.toFixed(1)} ms`);
+});
+
+test('watch forgets a state read started before a clear', async (t) => {
+  const h = localHome(t);
+  const session = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
+  const dir = h.path(session.id);
+  const events = join(dir, 'events.jsonl');
+  writeFileSync(join(dir, 'status.json'), JSON.stringify({ state: 'error', message: 'old' }));
+  writeFileSync(events, lines({ type: 'user', requestId: 'old', text: 'old' }));
+  const iterator = openWatch(t, createSlopq(), session.id);
+  const first = await bounded(iterator.next(), 'first pre-clear event');
+  assert.ok(!first.done);
+  assert.equal(first.value.type, 'event');
+  // Let the first state read record error while the pass is paused at the event yield.
+  await sleep(50);
+  const runId = 'new-run';
+  holdRunnerLock(t, join(dir, 'lock'));
+  appendFileSync(
+    events,
+    lines({ type: 'clear' }, { type: 'run_start', runId }, { type: 'text_start', id: 'new:0' }),
+  );
+  writeFileSync(
+    join(dir, 'status.json'),
+    JSON.stringify({ state: 'running', runId, pid: process.pid }),
+  );
+  writeFileSync(
+    join(dir, 'live.json'),
+    JSON.stringify({ runId, blocks: [{ id: 'new:0', text: 'new live' }] }),
+  );
+  const collected: SessionUpdate[] = [first.value];
+  const started = performance.now();
+  while (
+    !collected.some((update) => update.type === 'state') ||
+    !collected.some((update) => update.type === 'live' && update.blocks.length > 0)
+  ) {
+    const next = await bounded(iterator.next(), 'updates after clear');
+    assert.ok(!next.done);
+    collected.push(next.value);
+  }
+  const elapsed = performance.now() - started;
+  await bounded(iterator.return(), 'close watch after clear');
+  const clearIndex = collected.findIndex(
+    (update) => update.type === 'event' && update.event.type === 'clear',
+  );
+  assert.ok(clearIndex >= 0);
+  const stateAfterClear = collected.slice(clearIndex + 1).find((update) => update.type === 'state');
+  assert.deepEqual(stateAfterClear, { type: 'state', state: 'running' });
+  assert.ok(elapsed < 400, `state after clear took ${elapsed.toFixed(1)} ms`);
 });
 
 test('watch yields queued prompts only when the uncommitted list changes', async (t) => {
@@ -420,31 +618,40 @@ test('watch yields queued prompts only when the uncommitted list changes', async
   await w.stop();
 });
 
-test('watch yields live thinking text and empties it when the run ends', async (t) => {
+test('watch yields live blocks when they change and empties them when the run ends', async (t) => {
   const h = localHome(t);
   const session = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
   holdRunnerLock(t, h.path(session.id, 'lock'));
   const status = { state: 'running', runId: 'held', pid: process.pid };
   writeFileSync(h.path(session.id, 'status.json'), JSON.stringify(status));
-  writeFileSync(
-    h.path(session.id, 'thinking.json'),
-    JSON.stringify({ runId: 'held', text: 'thinking about it' }),
-  );
+  function live(blocks: { id: string; text: string }[]) {
+    return JSON.stringify({ runId: 'held', blocks });
+  }
+  writeFileSync(h.path(session.id, 'live.json'), live([{ id: 'm1:0', text: 'thinking about it' }]));
   const w = watcher(t, createSlopq(), session.id);
-  await until(() => w.thinking().length === 1);
-  assert.deepEqual(w.thinking(), ['thinking about it']);
+  await until(() => w.live().length === 1);
+  assert.deepEqual(w.live(), [[{ id: 'm1:0', text: 'thinking about it' }]]);
   writeFileSync(
-    h.path(session.id, 'thinking.json'),
-    JSON.stringify({ runId: 'held', text: 'more' }),
+    h.path(session.id, 'live.json'),
+    live([
+      { id: 'm1:0', text: 'thinking about it' },
+      { id: 'm1:1', text: 'answer so far' },
+    ]),
   );
-  await until(() => w.thinking().length === 2);
-  assert.deepEqual(w.thinking(), ['thinking about it', 'more']);
-  rmSync(h.path(session.id, 'thinking.json'));
-  await until(() => w.thinking().length === 3);
-  assert.deepEqual(w.thinking(), ['thinking about it', 'more', '']);
+  await until(() => w.live().length === 2);
+  assert.deepEqual(w.live()[1], [
+    { id: 'm1:0', text: 'thinking about it' },
+    { id: 'm1:1', text: 'answer so far' },
+  ]);
+  rmSync(h.path(session.id, 'live.json'));
+  await until(() => w.live().length === 3);
+  assert.deepEqual(w.live()[2], []);
   writeFileSync(h.path(session.id, 'status.json'), JSON.stringify({ state: 'idle' }));
   await sleep(120);
-  assert.deepEqual(w.thinking(), ['thinking about it', 'more', '']);
+  assert.deepEqual(
+    w.live().map((blocks) => blocks.length),
+    [1, 2, 0],
+  );
   await w.stop();
 });
 
@@ -585,6 +792,12 @@ test('watch follows a direct worker and rejects other sessions', async (t) => {
 
 test('a slow nonblocking state read does not delay events or spin polling', async (t) => {
   const h = localHome(t);
+  const unhandled: unknown[] = [];
+  function onUnhandled(reason: unknown) {
+    unhandled.push(reason);
+  }
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => process.off('unhandledRejection', onUnhandled));
   const session = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
   const events = h.path(session.id, 'events.jsonl');
   writeFileSync(
@@ -609,6 +822,9 @@ test('a slow nonblocking state read does not delay events or spin polling', asyn
   const stopStarted = Date.now();
   await w.stop();
   assert.ok(Date.now() - stopStarted < 1000, 'watch stop waited for the slow state child');
+  await sleep(10);
+  assert.deepEqual(unhandled, []);
+  assert.deepEqual(openFdsUnder(h.path(session.id)), []);
 });
 
 test('watch falls back to polling when watchers cannot be created', async (t) => {
@@ -696,7 +912,7 @@ test('watch wakes on its timer and aborting while paused at a yield closes file 
   await bounded(iterator.return(), 'close aborted watch');
 });
 
-test('watch yields a state that arrives during replay before the last record', async (t) => {
+test('watch yields the first state only after replaying a long log', async (t) => {
   const h = localHome(t);
   const basePath = h.env.PATH;
   async function replay(kind: 'events' | 'messages') {
@@ -729,55 +945,65 @@ test('watch yields a state that arrives during replay before the last record', a
       }));
       writeFileSync(join(dir, 'messages.jsonl'), lines(...messages));
     }
-    const release = join(h.env.HOME, `${kind}-release`);
-    const done = join(h.env.HOME, `${kind}-done`);
-    const pidFile = join(h.env.HOME, `${kind}-pid`);
-    const wrapper = join(h.env.HOME, `${kind}-flock`);
-    const real = execFileSync('sh', ['-c', 'command -v flock'], { encoding: 'utf8' }).trim();
-    mkdirSync(wrapper);
-    writeFileSync(
-      join(wrapper, 'flock'),
-      `#!/bin/sh
-if test "$1" = "-n" && test "$(readlink /proc/self/fd/3)" = ${JSON.stringify(dir)}; then
-  echo $$ > ${JSON.stringify(pidFile)}
-  while ! test -e ${JSON.stringify(release)}; do sleep 0.01; done
-  ${JSON.stringify(real)} "$@"
-  status=$?
-  : > ${JSON.stringify(done)}
-  exit $status
-fi
-exec ${JSON.stringify(real)} "$@"
-`,
-      { mode: 0o755 },
-    );
-    h.env.PATH = `${wrapper}:${basePath}`;
+    const release = holdStateRead(h, basePath, dir, kind);
     const iterator = openWatch(t, createSlopq(), session.id);
-    const first = await bounded(iterator.next(), `first ${kind}`);
-    assert.ok(!first.done);
-    assert.equal(first.value.type, kind === 'events' ? 'event' : 'message');
-    writeFileSync(release, '');
-    await until(() => existsSync(done), 2000);
-    await until(() => !existsSync(`/proc/${readFileSync(pidFile, 'utf8').trim()}`), 2000);
-    await sleep(0);
-    let stateBeforeLast = false;
-    for (;;) {
+    let seen = 0;
+    while (seen < 80) {
       const next = await bounded(iterator.next(), `replay ${kind}`);
       assert.ok(!next.done);
       const update = next.value;
-      if (update.type === 'state') stateBeforeLast = true;
-      const last =
-        kind === 'events'
-          ? update.type === 'event' &&
-            update.event.type === 'text_delta' &&
-            update.event.delta.startsWith('last ')
-          : update.type === 'message' && textOf(update.message)?.startsWith('last ');
-      if (last) break;
+      assert.notEqual(update.type, 'state', `first state arrived before all ${kind} records`);
+      if (update.type === (kind === 'events' ? 'event' : 'message')) seen++;
     }
-    assert.ok(stateBeforeLast, `state should be yielded before the last ${kind} record`);
+    const pending = bounded(iterator.next(), `state after ${kind}`);
+    await until(() => existsSync(join(h.env.HOME, `${kind}-pid`)), 2000);
+    await release();
+    const stateUpdate = await pending;
+    assert.ok(!stateUpdate.done);
+    assert.equal(stateUpdate.value.type, 'state');
     await bounded(iterator.return(), `close ${kind}`);
   }
   await replay('messages');
   await replay('events');
+});
+
+test('watch yields the first state only after a queued prompt', async (t) => {
+  const h = localHome(t);
+  const basePath = h.env.PATH;
+  const session = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
+  const dir = h.path(session.id);
+  writeFileSync(
+    join(dir, 'status.json'),
+    JSON.stringify({ state: 'running', runId: 'held', pid: process.pid }),
+  );
+  const events = Array.from({ length: 80 }, (_, i) => ({
+    type: 'text_delta' as const,
+    delta: `${i === 79 ? 'last ' : `event ${i} `}${'e'.repeat(1000)}`,
+  }));
+  writeFileSync(join(dir, 'events.jsonl'), lines(...events));
+  writeFileSync(join(dir, 'inbox/1-queued'), JSON.stringify({ text: 'queued prompt' }));
+  const release = holdStateRead(h, basePath, dir, 'queued');
+  const iterator = openWatch(t, createSlopq(), session.id);
+  let seen = 0;
+  let queued = false;
+  while (seen < 80 || !queued) {
+    const next = await bounded(iterator.next(), 'queued replay');
+    assert.ok(!next.done);
+    const update = next.value;
+    assert.notEqual(update.type, 'state', 'state arrived before the queued replay finished');
+    if (update.type === 'event') seen++;
+    if (update.type === 'queued') {
+      assert.deepEqual(update.prompts, [{ id: '1-queued', text: 'queued prompt' }]);
+      queued = true;
+    }
+  }
+  const pending = bounded(iterator.next(), 'state after queued replay');
+  await until(() => existsSync(join(h.env.HOME, 'queued-pid')), 2000);
+  await release();
+  const stateUpdate = await pending;
+  assert.ok(!stateUpdate.done);
+  assert.equal(stateUpdate.value.type, 'state');
+  await bounded(iterator.return(), 'close queued replay');
 });
 
 test('watch yields the first state on an idle session without waiting for the fallback', async (t) => {
@@ -806,5 +1032,34 @@ test('watch notices a worker state change without a file event in the session di
   );
   await until(() => w.states().at(-1) === 'waiting', 3000);
   assert.deepEqual(w.states(), ['idle', 'waiting']);
+  await w.stop();
+});
+
+test('watch falls back to session status when a worker metadata is unreadable', async (t) => {
+  const h = localHome(t);
+  const parent = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
+  const worker = await createSession({}, loadSession(parent.id));
+  writeFileSync(h.path(worker.id, 'meta.json'), '{');
+  const w = watcher(t, createSlopq(), parent.id);
+  await until(() => w.states().length === 1, 2000);
+  assert.deepEqual(w.states(), ['idle']);
+  await w.stop();
+});
+
+test('watch keeps a known state when a later state read fails', async (t) => {
+  const h = localHome(t);
+  const parent = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
+  const worker = await createSession({}, loadSession(parent.id));
+  holdRunnerLock(t, h.path(worker.id, 'lock'));
+  writeFileSync(
+    h.path(worker.id, 'status.json'),
+    JSON.stringify({ state: 'running', runId: 'held', pid: process.pid }),
+  );
+  const w = watcher(t, createSlopq(), parent.id);
+  await until(() => w.states().length === 1, 3000);
+  assert.deepEqual(w.states(), ['waiting']);
+  writeFileSync(h.path(worker.id, 'meta.json'), '{');
+  await sleep(700);
+  assert.deepEqual(w.states(), ['waiting']);
   await w.stop();
 });

@@ -42,7 +42,7 @@ let cached: Promise<Runtime> | undefined;
 
 /**
  * What a command action receives. An extension can run another command by installing it on a new parser
- * with `installCommand` and passing a copy of this context with its own `print` or `session`.
+ * with `installCommand` and passing a copy of this context with its own `print`, `session` or `open`.
  */
 export interface CommandContext extends SlopqContext {
   readonly session?: Session;
@@ -53,6 +53,9 @@ export interface CommandContext extends SlopqContext {
    */
   readonly commands: readonly RegisteredCommand[];
   print(text: string): void;
+  /** Asks the host to open a session: the shell prints the id through `print`, and a UI switches to that session.
+   * Call it last, because a UI may leave the command at once. */
+  open(id: string): void;
   /** Aborting options.signal cancels the login prompt. */
   login(provider: string, options: LoginOptions & { signal?: AbortSignal }): Promise<void>;
 }

@@ -127,7 +127,11 @@ test('an idle parent waiter stays for a future worker report', async (t) => {
   const users = s.messages().filter((m) => m.role === 'user');
   assert.equal(users.length, 2);
   assert.equal(users[0].requestId, first);
-  assert.match(firstText(users[1]), new RegExp(`^\\[worker ${worker} stop\\] done`));
+  assert.match(firstText(users[1]), /^done/);
+  assert.deepEqual(users[1].role === 'user' && users[1].sender, {
+    id: worker,
+    reason: 'stop',
+  });
   assert.equal(await s.start('last', s.id), 'ack');
   assert.equal(await s.start('wait', worker), '');
   await s.idle();
@@ -220,7 +224,7 @@ test('wait and ls include a running grandchild below an idle worker', async (t) 
   const parent = await createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
   const worker = await createSession({}, loadSession(parent.id));
   const grandchild = await createSession({}, loadSession(worker.id));
-  await send(grandchild.id, 'assigned task', worker.id);
+  await send(grandchild.id, 'assigned task', { id: worker.id });
   await s.wait('ready');
 
   async function stateOf(id: string) {
@@ -256,7 +260,10 @@ test('wait and ls include a running grandchild below an idle worker', async (t) 
     .trim()
     .split('\n')
     .map((line) => JSON.parse(line) as SessionMessage);
-  assert.match(firstText(workerMessages.at(-2)), new RegExp(`^\\[worker ${grandchild.id} stop\\]`));
+  const workerReport = workerMessages.at(-2);
+  assert.ok(workerReport?.role === 'user');
+  assert.match(firstText(workerReport), /^done/);
+  assert.deepEqual(workerReport.sender, { id: grandchild.id, reason: 'stop' });
 });
 
 test('wait ignores worker failures and crashes but preserves the parent error', async (t) => {

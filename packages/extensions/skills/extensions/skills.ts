@@ -66,8 +66,7 @@ function describeSkills(cwd: string) {
 }
 
 export default function register(api: ExtensionAPI) {
-  api.on('buildSystemPrompt', ({ agent, cwd }) => {
-    if (!agent.tools.includes('bash')) return;
+  api.on('buildSystemPrompt', ({ cwd }) => {
     const skills = describeSkills(cwd);
     return skills ? { skills } : undefined;
   });

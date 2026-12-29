@@ -29,7 +29,10 @@
     "linux"
   ],
   "type": "module",
-  "exports": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./transcript": "./src/transcript.ts"
+  },
   "publishConfig": {
     "access": "public"
   },

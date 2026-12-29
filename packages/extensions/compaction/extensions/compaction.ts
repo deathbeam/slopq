@@ -369,7 +369,7 @@ async function prepare(
     throw new Error(`No room for a compaction summary (limit ~${formatTokens(budget)} tokens)`);
   }
 
-  ctx.notify({
+  const noticeId = ctx.notify({
     title: 'Compaction',
     text: `~${formatTokens(currentTokens)} tokens`,
     state: 'running',
@@ -399,7 +399,7 @@ async function prepare(
   } catch (error) {
     if (force || signal?.aborted || currentTokens > window - reserve / 2) throw error;
     const message = oneLine(error instanceof Error ? error.message : String(error));
-    ctx.notify({ title: 'Compaction', text: message, state: 'failed' });
+    ctx.notify({ id: noticeId, title: 'Compaction', text: message, state: 'failed' });
     console.error('slopq: compaction:', process.stderr.isTTY ? sanitizeText(message) : message);
     return current;
   }
@@ -411,6 +411,7 @@ async function prepare(
     time: Date.now(),
   } satisfies Cache);
   ctx.notify({
+    id: noticeId,
     title: 'Compaction',
     text: `~${formatTokens(currentTokens)} to ~${formatTokens(compactedTokens)} tokens`,
     state: 'done',

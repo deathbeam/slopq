@@ -229,7 +229,7 @@ test('--cwd selects local agents and child sessions inherit the parent cwd but d
     'faux/faux-1',
   ]).trim();
   const directPrompt = json(direct, 'meta').systemPrompt;
-  assert.equal(directPrompt, withEnvironment('Local prompt', nested));
+  assert.ok(directPrompt.startsWith(withEnvironment('Local prompt', nested)));
   assert.equal(json(direct, 'meta').cwd, json(parent, 'meta').cwd);
   const date = /date: (\d{4}-\d{2}-\d{2})/.exec(directPrompt)?.[1];
   assert.ok(date);

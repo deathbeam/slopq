@@ -65,6 +65,7 @@ test('listing, tail lookup and event recovery read only edge blocks, including o
   try {
     assert.equal((await listSessions())[0].prompt, text);
     assert.deepEqual(lastRecord(history), { record: last, end: committed.length, torn: true });
+    t.mock.timers.enable({ apis: ['Date'], now: 1_700_000_000_000 });
     createEventWriter(path(id))({ type: 'clear' });
     let bytes = 0;
     for (const { result } of [...reads.mock.calls, ...files.mock.calls]) {
@@ -81,10 +82,13 @@ test('listing, tail lookup and event recovery read only edge blocks, including o
     syncBuiltinESMExports();
   }
   assert.deepEqual(readFileSync(history), data);
-  const repaired = Buffer.concat([committed, Buffer.from('{"seq":43,"type":"clear"}\n')]);
+  const repaired = Buffer.concat([
+    committed,
+    Buffer.from('{"seq":43,"time":1700000000000,"type":"clear"}\n'),
+  ]);
   assert.deepEqual(readFileSync(events), repaired);
   assert.deepEqual(lastRecord(events), {
-    record: { seq: 43, type: 'clear' },
+    record: { seq: 43, time: 1_700_000_000_000, type: 'clear' },
     end: repaired.length,
     torn: false,
   });

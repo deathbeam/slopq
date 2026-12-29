@@ -9,6 +9,7 @@ import {
   type ModelThinkingLevel,
   type Provider,
   type ProviderAuth,
+  type ProviderResponse,
   type StreamOptions,
   type TranscriptContext,
 } from '@earendil-works/pi-ai';
@@ -209,8 +210,6 @@ export default function register(api: ExtensionAPI) {
   ): AsyncGenerator<AssistantMessageEvent> {
     const { id: name, refs } = model as ComboModel;
     const members = available(refs);
-    if (!members.length)
-      throw new Error(`Combo ${name} has no available members: ${refs.join(', ')}`);
     // Pi merges combo model and explicit headers before dispatch, so neither is safe to forward.
     // Each member resolves its own credentials, headers and environment.
     const {
@@ -222,13 +221,17 @@ export default function register(api: ExtensionAPI) {
     } = options as StreamOptions & { reasoning?: ModelThinkingLevel; model?: Model<Api> };
     const now = Date.now();
     const ready = members.filter(({ model }) => (cooldowns.get(memberKey(model)) ?? 0) <= now);
-    const failures: { key: string; message: string; retryable: boolean }[] = [];
-    let last: Extract<AssistantMessageEvent, { type: 'error' }> | undefined;
+    const failures: {
+      key: string;
+      message: string;
+      retryable: boolean;
+      event: Extract<AssistantMessageEvent, { type: 'error' }>;
+    }[] = [];
     for (const { model: member, thinking: pinned } of [
       ...ready,
       ...members.filter((member) => !ready.includes(member)),
     ]) {
-      if (last && options.signal?.aborted) break;
+      if (failures.length && options.signal?.aborted) break;
       const key = memberKey(member);
       const requestModel = {
         ...member,
@@ -241,6 +244,7 @@ export default function register(api: ExtensionAPI) {
       const signal = options.signal
         ? AbortSignal.any([options.signal, attempt.signal])
         : attempt.signal;
+      let responseStatus: number | undefined;
       // Pi reports every failure, including missing credentials, as an error event.
       const dropped = yield* attemptStream(
         api.registry.streamSimple(requestModel, context, {
@@ -248,9 +252,13 @@ export default function register(api: ExtensionAPI) {
           model: requestModel,
           signal,
           reasoning: level === 'off' ? undefined : level,
+          onResponse: async (response: ProviderResponse, responseModel: Model<Api>) => {
+            responseStatus = response.status;
+            await shared.onResponse?.(response, responseModel);
+          },
         } as object),
         requestModel.contextWindow,
-        options.signal,
+        signal,
         (end) => {
           const { event } = end;
           if (event.type === 'done') {
@@ -265,21 +273,45 @@ export default function register(api: ExtensionAPI) {
             key,
             message: event.error.errorMessage || event.reason,
             retryable: end.failure === 'retryable',
+            event,
           });
-          last = event;
           return true;
         },
+        () => responseStatus,
       );
       if (!dropped) return;
     }
-    if (last) {
-      const retryable = failures.filter((failure) => failure.retryable);
-      // Retryable failures must stay visible so a permanent member error cannot hide them from retry classification.
-      const errorMessage = `Combo ${name} failed: ${(retryable.length ? retryable : failures)
-        .map(({ key, message }) => `${key}: ${message}`)
-        .join('; ')}`;
-      yield { ...last, error: { ...last.error, errorMessage } };
-    }
+    const retryable = failures.filter((failure) => failure.retryable);
+    // Retryable failures must stay visible so a permanent member error cannot hide them from retry classification.
+    const selected = retryable.length ? retryable : failures;
+    const base = selected[selected.length - 1];
+    const failure: 'retryable' | 'permanent' = retryable.length ? 'retryable' : 'permanent';
+    const error = {
+      ...(base?.event.error ?? {
+        role: 'assistant' as const,
+        content: [],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: 'error' as const,
+        timestamp: Date.now(),
+      }),
+      errorMessage: failures.length
+        ? `Combo ${name} failed: ${selected
+            .map(({ key, message }) => `${key}: ${message}`)
+            .join('; ')}`
+        : `Combo ${name} has no available members: ${refs.join(', ')}`,
+      failure,
+    };
+    yield base ? { ...base.event, error } : { type: 'error', reason: 'error', error };
   }
 
   api.registerProvider({

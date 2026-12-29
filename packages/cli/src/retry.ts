@@ -6,6 +6,7 @@ import {
   isContextOverflow,
   lazyStream,
   type Model,
+  type ProviderResponse,
   type SimpleStreamOptions,
 } from '@earendil-works/pi-ai';
 import { isRecord } from '@earendil-works/pi-ai/api/json-request';
@@ -16,28 +17,12 @@ import { readSettings } from './config.ts';
 import { hasContent, oneLine, sanitizeText } from './text.ts';
 
 const DEFAULTS: RetrySettings = { maxRetries: 3, baseDelayMs: 2000, maxDelayMs: 60000 };
-const ABORTED = /\bThis operation was aborted\b/i;
 
+// pi-ai raises these before any request; lazyStream keeps only error.message, so no status or code arrives.
 const PERMANENT = [
-  /(?:invalid|incorrect)[\s_-]*api[\s_-]*key/i,
-  /invalid[\s_-]*authentication/i,
-  /\bunauthori[sz]ed\b/i,
-  /api[\s_-]*key[\s_-]*(?:not[\s_-]*found|missing|revoked)/i,
-  /api[\s_-]*key[\s_-]*must[\s_-]*not[\s_-]*be[\s_-]*empty/i,
-  /model[\s_-]*not[\s_-]*found/i,
-  /unknown[\s_-]*model/i,
-  /no[\s_-]*such[\s_-]*model/i,
-  /model[\s_-]*does[\s_-]*not[\s_-]*exist/i,
-  /unsupported[\s_-]*model/i,
   /unknown[\s_-]*provider/i,
   /provider\s*is\s*not\s*configured/i,
   /no\s+(?:api\s*key|credentials)\b/i,
-  /missing\s*credentials/i,
-  /no\s*available\s*members/i,
-  /invalid\s*credential\s*store/i,
-  /invalid\s*oauth\s*credential/i,
-  /cannot continue from message role/i,
-  /claude_code_version_too_old/i,
 ];
 
 export type RetrySettings = {
@@ -55,24 +40,25 @@ export type AttemptEnd = {
   failure?: 'aborted' | 'overflow' | 'retryable' | 'permanent';
 };
 
+type ClassifiedError = AssistantMessage & { failure?: AttemptEnd['failure'] };
+
 function isAborted(message: AssistantMessage, signal?: AbortSignal, reason?: string) {
-  return (
-    signal?.aborted === true ||
-    reason === 'aborted' ||
-    message.stopReason === 'aborted' ||
-    ABORTED.test(message.errorMessage ?? '')
-  );
+  return signal?.aborted === true || reason === 'aborted' || message.stopReason === 'aborted';
 }
 
-function isRetryableError(message: AssistantMessage, contextWindow: number, signal?: AbortSignal) {
-  if (isAborted(message, signal) || message.stopReason !== 'error') return false;
-  const errorMessage = message.errorMessage ?? '';
-  if (isContextOverflow(message, contextWindow)) return false;
-  if (PERMANENT.some((pattern) => pattern.test(errorMessage))) return false;
+// Prefixing matches pi-ai's generic retryable text, so its check rejects only its quota list.
+function isRetryableText(message: AssistantMessage) {
   return isRetryableAssistantError({
     ...message,
-    errorMessage: `provider returned error: ${errorMessage}`,
+    errorMessage: `provider returned error: ${message.errorMessage ?? ''}`,
   });
+}
+
+function isRetryableError(message: AssistantMessage) {
+  return (
+    !PERMANENT.some((pattern) => pattern.test(message.errorMessage ?? '')) &&
+    isRetryableText(message)
+  );
 }
 
 function hasOutput(message: AssistantMessage) {
@@ -94,16 +80,25 @@ function failureOf(
   message: AssistantMessage,
   contextWindow: number,
   signal?: AbortSignal,
+  status?: number,
 ): AttemptEnd['failure'] {
   if (isAborted(message, signal, event.reason)) return 'aborted';
+  const classified = event.type === 'error' ? (message as ClassifiedError).failure : undefined;
+  if (classified) return classified;
   if (
     (event.type === 'error' || event.reason === 'length') &&
     isContextOverflow(message, contextWindow)
   )
     return 'overflow';
-  if (event.type === 'error' && isRetryableError(message, contextWindow, signal))
-    return 'retryable';
-  return event.type === 'error' ? 'permanent' : undefined;
+  if (event.type !== 'error') return undefined;
+  if (status === 413) return 'overflow';
+  if (status !== undefined) {
+    if (status === 429 || (status >= 200 && status < 400))
+      return isRetryableText(message) ? 'retryable' : 'permanent';
+    if (status >= 400 && status < 600)
+      return status === 408 || status === 409 || status >= 500 ? 'retryable' : 'permanent';
+  }
+  return isRetryableError(message) ? 'retryable' : 'permanent';
 }
 
 export function readRetrySettings(
@@ -137,6 +132,7 @@ export function readRetrySettings(
  * Yields one attempt's events, holding events without output until real output arrives. `contextWindow`
  * and `signal` classify the terminal `done` or `error` event, which is passed to `onEnd`. Returning true
  * from `onEnd` drops the attempt: the held events are discarded and the terminal event is not yielded.
+ * `responseStatus` supplies the status of the attempt's last HTTP response, when there was one.
  * Returns true only when the attempt was dropped.
  */
 export async function* attemptStream(
@@ -144,6 +140,7 @@ export async function* attemptStream(
   contextWindow: number,
   signal: AbortSignal | undefined,
   onEnd: (end: AttemptEnd) => boolean | Promise<boolean>,
+  responseStatus?: () => number | undefined,
 ): AsyncGenerator<AssistantMessageEvent, boolean> {
   const pending: AssistantMessageEvent[] = [];
   let output = false;
@@ -153,7 +150,7 @@ export async function* attemptStream(
       const end: AttemptEnd = {
         event,
         output: output || hasOutput(message),
-        failure: failureOf(event, message, contextWindow, signal),
+        failure: failureOf(event, message, contextWindow, signal, responseStatus?.()),
       };
       if (await onEnd(end)) return true;
       if (!output) {
@@ -195,31 +192,44 @@ export function streamWithRetry(
     let delayMs = Math.min(settings.baseDelayMs, settings.maxDelayMs);
     for (;;) {
       signal?.throwIfAborted();
+      let status: number | undefined;
+      async function onResponse(response: ProviderResponse, responseModel: Model<Api>) {
+        status = response.status;
+        await options?.onResponse?.(response, responseModel);
+      }
       const stream = lazyStream(
         model,
-        async () => request({ ...options, maxRetries: 0 }),
+        async () => request({ ...options, maxRetries: 0, onResponse }),
         undefined,
         signal,
       );
-      const dropped = yield* attemptStream(stream, model.contextWindow, signal, async (end) => {
-        const { event } = end;
-        const message = event.type === 'done' ? event.message : event.error;
-        if (end.output || end.failure === 'aborted') return false;
-        if (end.failure === 'overflow' && (await onOverflow?.(message))) return true;
-        if (end.failure === 'retryable' && attempt < settings.maxRetries) {
-          attempt++;
-          const currentDelay = delayMs;
-          delayMs = Math.min(delayMs * 2, settings.maxDelayMs);
-          const detail = sanitizeText(oneLine(message.errorMessage || 'Unknown error'));
-          console.error(
-            `slopq: retry attempt ${attempt}/${settings.maxRetries} in ${currentDelay}ms:`,
-            detail,
-          );
-          await sleep(currentDelay, signal ?? new AbortController().signal);
-          return true;
-        }
-        return false;
-      });
+      const dropped = yield* attemptStream(
+        stream,
+        model.contextWindow,
+        signal,
+        async (end) => {
+          const { event } = end;
+          const message = event.type === 'done' ? event.message : event.error;
+          // The classification is only for this retry decision, not for saved messages.
+          if (event.type === 'error') delete (message as ClassifiedError).failure;
+          if (end.output || end.failure === 'aborted') return false;
+          if (end.failure === 'overflow' && (await onOverflow?.(message))) return true;
+          if (end.failure === 'retryable' && attempt < settings.maxRetries) {
+            attempt++;
+            const currentDelay = delayMs;
+            delayMs = Math.min(delayMs * 2, settings.maxDelayMs);
+            const detail = sanitizeText(oneLine(message.errorMessage || 'Unknown error'));
+            console.error(
+              `slopq: retry attempt ${attempt}/${settings.maxRetries} in ${currentDelay}ms:`,
+              detail,
+            );
+            await sleep(currentDelay, signal ?? new AbortController().signal);
+            return true;
+          }
+          return false;
+        },
+        () => status,
+      );
       if (!dropped) return;
     }
   }

@@ -171,11 +171,12 @@ async function isolated(s: Setup, args: Record<string, unknown> = {}) {
     model: 'faux/faux-1',
     ...args,
   });
-  const [id = '', copyLine = ''] = output.split('\n');
-  assert.match(copyLine, /^clone: \//);
-  const copy = copyLine.slice('clone: '.length);
+  const [id = ''] = output.split('\n');
+  const cwd = loadSession(id).cwd;
+  const copy = git(cwd, ['rev-parse', '--show-toplevel']).trim();
+  assert.ok(output.includes(copy));
   s.sends.length = 0;
-  return { id, copy, cwd: loadSession(id).cwd, output };
+  return { id, copy, cwd, output };
 }
 
 function refOf(copy: string) {

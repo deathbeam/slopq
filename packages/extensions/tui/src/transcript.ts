@@ -1,417 +1,518 @@
-import type { JsonObject, Usage } from '@earendil-works/pi-ai';
-import { contentText } from '@earendil-works/pi-ai/utils/text';
 import {
   type Component,
-  Container,
-  type EditorTheme,
-  getTerminalColorMode,
-  indexedColor,
   Markdown,
-  type MarkdownTheme,
-  mixColors,
-  type RgbColor,
-  rgbColor,
-  Spacer,
   setCapabilityOverrides,
-  styleText,
-  type TerminalColors,
-  Text,
-  type TextStyle,
   truncateToWidth,
+  visibleWidth,
+  wrapTextWithAnsi,
 } from '@earendil-works/pi-tui';
-import { sanitizeText, type SessionEvent, type SessionMessage } from '@slopq/cli';
+import { sanitizeText, type SessionUpdate } from '@slopq/cli';
+import {
+  createTranscript,
+  formatDuration,
+  isTurnBoundary,
+  rowDuration,
+  rowName,
+  senderName,
+  type AnswerItem,
+  type ChatItem,
+  type DividerItem,
+  type RowItem,
+  type UserItem,
+} from '@slopq/cli/transcript';
+
+import { bold, createTheme } from './theme.ts';
 
 // Display link destinations as text, never as terminal actions (even with PI_HYPERLINKS=1).
 setCapabilityOverrides({ hyperlinks: false, images: null });
 
-export const dim = style({ dim: true });
-const bold = style({ bold: true });
-
 type Tone = ReturnType<typeof createTheme>['input'];
+type AgentOf = (id: string) => string | undefined;
 
-type CacheUsage = Pick<Usage, 'input' | 'cacheRead' | 'cacheWrite'>;
+const MARGIN_X = 1;
+const TICK_MS = 160;
+const SPINNER = ['◐', '◓', '◑', '◒'] as const;
 
-function toolName(event: { toolName?: string }) {
-  return sanitizeText(event.toolName ?? 'tool');
+type ViewEnv = { theme: ReturnType<typeof createTheme>; agentOf: AgentOf };
+
+function lineText(text: string) {
+  return sanitizeText(text).replace(/\s+/g, ' ').trim();
 }
 
-function style(options: TextStyle) {
-  return (text: string) => styleText(text, options, getTerminalColorMode());
+function cleanText(text: string) {
+  return sanitizeText(text).replaceAll('\u2028', '\n').replaceAll('\u2029', '\n');
 }
 
-function styleWords(text: string, tone: Tone) {
-  return text.replace(/\S+/g, (word) => tone.fg(bold(word)));
-}
-
-function promptTokens(usage: CacheUsage) {
-  return usage.input + usage.cacheRead + usage.cacheWrite;
-}
-
-function emptyArg(value: unknown) {
-  if (value == null) return true;
-  if (typeof value === 'string') return value.trim() === '';
-  if (Array.isArray(value)) return value.length === 0;
-  return typeof value === 'object' && Object.keys(value).length === 0;
-}
-
-function argText(value: unknown) {
-  return typeof value === 'string' ? value : (JSON.stringify(value) ?? '');
-}
-
-function rgb({ r, g, b }: RgbColor) {
-  return rgbColor(r, g, b);
-}
-
-function createTheme() {
-  // Keep the callbacks held by Text, Markdown and Editor when the palette arrives.
-  const tones: { index: number; ink: TextStyle; fill: TextStyle }[] = [];
-  function tone(index: number) {
-    const ink = { fg: indexedColor(index) },
-      fill: TextStyle = {};
-    tones.push({ index, ink, fill });
-    return {
-      fg: style(ink),
-      bg: style(fill),
-    };
-  }
-  const input = tone(4),
-    accent = input.fg,
-    pending = tone(3);
+function layout(width: number) {
   return {
-    input, // User messages
-    report: tone(5), // Worker reports and command output
-    pending, // Running tools and queued messages
-    success: tone(2),
-    failure: tone(1),
-    editor: {
-      borderColor: accent,
-      selectList: {
-        selectedPrefix: accent,
-        selectedText: accent,
-        description: dim,
-        scrollInfo: dim,
-        noMatch: dim,
-      },
-    } satisfies EditorTheme,
-    markdown: {
-      heading: accent,
-      link: accent,
-      linkUrl: dim,
-      code: pending.fg,
-      codeBlock: (text) => text,
-      codeBlockBorder: dim,
-      quote: dim,
-      quoteBorder: accent,
-      hr: dim,
-      listBullet: accent,
-      bold,
-      italic: style({ italic: true }),
-      strikethrough: style({ strikethrough: true }),
-      underline: style({ underline: true }),
-    } satisfies MarkdownTheme,
-    apply({ palette, background, foreground }: TerminalColors) {
-      if (!palette || !background) return false;
-      const base = rgb(background),
-        text = foreground && rgb(foreground);
-      for (const { index, ink, fill } of tones) {
-        const color = rgb(palette[index]);
-        ink.fg = text ? mixColors(color, text, 0.5, 'srgb') : color;
-        fill.bg = mixColors(base, color, 0.2, 'srgb');
-      }
-      return true;
-    },
+    wrap: Math.max(1, width - 4),
+    limit: width - 1,
+    margin: ' ',
+    usable: width - 2,
   };
 }
 
-export function errorText(message?: string) {
-  return sanitizeText(message ?? 'unknown error');
+function messageLayout(width: number) {
+  return { indent: ' ', wrap: width - 2, limit: width - 1 };
 }
 
-export class Panel extends Text {
-  private content: () => string;
+function clamp(line: string, limit: number) {
+  return visibleWidth(line) > limit ? truncateToWidth(line, limit, '') : line;
+}
 
-  constructor(tone: Tone, label: string, body: string) {
-    super('', 1, 1, tone.bg);
-    this.content = () => `${styleWords(label, tone)} ${body}`;
-    this.invalidate();
+function cut(text: string, width: number) {
+  return truncateToWidth(lineText(text), width, '…');
+}
+
+function padTinted(line: string, width: number, tone: Tone) {
+  const clean = clamp(line, width);
+  return tone.bg(clean + ' '.repeat(Math.max(0, width - visibleWidth(clean))));
+}
+
+function wrapLines(text: string, width: number) {
+  return text.split('\n').flatMap((raw) => wrapTextWithAnsi(raw, width));
+}
+
+function ownRow(
+  id: string,
+  name: string,
+  text: string,
+  status: 'running' | 'done' | 'failed',
+  extra: Pick<RowItem, 'startedAt' | 'durationMs'> = {},
+): RowItem {
+  return {
+    kind: 'row',
+    id,
+    type: 'notice',
+    status,
+    name,
+    ...(text ? { body: { text } } : {}),
+    preview: text.replace(/\s+/g, ' ').trim(),
+    ...extra,
+  };
+}
+
+class View {
+  item: ChatItem;
+  open = false;
+  frame = 0;
+  elapsed?: number;
+  top = 0;
+  height = 1;
+  markdown?: Markdown;
+  markdownText = '';
+  private lastStatus?: string;
+  private lastStartedAt?: number;
+  private cache?: { key: readonly unknown[]; lines: readonly string[] };
+
+  constructor(item: ChatItem) {
+    this.item = item;
+  }
+
+  get row() {
+    return this.item.kind === 'row' ? this.item : undefined;
+  }
+
+  get closed() {
+    return Boolean(this.row && (!this.row.body || !this.open));
   }
 
   invalidate() {
-    super.invalidate();
-    this.setText(this.content());
-  }
-}
-
-class Detail extends Text {
-  private width?: number;
-  tone?: Tone;
-  name = '';
-  output = '';
-  expanded = false;
-  running = false;
-  failed = false;
-  args?: JsonObject;
-  result?: { text: string; durationMs?: number };
-
-  update(fields: Partial<Detail>) {
-    Object.assign(this, fields);
-    this.invalidate();
+    this.cache = undefined;
+    this.markdown?.invalidate();
   }
 
-  invalidate() {
-    super.invalidate();
-    this.width = undefined;
-  }
-
-  render(width: number) {
-    if (!this.tone) return [];
-    if (width !== this.width) {
-      function clip(line: string) {
-        return sanitizeText(truncateToWidth(line, width - 2, '…'));
+  render(width: number, env: ViewEnv): readonly string[] {
+    const item = this.item;
+    if (item.kind === 'row') {
+      if (item.status !== this.lastStatus) {
+        this.open ||= Boolean(item.body && item.status === 'failed');
+        this.lastStatus = item.status;
       }
-      const state = this.failed ? ' failed' : this.running ? ' …' : '';
-      function preview(text: string) {
-        return sanitizeText(text.replace(/[\n-\r\x85\u2028\u2029].*/s, '…').replaceAll('\t', ' '));
+      if (item.startedAt !== this.lastStartedAt) {
+        this.lastStartedAt = item.startedAt;
+        this.elapsed = item.status === 'running' ? rowDuration(item, Date.now()) : undefined;
       }
-      function multiline(text: string) {
-        return sanitizeText(text.replace(/\r\n|[\n\r\x85\u2028\u2029]/g, '\n')).replaceAll(
-          '\t',
-          ' ',
-        );
-      }
-      const label = (this.expanded ? this.name : preview(this.name)) + state;
-      const entries = Object.entries(this.args ?? {}).filter(([, value]) => !emptyArg(value));
-      const single = entries.length === 1;
-      const args = entries
-        .map(([key, value]) => {
-          if (this.expanded) {
-            return `${single ? '' : `${bold(preview(key))} `}${multiline(argText(value))}`;
-          }
-          const text = preview(argText(value));
-          return single ? text : `${bold(preview(key))} ${text}`;
-        })
-        .join(this.expanded ? '\n' : '  ');
-      const title = [styleWords(label, this.tone), args]
-        .filter(Boolean)
-        .join(this.expanded ? '\n' : ' ');
-      const heading = this.expanded ? title : truncateToWidth(title, width - 2, '…');
-      let output = (this.result?.text || this.output).trimEnd();
-      if (output && !this.expanded) {
-        const lines = output.split('\n', 6);
-        output = lines.slice(0, 5).map(clip).join('\n');
-        if (lines.length > 5) output += `\n${dim('… Ctrl+O to expand')}`;
-      }
-      const ms = this.result?.durationMs;
-      const took = ms !== undefined && Number.isFinite(ms) && `Took ${(ms / 1000).toFixed(1)}s`;
-      this.setText([heading, output, took].filter(Boolean).join('\n\n'));
-      this.setCustomBgFn(this.tone.bg);
-      this.width = width;
     }
-    return super.render(width);
+    const key = viewKey(this, width);
+    const cache = this.cache;
+    if (
+      cache &&
+      cache.key.length === key.length &&
+      cache.key.every((value, index) => Object.is(value, key[index]))
+    )
+      return cache.lines;
+    const lines = drawView(this, width, env);
+    this.cache = { key, lines };
+    return lines;
   }
 }
 
-class ToolGroup {
-  blocks: Detail[] = [];
-  starts = 0;
-  calls = 0;
-
-  block(index: number) {
-    this.blocks[index] ??= new Detail();
-    return this.blocks[index];
-  }
+function markdown(view: View, text: string, env: ViewEnv, report = false) {
+  const options = report ? { bgColor: env.theme.report.bg } : undefined;
+  view.markdown ??= new Markdown('', 0, 0, env.theme.markdown, options);
+  if (view.markdownText === text) return view.markdown;
+  view.markdown.setText(text);
+  view.markdownText = text;
+  return view.markdown;
 }
 
-export class Transcript extends Container {
-  theme = createTheme();
-  tools = new Map<string, ToolGroup>();
-  pending = new Set<Detail>();
-  notices = new Map<string, Detail>();
-  answer?: Markdown;
-  text = '';
-  expanded = false;
-  private latest?: { usage: Usage; contextWindow?: number };
-  private session: CacheUsage = { input: 0, cacheRead: 0, cacheWrite: 0 };
+// Raw inputs only: views compare these before sanitizing or laying out text.
+function viewKey(view: View, width: number): readonly unknown[] {
+  const item = view.item;
+  if (item.kind === 'row')
+    return [
+      width,
+      view.open,
+      view.frame,
+      view.elapsed,
+      item.type,
+      item.status,
+      item.name,
+      item.preview,
+      item.body,
+      item.durationMs,
+      item.startedAt,
+      item.sender?.id,
+      item.sender?.reason,
+    ];
+  if (item.kind === 'user') return [width, item.text, item.sender?.id, item.sender?.reason];
+  return [width, item.text];
+}
+
+function drawView(view: View, width: number, env: ViewEnv): string[] {
+  const item = view.item;
+  if (item.kind === 'row') return drawRow(view, item, width, env);
+  if (item.kind === 'user') return drawUser(view, item, width, env);
+  if (item.kind === 'answer') return drawAnswer(view, item, width, env);
+  return drawDivider(item, width, env);
+}
+
+function rowTone(item: RowItem, theme: ViewEnv['theme']) {
+  if (item.status === 'running' || item.status === 'queued') return theme.pending;
+  if (item.status === 'failed') return theme.failure;
+  return item.type === 'tool' ? theme.success : theme.report;
+}
+
+function rowIcon(item: RowItem, frame: number) {
+  if (item.status === 'failed') return '✗';
+  if (item.type === 'queued') return '○';
+  if (item.status === 'running') return SPINNER[frame % SPINNER.length]!;
+  if (item.type === 'thinking') return '✻';
+  return item.type === 'tool' ? '✓' : 'i';
+}
+
+function drawRow(view: View, item: RowItem, width: number, env: ViewEnv) {
+  const theme = env.theme;
+  const unfinished = item.status === 'running';
+  const tone = rowTone(item, theme);
+  const icon = rowIcon(item, view.frame);
+  const time =
+    item.type === 'queued' ? '' : formatDuration(unfinished ? view.elapsed : item.durationMs);
+  const hasBody = Boolean(item.body);
+  const arrow = hasBody ? (view.open ? '▾' : '▸') : ' ';
+  const { margin, usable } = layout(width);
+  const arrowRight = theme.quiet(arrow);
+  const padded = time.padStart(Math.max(6, visibleWidth(time)));
+  const fitted = [padded, time].find((text) => visibleWidth(text) + 2 <= usable);
+  const right = time && fitted ? `${theme.quiet(fitted)} ${arrowRight}` : arrowRight;
+  const room = usable - visibleWidth(right);
+  const gap = room >= 5 ? 2 : room >= 3 ? 1 : 0;
+  const leftBudget = Math.max(0, room - gap);
+  let left = '';
+  if (leftBudget === 1) left = tone.fg(icon);
+  else if (leftBudget >= 2) {
+    const nameBudget = leftBudget - 2;
+    const name = cut(rowName(item, env.agentOf), Math.max(0, nameBudget));
+    const previewBudget = nameBudget - visibleWidth(name) - 1;
+    const preview =
+      !view.open && name && previewBudget >= 1 ? cut(item.preview, previewBudget) : '';
+    left = `${tone.fg(icon)} ${name ? tone.fg(bold(name)) : ''}${preview ? ` ${theme.quiet(preview)}` : ''}`;
+  }
+  const pad = ' '.repeat(Math.max(0, usable - visibleWidth(left) - visibleWidth(right)));
+  const lines = [`${margin}${left}${pad}${right}`];
+  if (!view.open || !hasBody) return lines;
+  lines.push(...drawBody(item, width, env));
+  return lines;
+}
+
+function drawBody(item: RowItem, width: number, env: ViewEnv) {
+  const { theme } = env;
+  const { margin, limit, wrap: bodyWrap } = layout(width);
+  const pipePrefix = `${margin}${theme.quiet('│')} `;
+  const pipeOnly = `${margin}${theme.quiet('│')}`;
+  const lines: string[] = [];
+  const body = item.body;
+  if (!body) return lines;
+  function add(line: string) {
+    lines.push(clamp(line, limit));
+  }
+  function addText(text: string, paint?: (line: string) => string) {
+    const normalized = cleanText(text).replaceAll('\t', '  ').replace(/\s+$/u, '');
+    if (!normalized) return;
+    for (const raw of normalized.split('\n')) {
+      if (!raw.trim()) {
+        add(pipeOnly);
+        continue;
+      }
+      for (const line of wrapTextWithAnsi(raw, bodyWrap))
+        add(pipePrefix + (paint ? paint(line) : theme.quiet(line)));
+    }
+  }
+
+  if (item.type !== 'tool') {
+    if (body.text) addText(body.text);
+    return lines;
+  }
+  const args = body.args ?? [];
+  if (args.length === 1) addText(args[0]!.text);
+  else if (args.length > 1) {
+    const keyLimit = Math.max(1, Math.floor(bodyWrap / 3));
+    const keys = args.map((arg) => lineText(arg.key));
+    const keyWidth = Math.min(Math.max(...keys.map((key) => visibleWidth(key))), keyLimit);
+    for (let index = 0; index < args.length; index++) {
+      const key = keys[index]!;
+      const value = cleanText(args[index]!.text).replaceAll('\t', '  ').replace(/\s+$/u, '');
+      const available = bodyWrap - keyWidth - 2;
+      const inline =
+        visibleWidth(key) <= keyWidth &&
+        !value.includes('\n') &&
+        available >= 1 &&
+        visibleWidth(value) <= available;
+      if (inline) {
+        add(
+          `${pipePrefix}${bold(key)}${' '.repeat(keyWidth - visibleWidth(key) + 2)}${theme.quiet(value)}`,
+        );
+      } else {
+        add(pipePrefix + bold(cut(key, bodyWrap)));
+        addText(value);
+      }
+    }
+  }
+
+  if (body.output) {
+    if (args.length > 0) add(pipeOnly);
+    add(pipePrefix + bold('output'));
+    addText(body.output, item.status === 'failed' ? theme.failure.fg : undefined);
+  } else if (args.length === 0 && body.text) {
+    addText(body.text);
+  }
+  return lines;
+}
+
+function drawUser(view: View, item: UserItem, width: number, env: ViewEnv) {
+  const { theme } = env;
+  const report = item.sender?.reason !== undefined;
+  const tone = report ? theme.report : theme.input;
+  const { indent, wrap: wrapWidth } = messageLayout(width);
+  const name = cut(
+    senderName(item.sender, env.agentOf).toLowerCase(),
+    Math.max(1, width - indent.length - MARGIN_X),
+  );
+  const text = cleanText(item.text);
+  const lines = [
+    padTinted('', width, tone),
+    padTinted(`${indent}${tone.fg(bold(name))}`, width, tone),
+  ];
+  if (report) {
+    const right = tone.bg(' '.repeat(Math.max(0, width - indent.length - wrapWidth)));
+    const left = tone.bg(indent);
+    for (const line of markdown(view, text.trimEnd(), env, true).render(wrapWidth))
+      lines.push(left + line + right);
+  } else {
+    for (const line of wrapLines(text.replaceAll('\t', '  '), wrapWidth))
+      lines.push(padTinted(`${indent}${line}`, width, tone));
+  }
+  lines.push(padTinted('', width, tone));
+  return lines;
+}
+
+function drawAnswer(view: View, item: AnswerItem, width: number, env: ViewEnv) {
+  const text = cleanText(item.text).trimEnd();
+  const { indent, wrap, limit } = messageLayout(width);
+  return markdown(view, text, env)
+    .render(wrap)
+    .map((line) => clamp(indent + line, limit));
+}
+
+function drawDivider(item: DividerItem, width: number, env: ViewEnv) {
+  const { indent, limit } = messageLayout(width);
+  return [clamp(`${indent}${env.theme.quiet(lineText(item.text))}`, limit)];
+}
+
+export class Transcript implements Component {
+  readonly theme = createTheme();
+  readonly state = createTranscript();
+  onChange?: () => void;
+  private env: ViewEnv;
+  private views = new Map<string, View>();
+  private commandRows: View[] = [];
+  private nextOwnId = 0;
+  private rendered: View[] = [];
+  private frame = 0;
+  private timer?: ReturnType<typeof setInterval>;
+  private viewportTop = 0;
+  private totalLines = 0;
+  private agent: string;
+
+  constructor(senderAgent?: AgentOf, agent = '') {
+    this.env = { theme: this.theme, agentOf: senderAgent ?? (() => undefined) };
+    this.agent = agent;
+  }
 
   get usageStats() {
-    const latest = this.latest;
-    const prompt = latest ? promptTokens(latest.usage) : 0;
-    const sessionPrompt = promptTokens(this.session);
-    return {
-      context:
-        latest && latest.contextWindow
-          ? { tokens: prompt + latest.usage.output, window: latest.contextWindow }
-          : undefined,
-      cache:
-        sessionPrompt > 0 && (this.session.cacheRead > 0 || this.session.cacheWrite > 0)
-          ? this.session.cacheRead / sessionPrompt
-          : undefined,
-      cacheTokens: this.session.cacheRead,
-    };
+    const { context, cache } = this.state.usage;
+    return { context, cache: cache?.ratio, cacheTokens: cache?.tokens ?? 0 };
   }
 
-  add(block: Component) {
-    this.addChild(block);
-    this.addChild(new Spacer());
+  apply(update: SessionUpdate): boolean {
+    return this.state.apply(update);
   }
 
   error(message?: string) {
-    this.add(new Panel(this.theme.failure, 'Error:', errorText(message)));
+    this.commandView(
+      ownRow(`tui-${++this.nextOwnId}`, 'error', message ?? 'Unknown error', 'failed'),
+    );
   }
 
-  settleNotices() {
-    for (const block of this.notices.values())
-      block.update({
-        tone: this.theme.failure,
-        running: false,
-        failed: true,
-        expanded: this.expanded,
+  private commandView(item: RowItem) {
+    const view = new View(item);
+    view.open = true;
+    this.commandRows.push(view);
+  }
+
+  commandPending(command: string) {
+    this.commandRows = [];
+    this.commandView(
+      ownRow(`cmd-${++this.nextOwnId}`, command, '', 'running', { startedAt: Date.now() }),
+    );
+  }
+
+  commandOutput(command: string, output: string, error?: string) {
+    const text = sanitizeText(output).trimEnd();
+    const pending = this.commandRows.find((view) => view.row?.status === 'running');
+    if (!text || !pending) this.commandRows = [];
+    if (text && pending) {
+      const startedAt = pending.row?.startedAt ?? Date.now();
+      pending.item = ownRow(pending.item.id, command, text, 'done', {
+        durationMs: Date.now() - startedAt,
       });
-    this.notices.clear();
+      pending.open = true;
+    } else if (text) {
+      this.commandView(ownRow(`cmd-${++this.nextOwnId}`, command, text, 'done'));
+    }
+    if (error !== undefined)
+      this.commandView(ownRow(`cmd-${++this.nextOwnId}`, 'error', sanitizeText(error), 'failed'));
+  }
+
+  clearCommand() {
+    if (this.commandRows.length === 0) return false;
+    this.commandRows = [];
+    return true;
   }
 
   toggle() {
-    this.expanded = !this.expanded;
-    for (const block of this.children) {
-      if (block instanceof Detail) block.update({ expanded: this.expanded });
-    }
+    const rows = this.collect().filter((view) => view.row?.body);
+    const open = rows.some((view) => !view.open);
+    for (const row of rows) row.open = open;
   }
 
-  // Each log can run ahead of the other. Pair occurrences, not just IDs, within one history.
-  group(id: string) {
-    let group = this.tools.get(id);
-    if (!group) {
-      group = new ToolGroup();
-      this.tools.set(id, group);
-    }
-    return group;
+  invalidate() {
+    for (const view of [...this.views.values(), ...this.commandRows]) view.invalidate();
   }
 
-  event(event: SessionEvent) {
-    if (event.type === 'text_delta') {
-      if (!this.answer) {
-        this.answer = new Markdown('', 1, 0, this.theme.markdown);
-        this.add(this.answer);
-        this.text = '';
-      }
-      this.text += sanitizeText(event.delta);
-      this.answer.setText(this.text.trimEnd());
-      return;
-    }
-    if (event.type !== 'notice') this.answer = undefined;
-    switch (event.type) {
-      case 'user': {
-        const text = sanitizeText(event.text);
-        const report = text.match(/^\[worker [\w-]+ [\w-]+\]/);
-        if (!report) return this.add(new Panel(this.theme.input, '>', text));
-        const block = new Detail();
-        block.update({
-          tone: this.theme.report,
-          name: report[0],
-          output: text.slice(report[0].length).trim(),
-          expanded: this.expanded,
-        });
-        return this.add(block);
-      }
-      case 'tool_execution_start':
-      case 'tool_execution_end': {
-        const group = this.group(event.toolCallId);
-        const running = event.type === 'tool_execution_start';
-        const name = toolName(event);
-        let block = !running && group.blocks.findLast((item) => item.running && item.name === name);
-        if (!block) {
-          block = group.block(group.starts++);
-          this.add(block);
-          if (event.toolCallId && !block.result) this.pending.add(block);
-        }
-        const failed = !running && event.isError;
-        const output = failed ? errorText(event.error) : '';
-        const { failure, pending, success } = this.theme;
-        const tone = running ? pending : failed ? failure : success;
-        block.update({ name, running, failed, tone, output, expanded: this.expanded });
-        break;
-      }
-      case 'error':
-        if (event.runId)
-          for (const { blocks } of this.tools.values())
-            for (const block of blocks)
-              if (block.running)
-                block.update({ running: false, failed: true, tone: this.theme.failure });
-        this.settleNotices();
-        this.error(event.message);
-        break;
-      case 'assistant_end': {
-        if (event.stopReason === 'error' || event.stopReason === 'aborted') this.settleNotices();
-        const { usage } = event;
-        if (!usage || promptTokens(usage) <= 0) break;
-        this.latest = { usage, contextWindow: event.contextWindow };
-        this.session.input += usage.input;
-        this.session.cacheRead += usage.cacheRead;
-        this.session.cacheWrite += usage.cacheWrite;
-        break;
-      }
-      case 'interrupt':
-        this.settleNotices();
-        this.add(new Text(dim('[interrupted]'), 1, 0));
-        break;
-      case 'notice': {
-        const title = sanitizeText(event.title);
-        let block = this.notices.get(title);
-        if (event.state !== 'running') this.notices.delete(title);
-        if (!block) {
-          block = new Detail();
-          this.add(block);
-          if (event.state === 'running') this.notices.set(title, block);
-        }
-        block.update({
-          tone: {
-            running: this.theme.pending,
-            done: this.theme.report,
-            failed: this.theme.failure,
-          }[event.state],
-          name: title,
-          args: { text: sanitizeText(event.text) },
-          running: event.state === 'running',
-          failed: event.state === 'failed',
-          expanded: this.expanded,
-        });
-        break;
-      }
-      case 'run_start':
-        this.settleNotices();
-        break;
-      case 'clear':
-        this.settleNotices();
-        this.latest = undefined;
-        this.session = { input: 0, cacheRead: 0, cacheWrite: 0 };
-        for (const { blocks } of this.tools.values()) {
-          for (const block of blocks) {
-            const tone = block.failed ? this.theme.failure : this.theme.success;
-            block.update({ args: undefined, result: undefined, running: false, tone });
-          }
-        }
-        this.tools = new Map();
-        this.pending.clear();
-        this.add(new Text(dim('[cleared]'), 1, 0));
-        break;
-    }
+  setViewport(totalLines: number, terminalRows: number) {
+    this.totalLines = totalLines;
+    this.viewportTop = Math.max(0, totalLines - terminalRows);
+    this.syncTimer();
   }
 
-  message(message: SessionMessage) {
-    if (message.role === 'assistant' && Array.isArray(message.content)) {
-      // Pi saves partial calls on these turns without emitting tool execution events.
-      if (message.stopReason === 'error' || message.stopReason === 'aborted') return;
-      for (const call of message.content) {
-        if (call.type !== 'toolCall') continue;
-        const group = this.group(call.id);
-        group.block(group.calls++).update({ args: call.arguments });
-      }
-    } else if (message.role === 'toolResult') {
-      const group = this.group(message.toolCallId);
-      const block = group.block(Math.max(0, group.calls - 1));
-      const text = sanitizeText(contentText(message.content ?? []));
-      block.update({ result: { text, durationMs: message.durationMs } });
-      this.pending.delete(block);
+  stop() {
+    if (this.timer === undefined) return;
+    clearInterval(this.timer);
+    this.timer = undefined;
+  }
+
+  tick(now = Date.now()) {
+    const frame = ++this.frame;
+    let changed = false;
+    for (const view of this.rendered) {
+      const row = this.live(view);
+      if (!row) continue;
+      view.frame = frame;
+      if (row.startedAt !== undefined) view.elapsed = rowDuration(row, now);
+      changed = true;
     }
+    return changed;
+  }
+
+  private live(view: View) {
+    const row = view.row;
+    return row && row.status === 'running' && this.visible(view) ? row : undefined;
+  }
+
+  private visible(view: View) {
+    return (
+      this.totalLines > 0 && view.top + view.height > this.viewportTop && view.top < this.totalLines
+    );
+  }
+
+  private syncTimer() {
+    const live = this.rendered.some((view) => this.live(view));
+    if (live && this.timer === undefined)
+      this.timer = setInterval(() => {
+        if (this.tick()) this.onChange?.();
+      }, TICK_MS);
+    else if (!live) this.stop();
+  }
+
+  private collect(): View[] {
+    const views: View[] = [];
+    const add = (item: ChatItem) => {
+      let view = this.views.get(item.id);
+      if (!view) {
+        view = new View(item);
+        this.views.set(item.id, view);
+      }
+      view.item = item;
+      views.push(view);
+    };
+    for (const item of this.state.items) add(item);
+    for (const view of this.commandRows) views.push(view);
+    return views;
+  }
+
+  private startsTurn(view: View, previous: View | undefined) {
+    const item = view.item;
+    if (item.kind !== 'row' && item.kind !== 'answer') return false;
+    if (item.kind === 'row' && item.type === 'queued') return false;
+    if (this.commandRows.includes(view)) return false;
+    return !previous || isTurnBoundary(previous.item);
+  }
+
+  render(width: number): readonly string[] {
+    const views = this.collect();
+    const lines: string[] = [];
+    const rows: View[] = [];
+    for (let index = 0; index < views.length; index++) {
+      const view = views[index]!;
+      const previous = views[index - 1];
+      if (index > 0 && !(previous!.closed && view.closed)) lines.push('');
+      if (this.agent && this.startsTurn(view, previous)) {
+        const { indent, limit } = messageLayout(width);
+        const name = cut(this.agent.toLowerCase(), Math.max(1, width - indent.length - MARGIN_X));
+        lines.push(clamp(`${indent}${bold(name)}`, limit));
+      }
+      const start = lines.length;
+      const viewLines = view.render(width, this.env);
+      if (view.row) {
+        view.top = start;
+        view.height = viewLines.length;
+        rows.push(view);
+      }
+      for (const line of viewLines) lines.push(line);
+    }
+    this.rendered = rows;
+    return lines;
   }
 }

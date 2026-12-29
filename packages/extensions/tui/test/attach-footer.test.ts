@@ -25,8 +25,7 @@ import {
 } from '../../../../test/support/home.ts';
 import { lines, usage } from '../../../../test/support/transcript-fixture.ts';
 import { createSession, type SessionState } from '../../../cli/src/session.ts';
-import { sessionSubject } from '../../../cli/src/text.ts';
-import { PendingInputs, renderFooter } from '../src/attach.ts';
+import { renderFooter } from '../src/attach.ts';
 import { Transcript } from '../src/transcript.ts';
 
 async function waitFooter(
@@ -34,8 +33,8 @@ async function waitFooter(
   state: SessionState,
   before: number,
 ) {
-  const footer = `${state} · default · faux/faux-1`;
-  await until(() => screen.text().slice(before).includes(footer));
+  const footer = new RegExp(`${state} · (?:[^\n·]+ · )?default · faux/faux-1`);
+  await until(() => footer.test(screen.text().slice(before)));
 }
 
 test('footer percentage colours use the rounded value at every threshold', () => {
@@ -74,10 +73,14 @@ test('footer percentage colours use the rounded value at every threshold', () =>
       },
       theme,
     });
-    const prefix = kind === 'context' ? `ctx ${raw}/100 ` : 'cache 1.2k ';
+    const prefix = kind === 'context' ? `${raw}/100 ` : '1.2k ';
+    const suffix = kind === 'cache' ? ' cached' : '';
     const percent = `\x1b[38;5;${color}m${label}%\x1b[39m`;
-    assert.ok(line.includes(`${prefix}${percent}`), `${kind} ${raw}: ${JSON.stringify(line)}`);
-    assert.ok(plain(line).includes(`${prefix}${label}%`));
+    assert.ok(
+      line.includes(`${prefix}${percent}${suffix}`),
+      `${kind} ${raw}: ${JSON.stringify(line)}`,
+    );
+    assert.ok(plain(line).includes(`${prefix}${label}%${suffix}`));
   }
 });
 
@@ -94,8 +97,7 @@ test('footer sanitizes before colouring and resets colours truncated inside perc
   const text = plain(full);
   assert.ok(text.includes('orchestrator'));
   assert.ok(text.includes('combo/strong:high'));
-  assert.ok(text.includes('ctx 70/100 70%'));
-  assert.ok(text.includes('cache 1.2k 90%'));
+  assert.ok(text.includes('70/100 70% (1.2k 90% cached)'));
   assert.doesNotMatch(text, /secret/);
   assert.doesNotMatch(full, /\x1b\[38;5;1m|\x1b\[3J|\x1b\]/);
   assert.ok(full.includes('\x1b[38;5;2m70%\x1b[39m'));
@@ -109,6 +111,39 @@ test('footer sanitizes before colouring and resets colours truncated inside perc
     assert.ok(line.endsWith('\x1b[0m'), JSON.stringify(line));
     assert.ok(visibleWidth(line) <= width);
   }
+});
+
+test('footer right-aligns the key hints and drops them whole when they do not fit', () => {
+  const theme = new Transcript().theme;
+  const options = {
+    state: 'idle' as const,
+    agent: 'agent',
+    model: 'm',
+    cwd: '/tmp/宽文件夹',
+    usage: { context: { tokens: 70, window: 100 }, cache: 0.9, cacheTokens: 1200 },
+    theme,
+  };
+  const hints = 'Ctrl+C detach · Ctrl+O details';
+  const wide = renderFooter({ ...options, width: 120 });
+  assert.equal(visibleWidth(wide), 120);
+  const plainWide = plain(wide);
+  assert.match(
+    plainWide,
+    /^idle · 70\/100 70% \(1\.2k 90% cached\) · agent · m · \/tmp\/宽文件夹 +Ctrl\+C detach · Ctrl\+O details$/,
+  );
+  const leftText = plainWide.slice(0, plainWide.length - hints.length).trimEnd();
+  const leftWidth = visibleWidth(leftText);
+  const hintsWidth = visibleWidth(hints);
+  const exact = renderFooter({ ...options, width: leftWidth + hintsWidth });
+  assert.equal(visibleWidth(exact), leftWidth + hintsWidth);
+  assert.equal(plain(exact), `${leftText}${hints}`);
+  const narrow = renderFooter({ ...options, width: leftWidth + hintsWidth - 1 });
+  assert.ok(!plain(narrow).includes('Ctrl'));
+  assert.equal(visibleWidth(narrow), leftWidth);
+  const truncated = renderFooter({ ...options, width: leftWidth - 1 });
+  assert.ok(!plain(truncated).includes('Ctrl'));
+  assert.ok(plain(truncated).startsWith('idle · 70/100 70% (1.2k 90% cached)'));
+  assert.ok(visibleWidth(truncated) <= leftWidth - 1);
 });
 
 test('queued previews follow IDs through handoff, crash recovery and clear', async (t) => {
@@ -125,19 +160,14 @@ test('queued previews follow IDs through handoff, crash recovery and clear', asy
   }
   let controller = new AbortController();
   let transcript = new Transcript();
-  let pending = new PendingInputs();
   let finished = Promise.resolve();
   function start() {
     controller = new AbortController();
     transcript = new Transcript();
-    pending = new PendingInputs();
     const current = controller;
     finished = (async () => {
-      for await (const update of slopq.watch(session.id, { signal: current.signal })) {
-        if (update.type === 'event') transcript.event(update.event);
-        else if (update.type === 'message') transcript.message(update.message);
-        else if (update.type === 'queued') pending.set(update.prompts, transcript.theme);
-      }
+      for await (const update of slopq.watch(session.id, { signal: current.signal }))
+        transcript.apply(update);
     })().catch((error) => {
       if (!current.signal.aborted) throw error;
     });
@@ -147,66 +177,62 @@ test('queued previews follow IDs through handoff, crash recovery and clear', asy
     await finished;
   }
   t.after(stop);
-  function rows(width = 120) {
-    return pending
-      .render(width)
-      .map((line) => plain(line).trim())
-      .filter(Boolean);
+  function queuedIds() {
+    return transcript.state.items
+      .filter((item) => item.kind === 'row' && item.type === 'queued')
+      .map((row) => row.id)
+      .sort();
+  }
+  function render(width = 120) {
+    return plain(transcript.render(width).join('\n'));
   }
   const unsafe = 'first\n\x1b]52;c;secret\x07\t\u202e' + 'x'.repeat(100);
   request('b', 'same text');
   request('a', 'same text');
   request('c', unsafe);
   start();
-  await until(() => rows().length === 3);
-  const spaced = pending.render(120).map((line) => plain(line).trim());
-  assert.deepEqual(spaced.slice(0, 4), ['', '… same text', '', '']);
-  assert.equal(spaced.length, 12);
-  assert.deepEqual(rows(), ['… same text', '… same text', `… ${sessionSubject(unsafe)}`]);
-  assert.ok(
-    pending
-      .render(120)
-      .some((line) => line.includes('\x1b[38;5;3m') && plain(line).includes('… same text')),
-  );
+  await until(() => queuedIds().length === 3);
+  assert.deepEqual(queuedIds(), ['queued-a', 'queued-b', 'queued-c']);
+  const raw = transcript.render(120).join('\n');
+  assert.doesNotMatch(raw, /secret|\u202e|\x1b\]52/);
+  assert.match(plain(raw), /same text/);
+  assert.match(plain(raw), /first x+/);
+  assert.ok(raw.includes('\x1b[38;5;3m'));
+  for (const width of [4, 9, 24])
+    assert.ok(transcript.render(width).every((line) => visibleWidth(line) <= width));
   request('a', 'changed in place');
   await sleep(150);
-  assert.deepEqual(rows().slice(0, 2), ['… same text', '… same text']);
-  for (const width of [4, 9, 24])
-    assert.ok(pending.render(width).every((line) => visibleWidth(line) <= width));
-  assert.doesNotMatch(rows().join(''), /secret|\u202e|\x1b\]52/);
+  assert.deepEqual(queuedIds(), ['queued-a', 'queued-b', 'queued-c']);
 
   commit('a', 'same text');
-  await until(() => rows().filter((row) => row === '… same text').length === 1);
+  await until(() => !queuedIds().includes('queued-a'));
   assert.ok(existsSync(h.path(session.id, 'inbox/a')));
   rmSync(h.path(session.id, 'inbox/a'));
   appendFileSync(
     h.path(session.id, 'events.jsonl'),
     lines({ type: 'user', requestId: 'a', text: 'same text' }),
   );
-  await until(() => plain(transcript.render(200).join('\n')).match(/> same text/g)?.length === 1);
+  await until(() =>
+    transcript.state.items.some((item) => item.kind === 'user' && item.text === 'same text'),
+  );
+  assert.deepEqual(queuedIds(), ['queued-b', 'queued-c']);
 
   await stop();
   request('d', 'committed crash');
   commit('d', 'committed crash');
   start();
-  await until(
-    () =>
-      rows().length === 2 &&
-      plain(transcript.render(200).join('\n')).match(/> same text/g)?.length === 1,
-  );
-  assert.deepEqual(rows(), ['… same text', `… ${sessionSubject(unsafe)}`]);
+  await until(() => queuedIds().length === 2);
+  assert.deepEqual(queuedIds(), ['queued-b', 'queued-c']);
+  assert.match(render(), /same text/);
 
   for (const id of h.pending(session.id)) rmSync(h.path(session.id, `inbox/${id}`));
   writeFileSync(h.path(session.id, 'messages.jsonl'), '');
   appendFileSync(h.path(session.id, 'events.jsonl'), lines({ type: 'clear' }));
   await until(
     () =>
-      rows().length === 0 &&
-      pending.render(120).length === 0 &&
-      plain(transcript.render(200).join('\n')).includes('[cleared]'),
+      queuedIds().length === 0 && plain(transcript.render(120).join('\n')).includes('[cleared]'),
   );
-  assert.deepEqual(rows(), []);
-  assert.deepEqual(pending.render(120), []);
+  assert.deepEqual(queuedIds(), []);
 
   request('d', 'after clear');
   appendFileSync(h.path(session.id, 'events.jsonl'), lines({ type: 'interrupt', runId: 'held' }));
@@ -215,18 +241,18 @@ test('queued previews follow IDs through handoff, crash recovery and clear', asy
   writeFileSync(h.path(session.id, 'inbox/null'), 'null');
   symlinkSync('missing-target', h.path(session.id, 'inbox/gone'));
   mkdirSync(h.path(session.id, 'inbox/z-directory'));
-  await until(() => rows().length === 1);
-  assert.deepEqual(rows(), ['… after clear']);
+  await until(() => queuedIds().length === 1);
+  assert.deepEqual(queuedIds(), ['queued-d']);
+  assert.match(render(), /after clear/);
   await sleep(150);
-  assert.deepEqual(rows(), ['… after clear']);
+  assert.deepEqual(queuedIds(), ['queued-d']);
   request('malformed', 'now valid');
-  await until(() => rows().length === 2);
-  assert.deepEqual(rows(), ['… after clear', '… now valid']);
+  await until(() => queuedIds().length === 2);
+  assert.deepEqual(queuedIds(), ['queued-d', 'queued-malformed']);
   rmSync(h.path(session.id, 'inbox/malformed'));
   rmSync(h.path(session.id, 'inbox/d'));
-  await until(() => rows().length === 0 && pending.render(120).length === 0);
-  assert.deepEqual(rows(), []);
-  assert.deepEqual(pending.render(120), []);
+  await until(() => queuedIds().length === 0);
+  assert.deepEqual(queuedIds(), []);
   await stop();
 });
 
@@ -248,7 +274,7 @@ test('PTY footer replays and follows context and the summed session cache rate a
     ),
   );
   const screen = tty(t, env, session.id);
-  await until(() => plain(screen.text()).includes('ctx 60k/200k 30% · cache 0 0%'));
+  await until(() => plain(screen.text()).includes('60k/200k 30% (0 0% cached)'));
 
   appendFileSync(
     log,
@@ -259,17 +285,18 @@ test('PTY footer replays and follows context and the summed session cache rate a
       usage: usage(1000, 24000, 99000, 0),
     }),
   );
-  const stats = 'ctx 124k/200k 62% · cache 99k 66%';
-  await until(() => plain(screen.text()).includes('ctx 124k/200k 62%'));
+  const stats = '124k/200k 62% (99k 66% cached)';
+  await until(() => plain(screen.text()).includes(stats));
   await screen.resize(10, 90);
   assert.ok(screen.frame().includes(stats), screen.frame());
-  assert.ok(screen.frame().indexOf('faux/faux-1') < screen.frame().indexOf('ctx '));
-  assert.ok(screen.frame().indexOf('ctx ') < screen.frame().indexOf('cache '));
-  assert.ok(screen.frame().includes('Ctrl+C detach'), screen.frame());
-  assert.doesNotMatch(screen.frame(), /Ctrl\+O details/);
+  assert.ok(screen.frame().indexOf('idle') < screen.frame().indexOf(stats));
+  assert.ok(screen.frame().indexOf(stats) < screen.frame().indexOf('default'));
+  assert.ok(screen.frame().indexOf('default') < screen.frame().indexOf('faux/faux-1'));
+  assert.doesNotMatch(screen.frame(), /Ctrl\+C detach|Ctrl\+O details/);
 
   await screen.resize(10, 120);
-  assert.ok(screen.frame().includes(`${stats} · Ctrl+C detach · Ctrl+O details`));
+  assert.ok(screen.frame().includes(`${stats} · default · faux/faux-1 · ~`), screen.frame());
+  assert.ok(screen.frame().includes('Ctrl+C detach · Ctrl+O details'), screen.frame());
 
   const before = screen.text().length;
   appendFileSync(
@@ -292,7 +319,7 @@ test('PTY footer replays and follows context and the summed session cache rate a
   appendFileSync(log, lines({ type: 'clear' }));
   await until(() => plain(screen.text().slice(cleared)).includes('[cleared]'));
   await screen.resize(10, 120);
-  assert.doesNotMatch(screen.frame(), /ctx |cache /);
+  assert.doesNotMatch(screen.frame(), /cached|124k/);
   screen.type('\x03');
   await screen.done();
 });
@@ -394,31 +421,31 @@ test('PTY batches sorted sanitized previews into separate transcript entries', a
   const final = ok(['send', id, 'final marker']).trim();
   const queuedIds = [own, external, same, duplicate, report, final].sort();
   assert.deepEqual(h.pending(id), queuedIds);
-  await until(() => {
-    const text = plain(screen.text());
-    return (
-      text.includes('… own queued') &&
-      text.includes('… [worker 1234-5678 stop] report') &&
-      text.includes('… final marker')
-    );
-  });
-  function expected() {
-    return h.pending(id).map((requestId) => {
-      const { text } = JSON.parse(readFileSync(path(id, `inbox/${requestId}`), 'utf8'));
-      return `… ${sessionSubject(text)}`;
-    });
-  }
   function previews(frame: string) {
     return frame
       .split('\n')
       .map((line) => line.trim())
-      .filter((line) => line.startsWith('… '));
+      .filter((line) => line.startsWith('○ you '));
   }
-  await screen.resize(12, 120);
-  assert.deepEqual(previews(screen.frame()), expected());
-  assert.equal(previews(screen.frame()).filter((line) => line === '… same text').length, 2);
+  await until(() => {
+    const text = plain(screen.text());
+    return (
+      text.includes('own queued') &&
+      text.includes('[worker 1234-5678 stop] report') &&
+      text.includes('final marker')
+    );
+  });
+  await screen.resize(60, 120);
+  const ptyPreviews = previews(screen.frame());
+  assert.equal(ptyPreviews.length, 6);
+  assert.ok(ptyPreviews.every((line) => line.includes('you ')));
+  assert.equal(ptyPreviews.filter((line) => line.includes('same text')).length, 2);
+  assert.ok(ptyPreviews.some((line) => line.includes('own queued')));
+  assert.ok(ptyPreviews.some((line) => line.includes('[worker 1234-5678 stop] report')));
+  assert.ok(ptyPreviews.some((line) => line.includes('final marker')));
+  assert.ok(ptyPreviews.some((line) => line.includes('external x')));
   assert.doesNotMatch(screen.rawFrame(), /secret|\u202e|\x1b\]52/);
-  await screen.resize(10, 24);
+  await screen.resize(60, 24);
   assert.ok(
     screen
       .frame()
@@ -436,16 +463,17 @@ test('PTY batches sorted sanitized previews into separate transcript entries', a
   screen.type('\x03');
   await screen.done();
   const reattached = tty(t, env, id);
-  await until(() => plain(reattached.text()).includes('… own queued'));
-  await reattached.resize(12, 120);
-  assert.deepEqual(previews(reattached.frame()), expected());
+  await until(() => plain(reattached.text()).includes('own queued'));
+  await reattached.resize(60, 120);
+  assert.equal(previews(reattached.frame()).length, 6);
 
   rmSync(gate);
   await idle(id);
-  await until(() => plain(reattached.text()).includes('> final marker'));
-  await reattached.resize(12, 121);
+  await until(() => /^\s*final marker\s*$/m.test(plain(reattached.text())));
+  await reattached.resize(60, 121);
   const frame = reattached.frame();
   assert.deepEqual(previews(frame), []);
+  assert.match(plain(frame), /final marker/);
 
   const messages = h.messages(id);
   const users = messages.filter((message) => message.role === 'user');
@@ -469,16 +497,62 @@ test('PTY batches sorted sanitized previews into separate transcript entries', a
     [...queuedIds.map(() => 'user'), 'assistant'],
   );
 
-  const rows = frame.split('\n').map((line) => line.trim());
-  assert.deepEqual(
-    rows.filter((line) => line.startsWith('> ')),
-    ['> tool', '> own queued', '> external', '> same text', '> same text', '> final marker'],
-  );
-  assert.equal(rows.filter((line) => line.includes('[worker 1234-5678 stop]')).length, 1);
-  assert.ok(frame.indexOf('> same text') < frame.indexOf('[worker 1234-5678 stop]'));
-  assert.ok(frame.indexOf('[worker 1234-5678 stop]') < frame.indexOf('> final marker'));
+  const frameText = plain(frame);
+  const usersInOrder = [
+    'tool',
+    'own queued',
+    'external',
+    'same text',
+    'same text',
+    '[worker 1234-5678 stop] report',
+    'final marker',
+  ];
+  let cursor = -1;
+  for (const text of usersInOrder) {
+    const next = frameText.indexOf(text, cursor + 1);
+    assert.ok(next > cursor, `${text} after ${cursor}`);
+    cursor = next;
+  }
+  assert.equal(frameText.split('[worker 1234-5678 stop]').length - 1, 1);
   reattached.type('\x03');
   await reattached.done();
+});
+
+test('PTY shows sender agent names from sessions for reports and parent instructions', async (t) => {
+  const h = localHome(t);
+  const { env, path } = h;
+  const parent = await createSession({
+    agent: 'orchestrator',
+    cwd: env.HOME,
+    model: 'faux/faux-1',
+  });
+  const worker = await createSession({ agent: 'reviewer', cwd: env.HOME }, parent);
+  appendFileSync(
+    path(parent.id, 'events.jsonl'),
+    lines({
+      type: 'user',
+      requestId: 'r',
+      text: 'worker report',
+      sender: { id: worker.id, reason: 'stop' },
+    }),
+  );
+  const parentScreen = await attached(t, env, parent.id);
+  await until(() => plain(parentScreen.text()).includes('reviewer'));
+  assert.match(plain(parentScreen.text()), /reviewer[^]*worker report/);
+  assert.doesNotMatch(parentScreen.frame(), /^ *> worker report/m);
+  parentScreen.type('\x03');
+  await parentScreen.done();
+
+  appendFileSync(
+    path(worker.id, 'events.jsonl'),
+    lines({ type: 'user', requestId: 'i', text: 'parent instruction', sender: { id: parent.id } }),
+  );
+  const workerScreen = await attached(t, env, worker.id);
+  await until(() => plain(workerScreen.text()).includes('orchestrator'));
+  assert.match(plain(workerScreen.text()), /orchestrator[^]*parent instruction/);
+  assert.doesNotMatch(workerScreen.frame(), /^ *> parent instruction/m);
+  workerScreen.type('\x03');
+  await workerScreen.done();
 });
 
 test('PTY footer shows error when a running owner dies', async (t) => {
@@ -515,7 +589,7 @@ test('PTY footer follows a normal run from running back to idle', async (t) => {
   await until(
     () =>
       existsSync(join(env.HOME, 'tool-ready')) &&
-      plain(screen.text().slice(before)).includes('running · default · faux/faux-1'),
+      /running · [^\n]*default · faux\/faux-1/.test(plain(screen.text().slice(before))),
   );
 
   before = screen.text().length;
