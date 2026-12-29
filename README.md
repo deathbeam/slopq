@@ -11,7 +11,9 @@ slopq attach "$id"   # open it as a chat in shell
 slopq gui "$id"      # open it as a chat in browser
 ```
 
-<img width="2557" height="1493" alt="image" src="https://github.com/user-attachments/assets/001739bb-48f4-4a03-9c48-2c5b4ff2a89c" />
+| gui | tui |
+| --- | --- |
+| <img width="2557" height="1493" alt="image" src="https://github.com/user-attachments/assets/001739bb-48f4-4a03-9c48-2c5b4ff2a89c" /> | <img width="2548" height="1479" alt="image" src="https://github.com/user-attachments/assets/155d33cd-c385-4f1d-9525-2c80de1a9682" /> |
 
 ## why
 
