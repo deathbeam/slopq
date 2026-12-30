@@ -1,6 +1,6 @@
 {
   "name": "@slopq/instructions",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "AGENTS.md system prompt section and instructions command",
   "keywords": [
     "slopq-package"

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 import { request as httpRequest, type IncomingHttpHeaders } from 'node:http';
 import type { TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { bin, until } from './home.ts';
+import { bin, localHome, until } from './home.ts';
 
 export interface GuiProcess {
   child: ChildProcess;
@@ -33,6 +34,13 @@ export interface Stream {
   events: SseEvent[];
   closed: Promise<void>;
   close: () => void;
+}
+
+export function writePrompt(h: ReturnType<typeof localHome>, id: string, text: string) {
+  writeFileSync(
+    h.path(id, 'messages.jsonl'),
+    `${JSON.stringify({ role: 'user', content: [{ type: 'text', text }], timestamp: Date.now() })}\n`,
+  );
 }
 
 export async function startGui(

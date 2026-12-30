@@ -3,7 +3,6 @@ import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { join } from 'node:path';
 import test from 'node:test';
-import { setTimeout as sleep } from 'node:timers/promises';
 
 import { slopq } from '@slopq/cli';
 
@@ -194,7 +193,6 @@ test('GET /api/search stops when the request closes and stays usable', async (t)
       resolve();
     }, 10);
   });
-  await sleep(50);
   const response = await request(gui.port, '/api/search?q=marker', {
     headers: { 'x-slopq-token': gui.token },
   });

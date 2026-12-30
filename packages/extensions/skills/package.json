@@ -1,6 +1,6 @@
 {
   "name": "@slopq/skills",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "description": "Skills system prompt section and skills command",
   "keywords": [
     "slopq-package"

@@ -23,6 +23,7 @@ import { slopq } from '@slopq/cli';
 import { listSessions, send, wait } from '../packages/cli/src/runner.ts';
 import { createSession, loadSession, sessionDir } from '../packages/cli/src/session.ts';
 import { Transcript } from '../packages/extensions/tui/src/transcript.ts';
+import { holdDirectoryGate } from './support/attach-helpers.ts';
 import { firstText, holdRunnerLock, home, localHome, until, withEnv } from './support/home.ts';
 import { session, running, rejects } from './support/runner-helpers.ts';
 
@@ -609,27 +610,10 @@ async function errorOf(s: ReturnType<typeof session>, id: string) {
   });
 }
 
-async function holdDirGate(t: TestContext, dir: string) {
-  const holder = cp.spawn('flock', ['-x', dir, 'bash', '-c', 'echo ready; read'], {
-    stdio: ['pipe', 'pipe', 'ignore'],
-  });
-  const closed = once(holder, 'close');
-  await once(holder.stdout, 'data');
-  let released = false;
-  async function release() {
-    if (released) return;
-    released = true;
-    holder.stdin?.end();
-    await Promise.race([closed, sleep(1000).then(() => holder.kill('SIGKILL'))]);
-    await closed;
-  }
-  t.after(release);
-  return { release };
-}
-
 async function blockedOnParent(t: TestContext) {
   const { s, parent } = await parented(t);
-  const gate = await holdDirGate(t, sessionDir(parent.id));
+  const gate = holdDirectoryGate(t, sessionDir(parent.id), s.env.HOME);
+  await until(() => existsSync(gate.ready));
   await send(s.id, 'normal', { id: parent.id });
   await until(() => s.events().some((event) => event.type === 'run_end'));
   const { pid } = running(s.status());
@@ -849,7 +833,8 @@ if (process.argv[3] === 'handover') {
   const deadline = Date.now() + 400;
   while (Date.now() < deadline) {}
 }`);
-  const gate = await holdDirGate(t, sessionDir(parent.id));
+  const gate = holdDirectoryGate(t, sessionDir(parent.id), s.env.HOME);
+  await until(() => existsSync(gate.ready));
   await send(s.id, 'normal', { id: parent.id });
   await until(() => s.events().some((event) => event.type === 'run_end'));
   s.hold('fail-now');

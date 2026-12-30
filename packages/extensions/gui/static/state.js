@@ -40,7 +40,7 @@ const listeners = new Set();
 export const store = {
   get: () => state,
   set(update) {
-    const next = typeof update === 'function' ? update(state) : { ...state, ...update };
+    const next = update(state);
     if (next === state) return;
     state = next;
     listeners.forEach((listener) => listener());
@@ -159,12 +159,10 @@ export function applySessionEvent(message) {
       const initialId = prev.initialId;
       selectedId = initialId !== null && rows.has(initialId) ? initialId : firstRoot(rows);
     }
-    const changed = selectedId !== prev.selectedId;
     return {
       ...prev,
-      liveState: changed ? null : liveState,
+      liveState,
       selectedId,
-      ...(changed ? { chat: emptyChat, streamError: null } : {}),
       sessions: { rows, loaded: true },
     };
   });

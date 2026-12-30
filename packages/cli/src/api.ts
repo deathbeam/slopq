@@ -16,6 +16,7 @@ import { type AgentInfo, listAgents, readAgent } from './project.ts';
 import {
   interrupt,
   last,
+  type ListSessionsOptions,
   listSessions,
   readLive,
   readSessionState,
@@ -50,6 +51,7 @@ import {
 const statePollMs = 500;
 
 export type { ExtensionData };
+export type { ListSessionsOptions };
 
 export interface RunOptions extends SessionOptions, SendOptions {
   signal?: AbortSignal;
@@ -61,15 +63,6 @@ export interface InventoryOptions {
 
 export interface PromptOptions extends InventoryOptions {
   agent?: string;
-}
-
-export interface ListSessionsOptions {
-  cwd?: string;
-  state?: readonly SessionState[];
-  parent?: string;
-  after?: number;
-  before?: number;
-  signal?: AbortSignal;
 }
 
 export type { SearchMatch, SearchResult } from './search.ts';
@@ -394,13 +387,16 @@ function resolveDirectory(path: string) {
   }
 }
 
-async function ownSession<T>(
-  session: Session,
+/** Do not use ctx or nextRequest after fn settles; the session lock is released then. */
+export async function withSession<T>(
+  id: string,
+  parentId: string | undefined,
   fn: SessionOperation<T>,
   signal?: AbortSignal,
   runtime?: Awaited<ReturnType<typeof loadRuntime>>,
 ): Promise<T> {
   signal?.throwIfAborted();
+  const session = loadSession(id, parentId);
   const failures: unknown[] = [];
   let result!: T;
   try {
@@ -430,18 +426,6 @@ async function ownSession<T>(
   }
   if (failures.length) throw failures[0];
   return result;
-}
-
-/** Do not use ctx or nextRequest after fn settles; the session lock is released then. */
-export async function withSession<T>(
-  id: string,
-  parentId: string | undefined,
-  fn: SessionOperation<T>,
-  signal?: AbortSignal,
-  runtime?: Awaited<ReturnType<typeof loadRuntime>>,
-): Promise<T> {
-  signal?.throwIfAborted();
-  return ownSession(loadSession(id, parentId), fn, signal, runtime);
 }
 
 export async function clear(id: string, parentId?: string, signal?: AbortSignal): Promise<void> {

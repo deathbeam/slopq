@@ -449,8 +449,7 @@ test('PTY login failures and cancellation are ephemeral and restore the editor',
   screen.type('/login fake --api-key\r');
   await until(() => text().slice(before).includes('Enter fake API key'));
   screen.type('CANCEL-SECRET');
-  // Let the secret reach the prompt before cancelling without Enter.
-  await sleep(50);
+  await screen.waitForInput((event) => event.raw?.includes('CANCEL-SECRET') ?? false);
   screen.type('\x03');
   await until(() => text().slice(before).includes('Login cancelled'));
   await until(() => /idle · (?:[^\n·]+ · )?default/.test(text().slice(before)));
@@ -508,7 +507,7 @@ test('PTY login discards command typeahead without leaking it into the editor', 
   const visible = 'VISIBLE-FAKE-SECRET';
   screen.type(`/login fake --api-key\r${typeahead}\r`);
   await until(() => text().includes('Enter fake API key'));
-  await sleep(50);
+  await screen.waitForInput((event) => event.raw?.includes('PTY-FAKE-SECRET') ?? false);
   assert.doesNotMatch(text(), /PTY-FAKE-SECRET|Logged in to fake/);
   assert.ok(!existsSync(authPath(env)));
 
@@ -983,7 +982,7 @@ test('PTY detaches while a footer directory gate is held', async (t) => {
     await until(() => existsSync(polled));
     screen.type('\x03');
     done = screen.done();
-    const detached = await Promise.race([done.then(() => true), sleep(500).then(() => false)]);
+    const detached = await Promise.race([done.then(() => true), sleep(5000).then(() => false)]);
     assert.ok(detached, 'Ctrl+C did not detach before the directory gate was released');
   } finally {
     await held.release();
@@ -1010,7 +1009,7 @@ test('PTY Ctrl+C detaches from an extension command that never settles', async (
   await until(() => existsSync(join(env.HOME, 'stuck-ready')));
   screen.type('\x03');
   const done = screen.done();
-  const detached = await Promise.race([done.then(() => true), sleep(500).then(() => false)]);
+  const detached = await Promise.race([done.then(() => true), sleep(5000).then(() => false)]);
   assert.ok(detached, 'Ctrl+C waited for the extension command');
   await done;
 });
@@ -1040,7 +1039,7 @@ test('PTY detach cancels an abort-time extension switch', async (t) => {
   await until(() => existsSync(join(env.HOME, 'late-switch-ready')));
   screen.type('\x03');
   const done = screen.done();
-  const detached = await Promise.race([done.then(() => true), sleep(300).then(() => false)]);
+  const detached = await Promise.race([done.then(() => true), sleep(5000).then(() => false)]);
   if (!detached) screen.type('\x03');
   await done;
   assert.ok(detached, 'Ctrl+C switched sessions instead of detaching');

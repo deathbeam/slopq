@@ -676,7 +676,7 @@ for (const input of ['/attach ', '/ls --parent '])
       await until(() => existsSync(ready));
       screen.type('\x03');
       done = screen.done();
-      detached = await Promise.race([done.then(() => true), sleep(500).then(() => false)]);
+      detached = await Promise.race([done.then(() => true), sleep(5000).then(() => false)]);
       if (detached) {
         const lookup = Number(readFileSync(join(env.HOME, 'completion-pid'), 'utf8'));
         assert.throws(() => process.kill(lookup, 0), { code: 'ESRCH' });

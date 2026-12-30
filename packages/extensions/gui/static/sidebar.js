@@ -1,4 +1,10 @@
-import { buildSidebar, formatRelativeTime, groupEntries, stateView } from '/sessions.js';
+import {
+  ancestorIds,
+  buildSidebar,
+  formatRelativeTime,
+  groupEntries,
+  stateView,
+} from '/sessions.js';
 import {
   api,
   closeMobile,
@@ -203,15 +209,7 @@ export function Sidebar() {
   orderRef.current = sidebar.memory;
   useEffect(() => {
     if (selectedId === null) return;
-    const rows = sessions.rows;
-    const parents = [];
-    const seen = new Set();
-    let current = rows.get(selectedId);
-    while (current?.parentId && rows.has(current.parentId) && !seen.has(current.id)) {
-      seen.add(current.id);
-      parents.push(current.parentId);
-      current = rows.get(current.parentId);
-    }
+    const parents = ancestorIds(sessions.rows, selectedId);
     if (parents.length === 0) return;
     setOpenSessions((prev) =>
       parents.every((id) => prev.has(id)) ? prev : new Set([...prev, ...parents]),

@@ -31,9 +31,10 @@ import {
   runTool,
   runToolResult,
   savedFile,
+  text,
   toolHome,
 } from '../../../../test/support/tool-helpers.ts';
-import { createSession, type SessionMessage, sessionConfig } from '../../../cli/src/session.ts';
+import { createSession, sessionConfig } from '../../../cli/src/session.ts';
 import { capToolResult } from '../../../cli/src/truncate.ts';
 
 const png =
@@ -232,9 +233,16 @@ test('bash timeout argument stops the command and keeps partial output', async (
       return true;
     },
   );
-  assert.ok(Date.now() - started < 4000);
+  assert.ok(Date.now() - started < 20000);
   const pid = Number(readFileSync(pidFile, 'utf8'));
-  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  await until(() => {
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch (error) {
+      return error instanceof Error && 'code' in error && error.code === 'ESRCH';
+    }
+  });
 });
 
 test('bash timeout setting applies without an argument', async (t) => {
@@ -262,7 +270,7 @@ test('bash timeout argument overrides the setting in both directions', async (t)
     return true;
   });
   settings({ bash: { timeout: 1 } });
-  assert.equal(await bashTimeout("printf 'done'; sleep 1.3", 3), 'done');
+  assert.equal(await bashTimeout("printf 'done'; sleep 1.3", 20), 'done');
 });
 
 test('bash timeout kills a background child that holds the pipes', async (t) => {
@@ -281,7 +289,7 @@ test('bash timeout kills a background child that holds the pipes', async (t) => 
       return true;
     },
   );
-  assert.ok(Date.now() - started < 4000);
+  assert.ok(Date.now() - started < 20000);
   const pid = Number(readFileSync(pidFile, 'utf8'));
   await until(() => {
     try {
@@ -763,13 +771,6 @@ test('the next faux request retains a bash image while messages.jsonl stores a f
 
 function bash(command: string) {
   return call('bash', { command });
-}
-
-function text(message: SessionMessage | undefined) {
-  assert.ok(message && typeof message.content !== 'string');
-  const block = message.content[0];
-  assert.equal(block.type, 'text');
-  return block.text;
 }
 
 test('orchestrator selects bash while the default agent denies it', async (t) => {

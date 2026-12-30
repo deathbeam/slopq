@@ -1,4 +1,4 @@
-import { chatWindow } from '/chat-window.js';
+import { chatWindow, pageSize } from '/chat-window.js';
 import { clock } from '/clock.js';
 import { createMarkdown, renderMarkdownBlocks } from '/markdown.js';
 import { stateView } from '/sessions.js';
@@ -30,9 +30,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/ho
 
 const md = createMarkdown(MarkdownIt);
 
-const PAGE_ITEMS = 200;
 const PAGE_TRIGGER = 400;
-// shortcut: 200 items fill roughly 6,000px, which no real window reaches; raise PAGE_ITEMS if very tall viewports matter.
+// shortcut: 200 items fill roughly 6,000px, which no real window reaches; raise pageSize if very tall viewports matter.
 
 function shortPath(path) {
   return (path || '').replace(/^\/(?:home|Users)\/[^/]+/, '~');
@@ -40,6 +39,10 @@ function shortPath(path) {
 
 function sessionAgent(sessions, id) {
   return sessions.get(id)?.agent || undefined;
+}
+
+function selectedRow(state) {
+  return state.selectedId === null ? undefined : state.sessions.rows.get(state.selectedId);
 }
 
 let modelsPromise;
@@ -184,7 +187,7 @@ function Message({ item, sessions }) {
 
 function rowState(row) {
   if (!row.status) return null;
-  if (row.type === 'queued') return { icon: 'pending', tone: 'pending', rowTone: 'pending' };
+  if (row.type === 'queued') return { icon: 'pending', tone: 'pending' };
   const failed = row.status === 'failed';
   const unfinished = row.status === 'running';
   const icon = failed
@@ -203,8 +206,7 @@ function rowState(row) {
       : row.type === 'tool' && row.status === 'done'
         ? 'ok'
         : 'neutral';
-  const rowTone = failed || unfinished ? tone : row.status === 'done' ? 'ok' : undefined;
-  return { icon, tone, rowTone };
+  return { icon, tone };
 }
 
 function RowMarker({ row }) {
@@ -328,9 +330,7 @@ function RowBody({ row }) {
 
 function Row({ row, agentOf }) {
   const failed = row.status === 'failed';
-  const state = rowState(row);
   const hasBody = Boolean(row.body);
-  const expandable = hasBody;
   const [open, setOpen] = useState(Boolean(row.body && failed));
   const detailsRef = useRef(null);
   const scrollOpenRef = useRef(false);
@@ -350,11 +350,11 @@ function Row({ row, agentOf }) {
   }, [open]);
   const name = rowName(row, agentOf);
   const line = html`<${Line}
-    tag=${expandable ? 'summary' : 'div'}
+    tag=${hasBody ? 'summary' : 'div'}
     class="transcript-row"
-    data-tone=${state?.rowTone}
+    data-tone=${failed ? 'error' : undefined}
     onClick=${
-      expandable
+      hasBody
         ? () => {
             scrollOpenRef.current = true;
           }
@@ -367,11 +367,11 @@ function Row({ row, agentOf }) {
     <span class="row-trail">
       <${Elapsed} row=${row} />
       <span class="row-arrow">
-        ${expandable ? html`<${Icon} name="arrow" class="chevron" />` : null}
+        ${hasBody ? html`<${Icon} name="arrow" class="chevron" />` : null}
       </span>
     </span>
   </${Line}>`;
-  if (!expandable) return line;
+  if (!hasBody) return line;
   return html`<details
     ref=${detailsRef}
     class="row-details"
@@ -424,16 +424,15 @@ function groupTurns(items, initialBoundary = 'start') {
   return turns;
 }
 
-function Transcript({ id, agent, scrollRef }) {
+function Transcript({ agent, scrollRef }) {
   const all = useStore(store, (state) => state.chat.transcript);
-  const transcript = useMemo(
-    () => all.filter((item) => !(item.kind === 'row' && item.type === 'queued')),
-    [all],
-  );
-  const queued = useMemo(
-    () => all.filter((item) => item.kind === 'row' && item.type === 'queued'),
-    [all],
-  );
+  const [transcript, queued] = useMemo(() => {
+    const transcript = [];
+    const queued = [];
+    for (const item of all)
+      (item.kind === 'row' && item.type === 'queued' ? queued : transcript).push(item);
+    return [transcript, queued];
+  }, [all]);
   const sessions = useStore(store, (state) => state.sessions.rows);
   function agentOf(id) {
     return sessionAgent(sessions, id);
@@ -453,7 +452,7 @@ function Transcript({ id, agent, scrollRef }) {
   function olderId() {
     const items = transcriptRef.current;
     const start = items.length - visibleRef.current.length;
-    return start > 0 ? items[Math.max(0, start - PAGE_ITEMS)].id : null;
+    return start > 0 ? items[Math.max(0, start - pageSize)].id : null;
   }
   function rememberAnchor(node) {
     const viewport = node.getBoundingClientRect();
@@ -478,12 +477,6 @@ function Transcript({ id, agent, scrollRef }) {
     anchor.top = anchor.el.getBoundingClientRect().top;
     return true;
   }
-  useLayoutEffect(() => {
-    anchorRef.current = null;
-    setView((prev) =>
-      prev.following && prev.firstId === null ? prev : { following: true, firstId: null },
-    );
-  }, [id]);
   useLayoutEffect(() => {
     const node = scrollRef.current;
     if (!node) return;
@@ -661,12 +654,10 @@ function CopyButton({ id }) {
 
 function Header() {
   const selectedId = useStore(store, (state) => state.selectedId);
-  const row = useStore(store, (state) =>
-    state.selectedId === null ? undefined : state.sessions.rows.get(state.selectedId),
-  );
+  const row = useStore(store, selectedRow);
   const streamError = useStreamError();
   const prompt = (row?.prompt || '').trim();
-  const base = prompt ? (prompt.length > 100 ? `${prompt.slice(0, 99)}…` : prompt) : 'New session';
+  const base = prompt || 'New session';
   const title = row ? base : streamError ? 'Session unavailable' : base;
   const hasTitle = row ? Boolean(prompt) : Boolean(streamError);
   const agent = row?.agent || 'default';
@@ -698,13 +689,11 @@ function Header() {
 }
 
 function StatusLine() {
-  const rowState = useStore(store, (state) =>
-    state.selectedId === null ? undefined : state.sessions.rows.get(state.selectedId)?.state,
-  );
+  const sessionState = useStore(store, (state) => selectedRow(state)?.state);
   const context = useStore(store, (state) => state.chat.context);
   const cache = useStore(store, (state) => state.chat.cache);
   const streamError = useStreamError();
-  const state = rowState || (streamError ? 'error' : 'idle');
+  const state = sessionState || (streamError ? 'error' : 'idle');
   const info = stateView(state);
   return html`<div class="status-line">
     <span class="row-lead">
@@ -746,9 +735,7 @@ function readPastedImage(file) {
 
 function Composer() {
   const selectedId = useStore(store, (state) => state.selectedId);
-  const rowState = useStore(store, (state) =>
-    state.selectedId === null ? undefined : state.sessions.rows.get(state.selectedId)?.state,
-  );
+  const sessionState = useStore(store, (state) => selectedRow(state)?.state);
   const disconnected = useStore(store, (state) => state.disconnected);
   const commands = useStore(store, (state) => state.commands);
   const sessionError = useStreamError();
@@ -1006,7 +993,7 @@ function Composer() {
           ></textarea>
           <div class="composer-actions">
             ${
-              rowState === 'running'
+              sessionState === 'running'
                 ? html`<${Button} variant="quiet" id="stop-btn" disabled=${blocked} onClick=${stop}
                     >Stop</${Button}
                   >`
@@ -1079,8 +1066,7 @@ function PanelHost({ selectedId }) {
         >Dismiss</${Button}
       >`}
     >
-      <pre class="command-output-text" key=${panel.pending ? 'pending' : 'done'}>
-${panel.pending ? 'Running…' : panel.text}</pre>
+      <pre class="command-output-text">${panel.pending ? 'Running…' : panel.text}</pre>
     </${Panel}>`;
   }
   return html`<${NewPanel} panel=${panel} />`;
@@ -1260,9 +1246,7 @@ function NewPanel({ panel }) {
 
 export function Chat({ scrollRef }) {
   const selectedId = useStore(store, (state) => state.selectedId);
-  const row = useStore(store, (state) =>
-    state.selectedId === null ? undefined : state.sessions.rows.get(state.selectedId),
-  );
+  const row = useStore(store, selectedRow);
   const panel = useStore(store, (state) => state.panel);
   const error = useStreamError();
   if (selectedId === null) {
@@ -1289,12 +1273,7 @@ export function Chat({ scrollRef }) {
       <${DisconnectedBanner} />
     </div>
     <div class="content" id="content">
-      <${Transcript}
-        key=${selectedId}
-        id=${selectedId}
-        agent=${row?.agent || 'default'}
-        scrollRef=${scrollRef}
-      />
+      <${Transcript} key=${selectedId} agent=${row?.agent || 'default'} scrollRef=${scrollRef} />
     </div>
     <${Composer} />`;
 }

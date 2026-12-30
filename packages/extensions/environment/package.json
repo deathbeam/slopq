@@ -1,6 +1,6 @@
 {
   "name": "@slopq/environment",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "System prompt environment section with cwd, os and date",
   "keywords": [
     "slopq-package"

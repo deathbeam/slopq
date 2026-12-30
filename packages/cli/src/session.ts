@@ -75,7 +75,9 @@ export type SessionStatus = (
   | { state: 'error'; message?: string }
 ) & { owesReport?: true };
 
-export type SessionState = 'idle' | 'running' | 'error' | 'killed' | 'pending' | 'waiting';
+export const sessionStates = ['running', 'pending', 'waiting', 'idle', 'error', 'killed'] as const;
+
+export type SessionState = (typeof sessionStates)[number];
 
 export interface SessionSummary {
   id: string;

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import test from 'node:test';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { stripVTControlCharacters as plain } from 'node:util';
 
 import { getCapabilities, setCapabilities, visibleWidth } from '@earendil-works/pi-tui';
@@ -466,6 +465,7 @@ test('theme mixes one quiet shade from terminal colors and invalidates cached vi
 });
 
 test('parallel tools, late results and reused IDs across clear keep separate rows', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
   const { ok, path } = localHome(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const log = path(id, 'events.jsonl'),
@@ -516,7 +516,7 @@ test('parallel tools, late results and reused IDs across clear keep separate row
   appendFileSync(history, results.slice(50));
   await until(() => /1\.2s/.test(render()) && /1ms/.test(render()));
   const settled = render();
-  await sleep(150);
+  t.mock.timers.tick(1000);
   assert.equal(render(), settled);
   assert.doesNotMatch(settled, /discarded|Took|private|\x07|\x1b\[3J/);
   transcript.toggle();
@@ -931,6 +931,7 @@ test('Ctrl+O opens all rows, opens failed rows by default and closes all when al
 });
 
 test('the timer runs only while an unfinished row is visible and one empty line separates open rows', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
   const transcript = new Transcript();
   let changes = 0;
   transcript.onChange = () => changes++;
@@ -944,16 +945,18 @@ test('the timer runs only while an unfinished row is visible and one empty line 
   } as EventFixture);
   let linesRaw = transcript.render(80);
   transcript.setViewport(linesRaw.length, 24);
-  await until(() => changes > 0, 2000);
+  t.mock.timers.tick(160);
+  assert.ok(changes > 0);
   const first = plain(linesRaw.find((line) => line.includes('bash'))!);
   assert.match(first, /[◐◓◑◒]/);
   assert.match(first, /\d+(?:ms|\.\ds)/);
   transcript.setViewport(linesRaw.length + 100, 24);
   const settled = changes;
-  await sleep(220);
+  t.mock.timers.tick(220);
   assert.equal(changes, settled);
   transcript.setViewport(linesRaw.length, 24);
-  await until(() => changes > settled, 2000);
+  t.mock.timers.tick(160);
+  assert.ok(changes > settled);
   replay(transcript, {
     type: 'tool_execution_end',
     toolCallId: 't',
@@ -963,12 +966,13 @@ test('the timer runs only while an unfinished row is visible and one empty line 
   linesRaw = transcript.render(80);
   transcript.setViewport(linesRaw.length, 24);
   const stopped = changes;
-  await sleep(450);
+  t.mock.timers.tick(450);
   assert.equal(changes, stopped);
   assert.match(plain(linesRaw.find((line) => line.includes('bash'))!), /✓/);
 });
 
 test('a running row above the screen is not ticked and updates once when it finishes', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
   const transcript = new Transcript();
   let changes = 0;
   transcript.onChange = () => changes++;
@@ -992,7 +996,7 @@ test('a running row above the screen is not ticked and updates once when it fini
   const before = linesAt();
   assert.match(plain(before[0]!), /[◐◓◑◒] bash/);
   transcript.setViewport(before.length, 5);
-  await sleep(250);
+  t.mock.timers.tick(250);
   assert.equal(changes, 0);
   assert.deepEqual(linesAt(), before);
   replay(transcript, {
@@ -1005,7 +1009,7 @@ test('a running row above the screen is not ticked and updates once when it fini
   assert.match(plain(after[0]!), /✓ bash/);
   assert.match(plain(after[0]!), /1\.5s/);
   transcript.setViewport(after.length, 5);
-  await sleep(250);
+  t.mock.timers.tick(250);
   assert.equal(changes, 0);
   assert.deepEqual(linesAt(), after);
 });
@@ -1019,8 +1023,6 @@ test('a queued row in an error session does not start the timer', async (t) => {
   const lines = transcript.render(80);
   assert.match(plain(lines.find((line) => line.includes('waiting'))!), /○ you/);
   transcript.setViewport(lines.length, 24);
-  assert.equal(setInterval.mock.callCount(), 0);
-  await sleep(250);
   assert.equal(setInterval.mock.callCount(), 0);
 });
 

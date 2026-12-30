@@ -18,4 +18,15 @@ if (log && process.argv[2] === 'attach') {
     );
     return result;
   };
+  const stdin = process.stdin;
+  let raw = '';
+  const emit = stdin.emit;
+  stdin.emit = function (this: typeof stdin, event: string | symbol, ...args: unknown[]) {
+    const result = emit.call(this, event, ...args);
+    if (event === 'data') {
+      raw += String(args[0]);
+      appendFileSync(log, `${JSON.stringify({ raw })}\n`);
+    }
+    return result;
+  } as typeof stdin.emit;
 }

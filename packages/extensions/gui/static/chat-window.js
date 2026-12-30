@@ -1,4 +1,6 @@
-export function chatWindow(items, firstId, following, page = 200) {
+export const pageSize = 200;
+
+export function chatWindow(items, firstId, following, page = pageSize) {
   const tail = Math.max(0, items.length - page);
   let start = tail;
   if (firstId) {

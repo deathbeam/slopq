@@ -216,7 +216,11 @@ test('queued previews follow IDs through handoff, kill recovery and clear', asyn
   for (const width of [4, 9, 24])
     assert.ok(transcript.render(width).every((line) => visibleWidth(line) <= width));
   request('a', 'changed in place');
-  await sleep(150);
+  request('probe', 'probe');
+  await until(() => queuedIds().includes('queued-probe'));
+  assert.deepEqual(queuedIds(), ['queued-a', 'queued-b', 'queued-c', 'queued-probe']);
+  rmSync(h.path(session.id, 'inbox/probe'));
+  await until(() => !queuedIds().includes('queued-probe'));
   assert.deepEqual(queuedIds(), ['queued-a', 'queued-b', 'queued-c']);
 
   commit('a', 'same text');
@@ -259,8 +263,6 @@ test('queued previews follow IDs through handoff, kill recovery and clear', asyn
   await until(() => queuedIds().length === 1);
   assert.deepEqual(queuedIds(), ['queued-d']);
   assert.match(render(), /after clear/);
-  await sleep(150);
-  assert.deepEqual(queuedIds(), ['queued-d']);
   request('malformed', 'now valid');
   await until(() => queuedIds().length === 2);
   assert.deepEqual(queuedIds(), ['queued-d', 'queued-malformed']);

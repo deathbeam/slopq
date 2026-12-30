@@ -53,6 +53,15 @@ type StateRow = { session: Session; state: SessionState; pending: boolean };
 type SessionScope = { root?: string; cwd?: string };
 type OwnerOperation = 'run' | 'wake' | (() => void | Promise<void>);
 
+export interface ListSessionsOptions {
+  cwd?: string;
+  state?: readonly SessionState[];
+  parent?: string;
+  after?: number;
+  before?: number;
+  signal?: AbortSignal;
+}
+
 function inbox(dir: string) {
   return readdirSync(join(dir, 'inbox')).sort();
 }
@@ -168,14 +177,9 @@ async function loadSessions({ root, cwd }: SessionScope, signal?: AbortSignal): 
       if (!isMissing(error)) throw error;
     }
   }
-  const children = new Map<string | undefined, Session[]>();
-  for (const session of sessions.values()) {
-    const parent =
-      session.parentId && sessions.has(session.parentId) ? session.parentId : undefined;
-    const siblings = children.get(parent) ?? [];
-    siblings.push(session);
-    children.set(parent, siblings);
-  }
+  const children = Map.groupBy(sessions.values(), (session) =>
+    session.parentId && sessions.has(session.parentId) ? session.parentId : undefined,
+  );
 
   // Read workers before parents so a report cannot arrive after a parent looks idle.
   const ordered: Session[] = [];
@@ -312,7 +316,7 @@ function fromParent(parentId: string | undefined, sender?: Sender) {
 async function sendReport(session: Session, text: string, reason: string) {
   const parentId = session.parentId;
   if (parentId && existsSync(join(sessionDir(parentId), 'meta.json')))
-    await send(parentId, text, { id: session.id, reason });
+    await send(parentId, capText(text).trimEnd(), { id: session.id, reason });
 }
 
 function writeStatus(dir: string, status: SessionStatus, owesReport: boolean) {
@@ -326,6 +330,11 @@ async function drain(session: Session, dir: string) {
   const emit = createEventWriter(dir);
   const previous = readStatus(dir);
   let owesReport = previous.owesReport === true;
+  function oweReport(status: SessionStatus) {
+    if (owesReport) return;
+    owesReport = true;
+    writeStatus(dir, status, true);
+  }
   if (previous.state === 'running') {
     emit({
       type: 'error',
@@ -370,15 +379,8 @@ async function drain(session: Session, dir: string) {
   }
   for (const id of inbox(dir)) {
     const message = agent.state.messages.find((message) => requestIdOf(message) === id);
-    if (
-      message &&
-      'sender' in message &&
-      fromParent(session.parentId, message.sender as Sender) &&
-      !owesReport
-    ) {
-      owesReport = true;
-      writeStatus(dir, previous, owesReport);
-    }
+    if (message && 'sender' in message && fromParent(session.parentId, message.sender as Sender))
+      oweReport(previous);
     if (message) unlinkSync(path(id));
   }
 
@@ -435,10 +437,7 @@ async function drain(session: Session, dir: string) {
       if (!requestId) throw new Error('Missing request ID');
       const sender = 'sender' in message ? (message.sender as Sender | undefined) : undefined;
       // createAgent's earlier listener has committed this exact ID to messages.jsonl.
-      if (fromParent(session.parentId, sender) && !owesReport) {
-        owesReport = true;
-        writeStatus(dir, readStatus(dir), owesReport);
-      }
+      if (fromParent(session.parentId, sender)) oweReport(readStatus(dir));
       unlinkSync(path(requestId));
       emit({
         type: 'user',
@@ -545,7 +544,7 @@ async function drain(session: Session, dir: string) {
           : reason === 'error'
             ? errorMessage || 'Model failed'
             : '';
-      await sendReport(session, capText(text).trimEnd(), reason);
+      await sendReport(session, text, reason);
       owesReport = false;
     }
   }
@@ -580,7 +579,7 @@ export function removeLive(dir: string) {
 export async function runAsOwner(
   session: Session,
   operation: OwnerOperation,
-  request?: { data: InboxRequest },
+  request?: InboxRequest,
   signal?: AbortSignal,
   handover?: { message: string; blocked: string[] },
 ) {
@@ -599,7 +598,7 @@ export async function runAsOwner(
             return prefix ? Math.max(latest, Number(prefix) + 1) : latest;
           }, Date.now());
           published = `${String(now).padStart(13, '0')}-${randomUUID()}`;
-          writeJsonAtomic(dir, join('inbox', published), request.data);
+          writeJsonAtomic(dir, join('inbox', published), request);
         }
         if (typeof operation === 'function' && inbox(dir).length) throw busy;
         return lock(fd, '-n');
@@ -647,7 +646,7 @@ export async function runAsOwner(
         const message = (error instanceof Error ? error.message : String(error)) || 'Runner failed';
         const parentId = session.parentId;
         // Only the sender that owns the wake sees the spawn error directly.
-        const canReport = parentId !== undefined && !fromParent(parentId, request?.data.sender);
+        const canReport = parentId !== undefined && !fromParent(parentId, request?.sender);
         if (canReport && !owesReport)
           for (const id of blocked)
             try {
@@ -660,7 +659,7 @@ export async function runAsOwner(
         createEventWriter(dir)({ type: 'error', runId, message });
         if (canReport && owesReport) {
           try {
-            await sendReport(session, capText(message).trimEnd(), 'error');
+            await sendReport(session, message, 'error');
             writeStatus(dir, { state: 'error', message }, false);
           } catch {
             // Keep the first error and the debt in the error status if its parent cannot be reached.
@@ -692,7 +691,7 @@ export async function send(id: string, text: string, sender?: Sender, images?: I
   const saved = images?.length
     ? saveImages({ role: 'user', content: images, timestamp: Date.now() }).content
     : undefined;
-  return runAsOwner(session, 'wake', { data: { text, sender, images: saved } });
+  return runAsOwner(session, 'wake', { text, sender, images: saved });
 }
 
 export async function readSessionState(
@@ -724,14 +723,7 @@ export async function listSessions(
     after,
     before,
     signal,
-  }: {
-    cwd?: string;
-    state?: readonly SessionState[];
-    parent?: string;
-    after?: number;
-    before?: number;
-    signal?: AbortSignal;
-  } = {},
+  }: ListSessionsOptions = {},
 ): Promise<SessionSummary[]> {
   const dateFiltered = after !== undefined || before !== undefined;
   const rows = await readSessionStates(

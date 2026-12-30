@@ -1,6 +1,6 @@
 {
   "name": "@slopq/mistral",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Mistral provider with conversation affinity and live models",
   "keywords": [
     "slopq-package"

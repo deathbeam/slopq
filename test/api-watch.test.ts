@@ -127,6 +127,24 @@ function bounded<T>(promise: Promise<T>, label: string, ms = 5000): Promise<T> {
   });
 }
 
+function boundedReal<T>(promise: Promise<T>, label: string, ms = 5000): Promise<T> {
+  const controller = new AbortController();
+  return Promise.race([
+    promise,
+    sleep(ms, undefined, { signal: controller.signal }).then(() => {
+      throw new Error(`Timed out: ${label}`);
+    }),
+  ]).finally(() => controller.abort());
+}
+
+async function realUntil(check: () => boolean, timeout = 5000) {
+  const deadline = performance.now() + timeout;
+  while (!check()) {
+    if (performance.now() >= deadline) assert.fail(`Timed out: ${check}`);
+    await sleep(15);
+  }
+}
+
 function openFdsUnder(dir: string) {
   const root = realpathSync(dir);
   return readdirSync('/proc/self/fd').flatMap((fd) => {
@@ -173,6 +191,42 @@ exec ${JSON.stringify(real)} "$@"
     await until(() => !existsSync(`/proc/${readFileSync(pidFile, 'utf8').trim()}`), 2000);
     await sleep(0);
   };
+}
+
+function probeLockReads(h: ReturnType<typeof localHome>, lockPath: string, name: string) {
+  const real = execFileSync('sh', ['-c', 'command -v flock'], { encoding: 'utf8' }).trim();
+  const bin = join(h.env.HOME, `${name}-bin`);
+  mkdirSync(bin);
+  const started = join(h.env.HOME, `${name}-started`);
+  const nextStarted = join(h.env.HOME, `${name}-next-started`);
+  const release = join(h.env.HOME, `${name}-release`);
+  const checked = join(h.env.HOME, `${name}-checked`);
+  const resume = join(h.env.HOME, `${name}-resume`);
+  const done = join(h.env.HOME, `${name}-done`);
+  writeFileSync(
+    join(bin, 'flock'),
+    `#!/bin/sh
+if test "$1" = "-n" && test "$(readlink /proc/self/fd/3)" = ${JSON.stringify(lockPath)}; then
+  if test -e ${JSON.stringify(started)}; then
+    : > ${JSON.stringify(nextStarted)}
+  else
+    : > ${JSON.stringify(started)}
+  fi
+  while ! test -e ${JSON.stringify(release)}; do sleep 0.01; done
+  ${JSON.stringify(real)} "$@"
+  status=$?
+  if test "$status" = 0; then ${JSON.stringify(real)} -u 3; fi
+  : > ${JSON.stringify(checked)}
+  while ! test -e ${JSON.stringify(resume)}; do sleep 0.01; done
+  : > ${JSON.stringify(done)}
+  exit $status
+fi
+exec ${JSON.stringify(real)} "$@"
+`,
+    { mode: 0o755 },
+  );
+  h.env.PATH = `${bin}:${h.env.PATH}`;
+  return { started, nextStarted, release, checked, resume, done };
 }
 
 test('watch replays events and messages then follows live, yielding state only on change', async (t) => {
@@ -447,34 +501,11 @@ test('watch forgets a state read started before a run_start', async (t) => {
     join(dir, 'status.json'),
     JSON.stringify({ state: 'running', runId: 'old-run', pid: process.pid }),
   );
-  const real = execFileSync('sh', ['-c', 'command -v flock'], { encoding: 'utf8' }).trim();
-  const bin = join(h.env.HOME, 'probe-bin');
-  mkdirSync(bin);
-  const started = join(h.env.HOME, 'probe-started');
-  const release = join(h.env.HOME, 'probe-release');
-  const checked = join(h.env.HOME, 'probe-checked');
-  const resume = join(h.env.HOME, 'probe-resume');
-  writeFileSync(
-    join(bin, 'flock'),
-    `#!/bin/sh
-if test "$1" = "-n" && test "$(readlink /proc/self/fd/3)" = ${JSON.stringify(lockPath)}; then
-  : > ${JSON.stringify(started)}
-  while ! test -e ${JSON.stringify(release)}; do sleep 0.01; done
-  ${JSON.stringify(real)} "$@"
-  status=$?
-  if test "$status" = 0; then ${JSON.stringify(real)} -u 3; fi
-  : > ${JSON.stringify(checked)}
-  while ! test -e ${JSON.stringify(resume)}; do sleep 0.01; done
-  exit $status
-fi
-exec ${JSON.stringify(real)} "$@"
-`,
-    { mode: 0o755 },
-  );
-  h.env.PATH = `${bin}:${h.env.PATH}`;
+  const probe = probeLockReads(h, lockPath, 'run-start');
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const iterator = openWatch(t, createSlopq(), session.id);
-  const pending = bounded(iterator.next(), 'updates after run_start');
-  await until(() => existsSync(started), 2000);
+  const pending = boundedReal(iterator.next(), 'updates after run_start');
+  await realUntil(() => existsSync(probe.started), 5000);
   const runId = 'new-run';
   appendFileSync(events, lines({ type: 'run_start', runId }, { type: 'text_start', id: 'new:0' }));
   writeFileSync(
@@ -485,25 +516,27 @@ exec ${JSON.stringify(real)} "$@"
     join(dir, 'live.json'),
     JSON.stringify({ runId, blocks: [{ id: 'new:0', text: 'new live' }] }),
   );
-  writeFileSync(release, '');
-  await until(() => existsSync(checked), 2000);
-  holdRunnerLock(t, lockPath);
-  writeFileSync(resume, '');
-  const collected: SessionUpdate[] = [];
-  const startedAt = performance.now();
+  t.mock.timers.tick(50);
   const first = await pending;
   assert.ok(!first.done);
-  collected.push(first.value);
+  assert.equal(first.value.type, 'event');
+  assert.equal(first.value.event.type, 'run_start');
+  writeFileSync(probe.release, '');
+  await realUntil(() => existsSync(probe.checked), 5000);
+  holdRunnerLock(t, lockPath);
+  writeFileSync(probe.resume, '');
+  await realUntil(() => existsSync(probe.done), 5000);
+  await sleep(10);
+  const collected: SessionUpdate[] = [first.value];
   while (
     !collected.some((update) => update.type === 'state') ||
     !collected.some((update) => update.type === 'live' && update.blocks.length > 0)
   ) {
-    const next = await bounded(iterator.next(), 'updates after run_start');
+    const next = await boundedReal(iterator.next(), 'updates after run_start');
     assert.ok(!next.done);
     collected.push(next.value);
   }
-  const elapsed = performance.now() - startedAt;
-  await bounded(iterator.return(), 'close watch after run_start');
+  await boundedReal(iterator.return(), 'close watch after run_start');
   const runStartIndex = collected.findIndex(
     (update) => update.type === 'event' && update.event.type === 'run_start',
   );
@@ -512,7 +545,7 @@ exec ${JSON.stringify(real)} "$@"
     collected.slice(runStartIndex + 1).filter((update) => update.type === 'state'),
     [{ type: 'state', state: 'running' }],
   );
-  assert.ok(elapsed < 400, `state after run_start took ${elapsed.toFixed(1)} ms`);
+  assert.ok(existsSync(probe.nextStarted), 'new state read did not start immediately');
 });
 
 test('watch forgets a state read started before a clear', async (t) => {
@@ -520,20 +553,31 @@ test('watch forgets a state read started before a clear', async (t) => {
   const session = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
   const dir = h.path(session.id);
   const events = join(dir, 'events.jsonl');
+  const lockPath = join(dir, 'lock');
+  writeFileSync(lockPath, '');
   writeFileSync(join(dir, 'status.json'), JSON.stringify({ state: 'error', message: 'old' }));
   writeFileSync(events, lines({ type: 'user', requestId: 'old', text: 'old' }));
+  const probe = probeLockReads(h, lockPath, 'clear');
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const iterator = openWatch(t, createSlopq(), session.id);
-  const first = await bounded(iterator.next(), 'first pre-clear event');
+  const first = await boundedReal(iterator.next(), 'first pre-clear event');
   assert.ok(!first.done);
   assert.equal(first.value.type, 'event');
-  // Let the first state read record error while the pass is paused at the event yield.
-  await sleep(50);
-  const runId = 'new-run';
-  holdRunnerLock(t, join(dir, 'lock'));
-  appendFileSync(
-    events,
-    lines({ type: 'clear' }, { type: 'run_start', runId }, { type: 'text_start', id: 'new:0' }),
+  const beforeClear = await boundedReal(iterator.next(), 'first pre-clear state');
+  assert.ok(!beforeClear.done);
+  assert.deepEqual(beforeClear.value, { type: 'state', state: 'error' });
+
+  // Start a state read of the old running session and hold it at its runner lock probe.
+  const clearPending = boundedReal(iterator.next(), 'updates after clear');
+  writeFileSync(
+    join(dir, 'status.json'),
+    JSON.stringify({ state: 'running', runId: 'old-run', pid: process.pid }),
   );
+  t.mock.timers.tick(500);
+  await realUntil(() => existsSync(probe.started), 5000);
+
+  const runId = 'new-run';
+  appendFileSync(events, lines({ type: 'clear' }));
   writeFileSync(
     join(dir, 'status.json'),
     JSON.stringify({ state: 'running', runId, pid: process.pid }),
@@ -542,25 +586,36 @@ test('watch forgets a state read started before a clear', async (t) => {
     join(dir, 'live.json'),
     JSON.stringify({ runId, blocks: [{ id: 'new:0', text: 'new live' }] }),
   );
-  const collected: SessionUpdate[] = [first.value];
-  const started = performance.now();
+  t.mock.timers.tick(50);
+  const clearUpdate = await clearPending;
+  assert.ok(!clearUpdate.done);
+  assert.equal(clearUpdate.value.type, 'event');
+  assert.equal(clearUpdate.value.event.type, 'clear');
+
+  writeFileSync(probe.release, '');
+  await realUntil(() => existsSync(probe.checked), 5000);
+  holdRunnerLock(t, lockPath);
+  writeFileSync(probe.resume, '');
+  await realUntil(() => existsSync(probe.done), 5000);
+  await sleep(10);
+
+  const collected: SessionUpdate[] = [first.value, beforeClear.value, clearUpdate.value];
+  const clearIndex = 2;
   while (
-    !collected.some((update) => update.type === 'state') ||
+    !collected.slice(clearIndex + 1).some((update) => update.type === 'state') ||
     !collected.some((update) => update.type === 'live' && update.blocks.length > 0)
   ) {
-    const next = await bounded(iterator.next(), 'updates after clear');
+    const next = await boundedReal(iterator.next(), 'updates after clear');
     assert.ok(!next.done);
     collected.push(next.value);
   }
-  const elapsed = performance.now() - started;
-  await bounded(iterator.return(), 'close watch after clear');
-  const clearIndex = collected.findIndex(
-    (update) => update.type === 'event' && update.event.type === 'clear',
+  await boundedReal(iterator.return(), 'close watch after clear');
+  const afterClear = collected.slice(clearIndex + 1);
+  assert.deepEqual(
+    afterClear.filter((update) => update.type === 'state'),
+    [{ type: 'state', state: 'running' }],
   );
-  assert.ok(clearIndex >= 0);
-  const stateAfterClear = collected.slice(clearIndex + 1).find((update) => update.type === 'state');
-  assert.deepEqual(stateAfterClear, { type: 'state', state: 'running' });
-  assert.ok(elapsed < 400, `state after clear took ${elapsed.toFixed(1)} ms`);
+  assert.ok(existsSync(probe.nextStarted), 'new state read did not start immediately');
 });
 
 test('watch yields queued prompts only when the uncommitted list changes', async (t) => {
@@ -1009,11 +1064,9 @@ test('watch yields the first state only after a queued prompt', async (t) => {
 test('watch yields the first state on an idle session without waiting for the fallback', async (t) => {
   const h = localHome(t);
   const session = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
-  const started = performance.now();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const w = watcher(t, createSlopq(), session.id);
   await until(() => w.states().length === 1, 2000);
-  const elapsed = performance.now() - started;
-  assert.ok(elapsed < 400, `first state took ${elapsed.toFixed(1)} ms`);
   assert.deepEqual(w.states(), ['idle']);
   await w.stop();
 });

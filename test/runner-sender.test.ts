@@ -3,19 +3,12 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { contentText } from '@earendil-works/pi-ai';
-
 import { createSlopq, type SessionUpdate } from '../packages/cli/src/api.ts';
 import { send } from '../packages/cli/src/runner.ts';
-import { createSession, loadSession, type SessionMessage } from '../packages/cli/src/session.ts';
-import { localHome, until } from './support/home.ts';
+import { createSession, loadSession } from '../packages/cli/src/session.ts';
+import { firstText, localHome, until } from './support/home.ts';
 
 const pi = import.meta.resolve('@earendil-works/pi-ai');
-
-function firstText(message: SessionMessage | undefined) {
-  assert.ok(message && message.role === 'user');
-  return contentText(message.content);
-}
 
 function captureModels(h: ReturnType<typeof localHome>) {
   const log = join(h.env.HOME, 'models.jsonl');

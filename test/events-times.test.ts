@@ -19,74 +19,152 @@ function messagesOf(updates: SessionUpdate[]) {
   return updates.flatMap((update) => (update.type === 'message' ? [update.message] : []));
 }
 
-function slowTextExtension(parts: readonly string[], delayMs: number) {
-  return `import {
-    createAssistantMessageEventStream,
-    fauxAssistantMessage,
-    fauxText,
-  } from ${JSON.stringify(pi)};
-  const timer = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-  const model = {
-    id: 'one',
-    name: 'one',
-    api: 'faux',
-    provider: 'slowtext',
-    baseUrl: 'http://localhost:0',
-    input: ['text'],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    reasoning: false,
-    contextWindow: 1000,
-    maxTokens: 100,
-  };
-  const parts = ${JSON.stringify(parts)};
-  function stream(_model, _context, options) {
-    const stream = createAssistantMessageEventStream();
-    queueMicrotask(async () => {
-      const final = fauxAssistantMessage([fauxText(parts.join(''))], {
-        stopReason: 'stop',
+function scriptedProvider({
+  id,
+  reasoning = false,
+  blocks,
+  gate,
+  error,
+}: {
+  id: string;
+  reasoning?: boolean;
+  blocks: (
+    | { type: 'text'; parts: readonly string[] }
+    | {
+        type: 'thinking';
+        text: string;
+        redacted?: boolean;
+        signature?: string;
+        delayMs?: number;
+      }
+  )[];
+  gate?: string;
+  error?: { message: string; delayMs: number };
+}) {
+  return `import { existsSync } from 'node:fs';
+import {
+  createAssistantMessageEventStream,
+  fauxAssistantMessage,
+  fauxText,
+  fauxThinking,
+} from ${JSON.stringify(pi)};
+const timer = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const model = {
+  id: 'one',
+  name: 'one',
+  api: 'faux',
+  provider: ${JSON.stringify(id)},
+  baseUrl: 'http://localhost:0',
+  input: ['text'],
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  reasoning: ${reasoning},
+  contextWindow: 1000,
+  maxTokens: 100,
+};
+const specs = ${JSON.stringify(blocks)};
+const gate = ${JSON.stringify(gate ?? null)};
+const failure = ${JSON.stringify(error ?? null)};
+const blocks = specs.map((spec) => {
+  if (spec.type === 'text') return fauxText(spec.parts.join(''));
+  const block = fauxThinking(spec.text);
+  if (spec.signature) block.thinkingSignature = spec.signature;
+  if (spec.redacted) block.redacted = true;
+  return block;
+});
+function stream(_model, _context, options) {
+  const stream = createAssistantMessageEventStream();
+  queueMicrotask(async () => {
+    const final = fauxAssistantMessage(blocks, {
+      stopReason: failure ? 'error' : 'stop',
+      ...(failure ? { errorMessage: failure.message } : {}),
+      timestamp: Date.now(),
+    });
+    const partial = { ...final, content: [], stopReason: 'pending' };
+    stream.push({ type: 'start', partial: structuredClone(partial) });
+    function aborted() {
+      const message = {
+        ...partial,
+        stopReason: 'aborted',
+        errorMessage: 'Request was aborted',
         timestamp: Date.now(),
-      });
-      const partial = { ...final, content: [{ type: 'text', text: '' }], stopReason: 'pending' };
-      stream.push({ type: 'start', partial: structuredClone(partial) });
-      stream.push({ type: 'text_start', contentIndex: 0, partial: structuredClone(partial) });
-      for (let index = 0; index < parts.length; index++) {
-        if (options?.signal?.aborted) break;
-        partial.content[0].text += parts[index];
+      };
+      stream.push({ type: 'error', reason: 'aborted', error: message });
+      stream.end(message);
+    }
+    async function waitGate() {
+      while (gate && existsSync(gate) && !options?.signal?.aborted) await timer(10);
+    }
+    for (const [index, spec] of specs.entries()) {
+      if (spec.type === 'thinking') {
+        partial.content.push({ ...blocks[index], thinking: '' });
         stream.push({
-          type: 'text_delta',
-          contentIndex: 0,
-          delta: parts[index],
+          type: 'thinking_start',
+          contentIndex: index,
           partial: structuredClone(partial),
         });
-        if (index < parts.length - 1) await timer(${delayMs});
+        partial.content[index].thinking = spec.text;
+        stream.push({
+          type: 'thinking_delta',
+          contentIndex: index,
+          delta: spec.text,
+          partial: structuredClone(partial),
+        });
+        if (spec.delayMs) await timer(spec.delayMs);
+        if (options?.signal?.aborted) return aborted();
+        stream.push({
+          type: 'thinking_end',
+          contentIndex: index,
+          content: spec.text,
+          partial: structuredClone(partial),
+        });
+      } else {
+        partial.content.push({ ...blocks[index], text: '' });
+        stream.push({
+          type: 'text_start',
+          contentIndex: index,
+          partial: structuredClone(partial),
+        });
+        for (const [partIndex, part] of spec.parts.entries()) {
+          if (options?.signal?.aborted) return aborted();
+          partial.content[index].text += part;
+          stream.push({
+            type: 'text_delta',
+            contentIndex: index,
+            delta: part,
+            partial: structuredClone(partial),
+          });
+          if (partIndex < spec.parts.length - 1) await waitGate();
+          if (options?.signal?.aborted) return aborted();
+        }
+        if (!failure) {
+          stream.push({
+            type: 'text_end',
+            contentIndex: index,
+            content: partial.content[index].text,
+            partial: structuredClone(partial),
+          });
+        }
       }
-      if (options?.signal?.aborted) {
-        const aborted = {
-          ...partial,
-          stopReason: 'aborted',
-          errorMessage: 'Request was aborted',
-          timestamp: Date.now(),
-        };
-        stream.push({ type: 'error', reason: 'aborted', error: aborted });
-        stream.end(aborted);
-        return;
-      }
-      stream.push({
-        type: 'text_end',
-        contentIndex: 0,
-        content: partial.content[0].text,
-        partial: structuredClone(partial),
-      });
-      stream.push({ type: 'done', reason: 'stop', message: final });
+    }
+    if (options?.signal?.aborted) return aborted();
+    if (failure) {
+      await timer(failure.delayMs);
+      if (options?.signal?.aborted) return aborted();
+      stream.push({ type: 'error', reason: 'error', error: final });
       stream.end(final);
-    });
-    return stream;
-  }
-  export default (api) => api.registerProvider({
-    id: 'slowtext',
-    name: 'slowtext',
+      return;
+    }
+    stream.push({ type: 'done', reason: 'stop', message: final });
+    stream.end(final);
+  });
+  return stream;
+}
+export default (api) =>
+  api.registerProvider({
+    id: ${JSON.stringify(id)},
+    name: ${JSON.stringify(id)},
     baseUrl: 'http://localhost:0',
-    auth: { apiKey: { name: 'slowtext', resolve: async () => ({ auth: { apiKey: 'x' } }) } },
+    auth: { apiKey: { name: ${JSON.stringify(id)}, resolve: async () => ({ auth: { apiKey: 'x' } }) } },
     models: [model],
     getModels: () => [model],
     stream,
@@ -210,104 +288,15 @@ test('several thinking blocks in one message get their own events and times', as
   const h = localHome(t);
   h.extension(
     'slow.mjs',
-    `import {
-       createAssistantMessageEventStream,
-       fauxAssistantMessage,
-       fauxText,
-       fauxThinking,
-     } from ${JSON.stringify(pi)};
-     const timer = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-     const model = {
-       id: 'one',
-       name: 'one',
-       api: 'faux',
-       provider: 'slow',
-       baseUrl: 'http://localhost:0',
-       input: ['text'],
-       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-       reasoning: true,
-       contextWindow: 1000,
-       maxTokens: 100,
-     };
-     const first = { ...fauxThinking('first thought'), thinkingSignature: 'sig-one' };
-     const second = { ...fauxThinking('second thought'), thinkingSignature: 'sig-two' };
-     function stream() {
-       const stream = createAssistantMessageEventStream();
-       queueMicrotask(async () => {
-         const final = fauxAssistantMessage([first, second, fauxText('answer')], {
-           stopReason: 'stop',
-           timestamp: Date.now(),
-         });
-         const partial = { ...final, content: [], stopReason: 'pending' };
-         stream.push({ type: 'start', partial: structuredClone(partial) });
-         partial.content.push({ type: 'thinking', thinking: '' });
-         stream.push({ type: 'thinking_start', contentIndex: 0, partial: structuredClone(partial) });
-         partial.content[0].thinking = 'first thought';
-         stream.push({
-           type: 'thinking_delta',
-           contentIndex: 0,
-           delta: 'first thought',
-           partial: structuredClone(partial),
-         });
-         await timer(80);
-         stream.push({
-           type: 'thinking_end',
-           contentIndex: 0,
-           content: 'first thought',
-           partial: structuredClone(partial),
-         });
-         partial.content.push({ type: 'thinking', thinking: '' });
-         stream.push({ type: 'thinking_start', contentIndex: 1, partial: structuredClone(partial) });
-         partial.content[1].thinking = 'second thought';
-         stream.push({
-           type: 'thinking_delta',
-           contentIndex: 1,
-           delta: 'second thought',
-           partial: structuredClone(partial),
-         });
-         stream.push({
-           type: 'thinking_end',
-           contentIndex: 1,
-           content: 'second thought',
-           partial: structuredClone(partial),
-         });
-         partial.content.push({ type: 'text', text: '' });
-         stream.push({ type: 'text_start', contentIndex: 2, partial: structuredClone(partial) });
-         partial.content[2].text = 'ans';
-         stream.push({
-           type: 'text_delta',
-           contentIndex: 2,
-           delta: 'ans',
-           partial: structuredClone(partial),
-         });
-         partial.content[2].text = 'answer';
-         stream.push({
-           type: 'text_delta',
-           contentIndex: 2,
-           delta: 'wer',
-           partial: structuredClone(partial),
-         });
-         stream.push({
-           type: 'text_end',
-           contentIndex: 2,
-           content: 'answer',
-           partial: structuredClone(partial),
-         });
-         stream.push({ type: 'done', reason: 'stop', message: final });
-         stream.end(final);
-       });
-       return stream;
-     }
-     export default api => api.registerProvider({
-       id: 'slow',
-       name: 'slow',
-       baseUrl: 'http://localhost:0',
-       auth: { apiKey: { name: 'slow', resolve: async () => ({ auth: { apiKey: 'x' } }) } },
-       models: [model],
-       getModels: () => [model],
-       stream,
-       streamSimple: stream,
-     });`,
+    scriptedProvider({
+      id: 'slow',
+      reasoning: true,
+      blocks: [
+        { type: 'thinking', text: 'first thought', signature: 'sig-one', delayMs: 80 },
+        { type: 'thinking', text: 'second thought', signature: 'sig-two' },
+        { type: 'text', parts: ['ans', 'wer'] },
+      ],
+    }),
   );
   const id = h.ok(['new', '--model', 'slow/one']).trim();
   const state = createTranscript();
@@ -488,96 +477,16 @@ test('redacted and empty thinking blocks emit no thinking events', async (t) => 
   const h = localHome(t);
   h.extension(
     'partial.mjs',
-    `import {
-       createAssistantMessageEventStream,
-       fauxAssistantMessage,
-       fauxText,
-     } from ${JSON.stringify(pi)};
-     const model = {
-       id: 'one',
-       name: 'one',
-       api: 'faux',
-       provider: 'partial',
-       baseUrl: 'http://localhost:0',
-       input: ['text'],
-       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-       reasoning: true,
-       contextWindow: 1000,
-       maxTokens: 100,
-     };
-     function stream() {
-       const stream = createAssistantMessageEventStream();
-       queueMicrotask(async () => {
-         const blocks = [
-           { type: 'thinking', thinking: 'secret', redacted: true },
-           { type: 'thinking', thinking: '   ' },
-           { type: 'thinking', thinking: 'visible' },
-           fauxText('answer'),
-         ];
-         const final = fauxAssistantMessage(blocks, {
-           stopReason: 'stop',
-           timestamp: Date.now(),
-         });
-         const partial = { ...final, content: [], stopReason: 'pending' };
-         stream.push({ type: 'start', partial: structuredClone(partial) });
-         for (let index = 0; index < blocks.length; index++) {
-           const block = blocks[index];
-           if (block.type === 'thinking') {
-             partial.content.push({ ...block, thinking: '' });
-             stream.push({
-               type: 'thinking_start',
-               contentIndex: index,
-               partial: structuredClone(partial),
-             });
-             partial.content[index].thinking = block.thinking;
-             stream.push({
-               type: 'thinking_delta',
-               contentIndex: index,
-               delta: block.thinking,
-               partial: structuredClone(partial),
-             });
-             stream.push({
-               type: 'thinking_end',
-               contentIndex: index,
-               content: block.thinking,
-               partial: structuredClone(partial),
-             });
-           } else {
-             partial.content.push({ type: 'text', text: block.text });
-             stream.push({
-               type: 'text_start',
-               contentIndex: index,
-               partial: structuredClone(partial),
-             });
-             stream.push({
-               type: 'text_delta',
-               contentIndex: index,
-               delta: block.text,
-               partial: structuredClone(partial),
-             });
-             stream.push({
-               type: 'text_end',
-               contentIndex: index,
-               content: block.text,
-               partial: structuredClone(partial),
-             });
-           }
-         }
-         stream.push({ type: 'done', reason: 'stop', message: final });
-         stream.end(final);
-       });
-       return stream;
-     }
-     export default api => api.registerProvider({
-       id: 'partial',
-       name: 'partial',
-       baseUrl: 'http://localhost:0',
-       auth: { apiKey: { name: 'partial', resolve: async () => ({ auth: { apiKey: 'x' } }) } },
-       models: [model],
-       getModels: () => [model],
-       stream,
-       streamSimple: stream,
-     });`,
+    scriptedProvider({
+      id: 'partial',
+      reasoning: true,
+      blocks: [
+        { type: 'thinking', text: 'secret', redacted: true },
+        { type: 'thinking', text: '   ' },
+        { type: 'thinking', text: 'visible' },
+        { type: 'text', parts: ['answer'] },
+      ],
+    }),
   );
   const id = h.ok(['new', '--model', 'partial/one']).trim();
   h.ok(['send', id, 'go']);
@@ -612,9 +521,15 @@ test('redacted and empty thinking blocks emit no thinking events', async (t) => 
 
 test('opening mid-answer shows the live text so far then the saved answer once', async (t) => {
   const h = localHome(t);
+  const gate = join(h.env.HOME, 'answer-gate');
+  writeFileSync(gate, '');
   h.extension(
     'slowtext.mjs',
-    slowTextExtension(['the quick brown fox ', 'jumps over the lazy dog'], 400),
+    scriptedProvider({
+      id: 'slowtext',
+      gate,
+      blocks: [{ type: 'text', parts: ['the quick brown fox ', 'jumps over the lazy dog'] }],
+    }),
   );
   const id = h.ok(['new', '--model', 'slowtext/one']).trim();
   const state = createTranscript();
@@ -641,6 +556,7 @@ test('opening mid-answer shows the live text so far then the saved answer once',
   assert.ok(partial.text.length < answer.length, `partial ${partial.text}`);
   assert.equal(state.items.filter((item) => item.kind === 'answer').length, 1);
 
+  rmSync(gate);
   await h.idle(id);
   await until(() => state.items.some((item) => item.kind === 'answer' && item.text === answer));
   const answers = state.items.filter((item) => item.kind === 'answer');
@@ -662,9 +578,15 @@ test('opening mid-answer shows the live text so far then the saved answer once',
 
 test('interrupt mid-answer clears live blocks and keeps the saved text', async (t) => {
   const h = localHome(t);
+  const gate = join(h.env.HOME, 'interrupt-gate');
+  writeFileSync(gate, '');
   h.extension(
     'slowtext.mjs',
-    slowTextExtension(['the quick brown fox ', 'jumps over the lazy dog'], 1500),
+    scriptedProvider({
+      id: 'slowtext',
+      gate,
+      blocks: [{ type: 'text', parts: ['the quick brown fox ', 'jumps over the lazy dog'] }],
+    }),
   );
   const id = h.ok(['new', '--model', 'slowtext/one']).trim();
   const state = createTranscript();
@@ -708,59 +630,11 @@ test('error mid-answer clears live blocks and keeps the saved text', async (t) =
   const h = localHome(t);
   h.extension(
     'half-error.mjs',
-    `import {
-       createAssistantMessageEventStream,
-       fauxAssistantMessage,
-       fauxText,
-     } from ${JSON.stringify(pi)};
-     const timer = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-     const model = {
-       id: 'one',
-       name: 'one',
-       api: 'faux',
-       provider: 'half',
-       baseUrl: 'http://localhost:0',
-       input: ['text'],
-       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-       reasoning: false,
-       contextWindow: 1000,
-       maxTokens: 100,
-     };
-     function stream() {
-       const stream = createAssistantMessageEventStream();
-       queueMicrotask(async () => {
-         const final = fauxAssistantMessage([fauxText('half answer')], {
-           stopReason: 'error',
-           errorMessage: 'failed midway',
-           timestamp: Date.now(),
-         });
-         const partial = { ...final, content: [], stopReason: 'pending' };
-         stream.push({ type: 'start', partial: structuredClone(partial) });
-         partial.content.push({ type: 'text', text: '' });
-         stream.push({ type: 'text_start', contentIndex: 0, partial: structuredClone(partial) });
-         partial.content[0].text = 'half answer';
-         stream.push({
-           type: 'text_delta',
-           contentIndex: 0,
-           delta: 'half answer',
-           partial: structuredClone(partial),
-         });
-         await timer(250);
-         stream.push({ type: 'error', reason: 'error', error: final });
-         stream.end(final);
-       });
-       return stream;
-     }
-     export default api => api.registerProvider({
-       id: 'half',
-       name: 'half',
-       baseUrl: 'http://localhost:0',
-       auth: { apiKey: { name: 'half', resolve: async () => ({ auth: { apiKey: 'x' } }) } },
-       models: [model],
-       getModels: () => [model],
-       stream,
-       streamSimple: stream,
-     });`,
+    scriptedProvider({
+      id: 'half',
+      blocks: [{ type: 'text', parts: ['half answer'] }],
+      error: { message: 'failed midway', delayMs: 250 },
+    }),
   );
   const id = h.ok(['new', '--model', 'half/one']).trim();
   const state = createTranscript();

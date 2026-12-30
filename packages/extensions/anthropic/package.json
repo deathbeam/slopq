@@ -1,6 +1,6 @@
 {
   "name": "@slopq/anthropic",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Anthropic provider with Claude Code OAuth and billing support",
   "keywords": [
     "slopq-package"

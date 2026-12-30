@@ -90,20 +90,16 @@ function orderIds(previous, known, groupKey, items, compare, idOf) {
   return ordered;
 }
 
-function rootOf(byId, id) {
-  let current = byId.get(id);
-  if (!current) return undefined;
+export function ancestorIds(byId, id) {
+  const ids = [];
   const seen = new Set();
-  while (
-    current.parentId &&
-    current.parentId !== current.id &&
-    byId.has(current.parentId) &&
-    !seen.has(current.id)
-  ) {
+  let current = byId.get(id);
+  while (current?.parentId && byId.has(current.parentId) && !seen.has(current.id)) {
     seen.add(current.id);
+    ids.push(current.parentId);
     current = byId.get(current.parentId);
   }
-  return current.id;
+  return ids;
 }
 
 export function formatRelativeTime(activity, now = Date.now()) {
@@ -164,7 +160,8 @@ export function buildSidebar(
     (session) =>
       !session.parentId || session.parentId === session.id || !byId.has(session.parentId),
   );
-  const selectedRoot = selectedId === null ? undefined : byId.get(rootOf(byId, selectedId));
+  const selectedRoot =
+    selectedId === null ? undefined : byId.get(ancestorIds(byId, selectedId).at(-1) ?? selectedId);
   const effective = new Map();
   function compute(session, visiting = new Set()) {
     if (effective.has(session.id)) return effective.get(session.id);

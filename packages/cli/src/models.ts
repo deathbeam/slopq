@@ -100,6 +100,11 @@ async function writeStore(store: Map<string, Credential>) {
   await rename(tmp, path);
 }
 
+async function withAuthLock<T>(fn: () => Promise<T>, options?: AuthOperationOptions) {
+  await mkdir(stateDir(), { recursive: true, mode: 0o700 });
+  return withFileLock(`${authPath()}.lock`, fn, options);
+}
+
 export class FileCredentialStore implements CredentialStore {
   async read(providerId: string, options?: AuthOperationOptions) {
     return (await readStore(options)).get(providerId);
@@ -115,45 +120,35 @@ export class FileCredentialStore implements CredentialStore {
     fn: (current: Credential | undefined) => Promise<Credential | undefined>,
     options?: AuthOperationOptions,
   ) {
-    await mkdir(stateDir(), { recursive: true, mode: 0o700 });
-    return withFileLock(
-      `${authPath()}.lock`,
-      async () => {
-        const store = await readStore(options);
-        const current = store.get(providerId);
-        const next = await fn(current);
-        if (next === undefined) return current;
-        if (
-          next.type === 'api_key' &&
-          next.key !== undefined &&
-          (typeof next.key !== 'string' || next.key.trim() === '')
-        )
-          throw new Error('API key must not be empty or whitespace-only');
-        if (
-          next.type === 'oauth' &&
-          (typeof next.access !== 'string' ||
-            typeof next.refresh !== 'string' ||
-            !Number.isFinite(next.expires))
-        )
-          throw new Error('Invalid OAuth credential');
-        store.set(providerId, next);
-        await writeStore(store);
-        return next;
-      },
-      options,
-    );
+    return withAuthLock(async () => {
+      const store = await readStore(options);
+      const current = store.get(providerId);
+      const next = await fn(current);
+      if (next === undefined) return current;
+      if (
+        next.type === 'api_key' &&
+        next.key !== undefined &&
+        (typeof next.key !== 'string' || next.key.trim() === '')
+      )
+        throw new Error('API key must not be empty or whitespace-only');
+      if (
+        next.type === 'oauth' &&
+        (typeof next.access !== 'string' ||
+          typeof next.refresh !== 'string' ||
+          !Number.isFinite(next.expires))
+      )
+        throw new Error('Invalid OAuth credential');
+      store.set(providerId, next);
+      await writeStore(store);
+      return next;
+    }, options);
   }
 
   async delete(providerId: string, options?: AuthOperationOptions) {
-    await mkdir(stateDir(), { recursive: true, mode: 0o700 });
-    await withFileLock(
-      `${authPath()}.lock`,
-      async () => {
-        const store = await readStore(options);
-        if (store.delete(providerId)) await writeStore(store);
-      },
-      options,
-    );
+    await withAuthLock(async () => {
+      const store = await readStore(options);
+      if (store.delete(providerId)) await writeStore(store);
+    }, options);
   }
 }
 

@@ -364,17 +364,10 @@ export async function runGui(options: GuiOptions): Promise<void> {
   const extras = new Map<string, SessionRow>();
   function addExtra(id: string) {
     const session = slopq.session(id);
-    const row: SessionRow = {
-      id,
-      ...(session.parentId === undefined ? {} : { parentId: session.parentId }),
-      agent: session.agent,
-      cwd: session.cwd,
-      activity: Date.now(),
-      state: 'idle',
-      prompt: '',
-      model: session.model,
-      thinking: session.thinking,
-    };
+    const row = sessionRow(
+      { ...session, activity: Date.now(), state: 'idle', prompt: '' },
+      session,
+    );
     extras.set(id, row);
     return row;
   }
@@ -413,24 +406,6 @@ export async function runGui(options: GuiOptions): Promise<void> {
   let refreshTimer: NodeJS.Timeout | undefined;
   let searchQueue: Promise<unknown> = Promise.resolve();
   let lastKey: string | undefined;
-  function mergedSessions(sessions: SessionSummary[]) {
-    const merged: SessionSummary[] = [...sessions];
-    const seen = new Set(sessions.map(({ id }) => id));
-    for (const [id, extra] of extras) {
-      if (seen.has(id)) {
-        extras.delete(id);
-        continue;
-      }
-      try {
-        slopq.session(id);
-      } catch {
-        extras.delete(id);
-        continue;
-      }
-      merged.push(extra);
-    }
-    return merged;
-  }
   async function sessionKey() {
     const root = sessionsDir();
     let names: string[];
@@ -462,12 +437,8 @@ export async function runGui(options: GuiOptions): Promise<void> {
     }
     if (key !== undefined && !refreshQueued) lastKey = key;
     const next = new Map<string, SessionRow>();
-    for (const summary of mergedSessions(sessions)) {
-      const extra = extras.get(summary.id);
-      if (extra) {
-        next.set(summary.id, extra);
-        continue;
-      }
+    for (const summary of sessions) {
+      extras.delete(summary.id);
       const previous = sessionRows.get(summary.id);
       let session: Session | undefined;
       if (!previous) {
@@ -481,6 +452,15 @@ export async function runGui(options: GuiOptions): Promise<void> {
         summary.id,
         sessionRow(summary, session ?? { model: previous!.model, thinking: previous!.thinking }),
       );
+    }
+    for (const [id, extra] of extras) {
+      try {
+        slopq.session(id);
+      } catch {
+        extras.delete(id);
+        continue;
+      }
+      next.set(id, extra);
     }
     const upsert: SessionRow[] = [];
     const remove: string[] = [];
@@ -542,6 +522,10 @@ export async function runGui(options: GuiOptions): Promise<void> {
     })();
     return refreshPromise;
   }
+  async function sendAndRefresh(id: string, text: string, images?: Uint8Array[]) {
+    await slopq.send(id, text, images?.length ? { images } : undefined);
+    void requestSessionRefresh();
+  }
   function addSessionClient(res: ServerResponse) {
     const client: SessionClient = { res, needsSnapshot: true };
     sessionClients.add(client);
@@ -558,6 +542,7 @@ export async function runGui(options: GuiOptions): Promise<void> {
     controllers.add(controller);
     let timer: NodeJS.Timeout | undefined;
     let writing: Promise<void> = Promise.resolve();
+    // waitDrain only resolves on a later abort, so closed ends flushes after shutdown already aborted.
     const closed = new Promise<void>((resolve) => {
       function done() {
         resolve();
@@ -724,8 +709,7 @@ export async function runGui(options: GuiOptions): Promise<void> {
       const commandSignal = AbortSignal.any([signal, controller.signal]);
       try {
         if (text.startsWith('//')) {
-          await slopq.send(id, text.slice(1), images?.length ? { images } : undefined);
-          void requestSessionRefresh();
+          await sendAndRefresh(id, text.slice(1), images);
           return { sent: true };
         }
         const result = await executeCommand({
@@ -736,8 +720,7 @@ export async function runGui(options: GuiOptions): Promise<void> {
           text,
         });
         if (result.kind === 'prompt') {
-          await slopq.send(id, text, images?.length ? { images } : undefined);
-          void requestSessionRefresh();
+          await sendAndRefresh(id, text, images);
           return { sent: true };
         }
         let row: SessionRow | undefined;
@@ -774,8 +757,7 @@ export async function runGui(options: GuiOptions): Promise<void> {
       const text = stringField(body.text, 'text');
       const images = decodeImages(body);
       try {
-        await slopq.send(id, text, images?.length ? { images } : undefined);
-        void requestSessionRefresh();
+        await sendAndRefresh(id, text, images);
         return {};
       } catch (error) {
         operationError(error);

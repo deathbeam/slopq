@@ -51,7 +51,7 @@ function bundledAgentsDir() {
 }
 
 function agentSourceDirs(cwd: string): string[] {
-  return [...localAgentDirs(cwd, 'agents'), ...packageAgentDirs(), bundledAgentsDir()];
+  return [...agentDirs(cwd, 'agents'), bundledAgentsDir()];
 }
 
 function readAgentFile(agent: string, path: string) {
@@ -95,11 +95,10 @@ function readAgentFile(agent: string, path: string) {
 }
 
 function walkAgentFiles(dir: string, cache?: WalkCache): string[] {
-  if (!cache) return walkFiles(dir, (name) => name.endsWith('.md'));
-  let paths = cache.get(dir);
+  let paths = cache?.get(dir);
   if (!paths) {
     paths = walkFiles(dir, (name) => name.endsWith('.md'));
-    cache.set(dir, paths);
+    cache?.set(dir, paths);
   }
   return paths;
 }
@@ -138,25 +137,20 @@ function readAgentLayers(agent: string, cwd: string, cache?: WalkCache) {
     if (layer.systemPrompt) return mergeAgentLayers(agent, layers);
   }
   const overlays: AgentLayer[] = [];
-  const bodies: AgentLayer[] = [];
+  let body: AgentLayer | undefined;
   for (const dir of packageAgentDirs()) {
     const path = agentFileInDir(agent, dir, cache);
     if (!path) continue;
     const layer = readAgentFile(agent, path);
-    (layer.systemPrompt ? bodies : overlays).push(layer);
+    if (layer.systemPrompt) body ??= layer;
+    else overlays.push(layer);
   }
-  if (bodies.length) {
-    layers.push(...overlays, bodies[0]);
-    return mergeAgentLayers(agent, layers);
+  if (!body) {
+    const bundled = agentFileInDir(agent, bundledAgentsDir(), cache);
+    if (bundled) body = readAgentFile(agent, bundled);
+    else if (!layers.length) throw new Error(`Unknown agent: ${agent}`);
   }
-  const bundled = agentFileInDir(agent, bundledAgentsDir(), cache);
-  if (bundled) {
-    layers.push(...overlays, readAgentFile(agent, bundled));
-    return mergeAgentLayers(agent, layers);
-  }
-  if (!layers.length) throw new Error(`Unknown agent: ${agent}`);
-  layers.push(...overlays);
-  return mergeAgentLayers(agent, layers);
+  return mergeAgentLayers(agent, body ? [...layers, ...overlays, body] : [...layers, ...overlays]);
 }
 
 /** Directories from the Git root down to `cwd`, or only `cwd` outside a Git worktree. */

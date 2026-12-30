@@ -86,14 +86,17 @@ export function tty(
       ? readFileSync(inputLog, 'utf8')
           .split('\n')
           .filter((line) => line.endsWith('}'))
-          .map((line) => JSON.parse(line) as { key: string; text: string; menu: boolean })
+          .map(
+            (line) =>
+              JSON.parse(line) as { key: string; text: string; menu: boolean; raw?: string },
+          )
       : [];
   }
   async function waitForInput(
-    predicate: (event: { key: string; text: string; menu: boolean }) => boolean,
+    predicate: (event: { key: string; text: string; menu: boolean; raw?: string }) => boolean,
     after = 0,
   ) {
-    let match: { key: string; text: string; menu: boolean } | undefined;
+    let match: { key: string; text: string; menu: boolean; raw?: string } | undefined;
     await until(() => {
       match = inputEvents().slice(after).find(predicate);
       return match !== undefined;

@@ -32,6 +32,7 @@ import {
   type SessionOptions,
   type SessionSummary,
   sessionDir,
+  sessionStates,
 } from '../src/session.ts';
 import { displayPath, sanitizeText, sessionSubject, table } from '../src/text.ts';
 
@@ -150,12 +151,7 @@ function sessionFilterOptions(command: Command, context: CommandContext, { activ
     .addOption(cwdOption(context, 'filter by exact working directory'))
     .addOption(
       new Option('--state <state...>', 'match a session state (repeatable)').choices([
-        'running',
-        'pending',
-        'waiting',
-        'idle',
-        'error',
-        'killed',
+        ...sessionStates,
       ]),
     );
   if (active)
@@ -392,19 +388,13 @@ async function main() {
       .action((id: string) => context.slopq.clear(id, { signal: context.signal }));
   });
 
-  program
-    .command('messages')
-    .description('Print messages as NDJSON')
-    .argument('<id>', 'session ID')
-    .option('--follow', 'keep reading new messages')
-    .action((id, options) => printLog(id, 'messages', options.follow));
-
-  program
-    .command('events')
-    .description('Print events as NDJSON')
-    .argument('<id>', 'session ID')
-    .option('--follow', 'keep reading new events')
-    .action((id, options) => printLog(id, 'events', options.follow));
+  for (const name of ['messages', 'events'] as const)
+    program
+      .command(name)
+      .description(`Print ${name} as NDJSON`)
+      .argument('<id>', 'session ID')
+      .option('--follow', `keep reading new ${name}`)
+      .action((id, options) => printLog(id, name, options.follow));
 
   builtin('agents', (command, context) => {
     command

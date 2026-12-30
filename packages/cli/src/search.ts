@@ -4,7 +4,7 @@ import { contentText } from '@earendil-works/pi-ai/utils/text';
 
 import { isMissing } from './config.ts';
 import { readBatches } from './log.ts';
-import { listSessions } from './runner.ts';
+import { type ListSessionsOptions, listSessions } from './runner.ts';
 import { type SessionMessage, type SessionSummary, sessionDir } from './session.ts';
 import { oneLine, sanitizeText } from './text.ts';
 
@@ -24,8 +24,6 @@ export interface SearchResult extends SessionSummary {
   match: SearchMatch;
   excerpt: string;
 }
-
-type SearchOptions = NonNullable<Parameters<typeof listSessions>[1]>;
 
 function escape(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -81,7 +79,7 @@ async function searchMessages(id: string, regex: RegExp, raw: RegExp, signal?: A
 export async function searchSessions(
   query: string,
   parentId: string | undefined,
-  options: SearchOptions = {},
+  options: ListSessionsOptions = {},
 ): Promise<SearchResult[]> {
   options.signal?.throwIfAborted();
   if (typeof query !== 'string' || !query.trim()) throw new TypeError('Expected search text');
