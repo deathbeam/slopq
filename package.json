@@ -9,10 +9,10 @@
   "type": "module",
   "scripts": {
     "build": "node scripts/build.ts",
-    "check": "tsc --noEmit && oxlint . && oxfmt --check \"**/*.{ts,js,css,html,json}\"",
-    "fix": "oxlint --fix .; oxfmt --write \"**/*.{ts,js,css,html,json}\" && oxlint --fix .",
+    "check": "tsc -b --noEmit . packages/extensions/*/tsconfig.json && oxlint . && oxfmt --check \"**/*.{ts,css,html,json}\"",
+    "fix": "oxlint --fix .; oxfmt --write \"**/*.{ts,css,html,json}\" && oxlint --fix .",
     "pack": "npm run build && for dir in dist/*/; do npm pack \"$dir\" || exit 1; done",
-    "test": "nice node --test --test-reporter=dot \"test/**/*.test.ts\" \"packages/extensions/*/test/**/*.test.{ts,js}\""
+    "test": "nice node --test --test-reporter=dot \"test/**/*.test.ts\" \"packages/extensions/*/test/**/*.test.ts\""
   },
   "devDependencies": {
     "@stylistic/eslint-plugin": "6.1.2",

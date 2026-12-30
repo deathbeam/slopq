@@ -16,7 +16,7 @@ test('every script the GUI loads answers with JavaScript', async (t) => {
   assert.ok(importMap);
   const imports = (JSON.parse(importMap[1]!) as { imports?: Record<string, string> }).imports ?? {};
   const pending = [...page.body.matchAll(scriptPattern)].map((match) => match[1]!);
-  assert.ok(pending.includes('/app.js'));
+  assert.ok(pending.includes('/app.ts'));
   const seen = new Set<string>();
   while (pending.length > 0) {
     const path = pending.pop()!;

@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { chatWindow } from '../static/chat-window.js';
+import { chatWindow } from '../../static/chat-window.ts';
 
 test('chat window follows the tail or pins the first drawn item by id', () => {
   const items = Array.from({ length: 500 }, (_, index) => ({ id: `item-${index}` }));
-  function ids(value) {
+  function ids(value: readonly { id: string }[]) {
     return value.map((item) => item.id);
   }
   assert.deepEqual(ids(chatWindow(items, null, true, 10)), ids(items.slice(-10)));

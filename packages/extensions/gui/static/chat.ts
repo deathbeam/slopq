@@ -1,8 +1,35 @@
-import { chatWindow, pageSize } from '/chat-window.js';
-import { clock } from '/clock.js';
-import { completionBefore, completionRange } from '/completion.js';
-import { createMarkdown, renderMarkdownBlocks } from '/markdown.js';
-import { reasonView, sessionName, stateView } from '/sessions.js';
+import type { CompletionSuggestion, SessionSummary } from '@slopq/cli';
+import {
+  addImage,
+  formatDuration,
+  formatTokens,
+  imagesInText,
+  isTurnBoundary,
+  rowDuration,
+  rowName,
+  senderName,
+  usageMeter,
+} from '@slopq/cli/transcript';
+import type {
+  AnswerItem,
+  CacheUsage,
+  ChatItem,
+  ContextUsage,
+  DividerItem,
+  RowArg,
+  RowItem,
+  UserItem,
+} from '@slopq/cli/transcript';
+import MarkdownIt from 'markdown-it/browser';
+import type { ComponentChild, RefObject } from 'preact';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+
+import { chatWindow, pageSize } from './chat-window.ts';
+import { clock } from './clock.ts';
+import { completionBefore, completionRange } from './completion.ts';
+import { createMarkdown, renderMarkdownBlocks } from './markdown.ts';
+import { reasonView, sessionName, shortPath, stateView } from './sessions.ts';
+import type { AgentInfo, Panel, State } from './state.ts';
 import {
   applySessionEvent,
   api,
@@ -15,50 +42,95 @@ import {
   store,
   token,
   useStore,
-} from '/state.js';
-import {
-  addImage,
-  formatDuration,
-  formatTokens,
-  imagesInText,
-  isTurnBoundary,
-  rowDuration,
-  rowName,
-  senderName,
-} from '/transcript.js';
-import { Button, Creature, Icon, ImageGallery, Line, Marker, html } from '/ui.js';
-import MarkdownIt from '/vendor/markdown-it.js';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+} from './state.ts';
+import { Button, Creature, Icon, ImageGallery, Line, Marker, html } from './ui.ts';
 
 const md = createMarkdown(MarkdownIt);
 
 const PAGE_TRIGGER = 400;
 // shortcut: 200 items fill roughly 6,000px, which no real window reaches; raise pageSize if very tall viewports matter.
 
-function shortPath(path) {
-  return (path || '').replace(/^\/(?:home|Users)\/[^/]+/, '~');
+interface CompletionAnswer {
+  sessionId: string;
+  before: string;
+  prefix: string;
+  items: CompletionSuggestion[];
 }
 
-function sessionAgent(sessions, id) {
+interface MenuItem {
+  label: string;
+  description: string;
+  value: string;
+  prefix: string | null;
+}
+
+interface DraftError {
+  id: string;
+  text: string;
+}
+
+interface CompletionResponse {
+  items?: CompletionSuggestion[];
+  prefix?: string;
+}
+
+interface CommandResponse {
+  sent?: boolean;
+  output?: string;
+  error?: string;
+  sessionId?: string;
+  row?: SessionSummary;
+}
+
+interface NewResponse {
+  id: string;
+  row: SessionSummary;
+}
+
+interface TranscriptView {
+  following: boolean;
+  firstId: string | null;
+}
+
+interface RowGroup {
+  kind: 'rows';
+  key: string;
+  items: RowItem[];
+}
+
+interface ItemGroup {
+  kind: 'item';
+  key: string;
+  item: AnswerItem;
+}
+
+type TurnGroup = RowGroup | ItemGroup;
+
+type Turn =
+  | { kind: 'user'; key: string; item: UserItem }
+  | { kind: 'divider'; key: string; item: DividerItem }
+  | { kind: 'assistant'; key: string; groups: TurnGroup[] };
+
+function sessionAgent(sessions: ReadonlyMap<string, SessionSummary>, id: string) {
   return sessions.get(id)?.agent || undefined;
 }
 
-function selectedRow(state) {
+function selectedRow(state: State) {
   return state.selectedId === null ? undefined : state.sessions.rows.get(state.selectedId);
 }
 
-let modelsPromise;
+let modelsPromise: Promise<string[]> | undefined;
 
-function loadModels() {
+function loadModels(): Promise<string[]> {
   if (!modelsPromise)
-    modelsPromise = api('GET', '/api/models').catch((error) => {
+    modelsPromise = api<string[]>('GET', '/api/models').catch((error) => {
       modelsPromise = undefined;
       throw error;
     });
   return modelsPromise;
 }
 
-function Markdown({ text, class: extra = '' }) {
+function Markdown({ text, class: extra = '' }: { text: string; class?: string }) {
   const blocks = useMemo(() => renderMarkdownBlocks(md, text), [text]);
   return html`<div class=${`markdown ${extra}`.trim()}>
     ${blocks.map(
@@ -72,26 +144,26 @@ function Markdown({ text, class: extra = '' }) {
   </div>`;
 }
 
-function SenderLine({ name }) {
+function SenderLine({ name }: { name: string }) {
   return html`<div class="sender-line">
     <span class="sender-lead"><${Creature} name=${name} /></span>
     <span class="sender">${name}</span>
   </div>`;
 }
 
-function Divider({ item }) {
+function Divider({ item }: { item: DividerItem }) {
   return html`<div class="divider">${item.text}</div>`;
 }
 
-function revealOpen(element, first = element) {
-  if (!element) return;
+function revealOpen(element: Element | null, first: Element | null = element) {
+  if (!element || !first) return;
   const main = element.closest('.main');
   if (!main) return;
   const mainRect = main.getBoundingClientRect();
-  const top = Math.max(mainRect.top, main.querySelector('.topbar').getBoundingClientRect().bottom);
+  const top = Math.max(mainRect.top, main.querySelector('.topbar')!.getBoundingClientRect().bottom);
   const bottom = Math.min(
     mainRect.bottom,
-    main.querySelector('.composer-wrap').getBoundingClientRect().top,
+    main.querySelector('.composer-wrap')!.getBoundingClientRect().top,
   );
   const rect = element.getBoundingClientRect();
   const firstTop = first.getBoundingClientRect().top;
@@ -100,16 +172,23 @@ function revealOpen(element, first = element) {
   else if (firstTop < top) main.scrollTop += firstTop - top;
 }
 
-function Message({ item, sessions }) {
+function Message({
+  item,
+  sessions,
+}: {
+  item: UserItem;
+  sessions: ReadonlyMap<string, SessionSummary>;
+}) {
   const sender = item.sender;
   const report = Boolean(sender);
-  const name = report ? senderName(sender, (id) => sessionAgent(sessions, id)) : '';
-  const linked = report && sessions.has(sender.id);
+  const name = sender ? senderName(sender, (id) => sessionAgent(sessions, id)) : '';
+  const senderId = sender?.id;
+  const linked = Boolean(senderId && sessions.has(senderId));
   const [open, setOpen] = useState(false);
-  const [long, setLong] = useState(null);
-  const ref = useRef(null);
-  const lineRef = useRef(null);
-  const bodyRef = useRef(null);
+  const [long, setLong] = useState<boolean | null>(null);
+  const ref = useRef<HTMLElement>(null);
+  const lineRef = useRef<HTMLElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const scrollOpenRef = useRef(false);
   useLayoutEffect(() => {
     const body = bodyRef.current;
@@ -118,7 +197,7 @@ function Message({ item, sessions }) {
       getComputedStyle(body).getPropertyValue('--message-closed-height'),
     );
     function measure() {
-      setLong(body.scrollHeight > closedHeight);
+      setLong(body!.scrollHeight > closedHeight);
     }
     measure();
     const observer = new ResizeObserver(measure);
@@ -136,7 +215,7 @@ function Message({ item, sessions }) {
   }, [open]);
   const hasText = Boolean(item.text?.trim());
   const clamped = hasText && long !== false && !open;
-  const reason = report ? reasonView(sender.reason) : undefined;
+  const reason = sender ? reasonView(sender.reason) : undefined;
   const trail =
     hasText && long
       ? html`<span class="row-trail"><${Icon} name="arrow" class="chevron" /></span>`
@@ -145,14 +224,14 @@ function Message({ item, sessions }) {
       ${report ? html`<${Creature} name=${name} />` : html`<${Icon} name="player" />`}
     </span>
     <span class="sender">${report ? name : 'You'}</span>
-    ${reason ? html`<${Marker} state=${sender.reason} info=${reason} showLabel=${true} class="sender-reason" />` : null}
+    ${reason ? html`<${Marker} state=${sender?.reason} info=${reason} showLabel=${true} class="sender-reason" />` : null}
     ${trail}`;
   const line = long
     ? html`<button
         type="button"
         ref=${lineRef}
         class="sender-line"
-        title=${sender?.id || undefined}
+        title=${senderId || undefined}
         aria-expanded=${open ? 'true' : 'false'}
         onClick=${() => {
           scrollOpenRef.current = true;
@@ -161,9 +240,7 @@ function Message({ item, sessions }) {
       >
         ${content}
       </button>`
-    : html`<div ref=${lineRef} class="sender-line" title=${sender?.id || undefined}>
-        ${content}
-      </div>`;
+    : html`<div ref=${lineRef} class="sender-line" title=${senderId || undefined}>${content}</div>`;
   return html`<article class="turn user" ref=${ref}>
     <div class="message-sender">
       ${line}
@@ -172,8 +249,8 @@ function Message({ item, sessions }) {
           ? html`<${Button}
               variant="quiet"
               class="sender-action"
-              title=${sender.id}
-              onClick=${() => selectSession(sender.id)}
+              title=${senderId}
+              onClick=${() => senderId && selectSession(senderId)}
               >Open session</${Button}
             >`
           : null
@@ -202,7 +279,7 @@ function Message({ item, sessions }) {
   </article>`;
 }
 
-function rowState(row) {
+function rowState(row: RowItem) {
   if (!row.status) return null;
   if (row.type === 'queued') return { icon: 'pending', tone: 'pending' };
   const failed = row.status === 'failed';
@@ -226,7 +303,7 @@ function rowState(row) {
   return { icon, tone };
 }
 
-function RowMarker({ row }) {
+function RowMarker({ row }: { row: RowItem }) {
   const state = rowState(row);
   if (!state) return null;
   return html`<span class="marker" data-state=${row.status} data-tone=${state.tone}>
@@ -235,11 +312,11 @@ function RowMarker({ row }) {
   </span>`;
 }
 
-function Elapsed({ row }) {
+function Elapsed({ row }: { row: RowItem }) {
   const startedAt = row.startedAt;
   const running =
     row.durationMs === undefined && startedAt !== undefined && row.status === 'running';
-  const ref = useRef(null);
+  const ref = useRef<HTMLSpanElement>(null);
   const [elapsed, setElapsed] = useState('');
   useEffect(() => {
     if (!running) return;
@@ -280,7 +357,7 @@ function Elapsed({ row }) {
   return html`<span class="row-duration" ref=${ref}>${elapsed}</span>`;
 }
 
-function textColumns(text) {
+function textColumns(text: string): number {
   let width = 0;
   for (const char of String(text))
     width +=
@@ -292,14 +369,24 @@ function textColumns(text) {
   return width;
 }
 
-function RowValue({ text = '', format = 'text', tone, class: extra = '' }) {
+function RowValue({
+  text = '',
+  format = 'text',
+  tone,
+  class: extra = '',
+}: {
+  text?: string;
+  format?: RowArg['format'];
+  tone?: string;
+  class?: string;
+}) {
   const className = `row-part-${format === 'pre' ? 'pre' : 'text'} ${extra}`.trim();
   return format === 'pre'
     ? html`<pre class=${className} data-tone=${tone || undefined}>${text}</pre>`
     : html`<div class=${className} data-tone=${tone || undefined}>${text}</div>`;
 }
 
-function RowBody({ row }) {
+function RowBody({ row }: { row: RowItem }) {
   const body = row.body;
   if (!body) return null;
   if (row.type !== 'tool') return body.text ? html`<${RowValue} text=${body.text} />` : null;
@@ -345,13 +432,13 @@ function RowBody({ row }) {
   `;
 }
 
-function Row({ row, agentOf }) {
+function Row({ row, agentOf }: { row: RowItem; agentOf: (id: string) => string | undefined }) {
   const failed = row.status === 'failed';
   const hasBody = Boolean(row.body);
   const [open, setOpen] = useState(Boolean(row.body && failed));
-  const detailsRef = useRef(null);
+  const detailsRef = useRef<HTMLDivElement>(null);
   const scrollOpenRef = useRef(false);
-  const previousFailed = useRef(failed);
+  const previousFailed = useRef<boolean>(failed);
   useEffect(() => {
     if (row.body && failed && !previousFailed.current) setOpen(true);
     previousFailed.current = failed;
@@ -407,9 +494,9 @@ function Row({ row, agentOf }) {
   </div>`;
 }
 
-function groupTurns(items, initialBoundary = 'start') {
-  const turns = [];
-  let assistant = null;
+function groupTurns(items: readonly ChatItem[], initialBoundary = 'start'): Turn[] {
+  const turns: Turn[] = [];
+  let assistant: Extract<Turn, { kind: 'assistant' }> | null = null;
   let boundary = initialBoundary;
   function closeAssistant() {
     if (assistant) {
@@ -421,7 +508,8 @@ function groupTurns(items, initialBoundary = 'start') {
     if (isTurnBoundary(item)) {
       closeAssistant();
       boundary = item.id;
-      turns.push({ kind: item.kind, key: item.id, item });
+      if (item.kind === 'user') turns.push({ kind: 'user', key: item.id, item });
+      else turns.push({ kind: 'divider', key: item.id, item });
       continue;
     }
     if (!assistant) assistant = { kind: 'assistant', key: `assistant-${boundary}`, groups: [] };
@@ -442,42 +530,50 @@ function groupTurns(items, initialBoundary = 'start') {
   return turns;
 }
 
-function Transcript({ agent, scrollRef }) {
+function Transcript({
+  agent,
+  scrollRef,
+}: {
+  agent: string;
+  scrollRef: RefObject<HTMLElement | null>;
+}) {
   const all = useStore(store, (state) => state.chat.transcript);
   const [transcript, queued] = useMemo(() => {
-    const transcript = [];
-    const queued = [];
-    for (const item of all)
-      (item.kind === 'row' && item.type === 'queued' ? queued : transcript).push(item);
+    const transcript: ChatItem[] = [];
+    const queued: RowItem[] = [];
+    for (const item of all) {
+      if (item.kind === 'row' && item.type === 'queued') queued.push(item);
+      else transcript.push(item);
+    }
     return [transcript, queued];
   }, [all]);
   const sessions = useStore(store, (state) => state.sessions.rows);
-  function agentOf(id) {
+  function agentOf(id: string) {
     return sessionAgent(sessions, id);
   }
-  const [view, setView] = useState({ following: true, firstId: null });
-  const transcriptRef = useRef(transcript);
+  const [view, setView] = useState<TranscriptView>({ following: true, firstId: null });
+  const transcriptRef = useRef<readonly ChatItem[]>(transcript);
   transcriptRef.current = transcript;
-  const viewRef = useRef(view);
+  const viewRef = useRef<TranscriptView>(view);
   viewRef.current = view;
-  const anchorRef = useRef(null);
+  const anchorRef = useRef<{ el: Element; top: number } | null>(null);
   const visible = useMemo(
     () => chatWindow(transcript, view.firstId, view.following),
     [transcript, view],
   );
-  const visibleRef = useRef(visible);
+  const visibleRef = useRef<readonly ChatItem[]>(visible);
   visibleRef.current = visible;
-  function olderId() {
+  function olderId(): string | null {
     const items = transcriptRef.current;
     const start = items.length - visibleRef.current.length;
     return start > 0 ? items[Math.max(0, start - pageSize)].id : null;
   }
-  function rememberAnchor(node) {
+  function rememberAnchor(node: HTMLElement) {
     const viewport = node.getBoundingClientRect();
     const target = document.getElementById('transcript');
     if (!target) return;
-    function firstVisible(selector) {
-      return [...target.querySelectorAll(selector)].find((item) => {
+    function firstVisible(selector: string) {
+      return [...target!.querySelectorAll<Element>(selector)].find((item) => {
         const rect = item.getBoundingClientRect();
         return rect.bottom > viewport.top && rect.top < viewport.bottom;
       });
@@ -487,9 +583,9 @@ function Transcript({ agent, scrollRef }) {
       firstVisible('.sender-line');
     anchorRef.current = el ? { el, top: el.getBoundingClientRect().top } : null;
   }
-  function revealAnchor(node) {
+  function revealAnchor(node: HTMLElement) {
     const anchor = anchorRef.current;
-    if (!anchor?.el?.isConnected) return false;
+    if (!anchor || !anchor.el.isConnected) return false;
     const top = anchor.el.getBoundingClientRect().top;
     if (top !== anchor.top) node.scrollTop += top - anchor.top;
     anchor.top = anchor.el.getBoundingClientRect().top;
@@ -507,7 +603,7 @@ function Transcript({ agent, scrollRef }) {
     const node = scrollRef.current;
     if (!node) return;
     function onScroll() {
-      const atBottom = node.scrollHeight - node.scrollTop - node.clientHeight < 48;
+      const atBottom = node!.scrollHeight - node!.scrollTop - node!.clientHeight < 48;
       const current = viewRef.current;
       let next = current;
       if (atBottom) {
@@ -515,10 +611,10 @@ function Transcript({ agent, scrollRef }) {
         if (!current.following || current.firstId !== null)
           next = { following: true, firstId: null };
       } else {
-        rememberAnchor(node);
+        rememberAnchor(node!);
         if (current.following)
           next = { following: false, firstId: visibleRef.current[0]?.id ?? null };
-        if (node.scrollTop < PAGE_TRIGGER) {
+        if (node!.scrollTop < PAGE_TRIGGER) {
           const target = olderId();
           if (target && target !== next.firstId) next = { ...next, firstId: target };
         }
@@ -526,7 +622,7 @@ function Transcript({ agent, scrollRef }) {
       if (next !== current) setView(next);
     }
     function onResize() {
-      if (viewRef.current.following) node.scrollTop = node.scrollHeight;
+      if (viewRef.current.following) node!.scrollTop = node!.scrollHeight;
     }
     window.addEventListener('resize', onResize);
     node.addEventListener('scroll', onScroll, { passive: true });
@@ -573,36 +669,41 @@ function useStreamError() {
   return useStore(store, (state) => state.streamError);
 }
 
-function ContextMeter({ context, cache }) {
-  const hasContext = Boolean(context && context.tokens >= 0 && context.window > 0);
-  const hasCache = Boolean(cache);
-  if (!hasContext && !hasCache) return null;
-  const contextPercent = hasContext ? Math.round((context.tokens / context.window) * 100) : 0;
-  const contextTone = contextPercent > 90 ? 'error' : contextPercent > 70 ? 'running' : 'ok';
-  const cachePercent = hasCache ? Math.round(cache.ratio * 100) : 0;
-  const cacheTone = cachePercent >= 90 ? 'ok' : cachePercent >= 75 ? 'running' : 'error';
-  const contextText = hasContext ? `${context.tokens} of ${context.window} tokens` : '';
-  const cacheText = hasCache
-    ? `Cache hit rate ${cachePercent}%, ${formatTokens(cache.tokens)} tokens read from cache`
+function ContextMeter({ context, cache }: { context?: ContextUsage; cache?: CacheUsage }) {
+  const shownContext = context && context.tokens >= 0 && context.window > 0 ? context : undefined;
+  const shownCache = cache;
+  if (!shownContext && !shownCache) return null;
+  const hasContext = Boolean(shownContext);
+  const contextMeter = shownContext ? usageMeter(shownContext) : undefined;
+  const cacheMeter = shownCache ? usageMeter(shownCache) : undefined;
+  const contextPercent = contextMeter?.percent ?? 0;
+  const contextTone = contextMeter?.tone ?? 'ok';
+  const cachePercent = cacheMeter?.percent ?? 0;
+  const cacheTone = cacheMeter?.tone ?? 'error';
+  const contextText = shownContext ? `${shownContext.tokens} of ${shownContext.window} tokens` : '';
+  const cacheText = shownCache
+    ? `Cache hit rate ${cachePercent}%, ${formatTokens(shownCache.tokens)} tokens read from cache`
     : '';
   const spoken = [
-    hasContext &&
-      `Context usage ${formatTokens(context.tokens)} of ${formatTokens(context.window)} tokens (${contextPercent}%)`,
-    hasCache && `Cached ${formatTokens(cache.tokens)} tokens (${cachePercent}% cache hit rate)`,
+    shownContext &&
+      `Context usage ${formatTokens(shownContext.tokens)} of ${formatTokens(shownContext.window)} tokens (${contextPercent}%)`,
+    shownCache &&
+      `Cached ${formatTokens(shownCache.tokens)} tokens (${cachePercent}% cache hit rate)`,
   ]
     .filter(Boolean)
     .join('; ');
-  const contextValue = hasContext
+  const contextValue = shownContext
     ? html`<span class="context-value"
-        >${`${formatTokens(context.tokens)}/${formatTokens(context.window)} `}<span
+        >${`${formatTokens(shownContext.tokens)}/${formatTokens(shownContext.window)} `}<span
           data-tone=${contextTone}
           >${contextPercent}%</span
         ></span
       >`
     : null;
-  const cacheValue = hasCache
+  const cacheValue = shownCache
     ? html`<span class="cache-value"
-        >${`${hasContext ? ' (' : ''}${formatTokens(cache.tokens)} `}<span data-tone=${cacheTone}
+        >${`${hasContext ? ' (' : ''}${formatTokens(shownCache.tokens)} `}<span
+          data-tone=${cacheTone}
           >${cachePercent}%</span
         >${' '}cached${hasContext ? ')' : ''}</span
       >`
@@ -631,9 +732,9 @@ function MenuButton() {
   </button>`;
 }
 
-function CopyButton({ id }) {
+function CopyButton({ id }: { id: string }) {
   const [status, setStatus] = useState('');
-  const timer = useRef(0);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const request = useRef(0);
   useEffect(
     () => () => {
@@ -680,7 +781,8 @@ function Header() {
   const title = row ? base : streamError ? 'Session unavailable' : base;
   const hasTitle = row ? Boolean(name) : Boolean(streamError);
   const agent = row?.agent || 'default';
-  const path = shortPath(row?.cwd || '');
+  const home = useStore(store, (state) => state.home);
+  const path = shortPath(row?.cwd || '', home);
   const model = typeof row?.model === 'string' ? row.model : '';
   useEffect(() => {
     document.title = hasTitle ? `${title} · slopq` : 'slopq';
@@ -708,7 +810,7 @@ function StatusLine() {
   const cache = useStore(store, (state) => state.chat.cache);
   const streamError = useStreamError();
   const state = sessionState || (streamError ? 'error' : 'idle');
-  const info = stateView(state);
+  const info = stateView(state)!;
   return html`<div class="status-line">
     <span class="row-lead">
       ${
@@ -731,10 +833,10 @@ function StatusLine() {
   </div>`;
 }
 
-const drafts = new Map();
-const pastedImages = new Map();
+const drafts = new Map<string | null, string>();
+const pastedImages = new Map<string, Map<number, File>>();
 
-function readPastedImage(file) {
+function readPastedImage(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -754,13 +856,13 @@ function Composer() {
   const commands = useStore(store, (state) => state.commands);
   const sessionError = useStreamError();
   const [text, setTextValue] = useState(() => drafts.get(selectedId) ?? '');
-  const [cursor, setCursor] = useState(() => (drafts.get(selectedId) ?? '').length);
-  const [answer, setAnswer] = useState(null);
-  const [error, setError] = useState(null);
+  const [cursor, setCursor] = useState<number | null>(() => (drafts.get(selectedId) ?? '').length);
+  const [answer, setAnswer] = useState<CompletionAnswer | null>(null);
+  const [error, setError] = useState<DraftError | null>(null);
   const [sending, setSending] = useState(false);
   const [menuClosed, setMenuClosed] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
-  const inputRef = useRef(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const blocked = !selectedId || disconnected || Boolean(sessionError);
   useLayoutEffect(() => {
     const value = drafts.get(selectedId) ?? '';
@@ -786,7 +888,7 @@ function Composer() {
       return;
     }
     const controller = new AbortController();
-    api(
+    api<CompletionResponse>(
       'POST',
       '/api/complete',
       { id: selectedId, text: before },
@@ -807,16 +909,16 @@ function Composer() {
       });
     return () => controller.abort();
   }, [selectedId, before]);
-  function setText(value) {
+  function setText(value: string) {
     setTextValue(value);
     if (selectedId !== null) drafts.set(selectedId, value);
   }
-  function clearDraft(id, value) {
+  function clearDraft(id: string, value: string) {
     if ((drafts.get(id) ?? '') === value) drafts.delete(id);
     if (store.get().selectedId === id)
       setTextValue((current) => (current === value ? '' : current));
   }
-  function restoreDraft(id, value) {
+  function restoreDraft(id: string, value: string) {
     const typed = drafts.get(id) ?? '';
     if (store.get().selectedId !== id) {
       drafts.set(id, typed ? `${value}\n${typed}` : value);
@@ -824,6 +926,7 @@ function Composer() {
     }
     if (typed) {
       const input = inputRef.current;
+      if (!input) return;
       input.setRangeText(`${value}\n`, 0, 0, 'preserve');
       input.dispatchEvent(new Event('input', { bubbles: true }));
       return;
@@ -867,13 +970,14 @@ function Composer() {
     if (!showMenu) return;
     document.getElementById(`command-option-${active}`)?.scrollIntoView({ block: 'nearest' });
   }, [showMenu, active, text, shown]);
-  function accept(item) {
+  function accept(item: MenuItem) {
     if (item.prefix !== null && !fresh) return;
     const input = inputRef.current;
     if (!input) return;
     if (item.prefix === null) {
       input.setRangeText(item.value, 0, input.value.length, 'end');
     } else {
+      if (!shown) return;
       const { start, end } = completionRange(input.value, shown.before, item.prefix, item.value);
       input.setRangeText(item.value, start, end, 'end');
     }
@@ -881,12 +985,12 @@ function Composer() {
     setMenuClosed(true);
     input.focus();
   }
-  function allowed(value) {
+  function allowed(value: string): boolean {
     return !blocked && !sending && Boolean(value.trim());
   }
   async function submit() {
     const value = text;
-    if (!allowed(value)) return;
+    if (!allowed(value) || selectedId === null) return;
     const id = selectedId;
     const isCommand = value.startsWith('/');
     const sessionImages = pastedImages.get(id);
@@ -900,7 +1004,7 @@ function Composer() {
     clearDraft(id, value);
     try {
       const images = await Promise.all(files.map(readPastedImage));
-      const result = await api('POST', isCommand ? '/api/command' : '/api/send', {
+      const result = await api<CommandResponse>('POST', isCommand ? '/api/command' : '/api/send', {
         ...(isCommand ? { id, command: value } : { id, text: value }),
         ...(images.length ? { images } : {}),
       });
@@ -936,7 +1040,7 @@ function Composer() {
     }
   }
   async function stop() {
-    if (blocked) return;
+    if (blocked || selectedId === null) return;
     setError((current) => (current?.id === selectedId ? null : current));
     try {
       await api('POST', '/api/interrupt', { id: selectedId });
@@ -944,17 +1048,17 @@ function Composer() {
       if (!store.get().disconnected) setError({ id: selectedId, text: messageOf(caught) });
     }
   }
-  function onInput(event) {
-    const input = event.currentTarget;
+  function onInput(event: Event) {
+    const input = event.currentTarget as HTMLTextAreaElement;
     setText(input.value);
     setCursor(input.selectionStart === input.selectionEnd ? input.selectionStart : null);
     setMenuClosed(false);
   }
-  function onSelect(event) {
-    const input = event.currentTarget;
+  function onSelect(event: Event) {
+    const input = event.currentTarget as HTMLTextAreaElement;
     setCursor(input.selectionStart === input.selectionEnd ? input.selectionStart : null);
   }
-  function insertPlaceholder(placeholder) {
+  function insertPlaceholder(placeholder: string) {
     if (document.execCommand('insertText', false, placeholder)) return;
     const input = inputRef.current;
     if (!input) return;
@@ -968,7 +1072,7 @@ function Composer() {
       new InputEvent('input', { bubbles: true, inputType: 'insertText', data: placeholder }),
     );
   }
-  function onPaste(event) {
+  function onPaste(event: ClipboardEvent) {
     const items = Array.from(event.clipboardData?.items ?? []);
     const item = items.find((entry) => entry.kind === 'file' && entry.type.startsWith('image/'));
     const file = item?.getAsFile();
@@ -982,7 +1086,7 @@ function Composer() {
     }
     insertPlaceholder(addImage(sessionImages, file));
   }
-  function onKeyDown(event) {
+  function onKeyDown(event: KeyboardEvent) {
     if (showMenu && !event.isComposing) {
       const item = menuItems[active];
       const accepts = item.prefix === null || fresh;
@@ -1023,7 +1127,7 @@ function Composer() {
                       role="option"
                       aria-selected=${index === active ? 'true' : 'false'}
                       class=${`slash-row${index === active ? ' selected' : ''}`}
-                      onMouseDown=${(event) => {
+                      onMouseDown=${(event: MouseEvent) => {
                         event.preventDefault();
                         accept(item);
                       }}
@@ -1046,7 +1150,7 @@ function Composer() {
     <form
       class="composer pixel-edge"
       id="composer"
-      onSubmit=${(event) => {
+      onSubmit=${(event: Event) => {
         event.preventDefault();
         void submit();
       }}
@@ -1059,7 +1163,7 @@ function Composer() {
         }
         ${
           showUsage
-            ? html`<div class="command-usage" id="command-usage">${knownCommand.usage}</div>`
+            ? html`<div class="command-usage" id="command-usage">${knownCommand?.usage}</div>`
             : null
         }
         <div class="composer-row">
@@ -1125,7 +1229,19 @@ function Empty() {
   </div>`;
 }
 
-function Panel({ id, title, busy, buttons, children }) {
+function Panel({
+  id,
+  title,
+  busy,
+  buttons,
+  children,
+}: {
+  id: string;
+  title: string;
+  busy?: boolean;
+  buttons?: ComponentChild;
+  children?: ComponentChild;
+}) {
   return html`<section
     class="panel pixel-edge"
     id=${id}
@@ -1142,7 +1258,7 @@ function Panel({ id, title, busy, buttons, children }) {
   </section>`;
 }
 
-function PanelHost({ selectedId }) {
+function PanelHost({ selectedId }: { selectedId: string | null }) {
   const panel = useStore(store, (state) => state.panel);
   if (!panel) return null;
   if (panel.kind === 'command') {
@@ -1164,22 +1280,22 @@ function PanelHost({ selectedId }) {
   return html`<${NewPanel} panel=${panel} />`;
 }
 
-function NewPanel({ panel }) {
-  const folderRef = useRef(null);
-  const modelRef = useRef(null);
+function NewPanel({ panel }: { panel: Extract<Panel, { kind: 'new' }> }) {
+  const folderRef = useRef<HTMLInputElement>(null);
+  const modelRef = useRef<HTMLInputElement>(null);
   const [checked, setChecked] = useState(panel.cwd);
-  const [agents, setAgents] = useState(null);
-  const [agentsCwd, setAgentsCwd] = useState(null);
+  const [agents, setAgents] = useState<AgentInfo[] | null>(null);
+  const [agentsCwd, setAgentsCwd] = useState<string | null>(null);
   const [agent, setAgent] = useState('');
-  const [models, setModels] = useState([]);
+  const [models, setModels] = useState<string[]>([]);
   const [folderError, setFolderError] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const disconnected = useStore(store, (state) => state.disconnected);
   useEffect(() => {
-    folderRef.current.focus();
-    folderRef.current.select();
-    function onKey(event) {
+    folderRef.current?.focus();
+    folderRef.current?.select();
+    function onKey(event: KeyboardEvent) {
       if (event.key !== 'Escape') return;
       event.preventDefault();
       closePanel();
@@ -1190,7 +1306,7 @@ function NewPanel({ panel }) {
   useEffect(() => {
     let live = true;
     setFolderError('');
-    api('GET', `/api/agents?cwd=${encodeURIComponent(checked)}`).then(
+    api<AgentInfo[]>('GET', `/api/agents?cwd=${encodeURIComponent(checked)}`).then(
       (list) => {
         if (!live) return;
         setAgents(list);
@@ -1221,7 +1337,7 @@ function NewPanel({ panel }) {
       live = false;
     };
   }, []);
-  async function submit(event) {
+  async function submit(event: Event) {
     event.preventDefault();
     if (busy || disconnected) return;
     const folder = folderRef.current?.value.trim() ?? '';
@@ -1232,7 +1348,7 @@ function NewPanel({ panel }) {
       let list = agentsCwd === folder ? agents : null;
       if (!list) {
         try {
-          list = await api('GET', `/api/agents?cwd=${encodeURIComponent(folder)}`);
+          list = await api<AgentInfo[]>('GET', `/api/agents?cwd=${encodeURIComponent(folder)}`);
         } catch (caught) {
           setFolderError(messageOf(caught));
           setBusy(false);
@@ -1244,7 +1360,7 @@ function NewPanel({ panel }) {
       }
       const chosen = list.some((entry) => entry.id === agent) ? agent : list[0]?.id || '';
       setAgent(chosen);
-      const result = await api('POST', '/api/new', {
+      const result = await api<NewResponse>('POST', '/api/new', {
         cwd: folder,
         agent: chosen,
         ...(model ? { model } : {}),
@@ -1280,10 +1396,11 @@ function NewPanel({ panel }) {
       id="new-form"
       class="panel-form"
       onSubmit=${submit}
-      onKeyDown=${(event) => {
-        if (event.key !== 'Enter' || event.target.tagName !== 'INPUT') return;
+      onKeyDown=${(event: KeyboardEvent) => {
+        if (event.key !== 'Enter' || (event.target as HTMLElement | null)?.tagName !== 'INPUT')
+          return;
         event.preventDefault();
-        event.currentTarget.requestSubmit();
+        (event.currentTarget as HTMLFormElement).requestSubmit();
       }}
     >
       <label for="new-cwd">Folder</label>
@@ -1295,8 +1412,8 @@ function NewPanel({ panel }) {
         spellcheck=${false}
         aria-invalid=${folderError ? 'true' : undefined}
         aria-describedby=${folderError ? 'new-cwd-error' : undefined}
-        onChange=${(event) => {
-          setChecked(event.currentTarget.value.trim());
+        onChange=${(event: Event) => {
+          setChecked((event.currentTarget as HTMLInputElement).value.trim());
           setError('');
         }}
       />
@@ -1310,7 +1427,7 @@ function NewPanel({ panel }) {
         id="new-agent"
         value=${agent}
         disabled=${disconnected || !agents?.length}
-        onChange=${(event) => setAgent(event.currentTarget.value)}
+        onChange=${(event: Event) => setAgent((event.currentTarget as HTMLSelectElement).value)}
       >
         ${(agents ?? []).map(
           (entry) =>
@@ -1336,7 +1453,7 @@ function NewPanel({ panel }) {
   </${Panel}>`;
 }
 
-export function Chat({ scrollRef }) {
+export function Chat({ scrollRef }: { scrollRef: RefObject<HTMLElement | null> }) {
   const selectedId = useStore(store, (state) => state.selectedId);
   const row = useStore(store, selectedRow);
   const panel = useStore(store, (state) => state.panel);

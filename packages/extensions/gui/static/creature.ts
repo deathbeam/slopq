@@ -1,7 +1,7 @@
 // Pure and deterministic: a name in, a mirrored 10x10 pixel creature and two palette colors out.
 
 // 8x8 pixel icons: #=currentColor, k/c/p/f = sprite tokens.
-const ICON_COLORS = {
+const ICON_COLORS: Record<string, string> = {
   '#': 'currentColor',
   k: 'var(--sprite-ink)',
   c: 'var(--sprite-cream)',
@@ -9,7 +9,7 @@ const ICON_COLORS = {
   f: 'var(--sprite-face)',
 };
 
-const ICONS = {
+const ICONS: Record<string, string> = {
   arrow: '##......|####....|######..|########|######..|####....|##......|........',
   plus: '...##...|...##...|...##...|########|########|...##...|...##...|...##...',
   info: '...##...|........|..####..|...##...|...##...|...##...|...##...|..####..',
@@ -27,7 +27,7 @@ const ICONS = {
   menu: '........|########|........|########|........|########|........|........',
 };
 
-const COLORS = [
+const COLORS: [string, string][] = [
   ['#a78bfa', '#e9e0ff'],
   ['#f472d0', '#ffd8f1'],
   ['#56c8f5', '#d6f5ff'],
@@ -39,7 +39,7 @@ const COLORS = [
 ];
 
 // Half-widths for rows 0..9; mirrored across the centre. v1 profiles plus v2 block, tall and bell shapes.
-const BODIES = [
+const BODIES: number[][] = [
   [0, 0, 3, 3, 3, 3, 3, 3, 2, 1],
   [0, 0, 3, 3, 3, 4, 4, 4, 3, 2],
   [0, 0, 3, 4, 3, 3, 4, 4, 3, 2],
@@ -59,7 +59,7 @@ const BODIES = [
 ];
 
 // Ear and antenna sets on the centre half; mirrored so each pair stays symmetric.
-const TOPS = [
+const TOPS: [number, number][][] = [
   [
     [3, 1],
     [3, 0],
@@ -100,9 +100,25 @@ const TOPS = [
 ];
 
 // Rows that get a one-cell side nub, wing or tail tip.
-const ARMS = [[], [[5]], [[6]], [[4], [6]], [[4], [5], [6]], [[7], [8]], [[5], [8]], [[4], [8]]];
+const ARMS: number[][][] = [
+  [],
+  [[5]],
+  [[6]],
+  [[4], [6]],
+  [[4], [5], [6]],
+  [[7], [8]],
+  [[5], [8]],
+  [[4], [8]],
+];
 
-function hashName(name) {
+export interface Creature {
+  color: string;
+  accent: string;
+  pixels: [number, number, number][];
+  eyes: [number, number][];
+}
+
+function hashName(name: string): number {
   let hash = 2166136261;
   for (let index = 0; index < name.length; index++) {
     hash = Math.imul(hash ^ name.charCodeAt(index), 16777619);
@@ -114,9 +130,17 @@ function hashName(name) {
   return (hash ^ (hash >>> 16)) >>> 0;
 }
 
-function buildCreature(palette, body, top, arm, eye, mouth, tint) {
-  const cells = Array.from({ length: 10 }, () => Array(10).fill(false));
-  function set(x, y, on = true) {
+function buildCreature(
+  palette: number,
+  body: number,
+  top: number,
+  arm: number,
+  eye: number,
+  mouth: number,
+  tint: number,
+) {
+  const cells: boolean[][] = Array.from({ length: 10 }, () => Array(10).fill(false));
+  function set(x: number, y: number, on = true) {
     if (x < 0 || x > 4 || y < 0 || y > 9) return;
     cells[y][x] = on;
     cells[y][9 - x] = on;
@@ -129,8 +153,8 @@ function buildCreature(palette, body, top, arm, eye, mouth, tint) {
   for (const [y] of ARMS[arm]) set(5 - profile[y] - 1, y);
 
   // Keep only pixels connected to the body so an ear or tail never floats.
-  const keep = Array.from({ length: 10 }, () => Array(10).fill(false));
-  const queue = [];
+  const keep: boolean[][] = Array.from({ length: 10 }, () => Array(10).fill(false));
+  const queue: [number, number][] = [];
   for (let y = 9; y >= 0 && queue.length === 0; y--) {
     for (let x = 0; x < 10; x++) {
       if (cells[y][x]) {
@@ -140,7 +164,7 @@ function buildCreature(palette, body, top, arm, eye, mouth, tint) {
     }
   }
   while (queue.length > 0) {
-    const [x, y] = queue.pop();
+    const [x, y] = queue.pop()!;
     if (x < 0 || x > 9 || y < 0 || y > 9 || !cells[y][x] || keep[y][x]) continue;
     keep[y][x] = true;
     queue.push([x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]);
@@ -152,11 +176,11 @@ function buildCreature(palette, body, top, arm, eye, mouth, tint) {
   const eyeWidth = profile[eyeRow];
   const eyeLeft = Math.min(3, Math.max(5 - eyeWidth, 5 - eyeWidth + 1 + (eye & 1)));
   set(eyeLeft, eyeRow, false);
-  const eyes = [
+  const eyes: [number, number][] = [
     [eyeLeft, eyeRow],
     [9 - eyeLeft, eyeRow],
   ];
-  const mouthCells = [
+  const mouthShapes: [number, number][][] = [
     [],
     [[4, 5]],
     [
@@ -167,12 +191,18 @@ function buildCreature(palette, body, top, arm, eye, mouth, tint) {
       [4, 5],
       [4, 6],
     ],
-  ][mouth];
+  ];
+  const mouthCells = mouthShapes[mouth];
   for (const [x, y] of mouthCells) if (cells[y][x]) set(x, y, false);
   if (profile[9] >= 2) set(4, 9, false);
 
-  const painted = [() => false, (_x, y) => y >= 6, (_x, y) => y >= 8, (_x, y) => y <= 1][tint];
-  const pixels = [];
+  const painted = [
+    () => false,
+    (_x: number, y: number) => y >= 6,
+    (_x: number, y: number) => y >= 8,
+    (_x: number, y: number) => y <= 1,
+  ][tint];
+  const pixels: [number, number, number][] = [];
   for (let y = 0; y < 10; y++) {
     for (let x = 0; x < 10; x++) {
       if (cells[y][x]) pixels.push([x, y, painted(x, y) ? 1 : 0]);
@@ -181,11 +211,11 @@ function buildCreature(palette, body, top, arm, eye, mouth, tint) {
   return { color: COLORS[palette][0], accent: COLORS[palette][1], pixels, eyes };
 }
 
-function pathData(cells) {
+function pathData(cells: readonly (readonly number[])[]) {
   return cells.map(([x, y]) => `M${x} ${y}h1v1h-1z`).join('');
 }
 
-export function creature(name) {
+export function creature(name: string): Creature {
   const hash = hashName(String(name));
   return buildCreature(
     (hash >>> 22) & 7,
@@ -198,13 +228,13 @@ export function creature(name) {
   );
 }
 
-export function creatureSvg(name) {
+export function creatureSvg(name: string): string {
   const { color, accent, pixels } = creature(name);
   const body = new Set(pixels.map(([x, y]) => `${x},${y}`));
-  const primary = [];
-  const second = [];
+  const primary: [number, number][] = [];
+  const second: [number, number][] = [];
   for (const [x, y, tint] of pixels) (tint ? second : primary).push([x, y]);
-  const edges = new Set();
+  const edges = new Set<string>();
   for (const [x, y] of pixels) {
     for (const [dx, dy] of [
       [1, 0],
@@ -228,16 +258,16 @@ export function creatureSvg(name) {
   );
 }
 
-export function iconPaths(name) {
+export function iconPaths(name: string): string {
   const rows = ICONS[name]?.split('|');
   if (!rows) return '';
-  const groups = new Map();
+  const groups = new Map<string, number[][]>();
   for (let y = 0; y < rows.length; y++) {
     for (let x = 0; x < rows[y].length; x++) {
       const fill = ICON_COLORS[rows[y][x]];
       if (!fill) continue;
       if (!groups.has(fill)) groups.set(fill, []);
-      groups.get(fill).push([x, y]);
+      groups.get(fill)!.push([x, y]);
     }
   }
   return [...groups]

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { Models } from '@earendil-works/pi-ai';
 import type { Argument, Command, Option } from 'commander';
 
-import { getCompletion } from './commands.ts';
+import { getCompletion, tokenize } from './commands.ts';
 import { resolvePath } from './config.ts';
 import type { CommandContext } from './extensions.ts';
 import { parseModel, type SessionSummary } from './session.ts';
@@ -144,17 +144,6 @@ function visibleCommands(command: Command) {
 /** Menu entry for a command name: the cleaned name and summary or description. */
 export function commandItem(command: Command): CompletionSuggestion {
   return displayItem(command.name(), command.summary() || command.description());
-}
-
-/** Splits command input into words, keeping each raw word (quotes included) and whether a quote is open or the cursor is inside a word. */
-export function tokenize(text: string) {
-  const open = !/^(?:\s|[^\s"']|"[^"]*"|'[^']*')*$/.test(text);
-  const words = [...text.matchAll(/(?:[^\s"']|"[^"]*"?|'[^']*'?)+/g)].map((match) => {
-    const raw = match[0];
-    return { raw, value: raw.replace(/"([^"]*)"?|'([^']*)'?/g, (_, a, b) => a ?? b) };
-  });
-  const inWord = open || (text.length > 0 && !/\s$/.test(text));
-  return { words, open, inWord };
 }
 
 /**

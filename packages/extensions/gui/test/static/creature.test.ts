@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { creature, creatureSvg, iconPaths } from '../static/creature.js';
+import { creature, creatureSvg, iconPaths } from '../../static/creature.ts';
 
 const requested = ['default', 'explorer', 'orchestrator', 'researcher', 'reviewer', 'worker'];
 

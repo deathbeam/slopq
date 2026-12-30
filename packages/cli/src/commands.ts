@@ -131,6 +131,122 @@ export function mergeCommands(
   return [...new Map([...base, ...supplied].map((command) => [command.name, command])).values()];
 }
 
+/** Registers `/attach`, which opens a session through the command context. */
+export function attachCommand(): RegisteredCommand {
+  return {
+    name: 'attach',
+    source: '',
+    registrar(command, context) {
+      command
+        .helpGroup('Extensions:')
+        .description('Attach to a session')
+        .addArgument(
+          withCompletion(command.createArgument('<id>', 'session ID'), 'related-session'),
+        )
+        .action((target: string) => context.open(target));
+    },
+  };
+}
+
+/** Registers `/help`, which renders the definitions returned by `getDefinitions` through the command context. */
+export function helpCommand(
+  getDefinitions: (context: CommandContext) => Command,
+): RegisteredCommand {
+  return {
+    name: 'help',
+    source: '',
+    registrar(command, context) {
+      command
+        .description('List commands')
+        .addArgument(
+          withCompletion(command.createArgument('[command]', 'command name'), () =>
+            getDefinitions(context).commands.map((item) => ({
+              value: item.name(),
+              description: item.summary() || item.description(),
+            })),
+          ),
+        )
+        .action((name?: string) => {
+          const definitions = getDefinitions(context);
+          const target = name
+            ? definitions.commands.find((item) => item.name() === name)
+            : definitions;
+          if (!target) throw new Error(`Unknown command '${name}'`);
+          target.configureOutput({ writeOut: context.print }).outputHelp();
+        });
+    },
+  };
+}
+
+/** Splits command input into words, keeping each raw word (quotes included) and whether a quote is open or the cursor is inside a word. */
+export function tokenize(text: string) {
+  const open = !/^(?:\s|[^\s"']|"[^"]*"|'[^']*')*$/.test(text);
+  const words = [...text.matchAll(/(?:[^\s"']|"[^"]*"?|'[^']*'?)+/g)].map((match) => {
+    const raw = match[0];
+    return { raw, value: raw.replace(/"([^"]*)"?|'([^']*)'?/g, (_, a, b) => a ?? b) };
+  });
+  const inWord = open || (text.length > 0 && !/\s$/.test(text));
+  return { words, open, inWord };
+}
+
+/**
+ * Runs the registered slash command named by `text`, capturing its output and failure.
+ * Returns undefined when `text` does not name a registered command, so a UI can send it as a prompt.
+ * Rejects a registered command longer than `maxLength` before running it.
+ */
+export function executeCommand(
+  registrations: readonly RegisteredCommand[],
+  context: CommandContext,
+  text: string,
+  helpWidth: () => number,
+  maxLength?: number,
+): Promise<{ output: string; error?: string }> | undefined {
+  const parsed = tokenize(text.slice(1));
+  const args = parsed.words.map((word, index) => (index === 0 ? word.raw : word.value));
+  const registered = registrations.find((command) => command.name === args[0]);
+  if (!registered) return;
+  if (parsed.open) return Promise.resolve({ output: '', error: 'Unmatched quote' });
+  if (maxLength !== undefined && text.length > maxLength) {
+    return Promise.reject(new Error('command is too long'));
+  }
+  let output = '';
+  function print(value: string) {
+    output += `${value}\n`;
+  }
+  const parser = new Command('slopq')
+    .enablePositionalOptions()
+    .configureOutput({
+      writeOut: (value) => {
+        output += value;
+      },
+      writeErr: (value) => {
+        output += value;
+      },
+      outputError: (value, write) => write(value),
+      getOutHelpWidth: helpWidth,
+    })
+    .exitOverride();
+  return (async () => {
+    let error: string | undefined;
+    try {
+      installCommand(parser, registered, { ...context, print });
+      await parser.parseAsync(args, { from: 'user' });
+    } catch (failure) {
+      if (
+        failure instanceof Error &&
+        'code' in failure &&
+        typeof failure.code === 'string' &&
+        failure.code.startsWith('commander.')
+      ) {
+        return { output };
+      }
+      const message = failure instanceof Error ? failure.message : String(failure);
+      error = registered.source ? `${registered.source}: ${message}` : message;
+    }
+    return { output, ...(error === undefined ? {} : { error }) };
+  })();
+}
+
 export async function withSignal<T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController();
   function cancel(signal: NodeJS.Signals) {

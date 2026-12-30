@@ -24,10 +24,12 @@ test('token, Host and Origin guards reject unauthorized requests', async (t) => 
   const configBody = JSON.parse(config.body) as {
     initialId: string | null;
     cwd: string;
+    home: string;
     commands: { name: string }[];
   };
   assert.equal(configBody.initialId, null);
   assert.equal(configBody.cwd, h.env.HOME);
+  assert.equal(configBody.home, h.env.HOME);
   assert.ok(Array.isArray(configBody.commands));
   assert.ok(configBody.commands.some((command) => command.name === 'help'));
   assert.ok(!configBody.commands.some((command) => command.name === 'gui'));
@@ -92,18 +94,18 @@ test('static files are a fixed set and request bodies are capped', async (t) => 
   const gui = await startGui(t, h.env);
   for (const [path, type, needle] of [
     ['/', 'text/html', '<!doctype html>'],
-    ['/app.js', 'text/javascript', 'function App'],
-    ['/state.js', 'text/javascript', 'reconnect'],
-    ['/ui.js', 'text/javascript', 'function Icon'],
-    ['/chat.js', 'text/javascript', 'function Chat'],
-    ['/images.js', 'text/javascript', 'imageViews'],
-    ['/sidebar.js', 'text/javascript', 'function Sidebar'],
-    ['/sessions.js', 'text/javascript', 'buildSidebar'],
-    ['/markdown.js', 'text/javascript', 'renderMarkdownBlocks'],
+    ['/app.ts', 'text/javascript', 'function App'],
+    ['/state.ts', 'text/javascript', 'reconnect'],
+    ['/ui.ts', 'text/javascript', 'function Icon'],
+    ['/chat.ts', 'text/javascript', 'function Chat'],
+    ['/images.ts', 'text/javascript', 'imageViews'],
+    ['/sidebar.ts', 'text/javascript', 'function Sidebar'],
+    ['/sessions.ts', 'text/javascript', 'buildSidebar'],
+    ['/markdown.ts', 'text/javascript', 'renderMarkdownBlocks'],
     ['/transcript.js', 'text/javascript', 'createTranscript'],
-    ['/chat-window.js', 'text/javascript', 'chatWindow'],
-    ['/clock.js', 'text/javascript', 'createClock'],
-    ['/creature.js', 'text/javascript', 'creatureSvg'],
+    ['/chat-window.ts', 'text/javascript', 'chatWindow'],
+    ['/clock.ts', 'text/javascript', 'createClock'],
+    ['/creature.ts', 'text/javascript', 'creatureSvg'],
     ['/style.css', 'text/css', 'light-dark'],
     ['/favicon.svg', 'image/svg+xml', '<svg'],
     ['/vendor/preact.js', 'text/javascript', 'createElement'],
@@ -130,7 +132,9 @@ test('static files are a fixed set and request bodies are capped', async (t) => 
   for (const path of [
     '/package.json',
     '/index.html',
-    '/static/app.js',
+    '/app.js',
+    '/htm.d.ts',
+    '/static/app.ts',
     '/../package.json',
     '/%2e%2e/package.json',
     '/vendor/../package.json',

@@ -79,6 +79,13 @@ export interface CacheUsage {
   tokens: number;
 }
 
+export type UsageTone = 'ok' | 'running' | 'error';
+
+export interface UsageMeter {
+  percent: number;
+  tone: UsageTone;
+}
+
 interface TokenTotals {
   input: number;
   cacheRead: number;
@@ -663,7 +670,7 @@ export function imagesInText<T>(text: string, images: ReadonlyMap<number, T>): T
 }
 
 /** User and worker messages and dividers end the current agent turn. */
-export function isTurnBoundary(item: ChatItem) {
+export function isTurnBoundary(item: ChatItem): item is UserItem | DividerItem {
   return item.kind === 'user' || item.kind === 'divider';
 }
 
@@ -677,6 +684,15 @@ export function rowDuration(row: RowItem, now: number): number | undefined {
 export function formatDuration(ms: number | undefined) {
   if (ms === undefined) return '';
   return ms < 1000 ? `${Math.max(1, Math.round(ms))}ms` : `${(ms / 1000).toFixed(1)}s`;
+}
+
+export function usageMeter(usage: ContextUsage | CacheUsage): UsageMeter {
+  if ('ratio' in usage) {
+    const percent = Math.round(usage.ratio * 100);
+    return { percent, tone: percent >= 90 ? 'ok' : percent >= 75 ? 'running' : 'error' };
+  }
+  const percent = Math.round((usage.tokens / usage.window) * 100);
+  return { percent, tone: percent > 90 ? 'error' : percent > 70 ? 'running' : 'ok' };
 }
 
 export function formatTokens(count: number) {

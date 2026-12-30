@@ -217,7 +217,9 @@ async function readSessionStates(
       rows.push({ session, state, pending });
       if (session.parentId && active) activeWorkers.add(session.parentId);
     } catch (error) {
-      if (!isMissing(error)) throw error;
+      if (isMissing(error)) continue;
+      if (!(error instanceof SyntaxError)) throw error;
+      rows.push({ session, state: 'error', pending: false });
     }
   }
   return rows;

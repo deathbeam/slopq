@@ -1,3 +1,7 @@
+import type { SearchResult, SessionState } from '@slopq/cli';
+import type { ComponentChild } from 'preact';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+
 import {
   ancestorIds,
   buildSidebar,
@@ -5,7 +9,11 @@ import {
   groupEntries,
   sessionName,
   stateView,
-} from '/sessions.js';
+  type SidebarGroup,
+  type SidebarMemory,
+  type SidebarSession,
+  type WorkerNode,
+} from './sessions.ts';
 import {
   api,
   closeMobile,
@@ -14,13 +22,41 @@ import {
   selectSession,
   store,
   useStore,
-} from '/state.js';
-import { Creature, Icon, Marker, html } from '/ui.js';
-import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+} from './state.ts';
+import { Creature, Icon, Marker, html } from './ui.ts';
 
-const emptySearch = { text: '', results: [], error: '' };
+interface SearchState {
+  text: string;
+  results: SearchResult[];
+  error: string;
+}
 
-function TreeRow({ node }) {
+interface TreeRowNode {
+  key: string;
+  id?: string;
+  depth: number;
+  rowClass?: string;
+  marker?: string | null;
+  agent?: string;
+  label: ComponentChild;
+  title?: string;
+  selected?: boolean;
+  expanded?: boolean;
+  children: TreeRowNode[];
+  childrenLabel?: string;
+  right?: ComponentChild;
+  onSelect?: () => void;
+  onToggle?: () => void;
+}
+
+type TreeRowData = SidebarSession & {
+  displayState?: SessionState;
+  children?: WorkerNode[];
+};
+
+const emptySearch: SearchState = { text: '', results: [], error: '' };
+
+function TreeRow({ node }: { node: TreeRowNode }) {
   const selected = Boolean(node.selected);
   const marker = node.marker === 'arrow' ? html`<${Icon} name="arrow" class="chevron" />` : null;
   const creature = node.agent
@@ -93,18 +129,18 @@ export function Sidebar() {
   const bootError = useStore(store, (state) => state.bootError);
   const disconnected = useStore(store, (state) => state.disconnected);
   const [now, setNow] = useState(Date.now());
-  const [collapsed, setCollapsed] = useState(new Set());
-  const [showAll, setShowAll] = useState(new Set());
-  const [openSessions, setOpenSessions] = useState(new Set());
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const [showAll, setShowAll] = useState<Set<string>>(new Set());
+  const [openSessions, setOpenSessions] = useState<Set<string>>(new Set());
   const [otherOpen, setOtherOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const [search, setSearch] = useState(emptySearch);
+  const [search, setSearch] = useState<SearchState>(emptySearch);
   const [retry, setRetry] = useState(0);
   const trimmed = query.trim();
   const searching = trimmed !== '';
   const complete = search.text === trimmed;
   const treeScroll = useRef(0);
-  const searchSelection = useRef(selectedId);
+  const searchSelection = useRef<string | null>(selectedId);
   const searchResults = search.results.slice(0, 100);
   const hasMore = search.results.length > searchResults.length;
   useEffect(() => {
@@ -124,17 +160,18 @@ export function Sidebar() {
     }
     wasMobileOpen.current = true;
     (
-      sidebar?.querySelector('.tree-row.selected:is(button), .tree-row.selected .tree-main') ??
-      sidebar?.querySelector('button')
+      sidebar?.querySelector<HTMLElement>(
+        '.tree-row.selected:is(button), .tree-row.selected .tree-main',
+      ) ?? sidebar?.querySelector<HTMLElement>('button')
     )?.focus();
-    function onKey(event) {
+    function onKey(event: KeyboardEvent) {
       if (event.key !== 'Tab' || !sidebar) return;
       const focusable = [
-        ...sidebar.querySelectorAll('button:not(:disabled), input:not(:disabled)'),
+        ...sidebar.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled)'),
       ].filter((element) => element.getClientRects().length > 0);
       if (focusable.length === 0) return;
       const first = focusable[0];
-      const last = focusable.at(-1);
+      const last = focusable.at(-1)!;
       if (event.shiftKey && document.activeElement === first) {
         event.preventDefault();
         last.focus();
@@ -147,11 +184,11 @@ export function Sidebar() {
     return () => document.removeEventListener('keydown', onKey);
   }, [mobileOpen]);
   useEffect(() => {
-    function onKey(event) {
+    function onKey(event: KeyboardEvent) {
       if (event.key !== 'Escape' || event.isComposing) return;
       const sidebar = document.getElementById('sidebar');
-      const input = sidebar?.querySelector('.search-input');
-      if (input?.value.trim() && sidebar.contains(document.activeElement)) {
+      const input = sidebar?.querySelector<HTMLInputElement>('.search-input');
+      if (input?.value.trim() && sidebar?.contains(document.activeElement)) {
         event.preventDefault();
         if (document.activeElement !== input) input?.focus();
         setQuery('');
@@ -165,13 +202,13 @@ export function Sidebar() {
   }, [mobileOpen]);
   useEffect(() => {
     const media = matchMedia('(min-width: 761px)');
-    function onChange(event) {
+    function onChange(event: MediaQueryListEvent) {
       if (event.matches) closeMobile();
     }
     media.addEventListener('change', onChange);
     return () => media.removeEventListener('change', onChange);
   }, []);
-  function changeQuery(value) {
+  function changeQuery(value: string) {
     const nav = document.getElementById('sessions');
     if (nav && value.trim() && !searching) treeScroll.current = nav.scrollTop;
     setQuery(value);
@@ -185,7 +222,9 @@ export function Sidebar() {
     const timer = setTimeout(async () => {
       try {
         const url = `/api/search?q=${encodeURIComponent(trimmed)}`;
-        const results = await api('GET', url, undefined, { signal: controller.signal });
+        const results = await api<SearchResult[]>('GET', url, undefined, {
+          signal: controller.signal,
+        });
         if (!controller.signal.aborted)
           setSearch({ text: trimmed, results: results ?? [], error: '' });
       } catch (error) {
@@ -203,9 +242,9 @@ export function Sidebar() {
     if (nav) nav.scrollTop = searching ? 0 : treeScroll.current;
     if (searching) searchSelection.current = selectedId;
     else if (nav && selectedId !== searchSelection.current)
-      nav.querySelector('.tree-row.selected')?.scrollIntoView({ block: 'nearest' });
+      nav.querySelector<HTMLElement>('.tree-row.selected')?.scrollIntoView({ block: 'nearest' });
   }, [searching]);
-  const orderRef = useRef();
+  const orderRef = useRef<SidebarMemory | undefined>(undefined);
   const sidebar = buildSidebar(sessions.rows, selectedId, now, orderRef.current);
   orderRef.current = sidebar.memory;
   useEffect(() => {
@@ -217,19 +256,20 @@ export function Sidebar() {
     );
   }, [selectedId, sessions.rows]);
   useEffect(() => {
-    if (sidebar.selectedGroupCwd) {
-      setCollapsed((prev) => {
-        if (!prev.has(sidebar.selectedGroupCwd)) return prev;
-        const next = new Set(prev);
-        next.delete(sidebar.selectedGroupCwd);
-        return next;
-      });
-      if (sidebar.otherProjects.some((group) => group.cwd === sidebar.selectedGroupCwd)) {
-        setOtherOpen(true);
-      }
-    }
+    const selectedCwd = sidebar.selectedGroupCwd;
+    if (!selectedCwd) return;
+    setCollapsed((prev) => {
+      if (!prev.has(selectedCwd)) return prev;
+      const next = new Set(prev);
+      next.delete(selectedCwd);
+      return next;
+    });
+    if (sidebar.otherProjects.some((group) => group.cwd === selectedCwd)) setOtherOpen(true);
   }, [selectedId]);
-  function toggleIn(setter, value) {
+  function toggleIn(
+    setter: (update: (current: Set<string>) => Set<string>) => void,
+    value: string,
+  ) {
     setter((prev) => {
       const next = new Set(prev);
       if (next.has(value)) next.delete(value);
@@ -237,13 +277,14 @@ export function Sidebar() {
       return next;
     });
   }
-  function showLess(group) {
+  function showLess(group: SidebarGroup) {
     setShowAll((prev) => {
       const next = new Set(prev);
       next.delete(group.cwd);
       return next;
     });
     const memory = orderRef.current;
+    if (!memory) return;
     const ids = new Set([...group.visible, ...group.more].map((row) => row.id));
     orderRef.current = {
       ...memory,
@@ -251,12 +292,12 @@ export function Sidebar() {
       projects: new Set([...memory.projects].filter((cwd) => cwd !== group.cwd)),
     };
   }
-  function treeNode(row, depth, worker = false, flat = false) {
+  function treeNode(row: TreeRowData, depth: number, worker = false, flat = false): TreeRowNode {
     const task = sessionName(row) || 'New session';
     const workers = worker || flat ? undefined : sidebar.workersByRoot.get(row.id);
     const children = flat
       ? []
-      : (worker ? row.children : (workers?.tree ?? [])).map((child) =>
+      : (worker ? (row.children ?? []) : (workers?.tree ?? [])).map((child) =>
           treeNode(child, depth + 1, true),
         );
     const agent = row.agent || 'default';
@@ -283,7 +324,7 @@ export function Sidebar() {
         children.length > 0
           ? worker
             ? `${children.length} nested ${children.length === 1 ? 'worker' : 'workers'}`
-            : workers.summary
+            : workers?.summary
           : undefined,
       right: displayState
         ? html`<${Marker} state=${displayState} />`
@@ -292,10 +333,10 @@ export function Sidebar() {
       onSelect: () => selectSession(row.id),
     };
   }
-  function projectNode(group, depth) {
+  function projectNode(group: SidebarGroup, depth: number): TreeRowNode {
     const groupCollapsed = collapsed.has(group.cwd);
     const expanded = showAll.has(group.cwd);
-    const children = groupEntries(group, expanded).map((entry) =>
+    const children = groupEntries(group, expanded).map((entry): TreeRowNode =>
       entry.kind === 'session'
         ? treeNode(entry.row, depth + 1)
         : {
@@ -327,7 +368,7 @@ export function Sidebar() {
         : undefined,
     };
   }
-  const tree = sidebar.groups.map((group) => projectNode(group, 0));
+  const tree: TreeRowNode[] = sidebar.groups.map((group) => projectNode(group, 0));
   if (sidebar.otherProjects.length > 0) {
     tree.push({
       key: 'other-projects',
@@ -385,7 +426,7 @@ export function Sidebar() {
       id="new-btn"
       style="--depth:0"
       disabled=${!ready || Boolean(bootError) || disconnected}
-      onClick=${(event) => openNewPanel(event.currentTarget)}
+      onClick=${(event: MouseEvent) => openNewPanel(event.currentTarget as HTMLElement)}
     >
       <span class="tree-marker"><${Icon} name="plus" /></span>
       <span class="tree-label">New session</span>
@@ -399,8 +440,8 @@ export function Sidebar() {
         aria-label="Search sessions"
         autocomplete="off"
         value=${query}
-        onInput=${(event) => changeQuery(event.currentTarget.value)}
-        onKeyDown=${(event) => {
+        onInput=${(event: Event) => changeQuery((event.currentTarget as HTMLInputElement).value)}
+        onKeyDown=${(event: KeyboardEvent) => {
           if (event.key !== 'Enter' || event.isComposing) return;
           if (search.error && complete) {
             event.preventDefault();

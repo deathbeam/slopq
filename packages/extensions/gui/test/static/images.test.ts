@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { imageViews } from '../static/images.js';
+import { imageViews } from '../../static/images.ts';
 
 test('image views use same-origin tokenized urls, alt text and skip blocks without files', () => {
   const views = imageViews(

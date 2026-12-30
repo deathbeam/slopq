@@ -116,16 +116,24 @@ function readPlan(root: string, id: string): Plan {
     const plan: Plan = JSON.parse(readFileSync(file, 'utf8'));
     if (!Array.isArray(plan?.tasks)) throw new Error('Expected a tasks array');
     if (
+      typeof plan?.title !== 'string' ||
+      typeof plan?.goal !== 'string' ||
+      typeof plan?.detail !== 'string' ||
       !isStringArray(plan?.notes) ||
       !plan.tasks.every(
         (task) =>
           task !== null &&
           typeof task === 'object' &&
+          typeof task.id === 'string' &&
+          typeof task.title === 'string' &&
+          typeof task.goal === 'string' &&
+          typeof task.detail === 'string' &&
+          STATUSES.includes(task.status) &&
           isStringArray(task.dependsOn) &&
           isStringArray(task.notes),
       )
     )
-      throw new Error('Expected string arrays for plan notes, dependsOn and task notes');
+      throw new Error('Expected plan fields, valid task status and string arrays');
     return { ...plan, id }; // Only the filename determines where updates go.
   } catch (error) {
     if (isMissing(error)) throw new Error(`No plan ${id} in ${plansDir(root)}.`);

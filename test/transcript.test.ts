@@ -12,6 +12,7 @@ import {
   rowName,
   senderName,
   type ChatItem,
+  usageMeter,
   type RowItem,
   type Transcript,
 } from '@slopq/cli/transcript';
@@ -2160,4 +2161,15 @@ test('tool row preview and thinking preview cut at 640 code points with an ellip
   assert.equal(thought('t'.repeat(640)), 't'.repeat(640));
   assert.equal(thought('t'.repeat(641)), `${'t'.repeat(639)}…`);
   assert.equal(thought(`${'a'.repeat(638)}😀zz`), `${'a'.repeat(638)}😀…`);
+});
+
+test('usage meter rounds percentages and picks context and cache tones at their thresholds', () => {
+  assert.deepEqual(usageMeter({ tokens: 70.49, window: 100 }), { percent: 70, tone: 'ok' });
+  assert.deepEqual(usageMeter({ tokens: 70.5, window: 100 }), { percent: 71, tone: 'running' });
+  assert.deepEqual(usageMeter({ tokens: 90.49, window: 100 }), { percent: 90, tone: 'running' });
+  assert.deepEqual(usageMeter({ tokens: 90.5, window: 100 }), { percent: 91, tone: 'error' });
+  assert.deepEqual(usageMeter({ ratio: 0.7449, tokens: 1 }), { percent: 74, tone: 'error' });
+  assert.deepEqual(usageMeter({ ratio: 0.745, tokens: 1 }), { percent: 75, tone: 'running' });
+  assert.deepEqual(usageMeter({ ratio: 0.8949, tokens: 1 }), { percent: 89, tone: 'running' });
+  assert.deepEqual(usageMeter({ ratio: 0.895, tokens: 1 }), { percent: 90, tone: 'ok' });
 });

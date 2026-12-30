@@ -1,6 +1,11 @@
 export const pageSize = 200;
 
-export function chatWindow(items, firstId, following, page = pageSize) {
+export function chatWindow<T extends { id: string }>(
+  items: readonly T[],
+  firstId: string | null,
+  following: boolean,
+  page = pageSize,
+): T[] {
   const tail = Math.max(0, items.length - page);
   let start = tail;
   if (firstId) {

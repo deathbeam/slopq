@@ -364,6 +364,16 @@ test('reads leave no state and unreadable plans are reported without overwriting
     if (deniedEnabled)
       await assert.rejects(runTool(tools, 'plan_get', { plan: 'denied-plan' }), /unreadable/);
 
+    const planFields = { title: 'P', goal: 'G', detail: 'D', notes: [] };
+    const taskFields = {
+      id: 't1',
+      title: 'T',
+      goal: 'G',
+      detail: 'D',
+      dependsOn: [],
+      notes: [],
+      status: 'pending',
+    };
     const malformed = {
       'missing-notes': { tasks: [] },
       'null-task': { notes: [], tasks: [null] },
@@ -377,6 +387,14 @@ test('reads leave no state and unreadable plans are reported without overwriting
         notes: [],
         tasks: [{ id: 't1', dependsOn: [], notes: [null] }],
       },
+      'missing-plan-title': { ...planFields, title: undefined, tasks: [] },
+      'non-string-plan-goal': { ...planFields, goal: 1, tasks: [] },
+      'missing-plan-detail': { ...planFields, detail: undefined, tasks: [] },
+      'non-string-task-id': { ...planFields, tasks: [{ ...taskFields, id: 1 }] },
+      'missing-task-title': { ...planFields, tasks: [{ ...taskFields, title: undefined }] },
+      'non-string-task-goal': { ...planFields, tasks: [{ ...taskFields, goal: 1 }] },
+      'missing-task-detail': { ...planFields, tasks: [{ ...taskFields, detail: undefined }] },
+      'invalid-task-status': { ...planFields, tasks: [{ ...taskFields, status: 'unknown' }] },
     };
     for (const [id, shape] of Object.entries(malformed)) {
       await t.test(`valid JSON with wrong shape: ${id}`, async (t) => {

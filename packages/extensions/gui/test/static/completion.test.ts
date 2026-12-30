@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { completionBefore, completionRange } from '../static/completion.js';
+import { completionBefore, completionRange } from '../../static/completion.ts';
 
 test('completion asks only for the text before the cursor on the first line after a command name', () => {
   assert.equal(completionBefore('/edit --', 8), '/edit --');

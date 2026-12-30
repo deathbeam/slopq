@@ -13,5 +13,6 @@
     "noEmit": true,
     "noEmitOnError": true
   },
-  "include": ["packages", "scripts", "test"]
+  "include": ["packages", "scripts", "test"],
+  "exclude": ["packages/extensions/*/static", "packages/extensions/*/test/static"]
 }

@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import MarkdownIt from 'markdown-it';
 
-import { createMarkdown, renderMarkdownBlocks } from '../static/markdown.js';
+import { createMarkdown, renderMarkdownBlocks } from '../../static/markdown.ts';
 
 const md = createMarkdown(MarkdownIt);
 

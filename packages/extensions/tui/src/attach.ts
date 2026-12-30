@@ -15,23 +15,23 @@ import {
   visibleWidth,
 } from '@earendil-works/pi-tui';
 import {
+  attachCommand,
   displayPath,
+  executeCommand,
   formatTokens,
+  helpCommand,
   installCommand,
   isMissing,
   loadImage,
   mergeCommands,
   sanitizeText,
-  tokenize,
-  withCompletion,
   type CommandContext,
-  type CommandRegistrar,
   type LoginOptions,
   type Session,
   type SessionState,
   type SessionUpdate,
 } from '@slopq/cli';
-import { addImage, imagesInText } from '@slopq/cli/transcript';
+import { addImage, imagesInText, usageMeter } from '@slopq/cli/transcript';
 import { Command } from 'commander';
 
 import { CompletionEditor, createCompletion } from './completion.ts';
@@ -50,15 +50,6 @@ type FooterOptions = {
   usage: Transcript['usageStats'];
   theme: Transcript['theme'];
 };
-
-function isCommanderError(error: unknown) {
-  return (
-    error instanceof Error &&
-    'code' in error &&
-    typeof error.code === 'string' &&
-    error.code.startsWith('commander.')
-  );
-}
 
 async function readWlPaste(
   signal: AbortSignal,
@@ -119,17 +110,18 @@ export function renderFooter({ width, state, agent, model, cwd, usage, theme }: 
   }
   const { context, cache, cacheTokens } = usage;
   const usageParts: string[] = [];
+  const toneColors = { ok: success.fg, running: pending.fg, error: failure.fg };
   if (context) {
-    const percent = Math.round((context.tokens / context.window) * 100);
-    const color = percent > 90 ? failure.fg : percent > 70 ? pending.fg : success.fg;
+    const meter = usageMeter(context);
+    const color = toneColors[meter.tone];
     usageParts.push(
-      `${formatTokens(context.tokens)}/${formatTokens(context.window)} ${color(`${percent}%`)}`,
+      `${formatTokens(context.tokens)}/${formatTokens(context.window)} ${color(`${meter.percent}%`)}`,
     );
   }
   if (cache !== undefined) {
-    const percent = Math.round(cache * 100);
-    const color = percent >= 90 ? success.fg : percent >= 75 ? pending.fg : failure.fg;
-    const cacheText = `${formatTokens(cacheTokens)} ${color(`${percent}%`)} cached`;
+    const meter = usageMeter({ ratio: cache, tokens: cacheTokens });
+    const color = toneColors[meter.tone];
+    const cacheText = `${formatTokens(cacheTokens)} ${color(`${meter.percent}%`)} cached`;
     usageParts.push(context ? `(${cacheText})` : cacheText);
   }
   const separator = quiet(' · ');
@@ -304,36 +296,10 @@ export async function attach(
     }
   }
 
-  const attachRegistrar: CommandRegistrar = (command) => {
-    command
-      .helpGroup('Extensions:')
-      .description('Attach to a session')
-      .addArgument(withCompletion(command.createArgument('<id>', 'session ID'), 'related-session'))
-      .action((target: string) => switchTo(target));
-  };
   const definitions = new Command('slopq');
-  const helpCommand: CommandRegistrar = (command, ctx) => {
-    command
-      .description('List commands')
-      .addArgument(
-        withCompletion(command.createArgument('[command]', 'command name'), () =>
-          definitions.commands.map((item) => ({
-            value: item.name(),
-            description: item.summary() || item.description(),
-          })),
-        ),
-      )
-      .action((name?: string) => {
-        const target = name
-          ? definitions.commands.find((item) => item.name() === name)
-          : definitions;
-        if (!target) throw new Error(`Unknown command '${name}'`);
-        target.configureOutput({ writeOut: ctx.print }).outputHelp();
-      });
-  };
   const registrations = mergeCommands(base.commands, [
-    { name: 'attach', source: '', registrar: attachRegistrar },
-    { name: 'help', source: '', registrar: helpCommand },
+    attachCommand(),
+    helpCommand(() => definitions),
   ]);
   function refreshSession() {
     try {
@@ -381,48 +347,14 @@ export async function attach(
   editor.setAutocompleteProvider(autocomplete);
 
   function runCommand(text: string) {
-    const parsed = tokenize(text.slice(1));
-    const args = parsed.words.map((word, index) => (index === 0 ? word.raw : word.value));
-    const name = args[0];
-    if (parsed.open && registrations.some((command) => command.name === name)) {
-      showOutput(text, '', 'Unmatched quote');
-      return Promise.resolve();
-    }
-    const registered = registrations.find((command) => command.name === name);
-    if (!registered) return;
-    let output = '';
-    function print(value: string) {
-      output += `${value}\n`;
-    }
-    const parser = new Command('slopq');
-    parser
-      .enablePositionalOptions()
-      .configureOutput({
-        writeOut: (value) => {
-          output += value;
-        },
-        writeErr: (value) => {
-          output += value;
-        },
-        outputError: (value, write) => write(value),
-        getOutHelpWidth,
-      })
-      .exitOverride();
-    let failure: string | undefined;
+    const task = executeCommand(registrations, context, text, getOutHelpWidth);
+    if (!task) return;
     // Let a command that settles at once replace the pending panel before it renders.
     queueMicrotask(() => showPending(text));
-    const task = (async () => {
-      try {
-        installCommand(parser, registered, { ...context, print });
-        await parser.parseAsync(args, { from: 'user' });
-        refreshSession();
-      } catch (error: unknown) {
-        if (isCommanderError(error)) return;
-        const message = error instanceof Error ? error.message : String(error);
-        failure = registered.source ? `${registered.source}: ${message}` : message;
-      }
-    })().finally(() => showOutput(text, output, failure));
-    return task;
+    return task.then(({ output, error }) => {
+      if (error === undefined) refreshSession();
+      showOutput(text, output, error);
+    });
   }
 
   function send(text: string) {

@@ -66,6 +66,33 @@ test('ls orders status and event activity, shows one line of the first committed
   assert.equal(cleared[5], '');
 });
 
+test('ls shows a corrupt status as error and keeps other sessions visible', async (t) => {
+  const { ok, path } = localHome(t);
+  const parent = await createUsedSession({ model: 'faux/faux-1' });
+  const healthy = await createUsedSession({ model: 'faux/faux-1' });
+  const damagedWorker = await createUsedSession({}, loadSession(parent.id));
+  const damaged = await createUsedSession({ model: 'faux/faux-1' });
+  const missing = await createUsedSession({ model: 'faux/faux-1' });
+  writeFileSync(path(damagedWorker.id, 'status.json'), '{');
+  writeFileSync(path(damaged.id, 'status.json'), '{');
+  rmSync(path(missing.id, 'status.json'));
+  const rows = (await listSessions()).map(({ id, state }) => `${id}\t${state}`).sort();
+  assert.deepEqual(
+    rows,
+    [
+      `${parent.id}\tidle`,
+      `${healthy.id}\tidle`,
+      `${damagedWorker.id}\terror`,
+      `${damaged.id}\terror`,
+    ].sort(),
+  );
+  const listing = ok(['ls']);
+  assert.match(listing, new RegExp(`${damaged.id}\tdefault\terror\t`));
+  assert.match(listing, new RegExp(`${healthy.id}\tdefault\tidle\t`));
+  assert.match(listing, new RegExp(`${damagedWorker.id}\tdefault\terror\t`));
+  assert.doesNotMatch(listing, new RegExp(missing.id));
+});
+
 test('ls reads workers before parents at every depth and computes waiting before scoping', async (t) => {
   const { env, path } = localHome(t);
   const parent = await createUsedSession({ model: 'faux/faux-1' });

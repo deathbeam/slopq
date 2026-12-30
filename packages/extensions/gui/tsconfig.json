@@ -1,0 +1,8 @@
+{
+  "extends": "../../../tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2024", "ES2026.Array", "DOM", "DOM.Iterable"]
+  },
+  "include": ["static", "test/static"],
+  "exclude": []
+}

@@ -1,4 +1,4 @@
-export function completionBefore(text, cursor) {
+export function completionBefore(text: string, cursor: number | null): string | null {
   if (cursor === null) return null;
   const before = text.slice(0, cursor);
   if (!before.startsWith('/') || before.startsWith('//')) return null;
@@ -7,7 +7,12 @@ export function completionBefore(text, cursor) {
   return before;
 }
 
-export function completionRange(text, before, prefix, value) {
+export function completionRange(
+  text: string,
+  before: string,
+  prefix: string,
+  value: string,
+): { start: number; end: number } {
   const start = before.length - prefix.length;
   let end = before.length;
   const quote = value[value.length - 1];

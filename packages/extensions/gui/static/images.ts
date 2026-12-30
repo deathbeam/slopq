@@ -1,5 +1,17 @@
-export function imageViews(images, label, token) {
-  const views = [];
+import type { ChatImage } from '@slopq/cli/transcript';
+
+export interface ImageView {
+  key: string;
+  src: string;
+  alt: string;
+}
+
+export function imageViews(
+  images: readonly ChatImage[] | undefined,
+  label: string,
+  token: string,
+): ImageView[] {
+  const views: ImageView[] = [];
   let imageNumber = 0;
   for (const [index, image] of (images ?? []).entries()) {
     if (!image?.file) continue;

@@ -1,7 +1,14 @@
+export type ClockListener = (now: number) => void;
+
+export interface Clock {
+  add(listener: ClockListener): void;
+  remove(listener: ClockListener): void;
+}
+
 // One timer per page; the rows that are visible subscribe and update their own time text.
-export function createClock(interval = 100) {
-  const listeners = new Set();
-  let timer;
+export function createClock(interval = 100): Clock {
+  const listeners = new Set<ClockListener>();
+  let timer: ReturnType<typeof setInterval> | undefined;
   return {
     add(listener) {
       listeners.add(listener);

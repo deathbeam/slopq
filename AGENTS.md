@@ -35,7 +35,7 @@ A change is done when `npm run check` and `npm test` both pass. Do not format or
 ## Rules
 
 - Node runs the TypeScript directly: use erasable syntax only and `.ts` in relative imports.
-- Browser code in `packages/extensions/gui/static/` is plain JavaScript and its tests are `.test.js`.
+- Browser code in `packages/extensions/gui/static/` is TypeScript served as `.ts` from source and compiled `.js` in packages; its tests live in `packages/extensions/gui/test/static/` and are `.test.ts`. `packages/extensions/gui/tsconfig.json` adds DOM types there only, so Node code never sees `document` or `window`.
 - Static imports stay acyclic, including type imports.
 - Place top-level constants by hand above types and functions, except where load-time dependencies or side-effect order require otherwise.
 - Session files are shared between processes. Change them under the existing locks in `packages/cli/src/lock.ts` and `packages/cli/src/session.ts`.
@@ -52,6 +52,7 @@ A change is done when `npm run check` and `npm test` both pass. Do not format or
 - Extensions share one `ctx.data` key namespace, so use the extension name (filename without suffix) as the key.
 - Published extension packages ship JavaScript, because Node does not run TypeScript under `node_modules`. Local packages installed by path stay symlinked, so their `.ts` loads.
 - The build copies `extensions/` plus whatever else the package's `files` lists, so a package that adds `src/`, `agents/` or `skills/` must list them in `files` or they are not published.
+- `npm run build` runs `tsc` on an extension package's own `tsconfig.build.json`, emitting to `dist/extensions/<name>`.
 - Prefer deleting code, Node built-ins and installed dependencies over new abstractions or packages.
 - Publish every package from `dist/<name>/` with `publish.sh` in `.github/workflows/release.yml`; root `package.json` stays `private: true`, and each package has its own version.
 - Model inputs use `provider/model[:thinking]`; an omitted suffix means `off`.

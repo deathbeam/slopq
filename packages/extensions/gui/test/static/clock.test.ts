@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { createClock } from '../static/clock.js';
+import { createClock } from '../../static/clock.ts';
 
 test('clock runs one timer while listeners exist', (t) => {
   t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1000 });
   const clock = createClock(50);
-  const seen = [];
-  function first(now) {
+  const seen: [string, number][] = [];
+  function first(now: number) {
     seen.push(['first', now]);
   }
-  function second(now) {
+  function second(now: number) {
     seen.push(['second', now]);
   }
   clock.add(first);

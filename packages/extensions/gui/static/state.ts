@@ -1,10 +1,86 @@
-import { createTranscript } from '/transcript.js';
+import type { SessionState, SessionSummary, SessionUpdate } from '@slopq/cli';
+import { createTranscript } from '@slopq/cli/transcript';
+import type { CacheUsage, ChatItem, ContextUsage, Transcript } from '@slopq/cli/transcript';
 import { useEffect, useRef, useState } from 'preact/hooks';
 
 export const disconnectedMessage =
   'Disconnected. slopq gui is not running. Start it again and use the new window.';
 
-export function messageOf(error) {
+export interface CommandInfo {
+  name: string;
+  description: string;
+  usage: string;
+}
+
+export interface AgentInfo {
+  id: string;
+  description?: string;
+  model?: string;
+}
+
+export interface StreamError {
+  message: string;
+  permanent: boolean;
+}
+
+export interface ChatState {
+  transcript: readonly ChatItem[];
+  context?: ContextUsage | undefined;
+  cache?: CacheUsage | undefined;
+}
+
+export type Panel =
+  | {
+      kind: 'command';
+      sessionId: string;
+      command: string;
+      pending: boolean;
+      text: string;
+    }
+  | { kind: 'new'; opener: HTMLElement | null; cwd: string };
+
+export interface State {
+  ready: boolean;
+  cwd: string;
+  home: string;
+  initialId: string | null;
+  bootError: string;
+  disconnected: boolean;
+  sessions: { rows: Map<string, SessionSummary>; loaded: boolean };
+  selectedId: string | null;
+  liveState: { id: string; state: SessionState } | null;
+  streamError: StreamError | null;
+  streamAttempt: number;
+  chat: ChatState;
+  commands: CommandInfo[];
+  panel: Panel | null;
+  mobileOpen: boolean;
+}
+
+export interface SessionsMessage {
+  full?: boolean;
+  upsert?: SessionSummary[];
+  remove?: string[];
+}
+
+export interface ConfigResponse {
+  cwd: string;
+  home: string;
+  initialId: string | null;
+  commands: CommandInfo[];
+}
+
+export interface Store {
+  get(): State;
+  set(update: (state: State) => State): void;
+  subscribe(listener: () => void): () => void;
+}
+
+export interface ApiOptions {
+  signal?: AbortSignal;
+}
+
+export function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
@@ -16,11 +92,12 @@ if (hashToken) {
   history.replaceState(null, '', location.pathname);
 }
 
-const emptyChat = { transcript: [], context: undefined, cache: undefined };
+const emptyChat: ChatState = { transcript: [], context: undefined, cache: undefined };
 
-let state = {
+let state: State = {
   ready: false,
   cwd: '',
+  home: '',
   initialId: null,
   bootError: token ? '' : 'Missing token. Reopen the URL printed by slopq gui.',
   disconnected: false,
@@ -35,9 +112,9 @@ let state = {
   mobileOpen: false,
 };
 
-const listeners = new Set();
+const listeners = new Set<() => void>();
 
-export const store = {
+export const store: Store = {
   get: () => state,
   set(update) {
     const next = update(state);
@@ -47,11 +124,13 @@ export const store = {
   },
   subscribe(listener) {
     listeners.add(listener);
-    return () => listeners.delete(listener);
+    return () => {
+      listeners.delete(listener);
+    };
   },
 };
 
-let reconnectTimer;
+let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 
 function retryLater() {
   reconnectTimer ??= setTimeout(() => {
@@ -65,7 +144,7 @@ function markDisconnected() {
   retryLater();
 }
 
-function firstRoot(rows) {
+function firstRoot(rows: ReadonlyMap<string, SessionSummary>): string | null {
   return (
     [...rows.values()].find(
       (row) => !row.parentId || row.parentId === row.id || !rows.has(row.parentId),
@@ -73,8 +152,13 @@ function firstRoot(rows) {
   );
 }
 
-export async function api(method, path, body, options = {}) {
-  let response;
+export async function api<T = unknown>(
+  method: string,
+  path: string,
+  body?: unknown,
+  options: ApiOptions = {},
+): Promise<T> {
+  let response: Response;
   try {
     response = await fetch(path, {
       method,
@@ -86,30 +170,39 @@ export async function api(method, path, body, options = {}) {
       signal: options.signal,
     });
   } catch (error) {
-    if (error && error.name === 'AbortError') throw error;
+    if (
+      typeof error === 'object' &&
+      error !== null &&
+      'name' in error &&
+      error.name === 'AbortError'
+    )
+      throw error;
     markDisconnected();
     throw new Error(disconnectedMessage);
   }
   if (store.get().disconnected) store.set((prev) => ({ ...prev, disconnected: false }));
-  const data = await response.json().catch(() => {
+  const data: unknown = await response.json().catch(() => {
     if (response.ok) throw new Error('Invalid JSON response');
     return {};
   });
   if (!response.ok) {
     const error =
-      typeof data.error === 'string' ? data.error : `Request failed (${response.status})`;
+      typeof data === 'object' && data !== null && 'error' in data && typeof data.error === 'string'
+        ? data.error
+        : `Request failed (${response.status})`;
     throw new Error(error);
   }
-  return data;
+  return data as T;
 }
 
 export async function reconnect() {
   try {
-    const { cwd, initialId, commands } = await api('GET', '/api/config');
+    const { cwd, home, initialId, commands } = await api<ConfigResponse>('GET', '/api/config');
     store.set((prev) => ({
       ...prev,
       ready: true,
       cwd,
+      home,
       initialId,
       commands,
       bootError: '',
@@ -124,27 +217,29 @@ export async function reconnect() {
   }
 }
 
-export function useStore(store, select) {
+export function useStore<T>(source: Store, select: (state: State) => T): T {
   const [, force] = useState(0);
-  const ref = useRef();
-  ref.current = { select, value: select(store.get()) };
+  const ref = useRef<{ select: (state: State) => T; value: T } | null>(null);
+  ref.current = { select, value: select(source.get()) };
   useEffect(() => {
     function sync() {
-      const next = ref.current.select(store.get());
-      if (Object.is(next, ref.current.value)) return;
-      ref.current.value = next;
+      const current = ref.current;
+      if (!current) return;
+      const next = current.select(source.get());
+      if (Object.is(next, current.value)) return;
+      current.value = next;
       force((count) => count + 1);
     }
-    const unsubscribe = store.subscribe(sync);
+    const unsubscribe = source.subscribe(sync);
     sync();
     return unsubscribe;
-  }, [store]);
-  return ref.current.value;
+  }, [source]);
+  return ref.current!.value;
 }
 
-export function applySessionEvent(message) {
+export function applySessionEvent(message: SessionsMessage) {
   store.set((prev) => {
-    const rows = message.full ? new Map() : new Map(prev.sessions.rows);
+    const rows = message.full ? new Map<string, SessionSummary>() : new Map(prev.sessions.rows);
     let liveState = prev.liveState;
     for (const raw of message.upsert ?? []) {
       const row = liveState?.id === raw.id ? { ...raw, state: liveState.state } : raw;
@@ -172,7 +267,7 @@ export function closeMobile() {
   store.set((prev) => (prev.mobileOpen ? { ...prev, mobileOpen: false } : prev));
 }
 
-export function selectSession(id) {
+export function selectSession(id: string) {
   store.set((prev) => {
     if (prev.selectedId === id) return prev.mobileOpen ? { ...prev, mobileOpen: false } : prev;
     return {
@@ -186,11 +281,11 @@ export function selectSession(id) {
   });
 }
 
-export function setPanel(panel) {
+export function setPanel(panel: Panel | null) {
   store.set((prev) => (prev.panel === panel ? prev : { ...prev, panel }));
 }
 
-export function focusOpener(opener) {
+export function focusOpener(opener: HTMLElement | null) {
   requestAnimationFrame(() => {
     const visible =
       opener?.isConnected &&
@@ -208,7 +303,7 @@ export function closePanel() {
   focusOpener(panel.kind === 'new' ? panel.opener : null);
 }
 
-export function openNewPanel(opener) {
+export function openNewPanel(opener: HTMLElement | null) {
   const { ready, bootError, disconnected, selectedId, sessions, cwd, panel } = store.get();
   if (!ready || bootError || disconnected) return;
   if (panel?.kind === 'new') {
@@ -217,7 +312,7 @@ export function openNewPanel(opener) {
   }
   store.set((prev) => ({
     ...prev,
-    panel: { kind: 'new', opener, cwd: sessions.rows.get(selectedId)?.cwd || cwd || '' },
+    panel: { kind: 'new', opener, cwd: sessions.rows.get(selectedId ?? '')?.cwd || cwd || '' },
     mobileOpen: false,
   }));
 }
@@ -228,11 +323,11 @@ export function Connection() {
   const attempt = useStore(store, (state) => state.streamAttempt);
   useEffect(() => {
     if (!ready || !token) return;
-    let source = null;
+    let source: EventSource | null = null;
     let closed = false;
     let frame = 0;
-    let updates = [];
-    let transcript = null;
+    let updates: SessionUpdate[] = [];
+    let transcript: Transcript | null = null;
     const query = `token=${encodeURIComponent(token)}`;
     const listUrl = `/api/sessions/stream?${query}`;
     function closeSource() {
@@ -248,9 +343,10 @@ export function Connection() {
     function flush() {
       frame = 0;
       if (closed || !selectedId || !transcript || updates.length === 0) return;
+      const activeTranscript = transcript;
       let changed = false;
-      for (const update of updates.splice(0)) if (transcript.apply(update)) changed = true;
-      const state = transcript.state;
+      for (const update of updates.splice(0)) if (activeTranscript.apply(update)) changed = true;
+      const state = activeTranscript.state;
       if (state === undefined) return;
       store.set((prev) => {
         const row = prev.sessions.rows.get(selectedId);
@@ -266,19 +362,22 @@ export function Connection() {
         if (changed) {
           next.chat = {
             ...next.chat,
-            transcript: transcript.items,
-            context: transcript.usage.context,
-            cache: transcript.usage.cache,
+            transcript: activeTranscript.items,
+            context: activeTranscript.usage.context,
+            cache: activeTranscript.usage.cache,
           };
         }
         return next;
       });
     }
-    function openSource(chat) {
+    function openSource(chat: boolean) {
       closeSource();
       if (document.hidden) return;
       if (chat) transcript = createTranscript();
-      const url = chat ? `/api/stream?id=${encodeURIComponent(selectedId)}&${query}` : listUrl;
+      const url =
+        chat && selectedId !== null
+          ? `/api/stream?id=${encodeURIComponent(selectedId)}&${query}`
+          : listUrl;
       const current = new EventSource(url);
       source = current;
       current.onopen = () => {
@@ -287,18 +386,23 @@ export function Connection() {
       };
       current.onmessage = (event) => {
         if (closed || source !== current) return;
-        let message;
+        let message: unknown;
         try {
           message = JSON.parse(event.data);
         } catch {
           return;
         }
-        if (message?.type === 'sessions') {
-          applySessionEvent(message);
+        if (
+          typeof message === 'object' &&
+          message !== null &&
+          'type' in message &&
+          message.type === 'sessions'
+        ) {
+          applySessionEvent(message as SessionsMessage);
           return;
         }
         if (!chat || !selectedId) return;
-        updates.push(message);
+        updates.push(message as SessionUpdate);
         if (frame === 0) frame = requestAnimationFrame(flush);
       };
       current.onerror = () => {
@@ -311,12 +415,17 @@ export function Connection() {
         if (closed || source !== current || !chat) return;
         current.close();
         source = null;
-        let data;
+        const endEvent = event as MessageEvent<string>;
+        let data: unknown;
         try {
-          data = JSON.parse(event.data);
+          data = JSON.parse(endEvent.data);
         } catch {}
-        const message = typeof data?.error === 'string' ? data.error : 'Session stream ended';
-        const permanent = Boolean(data?.missing);
+        const record =
+          typeof data === 'object' && data !== null
+            ? (data as { error?: unknown; missing?: unknown })
+            : {};
+        const message = typeof record.error === 'string' ? record.error : 'Session stream ended';
+        const permanent = Boolean(record.missing);
         store.set((prev) => ({ ...prev, streamError: { message, permanent } }));
         if (!permanent) retryLater();
         openSource(false);

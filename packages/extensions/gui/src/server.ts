@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
-import { accessSync, constants, readFileSync } from 'node:fs';
+import { accessSync, constants, readdirSync, readFileSync } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { stripTypeScriptTypes } from 'node:module';
+import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
@@ -41,28 +42,24 @@ const staticDir = join(import.meta.dirname, '..', 'static');
 
 const importMap = `{
   "imports": {
+    "@slopq/cli/transcript": "/transcript.js",
+    "htm": "/vendor/htm.js",
+    "markdown-it/browser": "/vendor/markdown-it.js",
     "preact": "/vendor/preact.js",
     "preact/hooks": "/vendor/preact-hooks.js"
   }
 }`;
 
-const staticFiles: Record<string, { file?: string; package?: string; type: string }> = {
-  '/': { file: 'index.html', type: 'text/html; charset=utf-8' },
-  '/app.js': { file: 'app.js', type: 'text/javascript; charset=utf-8' },
-  '/state.js': { file: 'state.js', type: 'text/javascript; charset=utf-8' },
-  '/ui.js': { file: 'ui.js', type: 'text/javascript; charset=utf-8' },
-  '/chat.js': { file: 'chat.js', type: 'text/javascript; charset=utf-8' },
-  '/completion.js': { file: 'completion.js', type: 'text/javascript; charset=utf-8' },
-  '/images.js': { file: 'images.js', type: 'text/javascript; charset=utf-8' },
-  '/sidebar.js': { file: 'sidebar.js', type: 'text/javascript; charset=utf-8' },
-  '/sessions.js': { file: 'sessions.js', type: 'text/javascript; charset=utf-8' },
-  '/markdown.js': { file: 'markdown.js', type: 'text/javascript; charset=utf-8' },
+const staticTypes: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.ts': 'text/javascript; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+};
+
+const packageFiles: Record<string, { package: string; type: string }> = {
   '/transcript.js': { package: '@slopq/cli/transcript', type: 'text/javascript; charset=utf-8' },
-  '/chat-window.js': { file: 'chat-window.js', type: 'text/javascript; charset=utf-8' },
-  '/clock.js': { file: 'clock.js', type: 'text/javascript; charset=utf-8' },
-  '/creature.js': { file: 'creature.js', type: 'text/javascript; charset=utf-8' },
-  '/style.css': { file: 'style.css', type: 'text/css; charset=utf-8' },
-  '/favicon.svg': { file: 'favicon.svg', type: 'image/svg+xml' },
   '/fonts/silkscreen-latin-400-normal.woff2': {
     package: '@fontsource/silkscreen/files/silkscreen-latin-400-normal.woff2',
     type: 'font/woff2',
@@ -292,31 +289,46 @@ function stripTypes(source: string) {
   }
 }
 
-function loadAssets() {
-  const assets = new Map(
-    Object.entries(staticFiles).map(([path, entry]) => {
-      const source = entry.package
-        ? fileURLToPath(import.meta.resolve(entry.package))
-        : join(staticDir, entry.file!);
-      try {
-        const body = source.endsWith('.ts')
-          ? Buffer.from(stripTypes(readFileSync(source, 'utf8')))
-          : readFileSync(source);
-        return [path, { type: entry.type, body }];
-      } catch (error) {
-        throw new Error(`Missing GUI asset ${entry.package ?? entry.file}: ${errorMessage(error)}`);
-      }
-    }),
-  );
-  const page = assets.get('/');
-  if (page) {
-    const html = page.body.toString('utf8');
-    if (!html.includes('<!--importmap-->'))
-      throw new Error('GUI index.html is missing its import map');
-    page.body = Buffer.from(
-      html.replace('<!--importmap-->', `<script type="importmap">${importMap}</script>`),
-    );
+function readAsset(source: string, label: string) {
+  try {
+    return source.endsWith('.ts')
+      ? Buffer.from(stripTypes(readFileSync(source, 'utf8')))
+      : readFileSync(source);
+  } catch (error) {
+    throw new Error(`Missing GUI asset ${label}: ${errorMessage(error)}`);
   }
+}
+
+function loadAssets() {
+  const assets = new Map<string, { type: string; body: Buffer }>();
+  for (const entry of readdirSync(staticDir, { withFileTypes: true })) {
+    if (!entry.isFile() || entry.name.endsWith('.d.ts')) continue;
+    const dot = entry.name.lastIndexOf('.');
+    if (dot < 0) continue;
+    const type = staticTypes[entry.name.slice(dot)];
+    if (!type) continue;
+    const path = entry.name === 'index.html' ? '/' : `/${entry.name}`;
+    assets.set(path, {
+      type,
+      body: readAsset(join(staticDir, entry.name), entry.name),
+    });
+  }
+  for (const [path, entry] of Object.entries(packageFiles)) {
+    const source = fileURLToPath(import.meta.resolve(entry.package));
+    assets.set(path, { type: entry.type, body: readAsset(source, entry.package) });
+  }
+  const page = assets.get('/');
+  if (!page) throw new Error('GUI index.html is missing');
+  const entry = assets.has('/app.ts') ? '/app.ts' : assets.has('/app.js') ? '/app.js' : undefined;
+  if (!entry) throw new Error('GUI entry app.ts or app.js is missing');
+  const html = page.body.toString('utf8');
+  if (!html.includes('<!--importmap-->') || !html.includes('<!--entry-->'))
+    throw new Error('GUI index.html is missing its import map or entry');
+  page.body = Buffer.from(
+    html
+      .replace('<!--importmap-->', `<script type="importmap">${importMap}</script>`)
+      .replace('<!--entry-->', entry),
+  );
   return assets;
 }
 
@@ -650,7 +662,12 @@ export async function runGui(options: GuiOptions): Promise<void> {
     return { method: 'POST', handle };
   }
   const routes: Record<string, ApiRoute> = {
-    '/api/config': get(() => ({ initialId: start ?? null, cwd, commands: commandList })),
+    '/api/config': get(() => ({
+      initialId: start ?? null,
+      cwd,
+      home: process.env.HOME || homedir(),
+      commands: commandList,
+    })),
     '/api/sessions': get(async () => (await requestSessionRefresh(), [...sessionRows.values()])),
     '/api/sessions/stream': get((_url, res) => {
       openEventStream(res);

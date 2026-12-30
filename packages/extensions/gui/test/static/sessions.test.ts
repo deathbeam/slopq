@@ -8,16 +8,22 @@ import {
   reasonView,
   recentWindowMs,
   sessionName,
+  shortPath,
   stateView,
-} from '../static/sessions.js';
+  type SidebarSession,
+  type WorkerNode,
+} from '../../static/sessions.ts';
 
 const now = 2_000_000_000_000;
 
-function treeIds(nodes) {
+function treeIds(nodes: readonly WorkerNode[] | undefined): string[] {
   return (nodes ?? []).flatMap((node) => [node.id, ...treeIds(node.children)]);
 }
 
-function session(id, overrides = {}) {
+function session(
+  id: string,
+  overrides: Partial<SidebarSession & { selected?: boolean }> = {},
+): SidebarSession & { selected?: boolean } {
   return {
     id,
     agent: 'default',
@@ -28,6 +34,19 @@ function session(id, overrides = {}) {
     ...overrides,
   };
 }
+
+test('shortPath shortens the exact home directory and whole path segments only', () => {
+  assert.equal(shortPath('/srv/people/bob/project', '/srv/people/bob'), '~/project');
+  assert.equal(shortPath('/srv/people/bob', '/srv/people/bob'), '~');
+  assert.equal(shortPath('/srv/people/bob/', '/srv/people/bob/'), '~/');
+  assert.equal(
+    shortPath('/srv/people/bobby/project', '/srv/people/bob'),
+    '/srv/people/bobby/project',
+  );
+  assert.equal(shortPath('/home/bob/project', '/srv/people/bob'), '/home/bob/project');
+  assert.equal(shortPath('/home/bob', ''), '/home/bob');
+  assert.equal(shortPath('', '/srv/people/bob'), '');
+});
 
 test('groups by cwd, orders by activity and resolves duplicate project names', () => {
   const rows = [
@@ -209,7 +228,7 @@ test('activity and state changes keep project, session and worker order fixed', 
     ['newer', 'root', 'older'],
   );
   assert.deepEqual(treeIds(first.workersByRoot.get('root')?.tree), ['w-running', 'w-idle']);
-  const changed = rows.map((row) => {
+  const changed: SidebarSession[] = rows.map((row) => {
     if (row.id === 'older') return { ...row, activity: now - 100, state: 'waiting' };
     if (row.id === 'zeta') return { ...row, activity: now - 50 };
     if (row.id === 'w-running') return { ...row, state: 'idle', activity: now - 10 };
@@ -287,7 +306,7 @@ test('fixed visibility and order survive new arrivals and going idle until Show 
     second.groups[0].visible.map((row) => row.id),
     ['s-new', 's-0', 's-1', 's-2', 's-3', 's-4'],
   );
-  const goneOld = withNew.map((row) =>
+  const goneOld: SidebarSession[] = withNew.map((row) =>
     row.id === 's-4' ? { ...row, activity: now - 30 * recentWindowMs, state: 'idle' } : row,
   );
   const third = buildSidebar(goneOld, null, now + 30 * recentWindowMs, second.memory);
@@ -326,14 +345,18 @@ test('Other projects use the limit of five without the seven-day rule and become
     other.more.map((row) => row.id),
     ['old-5', 'old-6'],
   );
-  const activated = rows.map((row) => (row.id === 'old-6' ? { ...row, state: 'waiting' } : row));
+  const activated: SidebarSession[] = rows.map((row) =>
+    row.id === 'old-6' ? { ...row, state: 'waiting' } : row,
+  );
   const second = buildSidebar(activated, null, now, first.memory);
   assert.equal(second.otherProjects.length, 0);
   assert.deepEqual(
     second.groups[0].visible.map((row) => row.id),
     ['old-0', 'old-1', 'old-2', 'old-3', 'old-4', 'old-6'],
   );
-  const idleAgain = activated.map((row) => (row.id === 'old-6' ? { ...row, state: 'idle' } : row));
+  const idleAgain: SidebarSession[] = activated.map((row) =>
+    row.id === 'old-6' ? { ...row, state: 'idle' } : row,
+  );
   const third = buildSidebar(idleAgain, null, now + 1000, second.memory);
   assert.ok(third.groups.some((group) => group.visible.some((row) => row.id === 'old-6')));
 });
