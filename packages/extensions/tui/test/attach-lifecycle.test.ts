@@ -171,6 +171,12 @@ test('PTY commands reuse CLI operations and preserve literal slash prompts', asy
   await until(
     () => JSON.parse(readFileSync(h.path(id, 'meta.json'), 'utf8')).title === 'Attached title',
   );
+  // `/edit` prints nothing, so wait for its running row to clear before typing on.
+  let columns = 70;
+  do {
+    columns = columns === 70 ? 71 : 70;
+    await screen.resize(10, columns);
+  } while (screen.frame().includes('/edit'));
   before = text().length;
   screen.type('/last one two\r');
   await until(() => text().slice(before).includes('too many arguments'));
