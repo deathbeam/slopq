@@ -385,14 +385,6 @@ test('OpenCode free requests send CLI headers, stable sessions and rotating requ
     'utf8',
   );
   assert.equal(JSON.parse(stored), sessionHeader);
-  const meta = JSON.parse(
-    readFileSync(join(h.env.XDG_STATE_HOME, `slopq/sessions/${firstSessionId}/meta.json`), 'utf8'),
-  ) as { providerData?: unknown };
-  assert.equal(meta.providerData, undefined);
-  assert.equal(
-    existsSync(join(h.env.XDG_STATE_HOME, `slopq/sessions/${firstSessionId}/provider-data.json`)),
-    false,
-  );
   const custom = await runFree(provider, free, {
     sessionId: firstSessionId,
     headers: {
@@ -555,7 +547,6 @@ test('OpenCode catalog maps unknown chat models and persists only the dynamic ov
   assert.notEqual(pickle?.name, 'Hacked Pickle');
   const all = provider.getAllModels?.() ?? [];
   assert.ok(all.some((model) => model.type === 'classifier'));
-  assert.equal(typeof provider.classify, 'function');
 
   const path = join(h.env.XDG_CACHE_HOME, 'slopq/models/opencode.json');
   const raw = readFileSync(path, 'utf8');
@@ -641,7 +632,6 @@ test('OpenCode restore keeps only provider-tagged dynamic models and builtin car
   );
   const restoredClassifier = all.find((model) => model.type === 'classifier');
   assert.equal(restoredClassifier?.name, classifier.name);
-  assert.equal(typeof provider.classify, 'function');
 });
 
 test('OpenCode catalog fetches without a key and skips network when offline', async (t) => {

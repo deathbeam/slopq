@@ -280,7 +280,7 @@ test('PTY caches agent completion until submit', async (t) => {
   await screen.shows('/new --agent cust', 'First agent description');
   await erase(screen);
   agent('Second agent description');
-  await screen.shows('/help\r', 'List commands');
+  await screen.shows('/help\r', '/new');
   await screen.shows('/new --agent cust', 'Second agent description');
   await erase(screen);
   screen.type('\x03');
@@ -348,13 +348,13 @@ test('PTY Enter submits input that is newer than the open menu', async (t) => {
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   markUsed(id);
   const screen = await attached(t, env, id);
-  await screen.shows('/l', 'List sessions');
+  await screen.shows('/l', '→ last');
   await screen.shows('s\r', id);
   await screen.shows('/ext ', 'List things');
   await screen.shows('l\r', "unknown command 'l'");
-  await screen.shows('/i', 'Interrupt the active run');
+  await screen.shows('/i', 'interrupt');
   screen.type('nterrupt\r');
-  await screen.shows('/c', 'Clear session history');
+  await screen.shows('/c', 'clear');
   screen.type('x\r');
   await until(() => userTexts(messages(id)).length === 1);
   assert.deepEqual(userTexts(messages(id)), ['/cx']);
@@ -384,7 +384,7 @@ test('PTY Enter submits while async argument completion is pending', async (t) =
     }),
   );
   const screen = await attached(t, env, first.id);
-  await screen.shows('/attach', 'Attach to a session');
+  await screen.shows('/attach', '→ attach');
   const blocked = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
   writeFileSync(path(blocked.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
   const held = holdDirectoryGate(t, path(blocked.id), env.HOME);
@@ -415,7 +415,7 @@ test('PTY Enter submits while async option completion is pending', async (t) => 
   const first = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
   const parent = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
   const screen = await attached(t, env, first.id);
-  await screen.shows('/ls', 'List sessions');
+  await screen.shows('/ls', '→ ls');
   const blocked = await createSession({}, parent);
   writeFileSync(path(blocked.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
   const held = holdDirectoryGate(t, path(blocked.id), env.HOME);
@@ -499,7 +499,7 @@ for (const key of ['\r', '\t'])
       'if test -e "$HOME/stale-refresh-trigger" && test "$1" = "-x"; then : > "$HOME/stale-refresh-ready"; fi',
     );
     const screen = await attached(t, env, first.id);
-    await screen.shows('/a', 'List agents');
+    await screen.shows('/a', 'agents');
     await screen.shows('\x1b[B', '→ attach');
     const blocked = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
     writeFileSync(path(blocked.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
@@ -541,7 +541,7 @@ for (const outcome of ['fail', 'abort', 'null'] as const)
     const id = ok(['new', '--model', 'faux/faux-1']).trim();
     const refresh = holdRefreshOutcome(h, outcome);
     const screen = await attached(t, env, id);
-    await screen.shows('/a', 'List agents');
+    await screen.shows('/a', 'agents');
     writeFileSync(refresh.outcomeArm, '');
     screen.type('b');
     await until(() => existsSync(refresh.outcomeReady));
@@ -575,7 +575,7 @@ test('PTY Enter submits identical text on a newer line', async (t) => {
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const refresh = holdEditorRefresh(h, { line: 1 });
   const screen = await attached(t, env, id);
-  await screen.shows('/a', 'List agents');
+  await screen.shows('/a', 'agents');
   screen.type('\x1b');
   await refresh.input.waitFor(
     (event) => event.key === '\x1b' && event.line === 0 && event.col === 2 && !event.menu,
@@ -594,7 +594,7 @@ test('PTY Enter submits identical text on a newer line', async (t) => {
   await refresh.input.waitFor((event) => event.key === '\x01' && event.col === 0);
   screen.type('\x02');
   await refresh.input.waitFor((event) => event.key === '\x02' && event.line === 0);
-  await screen.shows('\t', 'List agents');
+  await screen.shows('\t', '→ agents');
   writeFileSync(refresh.arm, '');
   screen.type('\x06');
   await until(() => existsSync(refresh.ready));
@@ -809,7 +809,7 @@ test('PTY completion functions that throw or hang do not end or block attach', a
       .some((request) => request.text === '/hang '),
   );
   await erase(screen);
-  await screen.shows('/help\r', 'List commands');
+  await screen.shows('/help\r', '/new');
   screen.type('\x03');
   await screen.done();
 });

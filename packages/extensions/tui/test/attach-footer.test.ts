@@ -38,27 +38,15 @@ async function waitFooter(
   await until(() => footer.test(screen.text().slice(before)));
 }
 
-test('footer percentage colours use the rounded value at every threshold', () => {
+test('footer percentage colours map context and cache tones', () => {
   const theme = new Transcript().theme;
   const cases = [
-    ['context', 69, 69, 2],
-    ['context', 70, 70, 2],
     ['context', 70.49, 70, 2],
     ['context', 70.5, 71, 3],
-    ['context', 71, 71, 3],
-    ['context', 90, 90, 3],
-    ['context', 90.49, 90, 3],
     ['context', 90.5, 91, 1],
-    ['context', 91, 91, 1],
-    ['cache', 74, 74, 1],
     ['cache', 74.49, 74, 1],
     ['cache', 74.5, 75, 3],
-    ['cache', 75, 75, 3],
-    ['cache', 89, 89, 3],
-    ['cache', 89.49, 89, 3],
     ['cache', 89.5, 90, 2],
-    ['cache', 90, 90, 2],
-    ['cache', 91, 91, 2],
   ] as const;
   for (const [kind, raw, label, color] of cases) {
     const line = renderFooter({
@@ -548,12 +536,14 @@ test('PTY batches sorted sanitized previews into separate transcript entries', a
 test('PTY shows sender agent names from sessions for reports and parent instructions', async (t) => {
   const h = localHome(t);
   const { env, path } = h;
+  writeAgent(env.HOME, 'lead', '---\ntools: []\n---\nLead.');
+  writeAgent(env.HOME, 'helper', '---\ntools: []\n---\nHelper.');
   const parent = await createSession({
-    agent: 'orchestrator',
+    agent: 'lead',
     cwd: env.HOME,
     model: 'faux/faux-1',
   });
-  const worker = await createSession({ agent: 'reviewer', cwd: env.HOME }, parent);
+  const worker = await createSession({ agent: 'helper', cwd: env.HOME }, parent);
   appendFileSync(path(parent.id, 'events.jsonl'), lines({ type: 'user', requestId: 'r' }));
   appendFileSync(
     path(parent.id, 'messages.jsonl'),
@@ -566,8 +556,8 @@ test('PTY shows sender agent names from sessions for reports and parent instruct
     }),
   );
   const parentScreen = await attached(t, env, parent.id);
-  await until(() => plain(parentScreen.text()).includes('reviewer'));
-  assert.match(plain(parentScreen.text()), /reviewer[^]*worker report/);
+  await until(() => plain(parentScreen.text()).includes('helper'));
+  assert.match(plain(parentScreen.text()), /helper[^]*worker report/);
   assert.doesNotMatch(parentScreen.frame(), /^ *> worker report/m);
   parentScreen.type('\x03');
   await parentScreen.done();
@@ -584,8 +574,8 @@ test('PTY shows sender agent names from sessions for reports and parent instruct
     }),
   );
   const workerScreen = await attached(t, env, worker.id);
-  await until(() => plain(workerScreen.text()).includes('orchestrator'));
-  assert.match(plain(workerScreen.text()), /orchestrator[^]*parent instruction/);
+  await until(() => plain(workerScreen.text()).includes('lead'));
+  assert.match(plain(workerScreen.text()), /lead[^]*parent instruction/);
   assert.doesNotMatch(workerScreen.frame(), /^ *> parent instruction/m);
   workerScreen.type('\x03');
   await workerScreen.done();

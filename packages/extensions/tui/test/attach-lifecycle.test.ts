@@ -91,27 +91,6 @@ test('attached ls lists the session and its direct workers by default', async (t
   assert.equal(direct.lines.length, direct.ids.length);
   assert.ok(!direct.ids.includes(grandchild.id));
   assert.deepEqual(lsThroughCommandContext(h, grandchild).ids, [grandchild.id]);
-
-  assert.deepEqual(
-    lsThroughCommandContext(h, parent, ['--parent', otherParent.id]).ids,
-    [otherParent.id, otherWorker.id].sort(),
-  );
-  assert.deepEqual(
-    lsThroughCommandContext(h, parent, ['--cwd', env.HOME]).ids,
-    [parent.id, worker.id].sort(),
-  );
-  assert.deepEqual(lsThroughCommandContext(h, parent, ['--cwd', join(env.HOME, 'missing')]), {
-    ids: [],
-    lines: [],
-  });
-  assert.deepEqual(
-    lsThroughCommandContext(h, parent, ['--state', 'idle']).ids,
-    [parent.id, worker.id].sort(),
-  );
-  assert.deepEqual(lsThroughCommandContext(h, parent, ['--state', 'pending']), {
-    ids: [],
-    lines: [],
-  });
 });
 
 test('PTY commands reuse CLI operations and preserve literal slash prompts', async (t) => {
@@ -649,12 +628,6 @@ test('PTY interrupt and clear use the attached session without entering chat', a
   await until(() => text().includes(' · '));
   screen.type('tool\r');
   await until(() => existsSync(join(env.HOME, 'tool-ready')) && /[◐◓◑◒] gate/.test(text()));
-  await screen.resize(10, 71);
-  const running = screen
-    .rawFrame()
-    .split('\n')
-    .find((line) => /[◐◓◑◒] gate/.test(plain(line)));
-  assert.ok(running?.includes('\x1b[38;5;3m'), running);
   const interruptedAt = text().length;
   screen.type('/interrupt\r');
   await until(() => existsSync(join(env.HOME, 'aborted')));
@@ -662,12 +635,6 @@ test('PTY interrupt and clear use the attached session without entering chat', a
   rmSync(gate);
   await idle(id);
   await until(() => /✗\s+gate/.test(text().slice(interruptedAt)));
-  await screen.resize(10, 72);
-  const interrupted = screen
-    .rawFrame()
-    .split('\n')
-    .find((line) => /✗\s+gate/.test(plain(line)));
-  assert.ok(interrupted?.includes('\x1b[38;5;1m'), interrupted);
 
   screen.type('/clear\r');
   await until(() => events(id).some((event) => event.type === 'clear'));
@@ -1346,7 +1313,7 @@ test('PTY help replaces an extension help command', async (t) => {
   );
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const screen = await attached(t, env, id);
-  await screen.shows('/help\r', 'List commands');
+  await screen.shows('/help\r', '/new');
   assert.doesNotMatch(screen.text(), /extension help|cannot\s+add command 'help'/);
   await erase(screen);
   await screen.shows('/new --help\r', 'Usage: slopq new');

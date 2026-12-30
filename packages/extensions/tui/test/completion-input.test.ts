@@ -20,63 +20,13 @@ import {
   until,
   writeAgent,
 } from '../../../../test/support/home.ts';
-import { tokenize } from '../../../cli/src/commands.ts';
-
-test('slash command tokenizer handles quotes and raw words', () => {
-  const cases = [
-    {
-      input: 'plain  words',
-      values: ['plain', 'words'],
-      raw: ['plain', 'words'],
-      open: false,
-      inWord: true,
-    },
-    {
-      input: '"double quoted" \'single quoted\'',
-      values: ['double quoted', 'single quoted'],
-      raw: ['"double quoted"', "'single quoted'"],
-      open: false,
-      inWord: true,
-    },
-    {
-      input: `"it's" 'say "hi"'`,
-      values: ["it's", 'say "hi"'],
-      raw: [`"it's"`, `'say "hi"'`],
-      open: false,
-      inWord: true,
-    },
-    {
-      input: 'pre"mid dle"post "" $HOME',
-      values: ['premid dlepost', '', '$HOME'],
-      raw: ['pre"mid dle"post', '""', '$HOME'],
-      open: false,
-      inWord: true,
-    },
-    { input: '"open', values: ['open'], raw: ['"open'], open: true, inWord: true },
-    { input: "'open", values: ['open'], raw: ["'open"], open: true, inWord: true },
-    {
-      input: 'my\\ dir',
-      values: ['my\\', 'dir'],
-      raw: ['my\\', 'dir'],
-      open: false,
-      inWord: true,
-    },
-    { input: 'foo ', values: ['foo'], raw: ['foo'], open: false, inWord: false },
-  ];
-  for (const { input, values, raw, open, inWord } of cases) {
-    assert.deepEqual(
-      tokenize(input),
-      { words: values.map((value, index) => ({ value, raw: raw[index] })), open, inWord },
-      input,
-    );
-  }
-});
 
 test('PTY lists project files, completes commands and keeps // literal', async (t) => {
   const h = home(t);
   const { env, ok, messages, idle } = h;
   h.fake();
   const cwd = join(env.HOME, 'project');
+  writeAgent(env.HOME, 'sample', '---\ndescription: Sample agent\n---\nSample.');
   mkdirSync(join(cwd, '.agents/skills/tidy'), { recursive: true });
   writeFileSync(join(cwd, 'AGENTS.md'), 'Rules');
   writeFileSync(
@@ -86,13 +36,13 @@ test('PTY lists project files, completes commands and keeps // literal', async (
   const id = ok(['new', '--model', 'faux/faux-1', '--cwd', cwd]).trim();
   const editor = editorInput(h);
   const screen = await attached(t, env, id);
-  await screen.shows('/agents\r', 'orchestrator');
+  await screen.shows('/agents\r', 'sample');
   await screen.shows('/skills\r', 'tidy/SKILL.md');
   await screen.shows('/instructions\r', 'project/AGENTS.md');
-  await screen.shows('/pla', 'List and read plans');
+  await screen.shows('/pla', 'plans');
   await screen.shows('\t', '/plans ');
   await screen.shows('\r', 'No plans in');
-  await screen.shows('/instr', 'List AGENTS.md files');
+  await screen.shows('/instr', 'instructions');
   await screen.shows('\r', 'project/AGENTS.md');
   assert.deepEqual(userTexts(messages(id)), []);
 
@@ -175,7 +125,7 @@ test('PTY completes arguments without changing what Enter runs', async (t) => {
 
   // A second Tab opens the same menu after Tab completed the command name.
   await erase(screen);
-  await screen.shows('/clea', 'Clear session history');
+  await screen.shows('/clea', 'clear');
   await screen.shows('\t', '/clear ');
   await screen.shows('\t', 'other subject');
   seq = editor.lastSeq();
@@ -203,7 +153,7 @@ test('PTY completes arguments without changing what Enter runs', async (t) => {
 
   // The same default keeps the parent uncompacted from a worker session.
   await erase(screen);
-  await screen.shows('/compac', 'Compact session history');
+  await screen.shows('/compac', 'compact');
   await screen.shows('\t', '/compact ');
   await screen.shows('\t', 'other subject');
   seq = editor.lastSeq();
@@ -227,7 +177,7 @@ test('PTY completes arguments without changing what Enter runs', async (t) => {
   await screen.shows(`/ls --parent ${unrelated.slice(0, 8)}`, 'unrelated subject');
   await erase(screen);
 
-  await screen.shows('/att', 'Attach to a session');
+  await screen.shows('/att', 'attach');
   await screen.shows('\t', '/attach ');
   await screen.shows('\t', 'other subject');
   await erase(screen);
@@ -318,9 +268,9 @@ test('PTY completes option names, option values, and positionals', async (t) => 
   await idle(other);
   const screen = await attached(t, env, id);
 
-  await screen.shows('/ls --p', 'match parent and direct workers');
+  await screen.shows('/ls --p', '--parent');
   await erase(screen);
-  await screen.shows('/ls --h', 'display help for command');
+  await screen.shows('/ls --h', '--help');
   await erase(screen);
   const before = screen.text().length;
   await screen.shows('/ext --', 'visible option description');
@@ -328,7 +278,7 @@ test('PTY completes option names, option values, and positionals', async (t) => 
   await erase(screen);
   await screen.shows('/ext child --c', 'child option description');
   await erase(screen);
-  await screen.shows('/new --a', 'agent to use');
+  await screen.shows('/new --a', '--agent');
   await erase(screen);
 
   await screen.shows('/ls --state i', '→ idle');

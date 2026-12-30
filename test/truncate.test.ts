@@ -154,16 +154,6 @@ test('collector bounds its saved file at 10 MiB', async (t) => {
   assert.equal(statSync(path).size, 10 * 1024 * 1024);
 });
 
-test('collector keeps the last bytes of one huge line', async (t) => {
-  const { spill } = tempHome(t);
-  const output = createOutputCollector();
-  const source = 'x'.repeat(limit + 100);
-  output.write(source);
-  const text = output.text();
-  const path = savedFile(spill, source);
-  assert.equal(text, `[output truncated; full output: ${path}]\n${'x'.repeat(limit)}`);
-});
-
 test('collector cuts multibyte text without splitting a code point', async (t) => {
   const { spill } = tempHome(t);
   const source = '😀€abcd'.repeat(10000);

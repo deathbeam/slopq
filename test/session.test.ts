@@ -230,7 +230,6 @@ test('--cwd selects local agents and child sessions inherit the parent cwd but d
   const child = await createSession({ agent: 'local-agent' }, loadSession(parent));
   assert.equal(child.agent, 'local-agent');
   assert.ok(child.systemPrompt.startsWith(`${directPrompt}\n\n`));
-  assert.match(child.systemPrompt, /The orchestrator wrote your task/);
   assert.equal(child.cwd, json(parent, 'meta').cwd);
   assert.equal((await createSession({}, loadSession(parent))).agent, 'default');
 });

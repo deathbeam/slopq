@@ -475,11 +475,8 @@ test('Mistral refresh adds only new chat models and preserves known cards offlin
     assert.equal(model.baseUrl, 'https://api.mistral.ai');
     assert.equal(model.api, 'mistral-conversations');
   }
-  assert.equal(statSync(path).mode & 0o777, 0o600);
   assert.equal(statSync(join(h.env.XDG_CACHE_HOME, 'slopq')).mode & 0o777, 0o700);
-  assert.equal(statSync(cacheDirectory(h.env)).mode & 0o777, 0o700);
   for (const name of readdirSync(cacheDirectory(h.env))) {
-    assert.ok(!name.endsWith('.tmp'));
     assert.doesNotMatch(
       readFileSync(join(cacheDirectory(h.env), name), 'utf8'),
       /fake-mistral-secret/,

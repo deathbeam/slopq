@@ -280,40 +280,29 @@ test('1. a combo edited during a run keeps its members until the run ends', asyn
   assert.equal(contentText(next.content), 'from a');
 });
 
-test('1. nested combo models are rejected', async (t) => {
-  await assert.rejects(
-    setup(t, settings('combo/other')),
+for (const [name, value, expected] of [
+  ['null combo settings', null, /settings\.json.*combo/i],
+  ['numeric combo settings', 7, /settings\.json.*combo/i],
+  ['boolean combo settings', true, /settings\.json.*combo/i],
+  ['array combo settings', ['DO_NOT_PRINT_SETTING'], /settings\.json.*combo/i],
+  ['string combo settings', 'DO_NOT_PRINT_SETTING', /settings\.json.*combo/i],
+  ['a non-object combo.models setting', { models: [] }, /settings\.json.*combo\.models/i],
+  ['an empty combo name', { models: { '': ['faux/faux-1'] } }, /settings\.json.*combo.*name/i],
+  [
+    'nested combo models',
+    { models: { cheap: ['combo/other'] } },
     /Combo cheap must be a list of provider\/model IDs, without nested combo models/,
-  );
-});
-
-for (const [label, value] of [
-  ['null', null],
-  ['numeric', 7],
-  ['boolean', true],
-  ['array', ['DO_NOT_PRINT_SETTING']],
-  ['string', 'DO_NOT_PRINT_SETTING'],
+  ],
 ] as const) {
-  test(`1. rejects ${label} combo settings without echoing content`, async (t) => {
+  test(`1. rejects ${name} without echoing content`, async (t) => {
     await assert.rejects(setup(t, { combo: value }), (error: unknown) => {
       assert.ok(error instanceof Error);
-      assert.match(error.message, /settings\.json.*combo/i);
+      assert.match(error.message, expected);
       assert.doesNotMatch(error.message, /DO_NOT_PRINT_SETTING/);
       return true;
     });
   });
 }
-
-test('1. rejects a non-object combo.models setting', async (t) => {
-  await assert.rejects(setup(t, { combo: { models: [] } }), /settings\.json.*combo\.models/i);
-});
-
-test('1. rejects an empty combo name with a settings path and field', async (t) => {
-  await assert.rejects(
-    setup(t, { combo: { models: { '': ['faux/faux-1'] } } }),
-    /settings\.json.*combo.*name/i,
-  );
-});
 
 test('2. metadata uses available members, common capabilities and thinking suffixes', async (t) => {
   const first = fauxProvider({
@@ -1071,73 +1060,66 @@ test('6. a fully failed combo retries all members in order before succeeding', a
   assert.equal(contentText(last.content), 'recovered');
 });
 
-test('6. connection aborted makes a combo with another quota failure retryable', async (t) => {
-  const first = fauxProvider({ provider: 'retry-mixed-a', models: [{ id: 'one' }] });
-  const second = fauxProvider({ provider: 'retry-mixed-b', models: [{ id: 'two' }] });
-  const h = streamHome(t, [first.provider, second.provider], {
-    ...settings('retry-mixed-a/one', 'retry-mixed-b/two'),
-    retry: { maxRetries: 1, baseDelayMs: 0, maxDelayMs: 0 },
-  });
-  const warnings: string[] = [];
-  t.mock.method(console, 'error', (...parts: unknown[]) => warnings.push(parts.join(' ')));
-  const firstCalls = script(first, () => earlyError('connection aborted'));
-  const secondCalls = script(second, () =>
-    secondCalls.length === 1 ? earlyError('insufficient_quota') : fauxAssistantMessage('recovered'),
-  );
-  const session = await createSession({
-    model: 'combo/cheap',
-    cwd: h.env.HOME,
-    title: 'Combo test',
-  });
-  const agent = await freshAgent(session);
-  await agent.prompt('question');
-  assert.equal(firstCalls.length, 2);
-  assert.equal(secondCalls.length, 2);
-  const last = agent.state.messages.at(-1);
-  assert.ok(last?.role === 'assistant');
-  assert.equal(contentText(last.content), 'recovered');
-  assert.ok(
-    warnings.some(
-      (line) =>
-        line.includes('retry-mixed-a/one: connection aborted') &&
-        !line.includes('insufficient_quota'),
-    ),
-  );
-});
+const mixedRetryCases: Array<{
+  name: string;
+  first: string;
+  second: string;
+  firstResponse: (calls: number) => ReturnType<typeof earlyError>;
+  secondResponse: (calls: number) => ReturnType<typeof earlyError>;
+  expectedCalls: [number, number];
+  warning: string;
+}> = [
+  {
+    name: 'connection aborted with another quota failure',
+    first: 'retry-mixed-a',
+    second: 'retry-mixed-b',
+    firstResponse: () => earlyError('connection aborted'),
+    secondResponse: (calls) =>
+      calls === 1 ? earlyError('insufficient_quota') : fauxAssistantMessage('recovered'),
+    expectedCalls: [2, 2],
+    warning: 'retry-mixed-a/one: connection aborted',
+  },
+  {
+    name: 'a quota failure before a connection aborted failure',
+    first: 'retry-mixed-c',
+    second: 'retry-mixed-d',
+    firstResponse: (calls) =>
+      calls === 1 ? earlyError('insufficient_quota') : fauxAssistantMessage('recovered'),
+    secondResponse: () => earlyError('connection aborted'),
+    expectedCalls: [2, 1],
+    warning: 'retry-mixed-d/two: connection aborted',
+  },
+];
 
-test('6. a quota failure before a connection aborted failure is still retried', async (t) => {
-  const first = fauxProvider({ provider: 'retry-mixed-c', models: [{ id: 'one' }] });
-  const second = fauxProvider({ provider: 'retry-mixed-d', models: [{ id: 'two' }] });
-  const h = streamHome(t, [first.provider, second.provider], {
-    ...settings('retry-mixed-c/one', 'retry-mixed-d/two'),
-    retry: { maxRetries: 1, baseDelayMs: 0, maxDelayMs: 0 },
+for (const item of mixedRetryCases) {
+  test(`6. ${item.name} is retryable`, async (t) => {
+    const first = fauxProvider({ provider: item.first, models: [{ id: 'one' }] });
+    const second = fauxProvider({ provider: item.second, models: [{ id: 'two' }] });
+    const h = streamHome(t, [first.provider, second.provider], {
+      ...settings(`${item.first}/one`, `${item.second}/two`),
+      retry: { maxRetries: 1, baseDelayMs: 0, maxDelayMs: 0 },
+    });
+    const warnings = captureWarnings(t);
+    const firstCalls = script(first, () => item.firstResponse(firstCalls.length));
+    const secondCalls = script(second, () => item.secondResponse(secondCalls.length));
+    const session = await createSession({
+      model: 'combo/cheap',
+      cwd: h.env.HOME,
+      title: 'Combo test',
+    });
+    const agent = await freshAgent(session);
+    await agent.prompt('question');
+    assert.equal(firstCalls.length, item.expectedCalls[0], item.name);
+    assert.equal(secondCalls.length, item.expectedCalls[1], item.name);
+    const last = agent.state.messages.at(-1);
+    assert.ok(last?.role === 'assistant', item.name);
+    assert.equal(contentText(last.content), 'recovered', item.name);
+    assert.ok(
+      warnings.some((line) => line.includes(item.warning) && !line.includes('insufficient_quota')),
+      item.name,
+    );
   });
-  const warnings: string[] = [];
-  t.mock.method(console, 'error', (...parts: unknown[]) => warnings.push(parts.join(' ')));
-  const firstCalls = script(first, () =>
-    firstCalls.length === 1 ? earlyError('insufficient_quota') : fauxAssistantMessage('recovered'),
-  );
-  const secondCalls = script(second, () => earlyError('connection aborted'));
-  const session = await createSession({
-    model: 'combo/cheap',
-    cwd: h.env.HOME,
-    title: 'Combo test',
-  });
-  const agent = await freshAgent(session);
-  await agent.prompt('question');
-  assert.equal(firstCalls.length, 2);
-  assert.equal(secondCalls.length, 1);
-  const last = agent.state.messages.at(-1);
-  assert.ok(last?.role === 'assistant');
-  assert.equal(contentText(last.content), 'recovered');
-  assert.ok(
-    warnings.some(
-      (line) =>
-        line.includes('retry-mixed-d/two: connection aborted') &&
-        !line.includes('insufficient_quota'),
-    ),
-  );
-});
+}
 
 test('6. quota on every combo member is not retried and names every member', async (t) => {
   const first = fauxProvider({ provider: 'retry-quota-a', models: [{ id: 'one' }] });

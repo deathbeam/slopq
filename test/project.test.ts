@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -9,7 +17,7 @@ import { fauxAssistantMessage, fauxToolCall, getCurrentSystemPrompt } from '@ear
 import { slopq } from '@slopq/cli';
 
 import { createSlopq } from '../packages/cli/src/api.ts';
-import { listAgents, readAgent } from '../packages/cli/src/project.ts';
+import { listAgents, readAgent, readMarkdown } from '../packages/cli/src/project.ts';
 import { createSession, loadSession, sessionConfig } from '../packages/cli/src/session.ts';
 import { oneLine, sanitizeText } from '../packages/cli/src/text.ts';
 import { freshAgent } from './support/agent.ts';
@@ -18,6 +26,7 @@ import {
   agentsGuidance,
   bin,
   expectedPrompt,
+  freshRuntime,
   gitProject,
   guidance,
   home,
@@ -33,7 +42,7 @@ import {
   writeAgents,
   writeSkill,
 } from './support/home.ts';
-import { planTools } from './support/plan-fixture.ts';
+import { installExtensionPackages } from './support/packages.ts';
 import { toolHome } from './support/tool-helpers.ts';
 
 function withShippedSkill(env: { XDG_CONFIG_HOME: string }, prompt: string, cwd: string) {
@@ -64,31 +73,6 @@ function installAgentPackages(
     mkdirSync(join(dir, 'agents'), { recursive: true });
     for (const [id, source] of Object.entries(agents))
       writeFileSync(join(dir, 'agents', `${id}.md`), source);
-  }
-  writeFileSync(
-    join(root, 'package.json'),
-    `${JSON.stringify({ private: true, dependencies }, null, 2)}\n`,
-  );
-}
-
-function installExtensionPackages(env: { XDG_CONFIG_HOME: string }, names: string[]) {
-  const root = join(env.XDG_CONFIG_HOME, 'slopq/packages');
-  const dependencies: Record<string, string> = {};
-  mkdirSync(root, { recursive: true });
-  for (const name of names) {
-    const packageName = `slopq-test-${name}`;
-    dependencies[packageName] = '1.0.0';
-    const dir = join(root, 'node_modules', packageName);
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(
-      join(dir, 'package.json'),
-      JSON.stringify({ name: packageName, version: '1.0.0', type: 'module' }),
-    );
-    symlinkSync(
-      fileURLToPath(new URL(`../packages/extensions/${name}/extensions`, import.meta.url)),
-      join(dir, 'extensions'),
-      'dir',
-    );
   }
   writeFileSync(
     join(root, 'package.json'),
@@ -160,12 +144,17 @@ test('a session resumed on a later day sends exactly its saved prompt', async (t
 
 test('children from the worker tool snapshot current AGENTS.md while the parent keeps its saved prompt', async (t) => {
   const { env, ok, idle, messages, json } = toolHome(t);
+  writeAgent(
+    env.HOME,
+    'delegator',
+    '---\ndescription: Delegator\ntools: [worker]\n---\nDelegator prompt',
+  );
   const { project, nested } = gitProject(env.HOME);
   writeFileSync(join(project, 'AGENTS.md'), 'Old root rules');
   const parent = ok([
     'new',
     '--agent',
-    'orchestrator',
+    'delegator',
     '--cwd',
     nested,
     '--model',
@@ -200,6 +189,8 @@ test('children from the worker tool snapshot current AGENTS.md while the parent 
 test('appends sorted agent and skill catalogs with raw descriptions for gated tools', async (t) => {
   const { env, agentDir } = localHome(t);
   t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 0, 2, 12).getTime() });
+  for (const { id } of listAgents(env.HOME))
+    writeAgent(env.HOME, id, '---\ntools: []\n---\nHidden');
   const project = join(env.HOME, 'proj&<>');
   mkdirSync(project);
   writeAgents(project, 'Project rules');
@@ -306,21 +297,6 @@ test('appends sorted agent and skill catalogs with raw descriptions for gated to
       '<description>Can delegate</description>',
       '<tools>worker</tools>',
       '</agent>',
-      '<agent>',
-      '<name>explorer</name>',
-      '<description>Read-only codebase search for anything beyond one targeted search, or before editing unfamiliar code.</description>',
-      '<tools>bash</tools>',
-      '</agent>',
-      '<agent>',
-      '<name>researcher</name>',
-      '<description>Web research with cited sources for external docs, versions, or current facts, instead of searching and fetching pages yourself.</description>',
-      '<tools>bash, web_search, web_fetch</tools>',
-      '</agent>',
-      '<agent>',
-      '<name>reviewer</name>',
-      '<description>Independent review of a diff, plan, or finished change before claiming non-trivial work is done.</description>',
-      '<tools>bash</tools>',
-      '</agent>',
       '</available_agents>',
     ].join('\n'),
   );
@@ -399,18 +375,9 @@ test('skills are always listed and the agent catalog is gated by worker', async 
 test('omits catalog guidance when both catalogs are empty', async (t) => {
   const { env, agentDir } = localHome(t, { packages: false });
   installExtensionPackages(env, ['bash', 'worker', 'environment', 'skills']);
+  for (const { id } of listAgents(env.HOME))
+    writeAgent(env.HOME, id, '---\ntools: []\n---\nHidden');
   writeFileSync(join(agentDir, 'solo.md'), '---\nname: solo\ntools: [bash, worker]\n---\nSolo');
-  writeFileSync(join(agentDir, 'worker.md'), '---\nname: worker\ntools: []\n---\nWorker');
-  writeFileSync(join(agentDir, 'explorer.md'), '---\nname: explorer\ntools: []\n---\nExplorer');
-  writeFileSync(
-    join(agentDir, 'researcher.md'),
-    '---\nname: researcher\ntools: []\n---\nResearcher',
-  );
-  writeFileSync(join(agentDir, 'reviewer.md'), '---\nname: reviewer\ntools: []\n---\nReviewer');
-  writeFileSync(
-    join(agentDir, 'orchestrator.md'),
-    '---\nname: orchestrator\ntools: []\n---\nOrchestrator',
-  );
   const cwd = join(env.HOME, 'empty');
   mkdirSync(cwd);
   assert.equal(
@@ -430,17 +397,6 @@ test('skips unlistable agent directories while direct unreadable agents still fa
     '---\nname: hidden\ndescription: Hidden agent\ntools: []\n---\nHidden',
   );
   writeFileSync(join(agentDir, 'caller.md'), '---\nname: caller\ntools: [bash]\n---\nCaller');
-  writeFileSync(join(agentDir, 'worker.md'), '---\nname: worker\ntools: []\n---\nWorker');
-  writeFileSync(join(agentDir, 'explorer.md'), '---\nname: explorer\ntools: []\n---\nExplorer');
-  writeFileSync(
-    join(agentDir, 'researcher.md'),
-    '---\nname: researcher\ntools: []\n---\nResearcher',
-  );
-  writeFileSync(join(agentDir, 'reviewer.md'), '---\nname: reviewer\ntools: []\n---\nReviewer');
-  writeFileSync(
-    join(agentDir, 'orchestrator.md'),
-    '---\nname: orchestrator\ntools: []\n---\nOrchestrator',
-  );
   chmodSync(localAgents, 0o111);
   try {
     const prompt = (await sessionConfig({ model: 'faux/faux-1', agent: 'caller', cwd: project }))
@@ -867,10 +823,11 @@ test('agent lookup precedence is nearest local, parent project, global, then bun
   const { env, agentDir } = localHome(t);
   t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 0, 2, 12).getTime() });
   const { project, nested } = gitProject(env.HOME);
+  const worker = bundledWorker();
   async function prompt(cwd: string) {
     return (await sessionConfig({ model: 'faux/faux-1', agent: 'worker', cwd })).systemPrompt;
   }
-  assert.match(await prompt(nested), /You are a coding agent/);
+  assert.equal(await prompt(nested), withShippedSkill(env, worker.body, nested));
   writeFileSync(join(agentDir, 'worker.md'), '---\ndescription: Global worker\n---\nGlobal prompt');
   assert.equal(await prompt(nested), withShippedSkill(env, 'Global prompt', nested));
   writeAgent(project, 'worker', '---\ndescription: Root worker\n---\nRoot prompt');
@@ -989,17 +946,18 @@ test('body-less agent files stack until a file with a body', (t) => {
     '---\ndescription: Project worker\nmodel: faux/faux-1\ncacheRetention: long\ntools: [bash, project_tool]\n---\n',
   );
   const overlay = writeAgent(nested, 'worker', '---\ntools: [project_tool, nested_tool]\n---\n');
+  const worker = bundledWorker();
   const read = readAgent('worker', nested);
   assert.deepEqual(read.agent, {
     id: 'worker',
     description: 'Project worker',
     model: 'faux/faux-1',
-    tools: ['bash', 'plan_get', 'global_tool', 'project_tool', 'nested_tool'],
+    tools: [...worker.tools, 'global_tool', 'project_tool', 'nested_tool'],
     path: overlay,
   });
   assert.equal(read.model, 'faux/faux-1');
   assert.equal(read.cacheRetention, 'long');
-  assert.match(read.systemPrompt, /^You are a coding agent\./);
+  assert.equal(read.systemPrompt, worker.body);
   assert.deepEqual(
     listAgents(nested).find((agent) => agent.id === 'worker'),
     read.agent,
@@ -1064,10 +1022,11 @@ test('a direct overlay in a 0111 agents directory resolves the same in readAgent
   const agentsDir = join(project, '.agents', 'agents');
   chmodSync(agentsDir, 0o111);
   try {
+    const worker = bundledWorker();
     const read = readAgent('worker', project);
     assert.equal(read.agent.path, overlay);
-    assert.deepEqual(read.agent.tools, ['bash', 'plan_get', 'extra']);
-    assert.match(read.systemPrompt, /^You are a coding agent\./);
+    assert.deepEqual(read.agent.tools, [...worker.tools, 'extra']);
+    assert.equal(read.systemPrompt, worker.body);
     assert.deepEqual(
       listAgents(project).find((agent) => agent.id === 'worker'),
       read.agent,
@@ -1161,15 +1120,16 @@ test('a package overlay applies to the bundled agent', (t) => {
   const project = join(env.HOME, 'project');
   mkdirSync(project);
   installAgentPackages(env, [['@test/overlay', { worker: '---\ntools: [extra]\n---\n' }]]);
+  const worker = bundledWorker();
   const read = readAgent('worker', project);
-  assert.match(read.agent.description ?? '', /^Multi-step implementation/);
-  assert.deepEqual(read.agent.tools, ['bash', 'plan_get', 'extra']);
+  assert.equal(read.agent.description, worker.description);
+  assert.deepEqual(read.agent.tools, [...worker.tools, 'extra']);
   assert.equal(
     read.agent.path,
     join(env.XDG_CONFIG_HOME, 'slopq/packages/node_modules/@test/overlay/agents/worker.md'),
   );
-  assert.equal(read.model, 'combo/cheap:high');
-  assert.match(read.systemPrompt, /^You are a coding agent\./);
+  assert.equal(read.model, worker.model);
+  assert.equal(read.systemPrompt, worker.body);
   assert.deepEqual(
     listAgents(project).find((agent) => agent.id === 'worker'),
     read.agent,
@@ -1296,9 +1256,9 @@ test('old XDG agent directory is ignored', async (t) => {
     /Unknown agent/,
   );
   assert.ok(!listAgents(env.HOME).some((agent) => agent.id === 'legacy'));
-  assert.match(
+  assert.equal(
     (await sessionConfig({ model: 'faux/faux-1', agent: 'worker', cwd: env.HOME })).systemPrompt,
-    /You are a coding agent/,
+    withShippedSkill(env, bundledWorker().body, env.HOME),
   );
 });
 
@@ -1312,14 +1272,15 @@ test('regular .agents files do not break agent discovery', async (t) => {
   mkdirSync(join(agentsDirFile, '.agents'), { recursive: true });
   writeFileSync(join(agentsFile, '.agents'), 'not a directory');
   writeFileSync(join(agentsDirFile, '.agents', 'agents'), 'not a directory');
+  const worker = bundledWorker();
   for (const cwd of [agentsFile, agentsDirFile]) {
     assert.equal(
       (await sessionConfig({ model: 'faux/faux-1', agent: 'shared', cwd })).systemPrompt,
       withShippedSkill(env, 'Shared prompt', cwd),
     );
-    assert.match(
+    assert.equal(
       (await sessionConfig({ model: 'faux/faux-1', agent: 'worker', cwd })).systemPrompt,
-      /You are a coding agent/,
+      withShippedSkill(env, worker.body, cwd),
     );
     assert.ok(listAgents(cwd).some((agent) => agent.id === 'shared'));
   }
@@ -1370,7 +1331,7 @@ test('non-file agent entries fail directly, are omitted from listings and mask l
     assert.ok(!result.listed.includes(id));
   }
   assert.ok(result.listed.includes('lower-agent'));
-  assert.match(result.bundled, /You are a coding agent/);
+  assert.equal(result.bundled, withShippedSkill(env, bundledWorker().body, project));
 });
 
 function describedAgent(root: string, id: string, description: string, tools = ['bash']) {
@@ -1391,6 +1352,18 @@ function describedSkill(root: string, id: string, description: string) {
 
 function bundled(name: string) {
   return fileURLToPath(new URL(`../packages/cli/agents/${name}`, import.meta.url));
+}
+
+function bundledWorker() {
+  const path = bundled('worker.md');
+  const { frontmatter, body } = readMarkdown(path);
+  return {
+    path,
+    description: String(frontmatter?.description ?? '').trim(),
+    model: String(frontmatter?.model ?? ''),
+    tools: (frontmatter?.tools ?? []) as string[],
+    body: body.trim(),
+  };
 }
 
 test('agents() reports effective agents sorted by ID with paths and masks invalid nearer copies', async (t) => {
@@ -1434,7 +1407,6 @@ test('agents() reports effective agents sorted by ID with paths and masks invali
     },
   );
   assert.equal(agents.find((entry) => entry.id === 'default')?.path, bundled('default.md'));
-  assert.ok(existsSync(bundled('default.md')));
 
   agents = slopq.agents({ cwd: project });
   assert.equal(agents.find((entry) => entry.id === 'masked')?.path, projectMasked);
@@ -1451,15 +1423,15 @@ test('agents() reports effective agents sorted by ID with paths and masks invali
     globalWorker,
   );
   rmSync(globalWorker);
+  const worker = bundledWorker();
   assert.deepEqual(
     slopq.agents({ cwd: nested }).find((entry) => entry.id === 'worker'),
     {
       id: 'worker',
-      description:
-        'Multi-step implementation, debugging loops (reproduce, fix, verify), wide repetitive edits, and test or build runs whose output you need summarized.',
-      model: 'combo/cheap:high',
-      tools: ['bash', 'plan_get'],
-      path: bundled('worker.md'),
+      description: worker.description,
+      model: worker.model,
+      tools: worker.tools,
+      path: worker.path,
     },
   );
   assert.ok(!existsSync(env.XDG_STATE_HOME));
@@ -1639,8 +1611,7 @@ test('CLI inventory escapes tabs, newlines and control characters like ls', asyn
 test('CLI agents and skills align IDs and shorten home paths in a terminal, while pipes stay full TSV', async (t) => {
   const { env, ok } = localHome(t);
   const { nested } = gitProject(env.HOME);
-  for (const id of ['default', 'orchestrator', 'worker'])
-    writeAgent(nested, id, '---\nname: wrong\n---\nBroken');
+  for (const { id } of listAgents(nested)) writeAgent(nested, id, '---\nname: wrong\n---\nBroken');
   describedAgent(nested, 'a', 'Short', []);
   describedAgent(nested, 'longer-id', 'Longer', ['bash']);
   const sSkill = describedSkill(nested, 's', 'Short skill');
@@ -1665,21 +1636,12 @@ test('CLI agents and skills align IDs and shorten home paths in a terminal, whil
   const agents = slopq.agents({ cwd: nested });
   assert.deepEqual(
     agents.map(({ id }) => id),
-    ['a', 'explorer', 'longer-id', 'researcher', 'reviewer'],
+    ['a', 'longer-id'],
   );
-  assert.equal(agents[1].path, bundled('explorer.md'));
-  assert.equal(
-    agents[3].path,
-    join(env.XDG_CONFIG_HOME, 'slopq/packages/node_modules/@slopq/web/agents/researcher.md'),
-  );
-  assert.equal(agents[4].path, bundled('reviewer.md'));
+  const agentWidth = Math.max('agent'.length, ...agents.map(({ id }) => id.length));
   assert.deepEqual(terminal('agents', nested).split('\n'), [
-    'agent       path',
-    `a${' '.repeat(11)}${short(agents[0].path)}`,
-    `explorer${' '.repeat(4)}${short(agents[1].path)}`,
-    `longer-id${' '.repeat(3)}${short(agents[2].path)}`,
-    `researcher${' '.repeat(2)}${short(agents[3].path)}`,
-    `reviewer${' '.repeat(4)}${short(agents[4].path)}`,
+    `agent${' '.repeat(agentWidth - 'agent'.length + 2)}path`,
+    ...agents.map(({ id, path }) => `${id}${' '.repeat(agentWidth - id.length + 2)}${short(path)}`),
   ]);
   assert.equal(
     ok(['agents', '--cwd', nested]),
@@ -1740,8 +1702,10 @@ test('CLI inventory prints only installed package skills and warns about broken 
   const { env, cli, extension } = home(t);
   const project = join(env.HOME, 'project');
   mkdirSync(project);
-  for (const id of ['default', 'explorer', 'orchestrator', 'researcher', 'reviewer', 'worker'])
+  for (const row of cli(['agents', '--cwd', project]).stdout.split('\n').filter(Boolean)) {
+    const id = row.split('\t')[0];
     writeAgent(project, id, '---\nname: wrong\n---\nBroken');
+  }
   const boom = extension('boom.mjs', `throw new Error('extension loaded')`);
   const warning = `slopq: warning: ${boom}: extension loaded`;
   const shipped = shippedSkill(env);
@@ -1773,39 +1737,25 @@ test('CLI inventory prints only installed package skills and warns about broken 
   assert.ok(!existsSync(env.XDG_STATE_HOME));
 });
 
-test('bundled agents expose their tool inventories', async (t) => {
-  const { env, ok, json, project, tools } = await planTools(t);
-  const agents = listAgents(env.HOME);
-  assert.deepEqual(
-    agents.map(({ id }) => id),
-    ['default', 'explorer', 'orchestrator', 'researcher', 'reviewer', 'worker'],
-  );
-  assert.ok(!existsSync(join(project, '.slopq')));
-  const plans = ['plan', 'plan_task', 'plan_update', 'plan_get', 'plan_list'];
-  for (const [agent, expected] of [
-    ['default', []],
-    ['explorer', ['bash']],
-    [
-      'orchestrator',
-      [
-        'bash',
-        'worker',
-        'worker_list',
-        'worker_cancel',
-        'worker_apply',
-        'worker_discard',
-        ...plans,
-      ],
-    ],
-    ['researcher', ['bash', 'web_search', 'web_fetch']],
-    ['reviewer', ['bash']],
-    ['worker', ['bash', 'plan_get']],
-  ] as const) {
-    assert.deepEqual(agents.find((entry) => entry.id === agent)?.tools, expected);
-    const args = agent === 'default' ? [] : ['--agent', agent];
-    const id = ok(['new', ...args, '--cwd', project, '--model', 'faux/faux-1']).trim();
-    assert.deepEqual(json(id, 'meta').tools, expected);
+test('shipped agents load and only name registered tools', async (t) => {
+  const { env } = localHome(t);
+  const { tools } = await freshRuntime();
+  const cliAgents = fileURLToPath(new URL('../packages/cli/agents', import.meta.url));
+  const extensions = fileURLToPath(new URL('../packages/extensions', import.meta.url));
+  const dirs = [
+    cliAgents,
+    ...readdirSync(extensions, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => join(extensions, entry.name, 'agents'))
+      .filter((dir) => existsSync(dir)),
+  ];
+  for (const dir of dirs) {
+    for (const file of readdirSync(dir).filter((name) => name.endsWith('.md'))) {
+      const id = file.slice(0, -3);
+      const { agent } = readAgent(id, env.HOME);
+      for (const tool of agent.tools) {
+        assert.ok(tools.has(tool), `${id}: unknown tool ${tool}`);
+      }
+    }
   }
-  for (const name of plans) assert.ok(tools.has(name), name);
-  assert.ok(!existsSync(join(project, '.slopq')));
 });

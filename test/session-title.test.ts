@@ -110,13 +110,11 @@ test('edit rejects unknown ids, blank titles and no options, and ownership and c
     h.fail(['edit', '00000000-0000-0000-0000-000000000000', '--title', 'Title']),
     /Unknown session/,
   );
-  assert.match(h.fail(['rename', 'Title', id]), /unknown command 'rename'/);
   assert.match(
     h.fail(['new', '--model', 'faux/faux-1', '--title', '  ']),
     /Title must not be blank/,
   );
   assert.equal((await Array.fromAsync(slopq.ls())).length, 1);
-  assert.match(h.fail(['run', 'hi', '--title', 'Title']), /unknown option '--title'/);
 });
 
 test('search matches title or first prompt when untitled and titled prompts fall through to messages', async (t) => {

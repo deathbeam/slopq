@@ -12,7 +12,11 @@ import {
 } from '../../../../test/support/home.ts';
 import { sessionConfig } from '../../../cli/src/session.ts';
 
-const guidance = 'Project-specific instructions and guidelines:';
+const samplePrompt = 'Sample agent prompt';
+
+function writeSampleAgent(agentDir: string) {
+  writeFileSync(join(agentDir, 'sample.md'), `---\ntools: []\n---\n\n${samplePrompt}\n\n`);
+}
 
 function compose(
   env: { XDG_CONFIG_HOME: string },
@@ -24,7 +28,8 @@ function compose(
 }
 
 test('composes global then Git root through nested AGENTS.md blocks after the agent prompt', async (t) => {
-  const { env } = localHome(t);
+  const { env, agentDir } = localHome(t);
+  writeSampleAgent(agentDir);
   const outer = join(env.HOME, 'outer');
   const project = join(outer, 'repo');
   const nested = join(project, 'a', 'b');
@@ -38,11 +43,11 @@ test('composes global then Git root through nested AGENTS.md blocks after the ag
   writeAgents(nested, 'Nested rules');
   writeAgents(outer, 'OUTSIDE');
   writeAgents(join(project, 'a', 'sibling'), 'SIBLING');
-  const config = await sessionConfig({ model: 'faux/faux-1', cwd: nested });
+  const config = await sessionConfig({ model: 'faux/faux-1', agent: 'sample', cwd: nested });
   assert.deepEqual(config.tools, []);
   assert.equal(
     config.systemPrompt,
-    compose(env, 'You are a helpful assistant.', nested, [
+    compose(env, samplePrompt, nested, [
       [global, 'Global & home'],
       [root, '# Root\nRoot rules'],
       [leaf, 'Nested rules'],
@@ -51,30 +56,32 @@ test('composes global then Git root through nested AGENTS.md blocks after the ag
 });
 
 test('non-Git lookup uses only cwd and ignores ancestors and siblings', async (t) => {
-  const { env } = localHome(t);
+  const { env, agentDir } = localHome(t);
+  writeSampleAgent(agentDir);
   const parent = join(env.HOME, 'plain', 'parent');
   const cwd = join(parent, 'child');
   const sibling = join(parent, 'sibling');
   writeAgents(parent, 'PARENT');
   writeAgents(cwd, 'CHILD');
   writeAgents(sibling, 'SIBLING');
-  const config = await sessionConfig({ model: 'faux/faux-1', cwd });
+  const config = await sessionConfig({ model: 'faux/faux-1', agent: 'sample', cwd });
   assert.equal(
     config.systemPrompt,
-    compose(env, 'You are a helpful assistant.', cwd, [[join(cwd, 'AGENTS.md'), 'CHILD']]),
+    compose(env, samplePrompt, cwd, [[join(cwd, 'AGENTS.md'), 'CHILD']]),
   );
 });
 
 test('preserves raw instruction text and source paths', async (t) => {
-  const { env } = localHome(t);
+  const { env, agentDir } = localHome(t);
+  writeSampleAgent(agentDir);
   const special = `p&<>"'\n\t`;
   const cwd = join(env.HOME, special);
   mkdirSync(cwd);
   writeFileSync(join(cwd, 'AGENTS.md'), 'A & B < C > D "double" \'single\'\n# Heading');
-  const config = await sessionConfig({ model: 'faux/faux-1', cwd });
+  const config = await sessionConfig({ model: 'faux/faux-1', agent: 'sample', cwd });
   assert.equal(
     config.systemPrompt,
-    compose(env, 'You are a helpful assistant.', cwd, [
+    compose(env, samplePrompt, cwd, [
       [`${env.HOME}/p&<>"'\n\t/AGENTS.md`, 'A & B < C > D "double" \'single\'\n# Heading'],
     ]),
   );
@@ -144,13 +151,14 @@ test('composes instructions for agents without tools and avoids leading blank li
   t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 0, 2, 12).getTime() });
   const project = join(env.HOME, 'project');
   writeAgents(project, 'Project rules');
+  writeSampleAgent(agentDir);
   writeFileSync(join(agentDir, 'empty.md'), '---\n---\n');
-  const defaultConfig = await sessionConfig({ model: 'faux/faux-1', cwd: project });
-  assert.deepEqual(defaultConfig.tools, []);
-  assert.ok(defaultConfig.systemPrompt.startsWith('You are a helpful assistant.\n\n<environment>'));
+  const sample = await sessionConfig({ model: 'faux/faux-1', agent: 'sample', cwd: project });
+  assert.deepEqual(sample.tools, []);
+  assert.ok(sample.systemPrompt.startsWith(`${samplePrompt}\n\n<environment>`));
   assert.ok(
-    defaultConfig.systemPrompt.indexOf('<environment>') <
-      defaultConfig.systemPrompt.indexOf(guidance),
+    sample.systemPrompt.indexOf('<environment>') <
+      sample.systemPrompt.indexOf(`<instructions source="${join(project, 'AGENTS.md')}">`),
   );
   const empty = await sessionConfig({ model: 'faux/faux-1', agent: 'empty', cwd: project });
   assert.equal(
@@ -180,7 +188,8 @@ test('composes prompts when the home has no ~/.agents directory', async (t) => {
 });
 
 test('keeps a project AGENTS.md symlink after the global AGENTS.md block', async (t) => {
-  const { env, ok } = localHome(t);
+  const { env, agentDir, ok } = localHome(t);
+  writeSampleAgent(agentDir);
   const { project, nested } = gitProject(env.HOME);
   const global = join(env.HOME, '.agents', 'AGENTS.md');
   const root = join(project, 'AGENTS.md');
@@ -189,10 +198,10 @@ test('keeps a project AGENTS.md symlink after the global AGENTS.md block', async
   writeAgents(project, 'Root rules');
   symlinkSync(global, leaf);
   const expected = [global, root, leaf];
-  const config = await sessionConfig({ model: 'faux/faux-1', cwd: nested });
+  const config = await sessionConfig({ model: 'faux/faux-1', agent: 'sample', cwd: nested });
   assert.equal(
     config.systemPrompt,
-    compose(env, 'You are a helpful assistant.', nested, [
+    compose(env, samplePrompt, nested, [
       [global, 'Global rules'],
       [root, 'Root rules'],
       [leaf, 'Global rules'],
@@ -202,7 +211,8 @@ test('keeps a project AGENTS.md symlink after the global AGENTS.md block', async
 });
 
 test('instructions command lists contributing AGENTS.md paths in prompt order', async (t) => {
-  const { env, ok } = localHome(t);
+  const { env, agentDir, ok } = localHome(t);
+  writeSampleAgent(agentDir);
   const project = join(env.HOME, 'project');
   const middle = join(project, 'a');
   const nested = join(middle, 'b');
@@ -214,10 +224,11 @@ test('instructions command lists contributing AGENTS.md paths in prompt order', 
   const leaf = writeAgents(nested, 'Nested rules');
   const expected = [global, root, leaf];
   assert.equal(ok(['instructions', '--cwd', nested]), `${expected.join('\n')}\n`);
-  const prompt = (await sessionConfig({ model: 'faux/faux-1', cwd: nested })).systemPrompt;
+  const prompt = (await sessionConfig({ model: 'faux/faux-1', agent: 'sample', cwd: nested }))
+    .systemPrompt;
   assert.equal(
     prompt,
-    compose(env, 'You are a helpful assistant.', nested, [
+    compose(env, samplePrompt, nested, [
       [global, 'Global rules'],
       [root, 'Root rules'],
       [leaf, 'Nested rules'],

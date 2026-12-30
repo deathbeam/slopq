@@ -144,7 +144,7 @@ test('plans command renders every form and Commander handles help and bad argume
   assert.match(help, /Usage: slopq plans/);
   assert.match(help, /\[id\] \[task\]/);
   assert.doesNotMatch(help, /^\s+(ls|get)\s/m);
-  assert.match(h.ok(['--help']), /^\s+plans \[id\] \[task\]\s+List and read plans$/m);
+  assert.match(h.ok(['--help']), /^\s+plans \[id\] \[task\]\s+/m);
   const old = h.cli(['plan', 'get', 'demo', 't1']);
   assert.equal(old.status, 1);
   assert.match(old.stderr, /unknown command 'plan'/);
@@ -213,13 +213,13 @@ test('eager CLI warns once per broken file and keeps built-ins and other command
   const help = h.cli(['--help']);
   assert.equal(help.status, 0, help.stderr);
   assert.match(help.stdout, /hello <name>\s+Print a greeting/);
-  assert.match(help.stdout, /ls \[options\]\s+List sessions/);
+  assert.match(help.stdout, /^\s+ls \[options\]\s+/m);
   const extensionsAt = help.stdout.indexOf('\nExtensions:\n');
   const customAt = help.stdout.indexOf('\nCustom:\n');
   assert.ok(extensionsAt > help.stdout.indexOf('\nAgents and models:\n'));
   assert.ok(customAt > extensionsAt, help.stdout);
   const builtins = help.stdout.slice(0, extensionsAt);
-  assert.match(builtins, /^\s+ls \[options\]\s+List sessions$/m);
+  assert.match(builtins, /^\s+ls \[options\]\s+/m);
   assert.doesNotMatch(builtins, /^\s+(hello|bye)\b/m);
   const extensions = help.stdout.slice(extensionsAt, customAt);
   assert.match(extensions, /^\s+hello <name>\s+Print a greeting$/m);

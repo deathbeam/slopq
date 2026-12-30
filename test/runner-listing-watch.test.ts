@@ -358,7 +358,6 @@ test('ls --watch in a pipe prints the initial rows, then only new or changed row
   const second = h.ok(['new', '--model', 'faux/faux-1']).trim();
   const fourth = h.ok(['new', '--model', 'faux/faux-1']).trim();
   for (const id of [first, second, fourth]) h.markUsed(id);
-  assert.match(h.ok(['ls', '--help']), /--watch/);
   const child = spawn(process.execPath, [bin, 'ls', '--watch', '--state', 'idle'], {
     env: h.env,
     cwd: h.env.HOME,

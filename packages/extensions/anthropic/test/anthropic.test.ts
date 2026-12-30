@@ -22,7 +22,6 @@ import {
   CLAUDE_CODE_VERSION_ENV,
   createBillingVersionSync,
   createLearnedClaudeCodeFloor,
-  DEFAULT_CLAUDE_CODE_ENTRYPOINT,
   describeRecoveryHint,
   hasClaudeCodeVersionOverride,
   higherVersion,
@@ -194,21 +193,18 @@ function setEnv(t: TestContext, name: string, value: string | undefined) {
 }
 
 test('billing header matches the Claude Code recipe and entrypoint label', async () => {
-  assert.equal(CLAUDE_CODE_VERSION, '2.1.323');
-  const header = await buildBillingHeaderValue(USER_TEXT, CLAUDE_CODE_VERSION);
-  assert.equal(header, expectedHeader(USER_TEXT));
+  const header = await buildBillingHeaderValue(USER_TEXT, '2.1.323');
+  assert.equal(header, expectedHeader(USER_TEXT, '2.1.323'));
   assert.equal(
     header,
     'x-anthropic-billing-header: cc_version=2.1.323.9d5; cc_entrypoint=sdk-cli; cch=8edf5;',
   );
-  assert.equal(DEFAULT_CLAUDE_CODE_ENTRYPOINT, 'sdk-cli');
   assert.equal(await buildBillingHeaderValue('abc', '2.1.300'), expectedHeader('abc', '2.1.300'));
-  assert.equal(await buildBillingHeaderValue('', CLAUDE_CODE_VERSION), undefined);
-  assert.equal(BILLING_HEADER_MARKER, 'x-anthropic-billing-header:');
+  assert.equal(await buildBillingHeaderValue('', '2.1.323'), undefined);
 });
 
 test('Claude Code version targeting validates the env override and reads user-agent', async (t) => {
-  assert.equal(resolveClaudeCodeVersion({}), '2.1.323');
+  assert.equal(resolveClaudeCodeVersion({}), CLAUDE_CODE_VERSION);
   assert.equal(resolveClaudeCodeVersion({ [CLAUDE_CODE_VERSION_ENV]: ' 2.1.300 ' }), '2.1.300');
   assert.equal(hasClaudeCodeVersionOverride({ [CLAUDE_CODE_VERSION_ENV]: '2.1.300' }), true);
   for (const invalid of ['latest', '2.1', 'v2.1.260', '2.1.260-beta']) {

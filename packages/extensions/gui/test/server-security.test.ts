@@ -25,14 +25,10 @@ test('token, Host and Origin guards reject unauthorized requests', async (t) => 
     initialId: string | null;
     cwd: string;
     home: string;
-    commands: { name: string }[];
   };
   assert.equal(configBody.initialId, null);
   assert.equal(configBody.cwd, h.env.HOME);
   assert.equal(configBody.home, h.env.HOME);
-  assert.ok(Array.isArray(configBody.commands));
-  assert.ok(configBody.commands.some((command) => command.name === 'help'));
-  assert.ok(!configBody.commands.some((command) => command.name === 'gui'));
 
   const page = await request(gui.port, '/');
   assert.equal(page.status, 200);
@@ -94,24 +90,8 @@ test('static files are a fixed set and request bodies are capped', async (t) => 
   const gui = await startGui(t, h.env);
   for (const [path, type, needle] of [
     ['/', 'text/html', '<!doctype html>'],
-    ['/app.ts', 'text/javascript', 'function App'],
-    ['/state.ts', 'text/javascript', 'reconnect'],
-    ['/ui.ts', 'text/javascript', 'function Icon'],
-    ['/chat.ts', 'text/javascript', 'function Chat'],
-    ['/images.ts', 'text/javascript', 'imageViews'],
-    ['/sidebar.ts', 'text/javascript', 'function Sidebar'],
-    ['/sessions.ts', 'text/javascript', 'buildSidebar'],
-    ['/markdown.ts', 'text/javascript', 'renderMarkdownBlocks'],
-    ['/transcript.js', 'text/javascript', 'createTranscript'],
-    ['/chat-window.ts', 'text/javascript', 'chatWindow'],
-    ['/clock.ts', 'text/javascript', 'createClock'],
-    ['/creature.ts', 'text/javascript', 'creatureSvg'],
     ['/style.css', 'text/css', 'light-dark'],
     ['/favicon.svg', 'image/svg+xml', '<svg'],
-    ['/vendor/preact.js', 'text/javascript', 'createElement'],
-    ['/vendor/preact-hooks.js', 'text/javascript', 'useState'],
-    ['/vendor/htm.js', 'text/javascript', 'export default function'],
-    ['/vendor/markdown-it.js', 'text/javascript', 'markdown-it'],
   ] as const) {
     const response = await request(gui.port, path);
     assert.equal(response.status, 200, path);

@@ -75,6 +75,7 @@ test('missing tools are skipped while providers fail early', (t) => {
     });`,
   );
   writeAgent(h.env.HOME, 'tester', '---\nname: tester\ntools: [present, missing]\n---\nTest.');
+  writeAgent(h.env.HOME, 'other', '---\nname: other\ntools: [missing]\n---\nOther.');
   assert.equal(
     h.fail(['run', 'hello', '--model', 'combo/cheap']),
     'slopq: Provider "combo" is not registered\n',
@@ -89,7 +90,7 @@ test('missing tools are skipped while providers fail early', (t) => {
     h.ok(['run', 'hello', '--agent', 'tester', '--model', 'local/one']),
     'hello:present\n',
   );
-  assert.equal(h.ok(['run', 'hello', '--agent', 'worker', '--model', 'local/one']), 'hello:\n');
+  assert.equal(h.ok(['run', 'hello', '--agent', 'other', '--model', 'local/one']), 'hello:\n');
   const id = h.ok(['new', '--agent', 'tester', '--model', 'local/one']).trim();
   assert.deepEqual(h.json(id, 'meta').tools, ['present', 'missing']);
   h.ok(['send', id, 'hello']);
@@ -110,10 +111,11 @@ test('sessions with missing tools remain readable and work after installing the 
     h,
     `contentText(messages.at(-1).content) + ':' + getCurrentTools(messages).map((tool) => tool.name).sort().join(',')`,
   );
-  const id = h.ok(['new', '--agent', 'worker', '--model', 'local/one']).trim();
+  writeAgent(h.env.HOME, 'tester', '---\ntools: [bash, plan_get]\n---\nTester');
+  const id = h.ok(['new', '--agent', 'tester', '--model', 'local/one']).trim();
   h.markUsed(id);
   h.ok(['uninstall', '@slopq/bash']);
-  assert.match(h.ok(['ls']), new RegExp(`^${id}\tworker\tidle`, 'm'));
+  assert.match(h.ok(['ls']), new RegExp(`^${id}\ttester\tidle`, 'm'));
   assert.equal(h.ok(['messages', id]), '');
   assert.ok(h.ok(['events', id]).includes('text_start'));
   assert.deepEqual(h.json(id, 'meta').tools, ['bash', 'plan_get']);
@@ -141,15 +143,12 @@ test('prompt keeps skills when the bash tool is missing', (t) => {
   writeSkill(cwd, 'demo', '---\nname: demo\ndescription: Demo skill\n---\nDemo');
   assert.match(h.ok(['prompt', '--agent', 'worker', '--cwd', cwd]), /<available_skills>/);
   h.ok(['uninstall', '@slopq/bash']);
-  assert.match(
-    h.ok(['prompt', '--agent', 'worker', '--cwd', cwd]),
-    /Skills to read|available_skills/,
-  );
+  assert.match(h.ok(['prompt', '--agent', 'worker', '--cwd', cwd]), /<name>demo<\/name>/);
   const id = h.ok(['new', '--agent', 'worker', '--cwd', cwd, '--model', 'faux/faux-1']).trim();
   assert.match(h.json(id, 'meta').systemPrompt, /available_skills/);
   localProvider(
     h,
-    `getCurrentSystemPrompt(messages).includes('Skills to read') ? 'skills' : 'no-skills'`,
+    `getCurrentSystemPrompt(messages).includes('<name>demo</name>') ? 'skills' : 'no-skills'`,
   );
   assert.equal(
     h.ok(['run', 'hello', '--agent', 'worker', '--cwd', cwd, '--model', 'local/one']),

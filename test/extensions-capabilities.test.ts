@@ -286,8 +286,7 @@ test('withSession supplies the owned context and nextRequest without failing the
     `${JSON.stringify({ role: 'user', content: [{ type: 'text', text: 'saved' }], timestamp: 1 })}\n`,
   );
   const inspected = h.ok(['inspect-session', id]);
-  assert.ok(inspected.startsWith(`${id}:faux/faux-1:`));
-  assert.match(inspected, /You are a helpful assistant/);
+  assert.ok(inspected.startsWith(`${id}:faux/faux-1:${h.json(id, 'meta').systemPrompt}`));
   assert.ok(inspected.endsWith('|saved:true\n'));
   assert.equal(h.json(id, 'status').state, 'idle');
   assert.match(h.fail(['fail-session', id]), /operation failed/);

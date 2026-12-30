@@ -19,6 +19,7 @@ import {
   until,
   writeAgent,
 } from './support/home.ts';
+import { installExtensionPackages } from './support/packages.ts';
 import { call, toolHome } from './support/tool-helpers.ts';
 
 test('run sends text, piped input, or both and prints only the final answer, without state', async (t) => {
@@ -484,10 +485,12 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
 }
 
 test('compact CLI prints results and preserves state when a summary fails', async (t) => {
-  const h = home(t);
-  const { ok, fail, path, fake, settings } = h;
+  const h = home(t, { packages: false });
+  const { env, agentDir, ok, fail, path, fake, settings } = h;
+  installExtensionPackages(env, ['compaction']);
+  writeFileSync(join(agentDir, 'sample.md'), '---\ntools: []\n---\nSample prompt.');
   settings({ retry: { maxRetries: 0 } });
-  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const id = ok(['new', '--agent', 'sample', '--model', 'faux/faux-1']).trim();
   const history = [
     { role: 'user', content: [{ type: 'text', text: 'old goal' }], timestamp: 1 },
     fauxAssistantMessage('old answer', { timestamp: 2 }),
@@ -499,7 +502,7 @@ test('compact CLI prints results and preserves state when a summary fails', asyn
     history.map((message) => `${JSON.stringify(message)}\n`).join(''),
   );
   fake([fauxAssistantMessage('cli summary')]);
-  assert.equal(ok(['compact', id]), `Compacted ${id}: ~167 to ~177 tokens\n`);
+  assert.equal(ok(['compact', id]), `Compacted ${id}: ~19 to ~29 tokens\n`);
   const cachePath = path(id, 'extension-data/compaction.json');
   assert.equal(JSON.parse(readFileSync(cachePath, 'utf8')).summary, 'cli summary');
   assert.equal(ok(['compact', id]), `Nothing to compact in ${id}\n`);
@@ -550,9 +553,9 @@ test('compact CLI cancels on SIGINT and hands off a queued message', async (t) =
   env.SUMMARY_STARTED = started;
   h.preload(`import { writeFileSync } from 'node:fs';
     import { faux } from ${JSON.stringify(new URL('./support/faux.ts', import.meta.url).href)};
-    import { contentText, fauxAssistantMessage } from ${JSON.stringify(import.meta.resolve('@earendil-works/pi-ai'))};
-    faux.setResponses([(context, options) => {
-      if (!contentText(context.messages[0].content).startsWith('Summarize these')) {
+    import { fauxAssistantMessage } from ${JSON.stringify(import.meta.resolve('@earendil-works/pi-ai'))};
+    faux.setResponses([(_context, options) => {
+      if (options?.toolChoice !== 'none') {
         return fauxAssistantMessage('answer');
       }
       writeFileSync(process.env.SUMMARY_STARTED, '');

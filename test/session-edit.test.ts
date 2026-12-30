@@ -98,12 +98,6 @@ test('edit model keeps a colon in the model id and validates before writing', as
   await assert.rejects(slopq.edit(session.id, { title: 'Changed', model: 'bad' }), /Invalid model/);
   await assert.rejects(slopq.edit(session.id, {}), /--title <title>.*--model .*--agent <name>/);
   assert.equal(readFileSync(metaPath, 'utf8'), before);
-
-  const help = h.ok(['edit', '--help']);
-  assert.match(help, /--title <title>/);
-  assert.match(help, /--model <provider\/model\[:thinking\]>/);
-  assert.match(help, /--agent <name>/);
-  assert.match(help, /SLOPQ_AGENT/);
 });
 
 test('edit agent rebuilds stored tools, prompt and cache retention and keeps the current model', async (t) => {

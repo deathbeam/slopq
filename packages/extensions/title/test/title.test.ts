@@ -87,7 +87,6 @@ test('titles a top-level session after its first answer with a capped input and 
   assert.equal(titleCall.disableContinuation, true);
   assert.equal(titleCall.sessionId, session.id);
   assert.ok(titleCall.signal instanceof AbortSignal);
-  assert.match(titleCall.context, /at most six words/);
   assert.match(titleCall.context, new RegExp('U{2000}'));
   assert.doesNotMatch(titleCall.context, /U{2001}/);
   assert.doesNotMatch(titleCall.context, /ENDUSER/);
@@ -100,8 +99,7 @@ test('uses title.model with its thinking level and defaults to the session model
   const faux = provider();
   const h = streamHome(t, [faux.provider], { title: { model: 'faux/faux-2:high' } });
   const calls = script(faux, (call) =>
-    call.context.messages.length === 1 &&
-    contentText(call.context.messages[0]?.content).startsWith('Write a short title')
+    call.toolChoice === 'none' && call.disableContinuation === true
       ? fauxAssistantMessage(call.model === 'faux-2' ? 'Configured title' : 'Fallback title')
       : fauxAssistantMessage([fauxThinking('private'), fauxText('answer')]),
   );

@@ -22,6 +22,7 @@ import {
   type AssistantMessage,
   type AssistantMessageEvent,
   type AssistantMessageEventStream,
+  type Message,
   contentText,
   fauxAssistantMessage,
   fauxProvider,
@@ -60,6 +61,8 @@ import {
   sessionDir,
 } from '../../../cli/src/session.ts';
 import { compact } from '../extensions/compaction.ts';
+
+const SUMMARY_MARKER = 'DISTINCT_SUMMARY_MARKER';
 
 async function compactSession(
   id: string,
@@ -107,16 +110,29 @@ function overflow() {
   return earlyError('prompt is too long: 999 tokens > 100 maximum');
 }
 
-function isSummaryContext(context: TranscriptContext) {
-  return (
-    context.messages.length === 1 &&
-    context.messages[0].role === 'user' &&
-    /^(Summarize these|Update the existing)/.test(contentText(context.messages[0].content))
-  );
+function isSummaryOptions(
+  options: { toolChoice?: unknown; disableContinuation?: boolean } | undefined,
+) {
+  return options?.toolChoice === 'none' && options?.disableContinuation === true;
 }
 
 function isSummary(call: Call) {
-  return isSummaryContext(call.context);
+  return isSummaryOptions(call);
+}
+
+function assertTranscript(
+  messages: readonly Message[],
+  expected: readonly [role: string, text: string | { summary: string }][],
+) {
+  assert.deepEqual(
+    messages.map((message) => message.role),
+    expected.map(([role]) => role),
+  );
+  for (const [index, [, text]] of expected.entries()) {
+    const actual = contentText(messages[index]!.content);
+    if (typeof text === 'string') assert.equal(actual, text, `message ${index}`);
+    else assert.ok(actual.endsWith(text.summary), `message ${index}: ${actual}`);
+  }
 }
 
 function mainCalls(calls: Call[]) {
@@ -261,7 +277,7 @@ test('compacts content, preserves raw logs, and reuses then extends the private 
     readFileSync(messagesPath).subarray(0, originalMessages.length).equals(originalMessages),
   );
   assert.ok(readFileSync(eventsPath).equals(originalEvents));
-  assert.doesNotMatch(readFileSync(messagesPath, 'utf8'), /Summary of earlier conversation/);
+  assert.doesNotMatch(readFileSync(messagesPath, 'utf8'), /summary 1/);
 
   const cachePath = join(sessionDir(session.id), 'extension-data/compaction.json');
   assert.equal(statSync(cachePath).mode & 0o777, 0o600);
@@ -294,7 +310,7 @@ test('compacts content, preserves raw logs, and reuses then extends the private 
 
   await (await freshAgent(loadSession(session.id))).prompt('third');
   assert.equal(summaryCalls(calls).length, 2);
-  assert.match(requestText(summaryCalls(calls)[1]), /Existing summary:\nsummary 1/);
+  assert.ok(requestText(summaryCalls(calls)[1]).includes('summary 1'));
   const extendedCache = JSON.parse(readFileSync(cachePath, 'utf8'));
   assert.ok(extendedCache.indices.length > firstCache.indices.length);
   assert.notEqual(extendedCache.hash, firstCache.hash);
@@ -405,7 +421,9 @@ for (const kind of ['system prompt', 'tools', 'transformed messages'] as const) 
       ]);`,
       );
     }
-    const calls = script(faux, (call) => fauxAssistantMessage(isSummary(call) ? 's' : 'answer'));
+    const calls = script(faux, (call) =>
+      fauxAssistantMessage(isSummary(call) ? SUMMARY_MARKER : 'answer'),
+    );
     const session = await save(config, [
       user('old '.repeat(40)),
       fauxAssistantMessage('answer '.repeat(40), { timestamp: 2 }),
@@ -417,7 +435,7 @@ for (const kind of ['system prompt', 'tools', 'transformed messages'] as const) 
       summaryCalls(calls)[0].context.messages.some((message) => message.role === 'system'),
       false,
     );
-    assert.match(requestText(mainCalls(calls)[0]), /Summary of earlier conversation/);
+    assert.ok(requestText(mainCalls(calls)[0]).includes(SUMMARY_MARKER));
   });
 }
 
@@ -464,7 +482,7 @@ for (const [window, threshold, budget] of [
 test('preflight uses the latest provider usage', async (t) => {
   const { faux, config } = environment(t, 1000, undefined, [], true);
   const calls = script(faux, (call) =>
-    fauxAssistantMessage(isSummary(call) ? 'summary' : 'answer'),
+    fauxAssistantMessage(isSummary(call) ? SUMMARY_MARKER : 'answer'),
   );
   const previous = fauxAssistantMessage('old answer', { timestamp: 2 });
   assert.ok(previous.role === 'assistant');
@@ -479,7 +497,7 @@ test('preflight uses the latest provider usage', async (t) => {
   await (await freshAgent(loadSession(session.id))).prompt('next');
   assert.equal(summaryCalls(calls).length, 1);
   assert.equal(mainCalls(calls).length, 2);
-  assert.match(requestText(mainCalls(calls)[1]), /Summary of earlier conversation/);
+  assert.ok(requestText(mainCalls(calls)[1]).includes(SUMMARY_MARKER));
 });
 
 function setUsage(messages: readonly { role: string }[], totalTokens: number) {
@@ -577,7 +595,7 @@ for (const [name, patch] of [
   test(`a cache with ${name} is treated as absent`, async (t) => {
     const { faux, config } = environment(t);
     const calls = script(faux, (call) =>
-      fauxAssistantMessage(isSummary(call) ? 'summary' : 'answer'),
+      fauxAssistantMessage(isSummary(call) ? `summary ${summaryCalls(calls).length}` : 'answer'),
     );
     const session = await save(config, largeHistory());
     await (await freshAgent(session)).prompt('first');
@@ -586,7 +604,7 @@ for (const [name, patch] of [
     writeFileSync(cachePath, JSON.stringify({ ...cache, ...patch }));
     await (await freshAgent(loadSession(session.id))).prompt('second');
     assert.equal(summaryCalls(calls).length, 2);
-    assert.match(requestText(summaryCalls(calls)[1]), /^Summarize these/);
+    assert.ok(!requestText(summaryCalls(calls)[1]).includes('summary 1'));
     assert.equal(mainCalls(calls).length, 2);
   });
 }
@@ -858,7 +876,9 @@ test('summary failure and oversized latest input fail clearly before a main requ
 test('a large window reuses one summary until the request is over budget', async (t) => {
   const { faux, config } = environment(t, 200000, undefined, [], true);
   const calls = script(faux, (call) =>
-    fauxAssistantMessage(isSummary(call) ? 'summary' : 'a'.repeat(110000)),
+    fauxAssistantMessage(
+      isSummary(call) ? `summary ${summaryCalls(calls).length}` : 'a'.repeat(110000),
+    ),
   );
   const session = await save(config, [
     user('u'.repeat(500000)),
@@ -876,7 +896,7 @@ test('a large window reuses one summary until the request is over budget', async
   assert.ok(readFileSync(cachePath).equals(first));
   await (await freshAgent(loadSession(session.id))).prompt('turn 7');
   assert.equal(summaryCalls(calls).length, 2);
-  assert.match(requestText(summaryCalls(calls)[1]), /Existing summary:\nsummary/);
+  assert.ok(requestText(summaryCalls(calls)[1]).includes('summary 1'));
   assert.equal(mainCalls(calls).length, 7);
 });
 
@@ -926,14 +946,14 @@ test('a temporary summary error succeeds on retry', async (t) => {
     if (!isSummary(call)) return fauxAssistantMessage('answer');
     return summaryCalls(calls).length === 1
       ? earlyError('503 service unavailable')
-      : fauxAssistantMessage('summary');
+      : fauxAssistantMessage(SUMMARY_MARKER);
   });
   const session = await save(config, largeHistory());
   await (await freshAgent(session)).prompt('goal');
   assert.deepEqual(delays, [2000]);
   assert.equal(summaryCalls(calls).length, 2);
   assert.equal(mainCalls(calls).length, 1);
-  assert.match(requestText(mainCalls(calls)[0]), /Summary of earlier conversation/);
+  assert.ok(requestText(mainCalls(calls)[0]).includes(SUMMARY_MARKER));
   assert.ok(existsSync(join(sessionDir(session.id), 'extension-data/compaction.json')));
 });
 
@@ -1087,8 +1107,8 @@ test('runner compaction writes the running notice before the summary resolves an
     import { setTimeout as sleep } from 'node:timers/promises';
     import { faux } from ${JSON.stringify(new URL('../../../../test/support/faux.ts', import.meta.url).href)};
     import { contentText, fauxAssistantMessage } from ${JSON.stringify(import.meta.resolve('@earendil-works/pi-ai'))};
-    faux.setResponses([async (context) => {
-      if (!contentText(context.messages[0].content).startsWith('Summarize these')) {
+    faux.setResponses([async (context, options) => {
+      if (!(options?.toolChoice === 'none' && options?.disableContinuation === true)) {
         return fauxAssistantMessage('answer');
       }
       writeFileSync(${JSON.stringify(started)}, '');
@@ -1256,7 +1276,7 @@ test('an unknown error followed by overflow still compacts and succeeds', async 
   });
   captureWarnings(t);
   const calls = script(faux, (call) => {
-    if (isSummary(call)) return fauxAssistantMessage('summary');
+    if (isSummary(call)) return fauxAssistantMessage(SUMMARY_MARKER);
     const attempt = mainCalls(calls).length;
     if (attempt === 1) return earlyError('odd gateway blip');
     if (attempt === 2) return overflow();
@@ -1270,7 +1290,7 @@ test('an unknown error followed by overflow still compacts and succeeds', async 
   await agent.prompt('new goal');
   assert.equal(mainCalls(calls).length, 3);
   assert.equal(summaryCalls(calls).length, 1);
-  assert.match(requestText(mainCalls(calls)[2]), /Summary of earlier conversation/);
+  assert.ok(requestText(mainCalls(calls)[2]).includes(SUMMARY_MARKER));
   const last = agent.state.messages.at(-1);
   assert.ok(last?.role === 'assistant');
   assert.equal(contentText(last.content), 'answer');
@@ -1384,7 +1404,7 @@ for (const [reason, expected] of [
       'streamSimple',
       (model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) => {
         const stream = original(model, context, options);
-        if (isSummaryContext(context)) return stream;
+        if (isSummaryOptions(options)) return stream;
         return mapEvents(model, stream, options, (event) => {
           if (event.type !== 'done') return event;
           const message = {
@@ -1470,7 +1490,7 @@ test('first tokens from the retry arrive live and the failed start is suppressed
     faux.provider,
     'streamSimple',
     (model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) => {
-      if (isSummaryContext(context)) return original(model, context, options);
+      if (isSummaryOptions(options)) return original(model, context, options);
       main++;
       if (main === 1) {
         return generatedStream(model, options, async function* () {
@@ -1781,7 +1801,7 @@ test('summary prompts omit private blocks on creation and update', async (t) => 
   ]) {
     assert.match(initial, new RegExp(visible));
   }
-  assert.match(requestText(summaryLog[1]), /Existing summary:\nclean summary/);
+  assert.ok(requestText(summaryLog[1]).includes('clean summary'));
   assert.match(requestText(summaryLog[1]), /VISIBLE_UPDATE_/);
 });
 
@@ -1875,7 +1895,7 @@ for (const coverage of ['unchanged', 'extended']) {
     assert.equal(summaryCalls(calls).length, 3);
     const prompt = requestText(summaryCalls(calls)[2]);
     assert.match(prompt, /old goal/);
-    assert.doesNotMatch(prompt, /Existing summary:/);
+    assert.ok(!prompt.includes('x'.repeat(30000)));
     assert.match(requestText(mainCalls(calls)[1]), /short/);
     const updated = JSON.parse(readFileSync(path, 'utf8'));
     const previous = JSON.parse(original).indices;
@@ -1934,7 +1954,7 @@ export default api => api.on('prepareRequest', (_, ctx) => {
   assert.equal(summaryCalls(otherLog).length, 1);
   assert.equal(mainCalls(otherLog).length, 1);
   assert.match(requestText(mainCalls(otherLog)[0]), /cached summary/);
-  assert.match(requestText(summaryCalls(otherLog)[0]), /Existing summary:\ncached summary/);
+  assert.ok(requestText(summaryCalls(otherLog)[0]).includes('cached summary'));
   assert.ok(readFileSync(cachePath).equals(valid), 'a failed update preserves the cache');
 
   writeFileSync(switchPath, 'faux/main');
@@ -1945,7 +1965,7 @@ export default api => api.on('prepareRequest', (_, ctx) => {
   assert.equal(contentText(recovered.content), 'recovered');
   assert.equal(mainSummaries, 2);
   assert.equal(mainAnswers, 2);
-  assert.match(requestText(summaryCalls(mainLog)[1]), /Existing summary:\ncached summary/);
+  assert.ok(requestText(summaryCalls(mainLog)[1]).includes('cached summary'));
   assert.ok(readFileSync(messagesPath).subarray(0, raw.length).equals(raw));
 });
 
@@ -1994,7 +2014,7 @@ for (const [kind, reason] of [
       'streamSimple',
       (model: Model<Api>, context: TranscriptContext, options?: SimpleStreamOptions) => {
         const stream = original(model, context, options);
-        if (isSummaryContext(context)) return stream;
+        if (isSummaryOptions(options)) return stream;
         return generatedStream(model, options, async function* () {
           for await (const event of stream) {
             if (event.type === 'done' || event.type === 'error') {
@@ -2247,15 +2267,12 @@ test('manual compaction keeps the final answer and summarizes its tool exchanges
   const messages = mainCalls(calls)[0].context.messages.filter(
     (message) => message.role !== 'system',
   );
-  assert.deepEqual(
-    messages.map((message) => [message.role, contentText(message.content)]),
-    [
-      ['user', 'Summary of earlier conversation messages:\nkept-turn summary'],
-      ['user', 'latest question'],
-      ['assistant', 'final answer'],
-      ['user', 'next'],
-    ],
-  );
+  assertTranscript(messages, [
+    ['user', { summary: 'kept-turn summary' }],
+    ['user', 'latest question'],
+    ['assistant', 'final answer'],
+    ['user', 'next'],
+  ]);
 });
 
 test('manual compaction places the summary chronologically when only tool work after the question was covered', async (t) => {
@@ -2281,15 +2298,12 @@ test('manual compaction places the summary chronologically when only tool work a
   const messages = mainCalls(calls)[0].context.messages.filter(
     (message) => message.role !== 'system',
   );
-  assert.deepEqual(
-    messages.map((message) => [message.role, contentText(message.content)]),
-    [
-      ['user', 'latest question'],
-      ['user', 'Summary of earlier conversation messages:\ntool summary'],
-      ['assistant', 'final answer'],
-      ['user', 'next'],
-    ],
-  );
+  assertTranscript(messages, [
+    ['user', 'latest question'],
+    ['user', { summary: 'tool summary' }],
+    ['assistant', 'final answer'],
+    ['user', 'next'],
+  ]);
 });
 
 test('manual compaction keeps parallel tool calls and results together when summarized or kept', async (t) => {
@@ -2328,15 +2342,12 @@ test('manual compaction keeps parallel tool calls and results together when summ
   const summarizedMessages = mainCalls(calls)[0].context.messages.filter(
     (message) => message.role !== 'system',
   );
-  assert.deepEqual(
-    summarizedMessages.map((message) => [message.role, contentText(message.content)]),
-    [
-      ['user', 'Summary of earlier conversation messages:\nparallel summary'],
-      ['user', 'latest question'],
-      ['assistant', 'final answer'],
-      ['user', 'next'],
-    ],
-  );
+  assertTranscript(summarizedMessages, [
+    ['user', { summary: 'parallel summary' }],
+    ['user', 'latest question'],
+    ['assistant', 'final answer'],
+    ['user', 'next'],
+  ]);
 
   const kept = await save(config, [
     user('old question'),
@@ -2405,15 +2416,12 @@ test('manual compaction keeps the last question and answer of a finished turn wi
   const messages = mainCalls(calls)[0].context.messages.filter(
     (message) => message.role !== 'system',
   );
-  assert.deepEqual(
-    messages.map((message) => [message.role, contentText(message.content)]),
-    [
-      ['user', 'Summary of earlier conversation messages:\nno-tools summary'],
-      ['user', 'latest question'],
-      ['assistant', 'final answer'],
-      ['user', 'next'],
-    ],
-  );
+  assertTranscript(messages, [
+    ['user', { summary: 'no-tools summary' }],
+    ['user', 'latest question'],
+    ['assistant', 'final answer'],
+    ['user', 'next'],
+  ]);
 });
 
 test('manual compaction is a no-op for one question and one answer', async (t) => {
@@ -2520,17 +2528,14 @@ test('manual compaction of an answered batch keeps the whole batch', async (t) =
   const messages = mainCalls(calls)[0].context.messages.filter(
     (message) => message.role !== 'system',
   );
-  assert.deepEqual(
-    messages.map((message) => [message.role, contentText(message.content)]),
-    [
-      ['user', 'Summary of earlier conversation messages:\nbatch summary'],
-      ['user', 'batch one'],
-      ['user', 'batch two'],
-      ['user', 'last question'],
-      ['assistant', 'batch answer'],
-      ['user', 'next'],
-    ],
-  );
+  assertTranscript(messages, [
+    ['user', { summary: 'batch summary' }],
+    ['user', 'batch one'],
+    ['user', 'batch two'],
+    ['user', 'last question'],
+    ['assistant', 'batch answer'],
+    ['user', 'next'],
+  ]);
 
   const only = await save(config, [
     user('batch one', 1),
@@ -2619,14 +2624,11 @@ test('a summary saved under the old rule is still usable after a new user messag
   assert.equal(summaryCalls(calls).length, 0);
   assert.equal(calls.length, 1);
   const messages = calls[0].context.messages.filter((message) => message.role !== 'system');
-  assert.deepEqual(
-    messages.map((message) => [message.role, contentText(message.content)]),
-    [
-      ['user', 'Summary of earlier conversation messages:\nold rule summary'],
-      ['user', 'latest question'],
-      ['user', 'next'],
-    ],
-  );
+  assertTranscript(messages, [
+    ['user', { summary: 'old rule summary' }],
+    ['user', 'latest question'],
+    ['user', 'next'],
+  ]);
 });
 
 test('manual compaction saves only the sidecar and the next request reuses it', async (t) => {

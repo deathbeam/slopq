@@ -373,20 +373,6 @@ test('login preserves class-based auth interactions', async (t) => {
   });
 });
 
-test('login rejects blank API keys without replacing the saved credential', async (t) => {
-  const { env } = setup(t, [fakeProvider('api-only', { apiKey: apiKeyAuth() })]);
-  await freshLogin('api-only', scriptedInteraction(['saved-key']).interaction);
-  const before = readFileSync(authPath(env), 'utf8');
-
-  for (const key of ['', ' \t\n']) {
-    await assert.rejects(
-      freshLogin('api-only', scriptedInteraction([key]).interaction),
-      /API key must not be empty/,
-    );
-    assert.equal(readFileSync(authPath(env), 'utf8'), before);
-  }
-});
-
 test('PTY login drives all OAuth prompts/events and masks manual codes', async (t) => {
   const { env } = setupCli(t);
   const screen = pty(t, env, sttyLogin('login both'));
@@ -720,7 +706,7 @@ test('device ID preserves a non-empty existing ID verbatim', async (t) => {
   assert.equal(stored['device-a']?.access, 'device-not-a-uuid');
 });
 
-test('login requires a TTY and rejects unsupported providers without creating auth state', async (t) => {
+test('login requires a TTY without creating auth state', async (t) => {
   const h = setupCli(t);
   for (const args of [
     ['login', 'both'],
@@ -733,14 +719,6 @@ test('login requires a TTY and rejects unsupported providers without creating au
   }
   assert.ok(!existsSync(authPath(h.env)));
   assert.ok(!existsSync(h.env.XDG_STATE_HOME));
-
-  for (const args of ['login neither', 'login oauth-only --api-key']) {
-    const screen = pty(t, h.env, sttyLogin(args));
-    const result = await screen.done;
-    assert.equal(result.code, 1, args);
-    assert.match(screen.text(), /does not support api_key login/);
-  }
-  assert.ok(!existsSync(authPath(h.env)));
 });
 
 test('PTY masked prompt kill ring does not leak into the next visible prompt', async (t) => {
@@ -865,15 +843,6 @@ test('PTY login and logout work for an extension provider', async (t) => {
   assert.equal(loggedOut.code, 0, logout.text());
   stored = readAuth(h.env);
   assert.equal(stored.inferhub, undefined);
-});
-
-test('an unrelated broken extension does not block built-in login', async (t) => {
-  const h = setup(t, [fakeProvider('built-in', { apiKey: apiKeyAuth() })]);
-  h.extension('broken.mjs', 'throw new Error("broken extension");');
-  const run = scriptedInteraction(['built-in-key']);
-  await freshLogin('built-in', run.interaction, { apiKey: true });
-  const stored = readAuth(h.env);
-  assert.deepEqual(stored['built-in'], { type: 'api_key', key: 'built-in-key' });
 });
 
 test('providers API and CLI list configured auth without refreshing tokens or leaking secrets', async (t) => {

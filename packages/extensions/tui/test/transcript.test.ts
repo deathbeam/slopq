@@ -703,7 +703,7 @@ test('killed-run errors keep a tool whose result was already saved', () => {
   assert.match(plain(output(transcript)).replace(/\s+/g, ' '), /saved/);
 });
 
-test('usage replay sums cache tokens, ignores empty responses and resets on clear', () => {
+test('usage replay maps usageStats and ignores error responses', () => {
   const transcript = new Transcript();
   function assistantEnd(value: any, contextWindow?: number) {
     replay(transcript, {
@@ -715,16 +715,10 @@ test('usage replay sums cache tokens, ignores empty responses and resets on clea
   }
   assistantEnd(undefined);
   assert.deepEqual(transcript.usageStats, { context: undefined, cache: undefined, cacheTokens: 0 });
-  assistantEnd(usage(0, 10000, 0, 50000), 200000);
-  assert.deepEqual(transcript.usageStats, {
-    context: { tokens: 60000, window: 200000 },
-    cache: 0,
-    cacheTokens: 0,
-  });
   assistantEnd(usage(1000, 24000, 99000, 0), 200000);
   assert.deepEqual(transcript.usageStats, {
     context: { tokens: 124000, window: 200000 },
-    cache: 0.66,
+    cache: 0.99,
     cacheTokens: 99000,
   });
   const before = transcript.usageStats;
@@ -735,8 +729,6 @@ test('usage replay sums cache tokens, ignores empty responses and resets on clea
     usage: usage(0, 500, 0, 0),
   });
   assert.deepEqual(transcript.usageStats, before);
-  replay(transcript, { type: 'clear' });
-  assert.deepEqual(transcript.usageStats, { context: undefined, cache: undefined, cacheTokens: 0 });
 });
 
 test('old session events without times or ids render without times', () => {

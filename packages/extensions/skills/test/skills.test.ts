@@ -6,7 +6,6 @@ import test from 'node:test';
 
 import {
   expectedPrompt,
-  gitProject,
   localHome,
   reverseReadDir,
   shippedSkill,
@@ -273,47 +272,4 @@ test('bad entries are contained per entry for skills, including SKILL.md probes'
   } finally {
     chmodSync(denied, 0o755);
   }
-});
-
-test('skills are listed sorted and skip malformed nearer copies', async (t) => {
-  const { env } = localHome(t);
-  const { project, nested } = gitProject(env.HOME);
-  writeAgent(env.HOME, 'probe', '---\ntools: [bash]\n---\nProbe');
-  const globalOnly = writeSkill(
-    env.HOME,
-    'global-only',
-    "---\nname: 'global-only'\ndescription: 'Global only'\n---\nSECRET",
-  );
-  writeSkill(env.HOME, 'shared', "---\nname: 'shared'\ndescription: 'Global shared'\n---\nSECRET");
-  writeSkill(env.HOME, 'masked', "---\nname: 'masked'\ndescription: 'Global masked'\n---\nSECRET");
-  writeSkill(project, 'shared', "---\nname: 'shared'\ndescription: 'Root shared'\n---\nSECRET");
-  const rootMasked = writeSkill(
-    project,
-    'masked',
-    "---\nname: 'masked'\ndescription: 'Root masked'\n---\nSECRET",
-  );
-  const nestedShared = writeSkill(
-    nested,
-    'shared',
-    "---\nname: 'shared'\ndescription: 'Nested shared'\n---\nSECRET",
-  );
-  const nearOnly = writeSkill(
-    nested,
-    'near-only',
-    "---\nname: 'near-only'\ndescription: 'Near only'\n---\nSECRET",
-  );
-  writeSkill(nested, 'masked', "---\nname: other\ndescription: 'Nested mask'\n---\nSECRET");
-  const prompt = await createSlopq().prompt({ agent: 'probe', cwd: nested });
-  assert.equal(
-    prompt,
-    expectedPrompt('Probe', nested, {
-      skills: [
-        { id: 'global-only', description: 'Global only', path: globalOnly },
-        { id: 'masked', description: 'Root masked', path: rootMasked },
-        { id: 'near-only', description: 'Near only', path: nearOnly },
-        { id: 'shared', description: 'Nested shared', path: nestedShared },
-        shippedSkill(env),
-      ],
-    }),
-  );
 });

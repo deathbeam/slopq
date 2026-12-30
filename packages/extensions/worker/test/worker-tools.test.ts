@@ -73,8 +73,6 @@ test('worker uses a static description and accepts described or worker targets u
   const tool = tools.get('worker');
   assert.ok(tool);
   const toolDescription = tool.description ?? '';
-  assert.match(toolDescription, /agent defaults to worker/);
-  assert.match(toolDescription, /id of an earlier worker/);
   assert.doesNotMatch(toolDescription, /reviewer:|worker:|SECRET|Available agents/);
   const parameters = tool.parameters as {
     properties: {
@@ -87,17 +85,12 @@ test('worker uses a static description and accepts described or worker targets u
     };
     required: string[];
   };
-  const properties = Object.keys(parameters.properties);
-  assert.ok(properties.indexOf('description') === properties.indexOf('task') + 1);
   assert.equal(parameters.properties.description.type, 'string');
-  assert.match(parameters.properties.description.description ?? '', /3 to 8 plain words/);
   assert.deepEqual(parameters.required, ['task', 'description']);
   assert.equal(parameters.properties.agent.enum, undefined);
   assert.equal(parameters.properties.id.type, 'string');
   assert.equal(parameters.properties.thinking, undefined);
   assert.equal(parameters.properties.cwd.type, 'string');
-  assert.match(toolDescription, /cwd sets the working directory/);
-  assert.match(toolDescription, /provider\/model\[:thinking\]/);
   function run(agent?: string) {
     return runTool(
       tools,
@@ -132,47 +125,45 @@ test('worker uses a static description and accepts described or worker targets u
   await assert.rejects(run(), /Workers need a saved session/);
 });
 
-test('the orchestrator delegates to bundled agents, but not to an override without a description', async (t) => {
-  const h = await workerTools(t, {});
-  for (const [agent, expected] of [
-    ['explorer', ['bash']],
-    ['researcher', ['bash', 'web_search', 'web_fetch']],
-    ['reviewer', ['bash']],
-  ] as const) {
-    const child = loadSession(await runTool(h.tools, 'worker', { task: 'look', agent }));
-    assert.equal(child.agent, agent);
-    assert.deepEqual(child.tools, expected);
-  }
-  writeAgent(h.env.HOME, 'researcher', '---\nname: researcher\ntools: [web_search]\n---\nResearch');
-  await assert.rejects(
-    runTool(h.tools, 'worker', { task: 'research', agent: 'researcher' }),
-    /Agent not available for delegation: researcher/,
-  );
-  assert.equal((await Array.fromAsync(h.slopq.ls())).length, 3);
-});
-
 test('only child sessions get the worker instructions, once per request', async (t) => {
   const { env } = localHome(t);
-  const options = { agent: 'explorer', model: 'faux/faux-1', cwd: env.HOME };
+  const samplePrompt = 'Sample agent prompt.';
+  writeAgent(env.HOME, 'sample', `---\ntools: [bash]\n---\n${samplePrompt}`);
+  const options = { agent: 'sample', model: 'faux/faux-1', cwd: env.HOME };
   const parent = await createSession(options);
-  for (const [session, count] of [
-    [parent, 0],
-    [await createSession(options, parent), 1],
+  const child = await createSession(options, parent);
+  const requests: Record<string, { system: string; text: string }[]> = { parent: [], child: [] };
+  for (const [name, session] of [
+    ['parent', parent],
+    ['child', child],
   ] as const) {
-    const prompts: string[] = [];
     function record(reply: Parameters<typeof fauxAssistantMessage>[0]) {
       return ({ messages }: TranscriptContext) => {
-        prompts.push(JSON.stringify(messages));
+        const system = messages.find((message) => message.role === 'system');
+        assert.ok(system);
+        requests[name].push({
+          system: contentText(system.content),
+          text: messages.map((message) => contentText(message.content)).join('\n'),
+        });
         return fauxAssistantMessage(reply);
       };
     }
     faux.setResponses([record(fauxToolCall('bash', { command: 'pwd' })), record('done')]);
     await (await freshAgent(session)).prompt('look');
-    assert.equal(prompts.length, 2);
-    for (const prompt of prompts) {
-      assert.equal(prompt.split('The orchestrator wrote your task.').length - 1, count);
-      assert.ok(prompt.includes('You are a read-only codebase exploration agent.'));
-    }
+    assert.equal(requests[name].length, 2);
+    assert.equal(requests[name][0]!.system, requests[name][1]!.system);
+  }
+  const parentPrompt = requests.parent[0]!.system;
+  const childPrompt = requests.child[0]!.system;
+  assert.ok(parentPrompt.startsWith(samplePrompt));
+  assert.ok(childPrompt.startsWith(parentPrompt));
+  const instructions = childPrompt.slice(parentPrompt.length).trim().split('\n\n')[0]!;
+  assert.ok(instructions.length > 0);
+  for (const request of requests.parent) {
+    assert.equal(request.text.split(instructions).length - 1, 0);
+  }
+  for (const request of requests.child) {
+    assert.equal(request.text.split(instructions).length - 1, 1);
   }
 });
 
@@ -237,7 +228,6 @@ test('worker discovery and revalidation use session cwd instead of process cwd',
   const tools = await directTools(session);
   const tool = tools.get('worker');
   assert.ok(tool);
-  assert.match(tool.description ?? '', /agent defaults to worker/);
   await assert.rejects(
     runTool(tools, 'worker', { task: 'work', agent: 'reviewer' }),
     /Workers need a saved session/,

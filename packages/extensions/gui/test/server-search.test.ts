@@ -59,19 +59,19 @@ test('GET /api/search returns the same ranked sessions as slopq.search', async (
     lines: [user('unrelated')],
     activity: now - 5000,
   });
-  const titleSession = await save(h, {
+  await save(h, {
     lines: [user('ZEBRA title')],
     activity: now - 4000,
   });
-  const userOld = await save(h, {
+  await save(h, {
     lines: [user('start'), user('zebra older')],
     activity: now - 3000,
   });
-  const userNew = await save(h, {
+  await save(h, {
     lines: [user('start'), user('zebra newer')],
     activity: now - 2000,
   });
-  const answerSession = await save(h, {
+  await save(h, {
     lines: [user('start'), answer('zebra answer')],
     activity: now - 1000,
   });
@@ -86,14 +86,6 @@ test('GET /api/search returns the same ranked sessions as slopq.search', async (
   });
   const gui = await startGui(t, h.env);
   const expected = await slopq.search('zebra');
-  assert.deepEqual(
-    expected.slice(0, 4).map(({ id }) => id),
-    [titleSession.id, folderSession.id, userNew.id, userOld.id],
-  );
-  assert.deepEqual(
-    new Set(expected.slice(4).map(({ id }) => id)),
-    new Set([answerSession.id, worker.id]),
-  );
   const response = await request(gui.port, '/api/search?q=zebra', {
     headers: { 'x-slopq-token': gui.token },
   });

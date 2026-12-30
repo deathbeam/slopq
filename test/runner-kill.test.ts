@@ -114,79 +114,69 @@ test('kill -9 during compaction leaves no running notice', async (t) => {
   await inspect(t, 'compaction', s);
 });
 
-test('kill -9 during thinking shows the same items to an open viewer and one during the next run', async (t) => {
-  const s = session(t);
-  withEnv(t, s.env);
-  const open = viewer(t, s);
-  s.hold('hold-thinking_delta-0');
-  s.send('live-lines');
-  await s.wait('thinking_delta-0-ready');
-  await until(() =>
-    open.state.items.some(
-      (item) => item.kind === 'row' && item.type === 'thinking' && Boolean(item.preview),
-    ),
-  );
-  process.kill(running(s.status()).pid, 'SIGKILL');
-  await until(() => s.unlocked(s.id));
-  s.hold('hold-message_start');
-  s.send('next prompt');
-  await s.wait('message_start-ready');
-  const late = viewer(t, s);
-  await until(
-    () =>
-      [open, late].every(({ state }) =>
-        state.items.some(
-          (item) => item.kind === 'row' && item.type === 'queued' && item.preview === 'next prompt',
-        ),
-      ) && JSON.stringify(open.state.items) === JSON.stringify(late.state.items),
-  );
-  await open.stop();
-  await late.stop();
-  assert.deepEqual(late.state.items, open.state.items);
-  s.release('hold-message_start');
-  await s.idle();
-});
+const killCases = [
+  {
+    label: 'thinking',
+    outcome: 'shows the same items',
+    hold: 'hold-thinking_delta-0',
+    ready: 'thinking_delta-0-ready',
+    hasExpected: (state: ReturnType<typeof createTranscript>) =>
+      state.items.some(
+        (item) => item.kind === 'row' && item.type === 'thinking' && Boolean(item.preview),
+      ),
+  },
+  {
+    label: 'answer',
+    outcome: 'drops unsaved text',
+    hold: 'hold-text_delta-1',
+    ready: 'text_delta-1-ready',
+    hasExpected: (state: ReturnType<typeof createTranscript>) => {
+      const items = state.items;
+      return (
+        items.some((item) => item.kind === 'answer' && Boolean(item.text)) &&
+        items.some(
+          (item) =>
+            item.kind === 'row' &&
+            item.type === 'thinking' &&
+            item.status === 'done' &&
+            Boolean(item.preview),
+        )
+      );
+    },
+  },
+];
 
-test('kill -9 during an answer drops unsaved text for an open viewer and one during the next run', async (t) => {
-  const s = session(t);
-  withEnv(t, s.env);
-  const open = viewer(t, s);
-  s.hold('hold-text_delta-1');
-  s.send('live-lines');
-  await s.wait('text_delta-1-ready');
-  await until(() => {
-    const items = open.state.items;
-    return (
-      items.some((item) => item.kind === 'answer' && Boolean(item.text)) &&
-      items.some(
-        (item) =>
-          item.kind === 'row' &&
-          item.type === 'thinking' &&
-          item.status === 'done' &&
-          Boolean(item.preview),
-      )
+for (const { label, outcome, hold, ready, hasExpected } of killCases) {
+  test(`kill -9 during ${label} ${outcome} for an open viewer and one during the next run`, async (t) => {
+    const s = session(t);
+    withEnv(t, s.env);
+    const open = viewer(t, s);
+    s.hold(hold);
+    s.send('live-lines');
+    await s.wait(ready);
+    await until(() => hasExpected(open.state));
+    process.kill(running(s.status()).pid, 'SIGKILL');
+    await until(() => s.unlocked(s.id));
+    s.hold('hold-message_start');
+    s.send('next prompt');
+    await s.wait('message_start-ready');
+    const late = viewer(t, s);
+    await until(
+      () =>
+        [open, late].every(({ state }) =>
+          state.items.some(
+            (item) =>
+              item.kind === 'row' && item.type === 'queued' && item.preview === 'next prompt',
+          ),
+        ) && JSON.stringify(open.state.items) === JSON.stringify(late.state.items),
     );
+    await open.stop();
+    await late.stop();
+    assert.deepEqual(late.state.items, open.state.items, label);
+    s.release('hold-message_start');
+    await s.idle();
   });
-  process.kill(running(s.status()).pid, 'SIGKILL');
-  await until(() => s.unlocked(s.id));
-  s.hold('hold-message_start');
-  s.send('next prompt');
-  await s.wait('message_start-ready');
-  const late = viewer(t, s);
-  await until(
-    () =>
-      [open, late].every(({ state }) =>
-        state.items.some(
-          (item) => item.kind === 'row' && item.type === 'queued' && item.preview === 'next prompt',
-        ),
-      ) && JSON.stringify(open.state.items) === JSON.stringify(late.state.items),
-  );
-  await open.stop();
-  await late.stop();
-  assert.deepEqual(late.state.items, open.state.items);
-  s.release('hold-message_start');
-  await s.idle();
-});
+}
 
 test('kill -9 during an answer loses the unfinished answer on reopen', async (t) => {
   const s = session(t);

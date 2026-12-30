@@ -599,22 +599,16 @@ test('package tools register, but project extensions and unlisted tools stay una
     /Tool where not found/,
   );
   assert.match(
-    ok([
-      'run',
-      call('web_search', { query: 'x' }),
-      '--agent',
-      'orchestrator',
-      '--model',
-      'faux/faux-1',
-    ]),
+    ok(['run', call('web_search', { query: 'x' }), '--agent', 'tester', '--model', 'faux/faux-1']),
     /Tool web_search not found/,
   );
   assert.match(
-    ok(['run', worker('work'), '--agent', 'worker', '--model', 'faux/faux-1']),
+    ok(['run', worker('work'), '--agent', 'tester', '--model', 'faux/faux-1']),
     /Tool worker not found/,
   );
+  writeFileSync(join(agentDir, 'delegator.md'), '---\ntools: [worker]\n---\nDelegator');
   assert.match(
-    ok(['run', worker('work'), '--agent', 'orchestrator', '--model', 'faux/faux-1']),
+    ok(['run', worker('work'), '--agent', 'delegator', '--model', 'faux/faux-1']),
     /Workers need a saved session/,
   );
   assert.equal(ok(['ls']), '');

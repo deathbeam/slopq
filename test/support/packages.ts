@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { TestContext } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { bin, home } from './home.ts';
 
@@ -44,6 +45,31 @@ export function fixture(
     writeFileSync(full, content);
   }
   return dir;
+}
+
+export function installExtensionPackages(env: { XDG_CONFIG_HOME: string }, names: string[]) {
+  const root = join(env.XDG_CONFIG_HOME, 'slopq/packages');
+  const dependencies: Record<string, string> = {};
+  mkdirSync(root, { recursive: true });
+  for (const name of names) {
+    const packageName = `slopq-test-${name}`;
+    dependencies[packageName] = '1.0.0';
+    const dir = join(root, 'node_modules', packageName);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ name: packageName, version: '1.0.0', type: 'module' }),
+    );
+    symlinkSync(
+      fileURLToPath(new URL(`../../packages/extensions/${name}/extensions`, import.meta.url)),
+      join(dir, 'extensions'),
+      'dir',
+    );
+  }
+  writeFileSync(
+    join(root, 'package.json'),
+    `${JSON.stringify({ private: true, dependencies }, null, 2)}\n`,
+  );
 }
 
 export function commandEntry(output: string) {

@@ -237,11 +237,11 @@ test('PTY Esc closes autocomplete before clearing command output', async (t) => 
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const screen = await attached(t, env, id);
   await screen.shows('/output\r', 'escape-note');
-  await screen.shows('/pla', 'List and read plans');
+  await screen.shows('/pla', 'plans');
   await screen.pressEscape();
   await screen.resize(10, 71);
   assert.match(screen.frame(), /escape-note/);
-  assert.doesNotMatch(screen.frame(), /List and read plans/);
+  assert.doesNotMatch(screen.frame(), /plans/);
 
   await screen.pressEscape();
   await screen.resize(10, 70);

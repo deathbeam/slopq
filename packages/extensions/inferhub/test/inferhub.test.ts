@@ -26,8 +26,6 @@ test('InferHub maps verified metadata, aliases, limits and reasoning with stored
   }));
   const provider = (await createRuntime()).registry.getProvider('inferhub');
   assert.ok(provider);
-  assert.equal(typeof provider.auth.apiKey?.login, 'function');
-  assert.equal(typeof provider.auth.apiKey?.resolve, 'function');
 
   let offline = false;
   const fetchMock = mockFetch(t, (url, init) => {

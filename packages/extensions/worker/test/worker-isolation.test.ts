@@ -217,20 +217,24 @@ function refOf(copy: string) {
   return git(copy, ['rev-parse', 'refs/slopq/main']).trim();
 }
 
-test('isolated worker prompt ends with the clone sentence and normal worker prompt has none', async (t) => {
+test('isolated worker prompt names the clone paths and normal worker prompt has none', async (t) => {
   const s = await setup(t);
   const agentPrompt = readAgent('worker', s.project).systemPrompt;
   const normal = await runTool(s.tools, 'worker', { task: 'work', model: 'faux/faux-1' });
   const normalPrompt = loadSession(normal).systemPrompt;
   assert.ok(normalPrompt.startsWith(withEnvironment(agentPrompt, s.project)));
-  assert.ok(normalPrompt.includes('\n\nThe orchestrator wrote your task.'));
-  assert.ok(!normalPrompt.includes('You work in a clone of'));
+  const environmentEnd = '</environment>';
+  const normalEnd = normalPrompt.indexOf(environmentEnd);
+  assert.ok(normalEnd !== -1);
+  const normalTail = normalPrompt.slice(normalEnd + environmentEnd.length);
   const { id, copy } = await isolated(s, { cwd: 'sub' });
-  assert.ok(
-    loadSession(id).systemPrompt.endsWith(
-      `\n\nYou work in a clone of ${s.project} at ${copy}. A path under ${s.project} in the task means the same path in your clone.`,
-    ),
-  );
+  const isolatedPrompt = loadSession(id).systemPrompt;
+  const isolatedEnd = isolatedPrompt.indexOf(environmentEnd);
+  assert.ok(isolatedEnd !== -1);
+  const isolatedTail = isolatedPrompt.slice(isolatedEnd + environmentEnd.length);
+  assert.ok(isolatedTail.indexOf(s.project) < isolatedTail.indexOf(copy));
+  assert.ok(isolatedTail.replaceAll(copy, '').includes(s.project));
+  assert.ok(!normalTail.includes(s.project));
 });
 
 test('worker_list marks isolated workers until their copy is discarded', async (t) => {

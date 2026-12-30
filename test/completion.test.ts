@@ -162,14 +162,60 @@ function menu(): Command {
 }
 
 test('tokenize splits words and quotes', () => {
-  assert.deepEqual(tokenize('one "two three"'), {
-    words: [
-      { raw: 'one', value: 'one' },
-      { raw: '"two three"', value: 'two three' },
-    ],
-    open: false,
-    inWord: true,
-  });
+  const cases = [
+    {
+      input: 'one "two three"',
+      values: ['one', 'two three'],
+      raw: ['one', '"two three"'],
+      open: false,
+      inWord: true,
+    },
+    {
+      input: 'plain  words',
+      values: ['plain', 'words'],
+      raw: ['plain', 'words'],
+      open: false,
+      inWord: true,
+    },
+    {
+      input: '"double quoted" \'single quoted\'',
+      values: ['double quoted', 'single quoted'],
+      raw: ['"double quoted"', "'single quoted'"],
+      open: false,
+      inWord: true,
+    },
+    {
+      input: `"it's" 'say "hi"'`,
+      values: ["it's", 'say "hi"'],
+      raw: [`"it's"`, `'say "hi"'`],
+      open: false,
+      inWord: true,
+    },
+    {
+      input: 'pre"mid dle"post "" $HOME',
+      values: ['premid dlepost', '', '$HOME'],
+      raw: ['pre"mid dle"post', '""', '$HOME'],
+      open: false,
+      inWord: true,
+    },
+    { input: '"open', values: ['open'], raw: ['"open'], open: true, inWord: true },
+    { input: "'open", values: ['open'], raw: ["'open"], open: true, inWord: true },
+    {
+      input: 'my\\ dir',
+      values: ['my\\', 'dir'],
+      raw: ['my\\', 'dir'],
+      open: false,
+      inWord: true,
+    },
+    { input: 'foo ', values: ['foo'], raw: ['foo'], open: false, inWord: false },
+  ];
+  for (const { input, values, raw, open, inWord } of cases) {
+    assert.deepEqual(
+      tokenize(input),
+      { words: values.map((value, index) => ({ value, raw: raw[index] })), open, inWord },
+      input,
+    );
+  }
 });
 
 test('shared completion suggests option names, choices, subcommands and fallbacks', async (t) => {

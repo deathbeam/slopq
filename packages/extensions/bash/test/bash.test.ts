@@ -314,22 +314,19 @@ test('bash rejects malformed timeout settings without running the command', asyn
   }
 });
 
-test('bash timeout schema accepts 1 to 86400 and describes the default', async (t) => {
+test('bash timeout schema accepts 1 to 86400', async (t) => {
   const { env, tools } = await setup(t);
   const tool = tools.get('bash');
   assert.ok(tool);
   const parameters = tool.parameters as {
     properties: {
-      timeout: { type: string; minimum: number; maximum: number; description: string };
+      timeout: { type: string; minimum: number; maximum: number };
     };
   };
   const schema = parameters.properties.timeout;
   assert.equal(schema.type, 'integer');
   assert.equal(schema.minimum, 1);
   assert.equal(schema.maximum, 86400);
-  assert.match(schema.description, /bash\.timeout/);
-  assert.match(schema.description, /300/);
-  assert.match(schema.description, /larger value/);
   for (const timeout of [0, 86401]) {
     await assert.rejects(
       runTool(tools, 'bash', { command: 'touch unexpected', timeout }),
@@ -637,17 +634,12 @@ test('bash validates the images schema without running the command', async (t) =
       images: {
         maxItems: number;
         items: { minLength: number };
-        description: string;
       };
     };
   };
   const schema = parameters.properties.images;
   assert.equal(schema.maxItems, 4);
   assert.equal(schema.items.minLength, 1);
-  assert.match(schema.description, /PNG, JPEG, GIF or WebP/);
-  assert.match(schema.description, /4\.5 MiB/);
-  assert.match(schema.description, /2000 px/);
-  assert.match(schema.description, /after the command succeeds/);
   await assert.rejects(bashImages('touch unexpected', ['']));
   await assert.rejects(bashImages('touch unexpected', ['1', '2', '3', '4', '5']));
   assert.equal(existsSync(join(env.HOME, 'unexpected')), false);
@@ -773,29 +765,6 @@ function bash(command: string) {
   return call('bash', { command });
 }
 
-test('orchestrator selects bash while the default agent denies it', async (t) => {
-  const { env, ok } = toolHome(t);
-  const cwd = join(env.HOME, 'session');
-  mkdirSync(cwd);
-  writeFileSync(join(cwd, 'file.txt'), 'content\n');
-  const input = bash('cat file.txt');
-  const selected = ok([
-    'run',
-    input,
-    '--agent',
-    'orchestrator',
-    '--cwd',
-    cwd,
-    '--model',
-    'faux/faux-1',
-  ]);
-  assert.ok(selected.includes('content'), selected);
-  assert.match(
-    ok(['run', input, '--agent', 'default', '--cwd', cwd, '--model', 'faux/faux-1']),
-    /Tool bash not found/,
-  );
-});
-
 test('worker bash forwards the environment, disables prompts, caps output, respects cwd and surfaces errors', async (t) => {
   const { env, ok } = toolHome(t);
   env.CUSTOM = 'forwarded';
@@ -860,13 +829,10 @@ test('bash has a required description and missing or null descriptions still run
   const tool = tools.get('bash');
   assert.ok(tool);
   const parameters = tool.parameters as {
-    properties: { description: { type: string; description: string } };
+    properties: { description: { type: string } };
     required: string[];
   };
-  const properties = Object.keys(parameters.properties);
-  assert.ok(properties.indexOf('description') === properties.indexOf('command') + 1);
   assert.equal(parameters.properties.description.type, 'string');
-  assert.match(parameters.properties.description.description, /5 to 10 plain words/);
   assert.deepEqual(parameters.required, ['command', 'description']);
   assert.equal(await bash('printf missing'), 'missing');
   assert.equal(
