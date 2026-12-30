@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 
 import {
+  createCompleter,
   readStoredImage,
   requireDirectory,
   resolvePath,
@@ -17,6 +18,7 @@ import {
   type ExtensionAPI,
   type RegisteredCommand,
   type SearchResult,
+  type Session,
   type SessionState,
   type SessionSummary,
   type SessionUpdate,
@@ -25,7 +27,7 @@ import {
   sessionsDir,
 } from '@slopq/cli';
 
-import { executeCommand, listCommands } from './commands.ts';
+import { completionSetup, executeCommand, listCommands, maxCommandChars } from './commands.ts';
 
 const host = '127.0.0.1';
 const maxBodyBytes = 1024 * 1024;
@@ -50,6 +52,7 @@ const staticFiles: Record<string, { file?: string; package?: string; type: strin
   '/state.js': { file: 'state.js', type: 'text/javascript; charset=utf-8' },
   '/ui.js': { file: 'ui.js', type: 'text/javascript; charset=utf-8' },
   '/chat.js': { file: 'chat.js', type: 'text/javascript; charset=utf-8' },
+  '/completion.js': { file: 'completion.js', type: 'text/javascript; charset=utf-8' },
   '/images.js': { file: 'images.js', type: 'text/javascript; charset=utf-8' },
   '/sidebar.js': { file: 'sidebar.js', type: 'text/javascript; charset=utf-8' },
   '/sessions.js': { file: 'sessions.js', type: 'text/javascript; charset=utf-8' },
@@ -375,6 +378,23 @@ export async function runGui(options: GuiOptions): Promise<void> {
   const assets = loadAssets();
   const csp = buildCsp();
   const commandList = listCommands(slopq, commands, cwd, signal);
+  let completionState:
+    | {
+        session: Session;
+        completer: ReturnType<typeof createCompleter>;
+        menu: ReturnType<typeof completionSetup>['menu'];
+      }
+    | undefined;
+  function completionFor(session: Session) {
+    if (!completionState || !isDeepStrictEqual(completionState.session, session)) {
+      const { context, menu } = completionSetup(slopq, commands, session, signal);
+      completionState = { session, menu, completer: createCompleter(context, registry) };
+    }
+    return completionState;
+  }
+  function resetCompletion(id: string) {
+    if (completionState?.session.id === id) completionState.completer.resetCache();
+  }
   const token = randomBytes(32).toString('base64url');
   const tokenHash = createHash('sha256').update(token).digest();
   const controllers = new Set<AbortController>();
@@ -682,8 +702,25 @@ export async function runGui(options: GuiOptions): Promise<void> {
       const models = await registry.getAvailable(undefined, { signal });
       return models.map((model) => `${model.provider}/${model.id}`).sort();
     }),
+    '/api/complete': post(async (_url, _res, body) => {
+      const id = stringField(body.id, 'id');
+      const text = stringField(body.text, 'text');
+      if (text.length > maxCommandChars) throw statusError(400, 'text is too long');
+      let session: ReturnType<Slopq['session']>;
+      try {
+        session = slopq.session(id);
+      } catch (error) {
+        operationError(error);
+      }
+      const { completer, menu } = completionFor(session);
+      const result = await completer.complete(text, menu);
+      return result && result !== 'fallback' && result.items.length
+        ? { items: result.items, prefix: result.prefix }
+        : {};
+    }),
     '/api/command': post(async (_url, _res, body) => {
       const id = stringField(body.id, 'id');
+      resetCompletion(id);
       const text = stringField(body.command, 'command');
       if (!text.startsWith('/')) throw statusError(400, 'command must start with /');
       const images = decodeImages(body);
@@ -743,6 +780,7 @@ export async function runGui(options: GuiOptions): Promise<void> {
     }),
     '/api/send': post(async (_url, _res, body) => {
       const id = stringField(body.id, 'id');
+      resetCompletion(id);
       const text = stringField(body.text, 'text');
       const images = decodeImages(body);
       try {

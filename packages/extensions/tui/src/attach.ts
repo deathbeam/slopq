@@ -22,6 +22,7 @@ import {
   loadImage,
   mergeCommands,
   sanitizeText,
+  tokenize,
   withCompletion,
   type CommandContext,
   type CommandRegistrar,
@@ -33,7 +34,7 @@ import {
 import { addImage, imagesInText } from '@slopq/cli/transcript';
 import { Command } from 'commander';
 
-import { CompletionEditor, createCompletion, tokenize } from './completion.ts';
+import { CompletionEditor, createCompletion } from './completion.ts';
 import { Transcript } from './transcript.ts';
 
 const clipboardTimeoutMs = 2000;

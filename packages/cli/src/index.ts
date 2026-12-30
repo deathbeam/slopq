@@ -41,6 +41,9 @@ export {
   withSignal,
 } from './commands.ts';
 
+export type { CommandCompletion, CompletionSuggestion } from './completion.ts';
+export { commandItem, createCompleter, tokenize } from './completion.ts';
+
 export { isMissing, readSettings, requireDirectory, resolvePath } from './config.ts';
 
 export type {

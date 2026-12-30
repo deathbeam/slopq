@@ -1,6 +1,8 @@
 import {
   installCommand,
   mergeCommands,
+  tokenize,
+  withCompletion,
   type CommandContext,
   type RegisteredCommand,
   type Session,
@@ -8,7 +10,7 @@ import {
 } from '@slopq/cli';
 import { Command } from 'commander';
 
-const maxCommandChars = 8192;
+export const maxCommandChars = 8192;
 
 interface CommandInfo {
   name: string;
@@ -19,15 +21,6 @@ interface CommandInfo {
 type CommandResult =
   | { kind: 'command'; output: string; error?: string; sessionId?: string }
   | { kind: 'prompt' };
-
-function tokenize(text: string) {
-  const open = !/^(?:\s|[^\s"']|"[^"]*"|'[^']*')*$/.test(text);
-  const words = [...text.matchAll(/(?:[^\s"']|"[^"]*"?|'[^']*'?)+/g)].map((match) => {
-    const raw = match[0];
-    return { raw, value: raw.replace(/"([^"]*)"?|'([^']*)'?/g, (_, a, b) => a ?? b) };
-  });
-  return { words, open };
-}
 
 function isCommanderError(error: unknown) {
   return (
@@ -42,6 +35,33 @@ function loginError(provider: string) {
   return new Error(
     `Login needs a terminal. Run this in your terminal instead:\nslopq login ${provider}`,
   );
+}
+
+function buildContext(
+  slopq: Slopq,
+  commands: readonly RegisteredCommand[],
+  cwd: string,
+  signal: AbortSignal | undefined,
+  session: CommandContext['session'],
+  handlers: {
+    print?: (value: string) => void;
+    open?: (target: string) => void;
+  } = {},
+) {
+  const registrations = mergeCommands(commands, [attachCommand(), helpRegistration()]);
+  const context: CommandContext = {
+    slopq,
+    cwd,
+    signal,
+    session,
+    commands: registrations,
+    print: handlers.print ?? (() => {}),
+    open: handlers.open ?? (() => {}),
+    async login(provider) {
+      throw loginError(provider);
+    },
+  };
+  return { registrations, context };
 }
 
 function makeDefinitions(registrations: readonly RegisteredCommand[], context: CommandContext) {
@@ -68,7 +88,15 @@ function helpRegistration(): RegisteredCommand {
     registrar(command, context) {
       command
         .description('List commands')
-        .addArgument(command.createArgument('[command]', 'command name'))
+        .addArgument(
+          withCompletion(command.createArgument('[command]', 'command name'), () => {
+            const definitions = makeDefinitions(context.commands, context);
+            return definitions.commands.map((item) => ({
+              value: item.name(),
+              description: item.summary() || item.description(),
+            }));
+          }),
+        )
         .action((name?: string) => {
           const definitions = makeDefinitions(context.commands, context);
           const target = name
@@ -89,10 +117,22 @@ function attachCommand(): RegisteredCommand {
       command
         .helpGroup('Extensions:')
         .description('Attach to a session')
-        .addArgument(command.createArgument('<id>', 'session ID'))
+        .addArgument(
+          withCompletion(command.createArgument('<id>', 'session ID'), 'related-session'),
+        )
         .action((target: string) => context.open(target));
     },
   };
+}
+
+export function completionSetup(
+  slopq: Slopq,
+  commands: readonly RegisteredCommand[],
+  session: Session,
+  signal: AbortSignal | undefined,
+) {
+  const { registrations, context } = buildContext(slopq, commands, session.cwd, signal, session);
+  return { context, menu: makeDefinitions(registrations, context).commands };
 }
 
 export function listCommands(
@@ -101,27 +141,15 @@ export function listCommands(
   cwd: string,
   signal: AbortSignal | undefined,
 ): CommandInfo[] {
-  const registrations = mergeCommands(commands, [attachCommand(), helpRegistration()]);
-  const context: CommandContext = {
-    slopq,
-    cwd,
-    signal,
+  const { registrations, context } = buildContext(slopq, commands, cwd, signal, {
     // Page commands always run in a chat, so list their attached forms even before one exists.
-    session: {
-      id: 'attached',
-      agent: '',
-      model: '',
-      tools: [],
-      systemPrompt: '',
-      cwd,
-    },
-    commands: registrations,
-    print() {},
-    open() {},
-    async login(provider) {
-      throw loginError(provider);
-    },
-  };
+    id: 'attached',
+    agent: '',
+    model: '',
+    tools: [],
+    systemPrompt: '',
+    cwd,
+  });
   const definitions = makeDefinitions(registrations, context);
   return definitions
     .createHelp()
@@ -145,19 +173,8 @@ export async function executeCommand(options: {
   const args = parsed.words.map((word, index) => (index === 0 ? word.raw : word.value));
   const name = args[0];
   let selectedId: string | undefined;
-  const registrations = mergeCommands(commands, [attachCommand(), helpRegistration()]);
-  const registered = registrations.find((command) => command.name === name);
-  if (parsed.open && registered) return { kind: 'command', output: '', error: 'Unmatched quote' };
-  if (!registered) return { kind: 'prompt' };
-  if (text.length > maxCommandChars) throw new Error('command is too long');
-
   let output = '';
-  const context: CommandContext = {
-    slopq,
-    cwd: session.cwd,
-    signal,
-    session,
-    commands: registrations,
+  const { registrations, context } = buildContext(slopq, commands, session.cwd, signal, session, {
     print(value) {
       output += `${value}\n`;
     },
@@ -165,10 +182,11 @@ export async function executeCommand(options: {
       slopq.session(target);
       selectedId = target;
     },
-    async login(provider) {
-      throw loginError(provider);
-    },
-  };
+  });
+  const registered = registrations.find((command) => command.name === name);
+  if (parsed.open && registered) return { kind: 'command', output: '', error: 'Unmatched quote' };
+  if (!registered) return { kind: 'prompt' };
+  if (text.length > maxCommandChars) throw new Error('command is too long');
   const parser = new Command('slopq');
   parser
     .enablePositionalOptions()

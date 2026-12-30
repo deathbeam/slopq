@@ -1,5 +1,6 @@
 import { chatWindow, pageSize } from '/chat-window.js';
 import { clock } from '/clock.js';
+import { completionBefore, completionRange } from '/completion.js';
 import { createMarkdown, renderMarkdownBlocks } from '/markdown.js';
 import { reasonView, sessionName, stateView } from '/sessions.js';
 import {
@@ -753,6 +754,8 @@ function Composer() {
   const commands = useStore(store, (state) => state.commands);
   const sessionError = useStreamError();
   const [text, setTextValue] = useState(() => drafts.get(selectedId) ?? '');
+  const [cursor, setCursor] = useState(() => (drafts.get(selectedId) ?? '').length);
+  const [answer, setAnswer] = useState(null);
   const [error, setError] = useState(null);
   const [sending, setSending] = useState(false);
   const [menuClosed, setMenuClosed] = useState(false);
@@ -760,15 +763,50 @@ function Composer() {
   const inputRef = useRef(null);
   const blocked = !selectedId || disconnected || Boolean(sessionError);
   useLayoutEffect(() => {
-    setTextValue(drafts.get(selectedId) ?? '');
+    const value = drafts.get(selectedId) ?? '';
+    setTextValue(value);
+    setCursor(value.length);
     setMenuClosed(false);
     setActiveIndex(0);
+    setAnswer(null);
   }, [selectedId]);
   useLayoutEffect(() => {
     const input = inputRef.current;
+    if (!input) return;
     input.style.height = 'auto';
     input.style.height = `${Math.max(28, Math.min(input.scrollHeight, 200))}px`;
   }, [text]);
+  const before = completionBefore(text, cursor);
+  useLayoutEffect(() => {
+    setActiveIndex(0);
+  }, [text, before]);
+  useEffect(() => {
+    if (!before || !selectedId) {
+      setAnswer(null);
+      return;
+    }
+    const controller = new AbortController();
+    api(
+      'POST',
+      '/api/complete',
+      { id: selectedId, text: before },
+      {
+        signal: controller.signal,
+      },
+    )
+      .then((data) => {
+        setAnswer({
+          sessionId: selectedId,
+          before,
+          prefix: typeof data.prefix === 'string' ? data.prefix : '',
+          items: Array.isArray(data.items) ? data.items : [],
+        });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setAnswer(null);
+      });
+    return () => controller.abort();
+  }, [selectedId, before]);
   function setText(value) {
     setTextValue(value);
     if (selectedId !== null) drafts.set(selectedId, value);
@@ -792,33 +830,56 @@ function Composer() {
     }
     drafts.set(id, value);
     setTextValue(value);
+    setCursor(value.length);
   }
   const commandInput = text.startsWith('/') && !text.startsWith('//');
   const space = text.search(/\s/);
   const commandName = commandInput ? text.slice(1, space < 0 ? undefined : space) : '';
-  const matches =
+  const shown = answer?.sessionId === selectedId && before !== null ? answer : null;
+  const fresh = shown !== null && shown.before === before;
+  const commandItems =
     commandInput && space < 0
-      ? commands.filter((command) =>
-          command.name.toLowerCase().startsWith(commandName.toLowerCase()),
-        )
+      ? commands
+          .filter((command) => command.name.toLowerCase().startsWith(commandName.toLowerCase()))
+          .map((command) => ({
+            label: `/${command.name}`,
+            description: command.description,
+            value: `/${command.name} `,
+            prefix: null,
+          }))
       : [];
-  const showMenu = matches.length > 0 && !menuClosed;
-  const active = Math.max(0, Math.min(activeIndex, matches.length - 1));
+  const completionItems = shown
+    ? shown.items.map((item) => ({
+        label: item.label ?? item.value,
+        description: item.description ?? '',
+        value: item.value,
+        prefix: shown.prefix,
+      }))
+    : [];
+  const menuItems = commandItems.length > 0 ? commandItems : completionItems;
+  const showMenu = menuItems.length > 0 && !menuClosed;
+  const active = Math.max(0, Math.min(activeIndex, menuItems.length - 1));
   const knownCommand = commandInput
     ? commands.find((command) => command.name === commandName)
     : undefined;
   const showUsage = Boolean(knownCommand) && !showMenu;
   useEffect(() => {
     if (!showMenu) return;
-    document
-      .getElementById(`command-option-${matches[active].name}`)
-      ?.scrollIntoView({ block: 'nearest' });
-  }, [showMenu, active, text]);
-  function accept(command) {
-    setText(`/${command.name} `);
-    setMenuClosed(false);
-    setActiveIndex(0);
-    inputRef.current?.focus();
+    document.getElementById(`command-option-${active}`)?.scrollIntoView({ block: 'nearest' });
+  }, [showMenu, active, text, shown]);
+  function accept(item) {
+    if (item.prefix !== null && !fresh) return;
+    const input = inputRef.current;
+    if (!input) return;
+    if (item.prefix === null) {
+      input.setRangeText(item.value, 0, input.value.length, 'end');
+    } else {
+      const { start, end } = completionRange(input.value, shown.before, item.prefix, item.value);
+      input.setRangeText(item.value, start, end, 'end');
+    }
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    setMenuClosed(true);
+    input.focus();
   }
   function allowed(value) {
     return !blocked && !sending && Boolean(value.trim());
@@ -884,9 +945,14 @@ function Composer() {
     }
   }
   function onInput(event) {
-    setText(event.currentTarget.value);
+    const input = event.currentTarget;
+    setText(input.value);
+    setCursor(input.selectionStart === input.selectionEnd ? input.selectionStart : null);
     setMenuClosed(false);
-    setActiveIndex(0);
+  }
+  function onSelect(event) {
+    const input = event.currentTarget;
+    setCursor(input.selectionStart === input.selectionEnd ? input.selectionStart : null);
   }
   function insertPlaceholder(placeholder) {
     if (document.execCommand('insertText', false, placeholder)) return;
@@ -917,14 +983,24 @@ function Composer() {
     insertPlaceholder(addImage(sessionImages, file));
   }
   function onKeyDown(event) {
-    if (showMenu && ['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(event.key)) {
-      event.preventDefault();
-      if (event.key === 'ArrowDown') setActiveIndex((active + 1) % matches.length);
-      else if (event.key === 'ArrowUp')
-        setActiveIndex((active - 1 + matches.length) % matches.length);
-      else if (event.key === 'Escape') setMenuClosed(true);
-      else accept(matches[active]);
-      return;
+    if (showMenu && !event.isComposing) {
+      const item = menuItems[active];
+      const accepts = item.prefix === null || fresh;
+      const inMenu =
+        event.key === 'ArrowDown' ||
+        event.key === 'ArrowUp' ||
+        event.key === 'Escape' ||
+        event.key === 'Tab' ||
+        (event.key === 'Enter' && accepts);
+      if (inMenu) {
+        event.preventDefault();
+        if (event.key === 'ArrowDown') setActiveIndex((active + 1) % menuItems.length);
+        else if (event.key === 'ArrowUp')
+          setActiveIndex((active - 1 + menuItems.length) % menuItems.length);
+        else if (event.key === 'Escape') setMenuClosed(true);
+        else if (event.key !== 'Tab' || accepts) accept(item);
+        return;
+      }
     }
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
@@ -935,21 +1011,21 @@ function Composer() {
     <${PanelHost} selectedId=${selectedId} />
     ${
       showMenu
-        ? html`<div class="slash pixel-edge" aria-label="Slash commands">
+        ? html`<div class="slash pixel-edge" aria-label="Suggestions">
             <div class="pixel-inner">
-              <ul class="slash-list" id="command-menu" role="listbox" aria-label="Commands">
-                ${matches.map(
-                  (command, index) =>
+              <ul class="slash-list" id="command-menu" role="listbox" aria-label="Suggestions">
+                ${menuItems.map(
+                  (item, index) =>
                     html`<${Line}
                       tag="li"
-                      key=${command.name}
-                      id=${`command-option-${command.name}`}
+                      key=${`${index}:${item.value}`}
+                      id=${`command-option-${index}`}
                       role="option"
                       aria-selected=${index === active ? 'true' : 'false'}
                       class=${`slash-row${index === active ? ' selected' : ''}`}
                       onMouseDown=${(event) => {
                         event.preventDefault();
-                        accept(command);
+                        accept(item);
                       }}
                       onMouseEnter=${() => setActiveIndex(index)}
                     >
@@ -958,8 +1034,8 @@ function Composer() {
                           ? html`<${Icon} name="arrow" class="slash-cursor" />`
                           : html`<span class="slash-cursor" aria-hidden="true"></span>`
                       }
-                      <span class="slash-name">/${command.name}</span>
-                      <span class="slash-desc">${command.description}</span>
+                      <span class="slash-name">${item.label}</span>
+                      <span class="slash-desc">${item.description}</span>
                     </${Line}>`,
                 )}
               </ul>
@@ -999,8 +1075,11 @@ function Composer() {
             aria-autocomplete="list"
             aria-expanded=${showMenu ? 'true' : 'false'}
             aria-controls="command-menu"
-            aria-activedescendant=${showMenu ? `command-option-${matches[active].name}` : undefined}
+            aria-activedescendant=${showMenu ? `command-option-${active}` : undefined}
             onInput=${onInput}
+            onSelect=${onSelect}
+            onKeyUp=${onSelect}
+            onClick=${onSelect}
             onKeyDown=${onKeyDown}
             onPaste=${onPaste}
           ></textarea>

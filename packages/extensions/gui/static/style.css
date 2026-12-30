@@ -1158,16 +1158,21 @@ button:disabled {
     padding: var(--space-3) 0;
 }
 .slash-list {
+    display: grid;
+    grid-template-columns: var(--inner-pad) fit-content(60%) minmax(0, 1fr);
     max-height: calc(var(--row-chat) * 4);
+    padding: 0 var(--inner-pad) 0 0;
     overflow-y: auto;
     list-style: none;
 }
 .slash-row {
-    grid-template-columns: var(--inner-pad) 76px minmax(0, 1fr);
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
     min-height: var(--row-chat);
-    padding: var(--space-1) var(--inner-pad) var(--space-1) 0;
+    padding: var(--space-1) 0;
 }
 .slash-name {
+    min-width: 76px;
     margin-right: var(--space-2);
 }
 
