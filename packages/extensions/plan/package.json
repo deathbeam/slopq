@@ -1,6 +1,6 @@
 {
   "name": "@slopq/plan",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "Plan tools and plans command for multi-task work",
   "keywords": [
     "slopq-package"
