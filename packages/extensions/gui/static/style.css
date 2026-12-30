@@ -67,6 +67,7 @@
     --pending: light-dark(#5f556d, #c9c2d4);
     --waiting: light-dark(#914400, #ff9d5c);
     --error: light-dark(#ad1632, #ff637e);
+    --notice: light-dark(#6a3d9a, #c4a1ff);
     --focus: light-dark(#1c1624, #f4eefb);
     --sprite-ink: #08070c;
     --sprite-pink: light-dark(#e83f9e, #ff7ac8);
@@ -259,6 +260,9 @@ button:disabled {
 }
 :root :where([data-tone='neutral']) {
     --tone: var(--ink-soft);
+}
+:root :where([data-tone='notice']) {
+    --tone: var(--notice);
 }
 .marker {
     display: inline-flex;
@@ -694,9 +698,6 @@ button:disabled {
 :is(.alert, .composer .error-line) {
     color: var(--error);
 }
-.transcript-row[data-tone='error'] .row-name {
-    color: var(--tone);
-}
 .alert-lead,
 .sender-lead,
 .row-lead {
@@ -963,7 +964,7 @@ button:disabled {
 .row-name {
     grid-column: 3;
     overflow: hidden;
-    color: var(--ink-soft);
+    color: var(--tone, var(--ink-soft));
     font: 600 12px/18px var(--font-mono);
     letter-spacing: -0.2px;
     text-overflow: ellipsis;

@@ -257,9 +257,10 @@ function drawView(view: View, width: number, env: ViewEnv): string[] {
 }
 
 function rowTone(item: RowItem, theme: ViewEnv['theme']) {
-  if (item.status === 'running' || item.status === 'queued') return theme.pending;
-  if (item.status === 'failed') return theme.failure;
-  return item.type === 'tool' ? theme.success : theme.report;
+  if (item.status === 'running' || item.status === 'queued') return theme.pending.fg;
+  if (item.status === 'failed') return theme.failure.fg;
+  if (item.type === 'tool') return theme.success.fg;
+  return item.type === 'thinking' ? theme.quiet : theme.report.fg;
 }
 
 function rowIcon(item: RowItem, frame: number) {
@@ -288,14 +289,14 @@ function drawRow(view: View, item: RowItem, width: number, env: ViewEnv) {
   const gap = room >= 5 ? 2 : room >= 3 ? 1 : 0;
   const leftBudget = Math.max(0, room - gap);
   let left = '';
-  if (leftBudget === 1) left = tone.fg(icon);
+  if (leftBudget === 1) left = tone(icon);
   else if (leftBudget >= 2) {
     const nameBudget = leftBudget - 2;
     const name = cut(rowName(item, env.agentOf), Math.max(0, nameBudget));
     const previewBudget = nameBudget - visibleWidth(name) - 1;
     const preview =
       !view.open && name && previewBudget >= 1 ? cut(item.preview, previewBudget) : '';
-    left = `${tone.fg(icon)} ${name ? tone.fg(bold(name)) : ''}${preview ? ` ${theme.quiet(preview)}` : ''}`;
+    left = `${tone(icon)} ${name ? tone(bold(name)) : ''}${preview ? ` ${theme.quiet(preview)}` : ''}`;
   }
   const pad = ' '.repeat(Math.max(0, usable - visibleWidth(left) - visibleWidth(right)));
   const lines = [`${margin}${left}${pad}${right}`];

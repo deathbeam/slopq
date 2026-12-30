@@ -299,7 +299,9 @@ function rowState(row: RowItem) {
       ? 'running'
       : row.type === 'tool' && row.status === 'done'
         ? 'ok'
-        : 'neutral';
+        : row.type === 'notice'
+          ? 'notice'
+          : 'neutral';
   return { icon, tone };
 }
 
@@ -458,7 +460,7 @@ function Row({ row, agentOf }: { row: RowItem; agentOf: (id: string) => string |
     type=${hasBody ? 'button' : undefined}
     class="transcript-row"
     aria-expanded=${hasBody ? (open ? 'true' : 'false') : undefined}
-    data-tone=${failed ? 'error' : undefined}
+    data-tone=${rowState(row)?.tone}
     onClick=${
       hasBody
         ? () => {
@@ -1486,3 +1488,5 @@ export function Chat({ scrollRef }: { scrollRef: RefObject<HTMLElement | null> }
     </div>
     <${Composer} />`;
 }
+
+export { rowState };

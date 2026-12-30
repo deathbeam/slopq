@@ -228,11 +228,14 @@ test('rows put the icon in column one, text in column three, the time before the
   const notice = raw.find((line) => plain(line).includes('compaction'))!;
   assert.equal(plain(notice).indexOf('i'), 1);
   assert.equal(plain(notice).indexOf('compaction'), 3);
-  assert.ok(notice.includes('\x1b[38;5;5m'));
+  assert.match(notice, /\x1b\[38;5;5mi\x1b\[39m/);
+  assert.match(notice, /\x1b\[38;5;5m\x1b\[1mcompaction\x1b\[22m\x1b\[39m/);
   const thinking = raw.find((line) => plain(line).includes('thinking'))!;
   assert.equal(plain(thinking).indexOf('✻'), 1);
   assert.match(plain(thinking), /✻ thinking hmm\s+200ms ▸$/);
-  assert.ok(thinking.includes('\x1b[38;5;5m'));
+  assert.match(thinking, /\x1b\[2m✻\x1b\[22m/);
+  assert.match(thinking, /\x1b\[2m\x1b\[1mthinking\x1b\[22m\x1b\[22m/);
+  assert.ok(!thinking.includes('\x1b[38;5;5m'));
   const queued = raw.find((line) => plain(line).includes('you') && plain(line).includes('○'))!;
   assert.equal(plain(queued).indexOf('you'), 3);
   assert.doesNotMatch(plain(queued), /[◐◓◑◒]|\d+(?:ms|\.\ds)/);
