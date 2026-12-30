@@ -31,22 +31,15 @@ export type {
 } from './commands.ts';
 
 export {
-  attachCommand,
   cwdOption,
-  executeCommand,
-  getCompletion,
-  helpCommand,
-  installCommand,
-  mergeCommands,
   sessionArgument,
-  tokenize,
   withCompletion,
   withExamples,
   withSignal,
 } from './commands.ts';
 
-export type { CommandCompletion, CompletionSuggestion } from './completion.ts';
-export { commandItem, createCompleter } from './completion.ts';
+export type { CommandCompletion, CompletionSuggestion, Commands } from './completion.ts';
+export { createCommands } from './completion.ts';
 
 export { isMissing, readSettings, requireDirectory, resolvePath } from './config.ts';
 

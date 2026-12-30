@@ -15,15 +15,11 @@ import {
   visibleWidth,
 } from '@earendil-works/pi-tui';
 import {
-  attachCommand,
+  createCommands,
   displayPath,
-  executeCommand,
   formatTokens,
-  helpCommand,
-  installCommand,
   isMissing,
   loadImage,
-  mergeCommands,
   sanitizeText,
   type CommandContext,
   type LoginOptions,
@@ -32,7 +28,6 @@ import {
   type SessionUpdate,
 } from '@slopq/cli';
 import { addImage, imagesInText, usageMeter } from '@slopq/cli/transcript';
-import { Command } from 'commander';
 
 import { CompletionEditor, createCompletion } from './completion.ts';
 import { Transcript } from './transcript.ts';
@@ -296,11 +291,6 @@ export async function attach(
     }
   }
 
-  const definitions = new Command('slopq');
-  const registrations = mergeCommands(base.commands, [
-    attachCommand(),
-    helpCommand(() => definitions),
-  ]);
   function refreshSession() {
     try {
       session = base.slopq.session(id);
@@ -316,7 +306,6 @@ export async function attach(
       return session;
     },
     signal,
-    commands: registrations,
     print() {},
     open: (target) => switchTo(target),
     login,
@@ -324,30 +313,18 @@ export async function attach(
   function getOutHelpWidth() {
     return Math.max(1, tui.terminal.columns - 2);
   }
-  definitions.configureOutput({ getOutHelpWidth });
-  for (const command of registrations) {
-    try {
-      installCommand(definitions, command, context);
-    } catch (error) {
+  const commands = createCommands(context, registry, {
+    helpWidth: getOutHelpWidth,
+    onInstallError(command, error) {
       const message = error instanceof Error ? error.message : String(error);
       transcript.error(command.source ? `${command.source}: ${message}` : message);
-    }
-  }
-  definitions.configureHelp({
-    subcommandTerm: (command) => `/${command.createHelp().subcommandTerm(command)}`,
-    visibleOptions: () => [],
-    commandUsage: () => '/<command> [arguments]',
+    },
   });
-  const { autocomplete, resetCache } = createCompletion(
-    editor,
-    definitions.commands,
-    context,
-    registry,
-  );
+  const autocomplete = createCompletion(editor, commands, cwd);
   editor.setAutocompleteProvider(autocomplete);
 
   function runCommand(text: string) {
-    const task = executeCommand(registrations, context, text, getOutHelpWidth);
+    const task = commands.run(text);
     if (!task) return;
     // Let a command that settles at once replace the pending panel before it renders.
     queueMicrotask(() => showPending(text));
@@ -398,7 +375,6 @@ export async function attach(
     }
   }
   editor.onSubmit = (text) => {
-    resetCache();
     if (!text) return;
     editor.addToHistory(text);
     if (text.startsWith('//')) return send(text.slice(1));

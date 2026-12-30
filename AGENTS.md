@@ -23,7 +23,7 @@ A change is done when `npm run check` and `npm test` both pass. Do not format or
 - A worker is an ordinary session you can inspect and steer directly. In tools and hooks, session operations target direct workers.
 - Sessions are addressed by ID, not by directory: a directory can hold several conversations and one task can span directories. `run` is for a one-off answer. Inbox, messages and events stay on disk, so a viewer can follow a session without owning the runner and an idle session needs no process.
 - Keep pipes useful. `send` and `run` read stdin, and external tools own their UI.
-- Extensions import from `@slopq/cli`, the public surface in `packages/cli/src/index.ts`.
+- Extensions import from `@slopq/cli`, the public surface in `packages/cli/src/index.ts`. Export only what an extension needs, and prefer one function that does the whole job over several that callers must combine.
 - Agents get only the tools their frontmatter lists, so a new tool also needs adding to the agents that should have it.
 - Core knows nothing about specific providers, compaction, skills, `AGENTS.md`, `<environment>` or the worker's available-agents section. Provider wire behavior lives in the provider packages under `packages/extensions/`; compaction lives in `packages/extensions/compaction/extensions/compaction.ts` and has no core hook; skills, instructions, environment and the worker's available-agents section live in their extension packages.
 - Extensions load only from installed packages, as the files in each package's `extensions/` directory. The extension name is the filename without its suffix, and installed packages share one name namespace; two packages providing the same name is an error.

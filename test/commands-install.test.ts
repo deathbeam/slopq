@@ -4,20 +4,18 @@ import test from 'node:test';
 import { createSession } from '../packages/cli/src/session.ts';
 import { localHome } from './support/home.ts';
 
-test('open prints through the context print so a wrapped command captures it', (t) => {
+test('an extension command captures the output of a command run through createCommands', (t) => {
   const h = localHome(t);
   h.fake();
   h.extension(
     'capture-new.mjs',
-    `import { installCommand } from '@slopq/cli';
+    `import { createCommands } from '@slopq/cli';
      export default api => api.registerCommand('capture-new', (command, ctx) => {
        command.action(async () => {
-         const registered = ctx.commands.find(item => item.name === 'new');
-         const parser = command.createCommand('slopq').exitOverride();
-         const lines = [];
-         installCommand(parser, registered, { ...ctx, print: text => lines.push(text) });
-         await parser.parseAsync(['new', '--model', 'faux/faux-1'], { from: 'user' });
-         ctx.print(JSON.stringify(lines));
+         const commands = createCommands(ctx, api.registry, { helpWidth: () => 100 });
+         const result = await commands.run('/new --model faux/faux-1');
+         if (!result || result.error) throw new Error(result?.error ?? 'no result');
+         ctx.print(JSON.stringify(result.output.trimEnd().split('\\n')));
        });
      });`,
   );
@@ -53,26 +51,9 @@ test('an extension command lists and runs built-in and extension commands with i
   );
   h.extension(
     'outer.mjs',
-    `import { getCompletion, installCommand } from '@slopq/cli';
-     async function run(ctx, parent, name, args, session) {
-       const registered = ctx.commands.find(item => item.name === name);
-       if (!registered) throw new Error('missing command ' + name);
-       const lines = [];
+    `import { createCommands } from '@slopq/cli';
+     async function run(api, ctx, name, args, session) {
        let rows = null;
-       let output = '';
-       const parser = parent
-         .createCommand('slopq')
-         .enablePositionalOptions()
-         .configureOutput({
-           writeOut: text => {
-             output += text;
-           },
-           writeErr: text => {
-             output += text;
-           },
-           outputError: (text, write) => write(text),
-         })
-         .exitOverride();
        const slopq = name === 'ls'
          ? {
              ...ctx.slopq,
@@ -82,32 +63,20 @@ test('an extension command lists and runs built-in and extension commands with i
              },
            }
          : ctx.slopq;
-       const command = installCommand(parser, registered, {
-         ...ctx,
-         session,
-         slopq,
-         print: text => lines.push(text),
+       const commands = createCommands({ ...ctx, session, slopq }, api.registry, {
+         helpWidth: () => 100,
        });
-       const completion = getCompletion(command.registeredArguments[0]);
-       let failure = null;
-       try {
-         await parser.parseAsync([name, ...args], { from: 'user' });
-       } catch (error) {
-         if (
-           error &&
-           typeof error === 'object' &&
-           typeof error.code === 'string' &&
-           error.code.startsWith('commander.')
-         ) {
-           failure = { code: error.code, exitCode: error.exitCode, message: error.message };
-         } else throw error;
-       }
+       const completion = await commands.complete('/' + name + ' ');
+       const result = await commands.run('/' + [name, ...args].join(' '));
        return {
-         lines,
+         lines: result?.output.trimEnd().split('\\n').filter(Boolean) ?? [],
          rows: rows?.map(row => row.id) ?? null,
-         output,
-         failure,
-         completion: typeof completion === 'function' ? await completion([]) : null,
+         output: result?.output ?? '',
+         error: result?.error ?? null,
+         completion:
+           completion && completion !== 'fallback' && completion !== null
+             ? completion.items
+             : null,
        };
      }
      export default api => {
@@ -116,10 +85,10 @@ test('an extension command lists and runs built-in and extension commands with i
            const session = ctx.slopq.session(id);
            ctx.print(JSON.stringify({
              names: ctx.commands.map(item => item.name),
-             ls: await run(ctx, command, 'ls', [], session),
-             where: await run(ctx, command, 'where', ['hi'], session),
-             choose: await run(ctx, command, 'choose', ['alpha'], session),
-             usage: await run(ctx, command, 'ls', ['--bad'], session),
+             ls: await run(api, ctx, 'ls', [], session),
+             where: await run(api, ctx, 'where', ['hi'], session),
+             choose: await run(api, ctx, 'choose', ['alpha'], session),
+             usage: await run(api, ctx, 'ls', ['--bad'], session),
            }));
          });
        });
@@ -149,10 +118,10 @@ test('an extension command lists and runs built-in and extension commands with i
   assert.equal(payload.ls.lines.length, payload.ls.rows.length);
   assert.deepEqual(payload.where.lines, [`inner hi ${parent.id}`]);
   assert.deepEqual(payload.choose.lines, ['chose alpha']);
-  assert.deepEqual(payload.choose.completion, [{ value: 'alpha', description: 'Alpha' }]);
-  assert.deepEqual(payload.usage.lines, []);
-  assert.equal(payload.usage.failure.code, 'commander.unknownOption');
-  assert.equal(payload.usage.failure.exitCode, 1);
-  assert.match(payload.usage.failure.message, /unknown option '--bad'/);
+  assert.deepEqual(payload.choose.completion, [
+    { value: 'alpha', label: 'alpha', description: 'Alpha' },
+  ]);
+  assert.equal(payload.usage.rows, null);
+  assert.equal(payload.usage.error, null);
   assert.match(payload.usage.output, /unknown option '--bad'/);
 });

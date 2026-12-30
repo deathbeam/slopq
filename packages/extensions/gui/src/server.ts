@@ -11,7 +11,6 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 
 import {
-  createCompleter,
   readStoredImage,
   requireDirectory,
   resolvePath,
@@ -28,7 +27,7 @@ import {
   sessionsDir,
 } from '@slopq/cli';
 
-import { completionSetup, executeCommand, listCommands, maxCommandChars } from './commands.ts';
+import { createGuiCommands, executeCommand, maxCommandChars } from './commands.ts';
 
 const host = '127.0.0.1';
 const maxBodyBytes = 1024 * 1024;
@@ -389,23 +388,29 @@ export async function runGui(options: GuiOptions): Promise<void> {
   if (start !== undefined && !initialSessions.some(({ id }) => id === start)) addExtra(start);
   const assets = loadAssets();
   const csp = buildCsp();
-  const commandList = listCommands(slopq, commands, cwd, signal);
+  const commandList = createGuiCommands(slopq, registry, commands, cwd, signal, {
+    // Page commands always run in a chat, so list their attached forms even before one exists.
+    id: 'attached',
+    agent: '',
+    model: '',
+    tools: [],
+    systemPrompt: '',
+    cwd,
+  }).list;
   let completionState:
     | {
         session: Session;
-        completer: ReturnType<typeof createCompleter>;
-        menu: ReturnType<typeof completionSetup>['menu'];
+        commands: ReturnType<typeof createGuiCommands>;
       }
     | undefined;
   function completionFor(session: Session) {
     if (!completionState || !isDeepStrictEqual(completionState.session, session)) {
-      const { context, menu } = completionSetup(slopq, commands, session, signal);
-      completionState = { session, menu, completer: createCompleter(context, registry) };
+      completionState = {
+        session,
+        commands: createGuiCommands(slopq, registry, commands, session.cwd, signal, session),
+      };
     }
     return completionState;
-  }
-  function resetCompletion(id: string) {
-    if (completionState?.session.id === id) completionState.completer.resetCache();
   }
   const token = randomBytes(32).toString('base64url');
   const tokenHash = createHash('sha256').update(token).digest();
@@ -729,15 +734,14 @@ export async function runGui(options: GuiOptions): Promise<void> {
       } catch (error) {
         operationError(error);
       }
-      const { completer, menu } = completionFor(session);
-      const result = await completer.complete(text, menu);
+      const { commands: sessionCommands } = completionFor(session);
+      const result = await sessionCommands.complete(text);
       return result && result !== 'fallback' && result.items.length
         ? { items: result.items, prefix: result.prefix }
         : {};
     }),
     '/api/command': post(async (_url, _res, body) => {
       const id = stringField(body.id, 'id');
-      resetCompletion(id);
       const text = stringField(body.command, 'command');
       if (!text.startsWith('/')) throw statusError(400, 'command must start with /');
       const images = decodeImages(body);
@@ -757,6 +761,7 @@ export async function runGui(options: GuiOptions): Promise<void> {
         }
         const result = await executeCommand({
           slopq,
+          registry,
           commands,
           session,
           signal: commandSignal,
@@ -766,6 +771,7 @@ export async function runGui(options: GuiOptions): Promise<void> {
           await sendAndRefresh(id, text, images);
           return { sent: true };
         }
+        completionState = undefined;
         let row: SessionRow | undefined;
         if (result.sessionId) {
           if (!extras.has(result.sessionId) && !sessionRows.has(result.sessionId)) {
@@ -797,7 +803,6 @@ export async function runGui(options: GuiOptions): Promise<void> {
     }),
     '/api/send': post(async (_url, _res, body) => {
       const id = stringField(body.id, 'id');
-      resetCompletion(id);
       const text = stringField(body.text, 'text');
       const images = decodeImages(body);
       try {

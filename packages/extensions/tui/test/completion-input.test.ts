@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { slopq, tokenize } from '@slopq/cli';
+import { slopq } from '@slopq/cli';
 
 import {
   attached,
@@ -20,6 +20,7 @@ import {
   until,
   writeAgent,
 } from '../../../../test/support/home.ts';
+import { tokenize } from '../../../cli/src/commands.ts';
 
 test('slash command tokenizer handles quotes and raw words', () => {
   const cases = [

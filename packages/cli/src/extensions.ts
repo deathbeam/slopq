@@ -40,10 +40,7 @@ import type { Session } from './session.ts';
 const registration = new AsyncLocalStorage<{ active: boolean }>();
 let cached: Promise<Runtime> | undefined;
 
-/**
- * What a command action receives. An extension can run another command by installing it on a new parser
- * with `installCommand` and passing a copy of this context with its own `print`, `session` or `open`.
- */
+/** What a command action receives. */
 export interface CommandContext extends SlopqContext {
   readonly session?: Session;
   /**
@@ -62,7 +59,7 @@ export interface CommandContext extends SlopqContext {
 
 export type CommandRegistrar = (command: Command, ctx: CommandContext) => void;
 
-/** A command ready to install with `installCommand`. `source` is the extension file path, or empty for a built-in command. */
+/** A command ready to install on a Commander parser. `source` is the extension file path, or empty for a built-in command. */
 export interface RegisteredCommand {
   name: string;
   source: string;

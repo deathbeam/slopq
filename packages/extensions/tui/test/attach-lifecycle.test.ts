@@ -52,16 +52,12 @@ test('attached ls lists the session and its direct workers by default', async (t
   const { env, markUsed } = h;
   h.extension(
     'ls-context.mjs',
-    `import { installCommand } from '@slopq/cli';
+    `import { createCommands } from '@slopq/cli';
      export default api => api.registerCommand('ls-context', (command, ctx) => {
        command.argument('<id>').argument('[args...]').action(async (id, args) => {
-         const registered = ctx.commands.find(item => item.name === 'ls');
-         if (!registered) throw new Error('missing ls command');
          const session = ctx.slopq.session(id);
-         const parser = command.createCommand('slopq').enablePositionalOptions().exitOverride();
-         const lines = [];
          let rows = [];
-         installCommand(parser, registered, {
+         const commands = createCommands({
            ...ctx,
            cwd: session.cwd,
            session,
@@ -72,9 +68,10 @@ test('attached ls lists the session and its direct workers by default', async (t
                return rows;
              },
            },
-           print: text => lines.push(text),
-         });
-         await parser.parseAsync(['ls', ...args], { from: 'user' });
+         }, api.registry, { helpWidth: () => 100 });
+         const result = await commands.run('/' + ['ls', ...args].join(' '));
+         if (result?.error) throw new Error(result.error);
+         const lines = result?.output.trimEnd().split('\\n').filter(Boolean) ?? [];
          console.log(JSON.stringify({ ids: rows.map(row => row.id).sort(), lines }));
        });
      });`,
@@ -819,11 +816,10 @@ test('PTY session deleted after slopq.session before watch starts counts as dele
   h.extension(
     'delete-attach.mjs',
     `import { rmSync } from 'node:fs';
-     import { installCommand } from '@slopq/cli';
      export default api => api.registerCommand('delete-attach', (command, ctx) => {
        command.argument('<id>').action(async id => {
          const attach = ctx.commands.find(item => item.name === 'attach');
-         const parser = command.createCommand('slopq').exitOverride();
+         if (!attach) throw new Error('missing attach command');
          const slopq = new Proxy(ctx.slopq, {
            get(target, property) {
              if (property === 'session') return value => {
@@ -834,7 +830,10 @@ test('PTY session deleted after slopq.session before watch starts counts as dele
              return Reflect.get(target, property);
            },
          });
-         installCommand(parser, attach, { ...ctx, slopq });
+         const parser = command.createCommand('slopq').exitOverride();
+         const installed = parser.createCommand('attach').copyInheritedSettings(parser);
+         attach.registrar(installed, { ...ctx, slopq });
+         parser.addCommand(installed);
          await parser.parseAsync(['attach', id], { from: 'user' });
        });
      });`,
@@ -852,18 +851,20 @@ test('PTY session errors other than missing still reach the user', async (t) => 
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   h.extension(
     'fail-watch.mjs',
-    `import { installCommand } from '@slopq/cli';
-     export default api => api.registerCommand('fail-watch', (command, ctx) => {
+    `export default api => api.registerCommand('fail-watch', (command, ctx) => {
        command.argument('<id>').action(async id => {
          const attach = ctx.commands.find(item => item.name === 'attach');
-         const parser = command.createCommand('slopq').exitOverride();
+         if (!attach) throw new Error('missing attach command');
          const slopq = new Proxy(ctx.slopq, {
            get(target, property) {
              if (property === 'watch') return async function* () { throw new Error('watch failed'); };
              return Reflect.get(target, property);
            },
          });
-         installCommand(parser, attach, { ...ctx, slopq });
+         const parser = command.createCommand('slopq').exitOverride();
+         const installed = parser.createCommand('attach').copyInheritedSettings(parser);
+         attach.registrar(installed, { ...ctx, slopq });
+         parser.addCommand(installed);
          await parser.parseAsync(['attach', id], { from: 'user' });
        });
      });`,
@@ -925,18 +926,20 @@ test('PTY sends shell-only command names to the model as literal prompts', async
   await screen.done();
 });
 
-test('PTY shell-only commands reach the model when an extension command runs attach with installCommand', async (t) => {
+test('PTY shell-only commands reach the model when an extension command runs attach', async (t) => {
   const h = home(t);
   const { env, ok, messages, idle } = h;
   h.fake();
   h.extension(
     'inner-attach.mjs',
-    `import { installCommand } from '@slopq/cli';
-     export default api => api.registerCommand('inner-attach', (command, ctx) => {
+    `export default api => api.registerCommand('inner-attach', (command, ctx) => {
        command.argument('<id>').action(async id => {
          const attach = ctx.commands.find(item => item.name === 'attach');
+         if (!attach) throw new Error('missing attach command');
          const parser = command.createCommand('slopq').exitOverride();
-         installCommand(parser, attach, ctx);
+         const installed = parser.createCommand('attach').copyInheritedSettings(parser);
+         attach.registrar(installed, ctx);
+         parser.addCommand(installed);
          await parser.parseAsync(['attach', id], { from: 'user' });
        });
      });`,
@@ -1045,14 +1048,16 @@ test('PTY detach cancels an abort-time extension switch', async (t) => {
   h.extension(
     'late-switch.mjs',
     `import { writeFileSync } from 'node:fs';
-     import { installCommand } from '@slopq/cli';
      export default api => api.registerCommand('late-switch', (command, ctx) => {
        command.argument('<id>').action(async id => {
          writeFileSync(process.env.HOME + '/late-switch-ready', '');
          await new Promise(resolve => ctx.signal.addEventListener('abort', resolve, { once: true }));
          const attach = ctx.commands.find(command => command.name === 'attach');
+         if (!attach) throw new Error('missing attach command');
          const parser = command.createCommand('slopq').exitOverride();
-         installCommand(parser, attach, ctx);
+         const installed = parser.createCommand('attach').copyInheritedSettings(parser);
+         attach.registrar(installed, ctx);
+         parser.addCommand(installed);
          await parser.parseAsync(['attach', id], { from: 'user' });
        });
      });`,

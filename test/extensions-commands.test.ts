@@ -514,12 +514,14 @@ test('attach from an extension command rejects a non-terminal like the CLI comma
   h.fake();
   h.extension(
     'jump.mjs',
-    `import { installCommand } from '@slopq/cli';
-     export default api => api.registerCommand('jump', (command, ctx) => {
+    `export default api => api.registerCommand('jump', (command, ctx) => {
        command.argument('<id>').action(async id => {
          const attach = ctx.commands.find(command => command.name === 'attach');
+         if (!attach) throw new Error('missing attach command');
          const parser = command.createCommand('slopq').exitOverride();
-         installCommand(parser, attach, ctx);
+         const installed = parser.createCommand('attach').copyInheritedSettings(parser);
+         attach.registrar(installed, ctx);
+         parser.addCommand(installed);
          await parser.parseAsync(['attach', id], { from: 'user' });
        });
      });`,

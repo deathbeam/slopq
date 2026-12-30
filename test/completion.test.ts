@@ -6,17 +6,33 @@ import test from 'node:test';
 
 import type { Models } from '@earendil-works/pi-ai';
 import {
-  createCompleter,
-  tokenize,
+  createCommands,
   withCompletion,
   type CommandContext,
   type Completion,
   type CompletionItem,
+  type RegisteredCommand,
 } from '@slopq/cli';
 import { Argument, Command, Option } from 'commander';
 
 import type { Slopq } from '../packages/cli/src/api.ts';
+import { tokenize } from '../packages/cli/src/commands.ts';
+import { createCompleter } from '../packages/cli/src/completion.ts';
 import type { Session, SessionSummary } from '../packages/cli/src/session.ts';
+
+function nextTurn() {
+  return new Promise<void>((resolve) => setImmediate(() => resolve()));
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
 
 function option(name: string, description: string, completion?: Completion) {
   const value = new Option(name, description);
@@ -143,7 +159,7 @@ function menu(): Command {
   return parser;
 }
 
-test('tokenize is exported from the shared module', () => {
+test('tokenize splits words and quotes', () => {
   assert.deepEqual(tokenize('one "two three"'), {
     words: [
       { raw: 'one', value: 'one' },
@@ -430,4 +446,223 @@ test('shared completion caches custom functions, handles errors and sanitizes it
   assert.ok(!dirty.items.some((item) => item.description?.includes('pwn')));
   assert.ok(!dirty.items.some((item) => item.description === '[object Object]'));
   assert.equal(await complete('/boom ', commands), null);
+});
+
+test('createCommands lists, completes and runs a UI slash command set', async (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'slopq-commands-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const { context, registry } = fixture(cwd);
+  const commands = createCommands(context, registry, { helpWidth: () => 80 });
+  assert.deepEqual(
+    commands.list.map((command) => command.name),
+    ['attach', 'help'],
+  );
+  assert.match(commands.list[1]!.usage, /^\/help \[command\]$/);
+  assert.equal(await commands.complete('plain text'), 'fallback');
+  const completions = await commands.complete('/help ');
+  assert.ok(completions && completions !== 'fallback');
+  assert.deepEqual(
+    completions.items.map((item) => item.value),
+    ['attach', 'help'],
+  );
+  assert.equal(commands.run('plain text'), undefined);
+  const help = await commands.run('/help');
+  assert.match(help?.output ?? '', /\/attach <id>/);
+  assert.equal(help?.error, undefined);
+  assert.deepEqual(await commands.run('/help missing'), {
+    output: '',
+    error: "Unknown command 'missing'",
+  });
+  assert.equal(commands.run('/missing'), undefined);
+});
+
+test('createCommands expires completion cache and run drops it when a command settles', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000 });
+  const root = {
+    id: 'root',
+    agent: 'default',
+    model: 'm',
+    cwd: '/tmp',
+    activity: 1,
+    state: 'idle' as const,
+    prompt: 'root',
+  };
+  const worker = {
+    ...root,
+    id: 'worker',
+    parentId: 'root',
+    activity: 2,
+    prompt: 'worker',
+  };
+  const sessions: SessionSummary[] = [root];
+  let lsCalls = 0;
+  let pickCalls = 0;
+  const { context, registry } = fixture('/tmp', { sessionId: 'root' });
+  const pick: RegisteredCommand = {
+    name: 'pick',
+    source: '',
+    registrar(command) {
+      command.addArgument(
+        withCompletion(command.createArgument('[value]', 'value'), () => {
+          pickCalls++;
+          return [{ value: 'alpha', description: 'Alpha value' }];
+        }),
+      );
+    },
+  };
+  const create: RegisteredCommand = {
+    name: 'new',
+    source: '',
+    registrar(command) {
+      command.action(() => {
+        sessions.push(worker);
+      });
+    },
+  };
+  const slopq = {
+    ...context.slopq,
+    ls: async () => {
+      lsCalls++;
+      return sessions;
+    },
+  } as Slopq;
+  const commands = createCommands({ ...context, slopq, commands: [pick, create] }, registry, {
+    helpWidth: () => 100,
+  });
+
+  const firstPick = await commands.complete('/pick ');
+  assert.ok(firstPick && firstPick !== 'fallback');
+  assert.deepEqual(
+    firstPick.items.map((item) => item.value),
+    ['alpha'],
+  );
+  await commands.complete('/pick ');
+  assert.equal(pickCalls, 1);
+  t.mock.timers.setTime(2_000);
+  await commands.complete('/pick ');
+  assert.equal(pickCalls, 1);
+  t.mock.timers.setTime(61_000);
+  await commands.complete('/pick ');
+  assert.equal(pickCalls, 2);
+
+  const before = await commands.complete('/attach ');
+  assert.ok(before && before !== 'fallback');
+  assert.deepEqual(
+    before.items.map((item) => item.value),
+    ['root'],
+  );
+  assert.equal(lsCalls, 1);
+  await commands.complete('/attach ');
+  assert.equal(lsCalls, 1);
+  assert.deepEqual(await commands.run('/new'), { output: '' });
+  const after = await commands.complete('/attach ');
+  assert.ok(after && after !== 'fallback');
+  assert.deepEqual(
+    after.items.map((item) => item.value),
+    ['root', 'worker'],
+  );
+  assert.equal(lsCalls, 2);
+  t.mock.timers.setTime(62_000);
+  await commands.complete('/pick ');
+  assert.equal(pickCalls, 3);
+  t.mock.timers.setTime(64_500);
+  await commands.complete('/attach ');
+  assert.equal(lsCalls, 3);
+  await commands.complete('/pick ');
+  assert.equal(pickCalls, 4);
+});
+
+test('failed stale loads do not clear newer completion cache entries', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000 });
+  function summary(id: string, parentId?: string): SessionSummary {
+    return {
+      id,
+      agent: 'default',
+      model: 'm',
+      cwd: '/tmp',
+      activity: 1,
+      state: 'idle',
+      prompt: id,
+      ...(parentId === undefined ? {} : { parentId }),
+    };
+  }
+  const sessionLoads = [deferred<SessionSummary[]>(), deferred<SessionSummary[]>()];
+  let lsCalls = 0;
+  const modelLoads = [
+    deferred<{ provider: string; id: string; name: string }[]>(),
+    deferred<{ provider: string; id: string; name: string }[]>(),
+  ];
+  let modelCalls = 0;
+  const { context } = fixture('/tmp', { sessionId: 'root' });
+  const pick: RegisteredCommand = {
+    name: 'pick',
+    source: '',
+    registrar(command) {
+      command.addArgument(withCompletion(command.createArgument('[model]', 'model'), 'model'));
+    },
+  };
+  const slopq = {
+    ...context.slopq,
+    ls: () => {
+      lsCalls++;
+      return sessionLoads[lsCalls - 1]!.promise;
+    },
+  } as Slopq;
+  const registry = {
+    refresh: async () => {},
+    getAvailable: () => {
+      modelCalls++;
+      return modelLoads[modelCalls - 1]!.promise;
+    },
+    getProviders: () => [],
+  } as unknown as Models;
+  const commands = createCommands({ ...context, slopq, commands: [pick] }, registry, {
+    helpWidth: () => 100,
+  });
+
+  const staleSession = commands.complete('/attach ');
+  assert.equal(lsCalls, 1);
+  t.mock.timers.setTime(5_000);
+  const freshSession = commands.complete('/attach ');
+  assert.equal(lsCalls, 2);
+  sessionLoads[1]!.resolve([summary('root'), summary('worker', 'root')]);
+  const fresh = await freshSession;
+  assert.ok(fresh && fresh !== 'fallback');
+  assert.deepEqual(
+    fresh.items.map((item) => item.value),
+    ['root', 'worker'],
+  );
+  sessionLoads[0]!.reject(new Error('stale session load'));
+  await staleSession;
+  const cachedSession = await commands.complete('/attach ');
+  assert.ok(cachedSession && cachedSession !== 'fallback');
+  assert.deepEqual(
+    cachedSession.items.map((item) => item.value),
+    ['root', 'worker'],
+  );
+  assert.equal(lsCalls, 2);
+
+  const staleModel = commands.complete('/pick ');
+  await nextTurn();
+  assert.equal(modelCalls, 1);
+  t.mock.timers.setTime(10_000);
+  const freshModel = commands.complete('/pick ');
+  await nextTurn();
+  assert.equal(modelCalls, 2);
+  modelLoads[1]!.resolve([{ provider: 'faux', id: 'one', name: 'One' }]);
+  const freshPick = await freshModel;
+  assert.ok(freshPick && freshPick !== 'fallback');
+  assert.deepEqual(
+    freshPick.items.map((item) => item.value),
+    ['faux/one'],
+  );
+  modelLoads[0]!.reject(new Error('stale model load'));
+  assert.equal(await staleModel, null);
+  const cachedModel = await commands.complete('/pick ');
+  assert.ok(cachedModel && cachedModel !== 'fallback');
+  assert.deepEqual(
+    cachedModel.items.map((item) => item.value),
+    ['faux/one'],
+  );
+  assert.equal(modelCalls, 2);
 });

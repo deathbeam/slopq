@@ -1,16 +1,9 @@
-import type { Models } from '@earendil-works/pi-ai';
 import {
   type AutocompleteProvider,
   CombinedAutocompleteProvider,
   Editor,
 } from '@earendil-works/pi-tui';
-import {
-  commandItem,
-  createCompleter,
-  type CommandCompletion,
-  type CommandContext,
-} from '@slopq/cli';
-import type { Command } from 'commander';
+import type { CommandCompletion, Commands } from '@slopq/cli';
 
 function completion(
   editor: CompletionEditor,
@@ -66,12 +59,12 @@ export class CompletionEditor extends Editor {
 
 export function createCompletion(
   editor: CompletionEditor,
-  menu: readonly Command[],
-  context: CommandContext,
-  registry: Models,
-) {
-  const pi = new CombinedAutocompleteProvider(menu.map(commandItem), context.cwd);
-  const { complete, resetCache } = createCompleter(context, registry);
-  const autocomplete = completion(editor, (text) => complete(text, menu), pi);
-  return { autocomplete, resetCache };
+  commands: Commands,
+  cwd: string,
+): AutocompleteProvider {
+  const pi = new CombinedAutocompleteProvider(
+    commands.list.map(({ name, description }) => ({ name, description })),
+    cwd,
+  );
+  return completion(editor, (text) => commands.complete(text), pi);
 }

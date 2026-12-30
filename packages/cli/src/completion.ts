@@ -3,13 +3,23 @@ import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import type { Models } from '@earendil-works/pi-ai';
-import type { Argument, Command, Option } from 'commander';
+import { type Argument, Command, type Option } from 'commander';
 
-import { getCompletion, tokenize } from './commands.ts';
+import {
+  attachCommand,
+  executeCommand,
+  getCompletion,
+  helpCommand,
+  installCommand,
+  mergeCommands,
+  tokenize,
+} from './commands.ts';
 import { resolvePath } from './config.ts';
-import type { CommandContext } from './extensions.ts';
+import type { CommandContext, RegisteredCommand } from './extensions.ts';
 import { parseModel, type SessionSummary } from './session.ts';
 import { oneLine, sanitizeText, sessionSubject } from './text.ts';
+
+const completionCacheTtlMs = 3000;
 
 /** One item in a command completion menu: `value` is inserted, `label` is shown, `description` is optional detail. */
 export interface CompletionSuggestion {
@@ -28,6 +38,21 @@ export type CommandCompletion =
   | { items: CompletionSuggestion[]; prefix: string }
   | 'fallback'
   | null;
+
+/** Slash commands for one session context: menu entries in `list`, completion in `complete`, execution in `run`. */
+export interface Commands {
+  readonly list: readonly { name: string; description: string; usage: string }[];
+  complete(text: string): Promise<CommandCompletion>;
+  run(text: string): Promise<{ output: string; error?: string }> | undefined;
+}
+
+type CompletionCache = {
+  time: number;
+  sessionItems?: Promise<SessionSummary[]>;
+  agentItems?: CompletionSuggestion[];
+  modelItems?: Promise<CompletionSuggestion[]>;
+  functionItems: Map<Argument | Option, Map<string, Promise<CompletionSuggestion[]>>>;
+};
 
 function cleanText(value: unknown) {
   return typeof value === 'string' ? sanitizeText(oneLine(value)) : '';
@@ -142,28 +167,28 @@ function visibleCommands(command: Command) {
 }
 
 /** Menu entry for a command name: the cleaned name and summary or description. */
-export function commandItem(command: Command): CompletionSuggestion {
+function commandItem(command: Command): CompletionSuggestion {
   return displayItem(command.name(), command.summary() || command.description());
 }
 
 /**
  * Creates a command completer for one session context.
- * Caches session, agent, model and custom completion results until `resetCache()` runs.
+ * Caches session, agent, model and custom completion results until they expire or `resetCache()` runs.
  */
 export function createCompleter(context: CommandContext, registry: Models) {
   const { slopq, cwd, signal, session } = context;
   const id = session?.id;
-  let sessionItems: Promise<SessionSummary[]> | undefined;
-  let agentItems: CompletionSuggestion[] | undefined;
-  let modelItems: Promise<CompletionSuggestion[]> | undefined;
-  const functionItems = new Map<Argument | Option, Map<string, Promise<CompletionSuggestion[]>>>();
+  let cache: CompletionCache = { time: Date.now(), functionItems: new Map() };
+  function resetCache() {
+    cache = { time: Date.now(), functionItems: new Map() };
+  }
   async function sessionCompletionItems(related = true): Promise<CompletionSuggestion[]> {
     if (signal?.aborted) return [];
-    sessionItems ??= slopq.ls({ signal }).catch(() => {
-      sessionItems = undefined;
+    const current = cache;
+    let items = await (current.sessionItems ??= slopq.ls({ signal }).catch(() => {
+      current.sessionItems = undefined;
       return []; // An unreadable session must not end attach.
-    });
-    let items = await sessionItems;
+    }));
     if (related) {
       const parent = session?.parentId ?? id;
       const family = new Set([id, parent]);
@@ -179,11 +204,14 @@ export function createCompleter(context: CommandContext, registry: Models) {
     );
   }
   function agentCompletionItems() {
-    agentItems ??= slopq.agents({ cwd }).map((agent) => displayItem(agent.id, agent.description));
-    return agentItems;
+    const current = cache;
+    return (current.agentItems ??= slopq
+      .agents({ cwd })
+      .map((agent) => displayItem(agent.id, agent.description)));
   }
   function modelCompletionItems() {
-    modelItems ??= (async () => {
+    const current = cache;
+    return (current.modelItems ??= (async () => {
       await registry.refresh({ allowNetwork: false, signal }).catch(() => {});
       signal?.throwIfAborted();
       const models = await registry.getAvailable(undefined, { signal });
@@ -191,18 +219,18 @@ export function createCompleter(context: CommandContext, registry: Models) {
         .map((model) => displayItem(`${model.provider}/${model.id}`, model.name))
         .sort((a, b) => a.value.localeCompare(b.value));
     })().catch((error) => {
-      modelItems = undefined;
+      current.modelItems = undefined;
       throw error;
-    });
-    return modelItems;
+    }));
   }
   function functionCompletionItems(
     value: Argument | Option,
     source: (values: readonly string[]) => unknown,
     positionals: readonly string[],
   ) {
-    let byKey = functionItems.get(value);
-    if (!byKey) functionItems.set(value, (byKey = new Map()));
+    const current = cache;
+    let byKey = current.functionItems.get(value);
+    if (!byKey) current.functionItems.set(value, (byKey = new Map()));
     const key = JSON.stringify(positionals);
     let items = byKey.get(key);
     if (!items) {
@@ -264,6 +292,7 @@ export function createCompleter(context: CommandContext, registry: Models) {
   }
 
   async function complete(text: string, menu: readonly Command[]): Promise<CommandCompletion> {
+    if (Date.now() - cache.time >= completionCacheTtlMs) resetCache();
     try {
       const parsed = tokenize(text.trimStart());
       if (!parsed.inWord) parsed.words.push({ value: '', raw: '' });
@@ -323,13 +352,79 @@ export function createCompleter(context: CommandContext, registry: Models) {
     }
   }
 
-  return {
-    complete,
-    resetCache() {
-      sessionItems = undefined;
-      agentItems = undefined;
-      modelItems = undefined;
-      functionItems.clear();
+  return { complete, resetCache };
+}
+
+/**
+ * Builds the slash commands a UI offers for one session context. `context.commands` are the commands the host
+ * received; this adds `/attach` and `/help`. `run(text)` returns undefined at once when `text` does not name a
+ * registered command, otherwise a promise of `{ output, error? }`; when it settles it drops cached completions,
+ * which otherwise expire after a few seconds. A command that fails to install is left out of `list` and
+ * `/help`, and reported to `onInstallError` when given, but `run` still tries it and returns the error.
+ *
+ * const commands = createCommands(context, registry, { helpWidth: () => 100 });
+ * renderMenu(commands.list);
+ * const completion = await commands.complete(textBeforeCursor);
+ * const result = commands.run(text);
+ * if (!result) sendPrompt(text);
+ * else {
+ *   const { output, error } = await result;
+ *   showResult(output, error);
+ * }
+ */
+export function createCommands(
+  context: CommandContext,
+  registry: Models,
+  options: {
+    helpWidth: () => number;
+    onInstallError?: (command: RegisteredCommand, error: unknown) => void;
+  },
+): Commands {
+  const definitions = new Command('slopq').configureOutput({
+    getOutHelpWidth: options.helpWidth,
+  });
+  const registrations = mergeCommands(context.commands, [
+    attachCommand(),
+    helpCommand(() => definitions),
+  ]);
+  const commandContext: CommandContext = {
+    ...context,
+    commands: registrations,
+    get session() {
+      return context.session;
     },
+  };
+  for (const command of registrations) {
+    try {
+      installCommand(definitions, command, commandContext);
+    } catch (error) {
+      options.onInstallError?.(command, error);
+    }
+  }
+  definitions.configureHelp({
+    subcommandTerm: (command) => `/${command.createHelp().subcommandTerm(command)}`,
+    visibleOptions: () => [],
+    commandUsage: () => '/<command> [arguments]',
+  });
+  const completer = createCompleter(commandContext, registry);
+  const list = definitions
+    .createHelp()
+    .visibleCommands(definitions)
+    .map((command) => {
+      const item = commandItem(command);
+      return {
+        name: item.value,
+        description: item.description ?? '',
+        usage: `/${command.createHelp().subcommandTerm(command)}`,
+      };
+    });
+  function run(text: string) {
+    const task = executeCommand(registrations, commandContext, text, options.helpWidth);
+    return task?.finally(() => completer.resetCache());
+  }
+  return {
+    list,
+    complete: (text) => completer.complete(text, definitions.commands),
+    run,
   };
 }

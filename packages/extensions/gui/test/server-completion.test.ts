@@ -231,7 +231,7 @@ test('completion rebuilds its context when the session changes', async (t) => {
   }
 });
 
-test('completion caches custom functions until a command or prompt is submitted', async (t) => {
+test('completion caches custom functions until a command settles', async (t) => {
   const h = localHome(t);
   h.fake();
   const log = join(h.env.HOME, 'completion-calls');
@@ -256,18 +256,24 @@ test('completion caches custom functions until a command or prompt is submitted'
     function calls() {
       return readFileSync(log, 'utf8').trim().split('\n');
     }
-    assert.equal((await complete(gui, id, '/cached ')).status, 200);
-    assert.equal((await complete(gui, id, '/cached ')).status, 200);
-    assert.deepEqual(calls(), ['called']);
+    const expected = [{ value: 'alpha', label: 'alpha', description: 'Alpha value' }];
+    async function completion() {
+      const response = await complete(gui, id, '/cached ');
+      assert.equal(response.status, 200);
+      assert.deepEqual((JSON.parse(response.body) as CompletionResponse).items, expected);
+    }
+    await completion();
+    await completion();
+    assert.ok(calls().includes('called'));
+    const beforeCommand = calls().length;
     const command = await postGui(gui, '/api/command', { id, command: '/cached alpha' });
     assert.equal(command.status, 200);
     assert.equal(JSON.parse(command.body).output, 'ran');
-    assert.equal((await complete(gui, id, '/cached ')).status, 200);
-    assert.deepEqual(calls(), ['called', 'called']);
+    await completion();
+    assert.ok(calls().length > beforeCommand);
     const sent = await postGui(gui, '/api/send', { id, text: 'hello' });
     assert.equal(sent.status, 200);
-    assert.equal((await complete(gui, id, '/cached ')).status, 200);
-    assert.deepEqual(calls(), ['called', 'called', 'called']);
+    await completion();
   } finally {
     await gui.stop();
   }

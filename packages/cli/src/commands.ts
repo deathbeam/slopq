@@ -192,23 +192,18 @@ export function tokenize(text: string) {
 /**
  * Runs the registered slash command named by `text`, capturing its output and failure.
  * Returns undefined when `text` does not name a registered command, so a UI can send it as a prompt.
- * Rejects a registered command longer than `maxLength` before running it.
  */
 export function executeCommand(
   registrations: readonly RegisteredCommand[],
   context: CommandContext,
   text: string,
   helpWidth: () => number,
-  maxLength?: number,
 ): Promise<{ output: string; error?: string }> | undefined {
   const parsed = tokenize(text.slice(1));
   const args = parsed.words.map((word, index) => (index === 0 ? word.raw : word.value));
   const registered = registrations.find((command) => command.name === args[0]);
   if (!registered) return;
   if (parsed.open) return Promise.resolve({ output: '', error: 'Unmatched quote' });
-  if (maxLength !== undefined && text.length > maxLength) {
-    return Promise.reject(new Error('command is too long'));
-  }
   let output = '';
   function print(value: string) {
     output += `${value}\n`;

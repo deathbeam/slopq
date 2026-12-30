@@ -38,11 +38,10 @@ test('PTY attach replays a session into one drawing after the first state', asyn
     'replay.mjs',
     `import { existsSync, writeFileSync } from 'node:fs';
      import { setTimeout as sleep } from 'node:timers/promises';
-     import { installCommand } from '@slopq/cli';
      export default api => api.registerCommand('replay', (command, ctx) => {
        command.argument('<id>').action(async id => {
          const attach = ctx.commands.find(item => item.name === 'attach');
-         const parser = command.createCommand('slopq').exitOverride();
+         if (!attach) throw new Error('missing attach command');
          const slopq = new Proxy(ctx.slopq, {
            get(target, property) {
              if (property === 'watch') return async function* (_id, options) {
@@ -63,7 +62,10 @@ test('PTY attach replays a session into one drawing after the first state', asyn
              return Reflect.get(target, property);
            },
          });
-         installCommand(parser, attach, { ...ctx, slopq });
+         const parser = command.createCommand('slopq').exitOverride();
+         const installed = parser.createCommand('attach').copyInheritedSettings(parser);
+         attach.registrar(installed, { ...ctx, slopq });
+         parser.addCommand(installed);
          await parser.parseAsync(['attach', id], { from: 'user' });
        });
      });`,

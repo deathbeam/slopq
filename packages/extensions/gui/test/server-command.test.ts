@@ -346,6 +346,54 @@ test('a command opens the session it announces, whatever its name and output', a
   }
 });
 
+test('overlapping commands on one session keep their own opened session', async (t) => {
+  const h = localHome(t);
+  h.fake();
+  const started = join(h.env.HOME, 'slow-started');
+  const release = join(h.env.HOME, 'slow-release');
+  h.env.SLOW_STARTED = started;
+  h.env.SLOW_RELEASE = release;
+  h.extension(
+    'gui-overlap.mjs',
+    `import { existsSync, writeFileSync } from 'node:fs';
+     export default api => {
+       api.registerCommand('slow', command => {
+         command.description('Wait for release').action(async () => {
+           writeFileSync(process.env.SLOW_STARTED, '');
+           while (!existsSync(process.env.SLOW_RELEASE))
+             await new Promise(resolve => setTimeout(resolve, 10));
+         });
+       });
+       api.registerCommand('spawn', (command, ctx) => {
+         command.description('Create and open').action(async () => {
+           const id = await ctx.slopq.new({ cwd: ctx.cwd, model: 'faux/faux-1' });
+           ctx.open(id);
+         });
+       });
+     };`,
+  );
+  const first = h.ok(['new', '--model', 'faux/faux-1']).trim();
+  h.markUsed(first);
+  const gui = await startGui(t, h.env, [first]);
+  try {
+    const slow = postGui(gui, '/api/command', { id: first, command: '/slow' });
+    await until(() => existsSync(started));
+    const opened = await postGui(gui, '/api/command', { id: first, command: '/spawn' });
+    writeFileSync(release, '');
+    const slowResponse = await slow;
+    assert.equal(slowResponse.status, 200);
+    const slowBody = JSON.parse(slowResponse.body) as { sessionId?: string; row?: unknown };
+    assert.equal(slowBody.sessionId, undefined);
+    assert.equal(slowBody.row, undefined);
+    assert.equal(opened.status, 200);
+    const openedBody = JSON.parse(opened.body) as { sessionId?: string; row?: { id: string } };
+    assert.ok(openedBody.sessionId && openedBody.sessionId !== first);
+    assert.equal(openedBody.row?.id, openedBody.sessionId);
+  } finally {
+    await gui.stop();
+  }
+});
+
 test('install and uninstall show npm output in the GUI', async (t) => {
   const h = localHome(t);
   h.fake();
