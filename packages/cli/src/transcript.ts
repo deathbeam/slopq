@@ -2,14 +2,16 @@
 
 import type { ImageContent, TextContent, Usage } from '@earendil-works/pi-ai';
 
-import type { SessionUpdate } from './api.ts';
 import type {
   Sender,
   SessionEvent,
   SessionMessage,
   SessionState,
+  SessionUpdate,
   StoredAssistantMessage,
 } from './session.ts';
+
+const maxPreview = 640;
 
 export type RowType = 'tool' | 'thinking' | 'notice' | 'queued';
 
@@ -277,7 +279,7 @@ function settleUnfinished(state: State, time: number | undefined, output?: strin
 }
 
 function thinkingPreview(text: string) {
-  return oneLine(text.trimStart().slice(0, 640)).slice(0, 160);
+  return oneLine(shortenText(text.trimStart(), maxPreview));
 }
 
 function queuedRow(prompt: QueuedPrompt): RowItem {
@@ -309,6 +311,8 @@ function applyAssistantMessage(state: State, message: StoredAssistantMessage) {
           : { value: call.arguments };
     const parts: RowArg[] = [];
     const preview: string[] = [];
+    const description =
+      isRecord(args) && typeof args.description === 'string' ? args.description.trim() : '';
     if (isRecord(args))
       for (const [key, value] of Object.entries(args)) {
         if (emptyArg(value)) continue;
@@ -322,9 +326,12 @@ function applyAssistantMessage(state: State, message: StoredAssistantMessage) {
           text,
           format: items.every((item) => typeof item === 'string') ? 'text' : 'pre',
         });
+        if (key === 'description' && description) continue;
         preview.push(items.map((item) => argText(item)).join(', '));
       }
-    item.preview = preview.join(' ').replace(/\s+/g, ' ').slice(0, 160);
+    const rest = preview.join(' ');
+    const text = description ? (rest ? `${description} · ${rest}` : description) : rest;
+    item.preview = shortenText(text.replace(/\s+/g, ' '), maxPreview);
     bodyOf(item, { args: parts });
   }
   const messageId = message.id;
@@ -593,6 +600,14 @@ function applyUpdate(state: State, update: SessionUpdate) {
 
 function imagePlaceholder(number: number) {
   return `[image ${number}]`;
+}
+
+/** Shortens text to at most `max` code points, ending with `…` when it cuts. */
+export function shortenText(text: string, max: number) {
+  if (max <= 0) return '';
+  if (text.length <= max) return text;
+  const chars = Array.from(text.slice(0, 2 * max + 1));
+  return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : text;
 }
 
 export function createTranscript(): Transcript {

@@ -147,11 +147,10 @@ test('creates a session from a chosen cwd, agent and optional model', async (t) 
   assert.equal(created.status, 200);
   const { id, row: createdRow } = JSON.parse(created.body) as {
     id: string;
-    row: { model: string; thinking: string; cwd: string };
+    row: { model: string; cwd: string };
   };
   assert.equal(h.json(id, 'meta').agent, 'faux-agent');
   assert.equal(createdRow.model, 'faux/faux-1');
-  assert.equal(createdRow.thinking, 'off');
   assert.equal(createdRow.cwd, workspace);
   assert.ok(existsSync(h.path(id, 'meta.json')));
 
@@ -163,11 +162,10 @@ test('creates a session from a chosen cwd, agent and optional model', async (t) 
   assert.equal(chosen.status, 200);
   const chosenBody = JSON.parse(chosen.body) as {
     id: string;
-    row: { model: string; thinking: string };
+    row: { model: string };
   };
-  assert.equal(chosenBody.row.model, 'faux/faux-2');
-  assert.equal(chosenBody.row.thinking, 'high');
-  assert.equal(h.json(chosenBody.id, 'meta').model, 'faux/faux-2');
+  assert.equal(chosenBody.row.model, 'faux/faux-2:high');
+  assert.equal(h.json(chosenBody.id, 'meta').model, 'faux/faux-2:high');
 
   const invalid = await create({ cwd: '~/projects', agent: 'faux-agent', model: 'not-a-model' });
   assert.equal(invalid.status, 400);

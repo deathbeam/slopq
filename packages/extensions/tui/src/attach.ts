@@ -180,8 +180,7 @@ export async function attach(
   base: CommandContext,
   registry: Models,
 ): Promise<Session | undefined> {
-  const { id, agent, model, thinking, cwd } = session;
-  const displayModel = thinking === 'off' ? model : `${model}:${thinking}`;
+  const { id, cwd } = session;
   const controller = new AbortController();
   const { signal } = controller;
   let next: Session | undefined;
@@ -223,7 +222,7 @@ export async function attach(
     } catch {
       return undefined;
     }
-  }, agent);
+  }, session.agent);
   const theme = transcript.theme;
   transcript.onChange = () => tui.requestRender();
   const editor = new CompletionEditor(tui, theme.editor, { paddingX: 1 });
@@ -240,8 +239,8 @@ export async function attach(
         renderFooter({
           width,
           state,
-          agent,
-          model: displayModel,
+          agent: session.agent,
+          model: session.model,
           cwd,
           usage: transcript.usageStats,
           theme,
@@ -335,10 +334,20 @@ export async function attach(
     { name: 'attach', source: '', registrar: attachRegistrar },
     { name: 'help', source: '', registrar: helpCommand },
   ]);
+  function refreshSession() {
+    try {
+      session = base.slopq.session(id);
+    } catch {
+      return;
+    }
+    transcript.setAgent(session.agent);
+  }
   const context: CommandContext = {
     ...base,
     cwd,
-    session,
+    get session() {
+      return session;
+    },
     signal,
     commands: registrations,
     print() {},
@@ -405,6 +414,7 @@ export async function attach(
       try {
         installCommand(parser, registered, { ...context, print });
         await parser.parseAsync(args, { from: 'user' });
+        refreshSession();
       } catch (error: unknown) {
         if (isCommanderError(error)) return;
         const message = error instanceof Error ? error.message : String(error);

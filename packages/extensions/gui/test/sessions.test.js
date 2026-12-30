@@ -5,7 +5,9 @@ import {
   buildSidebar,
   formatRelativeTime,
   groupEntries,
+  reasonView,
   recentWindowMs,
+  sessionName,
   stateView,
 } from '../static/sessions.js';
 
@@ -449,4 +451,30 @@ test('stateView maps session states for markers', () => {
     tone: 'neutral',
   });
   assert.equal(stateView(''), undefined);
+});
+
+test('reasonView maps worker report reasons for markers', () => {
+  assert.equal(reasonView('stop'), undefined);
+  assert.equal(reasonView(), undefined);
+  assert.deepEqual(reasonView('error'), { marker: 'failed', label: 'failed', tone: 'error' });
+  assert.deepEqual(reasonView('aborted'), { marker: 'stop', label: 'aborted', tone: 'waiting' });
+  assert.deepEqual(reasonView('length'), { marker: 'stop', label: 'length', tone: 'waiting' });
+  assert.deepEqual(reasonView('other'), { marker: 'stop', label: 'other', tone: 'waiting' });
+});
+
+test('session titles win over prompts and titled sessions stay visible before a prompt', () => {
+  assert.equal(sessionName({ title: 'Title', prompt: 'Prompt' }), 'Title');
+  assert.equal(sessionName({ prompt: ' Prompt \n' }), 'Prompt');
+  assert.equal(sessionName({ title: '  ', prompt: 'Prompt' }), 'Prompt');
+  assert.equal(sessionName({ prompt: '   ' }), '');
+  assert.equal(sessionName({}), '');
+
+  const rows = [
+    session('titled', { title: 'Named session', prompt: '' }),
+    session('untitled', { prompt: '' }),
+  ];
+  const sidebar = buildSidebar(rows, null, now);
+  const visible = sidebar.groups.flatMap((group) => group.visible).map((row) => row.id);
+  assert.ok(visible.includes('titled'));
+  assert.ok(!visible.includes('untitled'));
 });

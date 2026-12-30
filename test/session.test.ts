@@ -118,9 +118,9 @@ test('model suffixes set precedence and missing suffixes default to off', async 
 
   const saved = ok(['new', '--model', 'faux/faux-1']).trim();
   assert.equal(json(saved, 'meta').model, 'faux/faux-1');
-  assert.equal(json(saved, 'meta').thinking, 'off');
+  assert.equal('thinking' in json(saved, 'meta'), false);
   const api = await slopq.new({ model: 'faux/faux-1:high' });
-  assert.equal(loadSession(api).thinking, 'high');
+  assert.equal(loadSession(api).model, 'faux/faux-1:high');
 
   const agentFile = join(agentDir, 'writer.md');
   writeFileSync(agentFile, '---\nmodel: faux/faux-2:max\n---\nWrite.');
@@ -130,30 +130,27 @@ test('model suffixes set precedence and missing suffixes default to off', async 
 
   const parent = loadSession(writer);
   const inherited = await createSession({}, parent);
-  assert.equal(inherited.model, 'faux/faux-2');
-  assert.equal(inherited.thinking, 'max');
+  assert.equal(inherited.model, 'faux/faux-2:max');
   const childOverride = await createSession({ model: 'faux/faux-1' }, parent);
   assert.equal(childOverride.model, 'faux/faux-1');
-  assert.equal(childOverride.thinking, 'off');
   writeFileSync(agentFile, '---\nmodel: faux/faux-2\n---\nWrite.');
   const agentDefault = await createSession({ agent: 'writer' }, parent);
   assert.equal(agentDefault.model, 'faux/faux-2');
-  assert.equal(agentDefault.thinking, 'off');
   writeFileSync(agentFile, 'Changed');
 
-  for (const [id, model, thinking] of [
-    [saved, 'faux/faux-1', 'off'],
-    [api, 'faux/faux-1', 'high'],
-    [writer, 'faux/faux-2', 'max'],
-    [override, 'faux/faux-1', 'off'],
-    [overrideSuffix, 'faux/faux-1', 'low'],
-    [inherited.id, 'faux/faux-2', 'max'],
-    [childOverride.id, 'faux/faux-1', 'off'],
-    [agentDefault.id, 'faux/faux-2', 'off'],
+  for (const [id, reference, model, thinking] of [
+    [saved, 'faux/faux-1', 'faux-1', undefined],
+    [api, 'faux/faux-1:high', 'faux-1', 'high'],
+    [writer, 'faux/faux-2:max', 'faux-2', 'max'],
+    [override, 'faux/faux-1', 'faux-1', undefined],
+    [overrideSuffix, 'faux/faux-1:low', 'faux-1', 'low'],
+    [inherited.id, 'faux/faux-2:max', 'faux-2', 'max'],
+    [childOverride.id, 'faux/faux-1', 'faux-1', undefined],
+    [agentDefault.id, 'faux/faux-2', 'faux-2', undefined],
   ] as const) {
     const session = loadSession(id);
-    assert.equal(session.model, model);
-    assert.equal(session.thinking, thinking);
+    assert.equal(session.model, reference);
+    assert.equal('thinking' in session, false);
     let request: [string, string, ThinkingLevel | undefined] | undefined;
     faux.setResponses([
       (_, options, _state, actual) => {
@@ -163,11 +160,7 @@ test('model suffixes set precedence and missing suffixes default to off', async 
       },
     ]);
     await (await freshAgent(session)).prompt('question');
-    assert.deepEqual(request, [
-      model.slice(model.indexOf('/') + 1),
-      id,
-      thinking === 'off' ? undefined : thinking,
-    ]);
+    assert.deepEqual(request, [model, id, thinking]);
   }
 });
 
@@ -181,7 +174,7 @@ test('agent cache retention validates, persists and stays with its own agent', a
   }
 
   writeFileSync(agentFile, '---\nmodel: faux/faux-1\ncacheRetention: long\n---\nCached.');
-  const parent = await createSession({ agent: 'cached', cwd: env.HOME });
+  const parent = await createSession({ agent: 'cached', cwd: env.HOME, title: 'Cached' });
   assert.equal(parent.cacheRetention, 'long');
   assert.equal(json(parent.id, 'meta').cacheRetention, 'long');
   const child = await createSession({}, parent);
@@ -281,7 +274,7 @@ test('message_end commits full tool data and replays under a single role baselin
 });
 test('thinking text and signatures replay on the next turn and after restart', async (t) => {
   const { ok, messages } = localHome(t);
-  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const id = ok(['new', '--model', 'faux/faux-1', '--title', 'Thinking']).trim();
   const thought = { ...fauxThinking('private thought'), thinkingSignature: 'thought-signature' };
   const calls = script(faux, () =>
     fauxAssistantMessage(

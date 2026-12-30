@@ -58,7 +58,7 @@ test('ls orders status and event activity, shows one line of the first committed
   assert.deepEqual(readFileSync(history), torn);
   const prompt = ` \x1b[31mHello\x1b[0m\x07\u202e\n\r\t  world\u2028${'😀'.repeat(90)}`;
   writeFileSync(history, `${user(prompt)}\n${user('later')}\n`);
-  assert.equal(ok(['ls']), `${other}${worker}Hello world ${'😀'.repeat(68)}\n`);
+  assert.equal(ok(['ls']), `${other}${worker}Hello world ${'😀'.repeat(67)}…\n`);
   ok(['clear', first]);
   const cleared = ok(['ls']).split('\n')[0].split('\t');
   assert.equal(cleared[0], first);
@@ -459,7 +459,7 @@ test('ls --active includes active sessions and only the latest root by subtree a
   if (terminal.error) throw terminal.error;
   assert.equal(terminal.status, 0, terminal.stderr || terminal.stdout);
   const rows = terminal.stdout.replace(/\r\n/g, '\n').trimEnd().split('\n');
-  assert.match(rows[0], /^id\s+agent\s+state\s+age\s+cwd\s+prompt$/);
+  assert.match(rows[0], /^id\s+agent\s+state\s+age\s+cwd\s+title$/);
   assert.deepEqual(
     rows.slice(1).map((row) => /[0-9a-f-]{36}/.exec(row)?.[0]),
     [running.id, waiting.id, pendingWorker.id],
@@ -526,7 +526,7 @@ test('ls renders a terminal tree ordered by newest subtree activity and keeps pi
   ]);
   function shape(text: string) {
     const [header, ...rows] = text.split('\n');
-    assert.match(header, /^id\s+agent\s+state\s+age\s+cwd\s+prompt$/);
+    assert.match(header, /^id\s+agent\s+state\s+age\s+cwd\s+title$/);
     return rows.map((line) => {
       const match = /^([│├└─ ]*)([0-9a-f-]{36})\s/.exec(line);
       assert.ok(match, line);

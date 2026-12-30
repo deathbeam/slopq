@@ -22,6 +22,7 @@ import {
   localHome,
   until,
   wrapFlock,
+  writeAgent,
 } from '../../../../test/support/home.ts';
 import { lines, usage } from '../../../../test/support/transcript-fixture.ts';
 import { createSession, type SessionState } from '../../../cli/src/session.ts';
@@ -667,6 +668,23 @@ test('PTY footer finishes a slow check during continuous transcript appends', as
     await appender;
     for (const release of releases) release();
   }
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY footer follows model and agent edits', async (t) => {
+  const h = home(t);
+  const { env, ok } = h;
+  h.fake();
+  writeAgent(env.HOME, 'two', '---\ntools: []\n---\nTwo.');
+  const id = ok(['new', '--model', 'faux/faux-1', '--title', 'Editable']).trim();
+  const screen = tty(t, env, id);
+  await until(() => plain(screen.text()).includes('default · faux/faux-1'));
+  screen.type('/edit --model faux/faux-2:high\r');
+  await until(() => plain(screen.text()).includes('default · faux/faux-2:high'));
+  screen.type('/edit --agent two\r');
+  await until(() => plain(screen.text()).includes('two · faux/faux-2:high'));
+  assert.equal(JSON.parse(readFileSync(h.path(id, 'meta.json'), 'utf8')).agent, 'two');
   screen.type('\x03');
   await screen.done();
 });

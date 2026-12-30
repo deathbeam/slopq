@@ -11,12 +11,12 @@ import { oneLine, sanitizeText } from './text.ts';
 const rank: Record<SearchMatch, number> = { folder: 0, title: 0, user: 1, answer: 2 };
 const toolResultPrefix = Buffer.from('{"role":"toolResult"');
 
-/** Where `slopq.search` matched a session, in ranking order: folder or title, then user messages, then answers. */
+/** Where `slopq.search` matched a session, in ranking order: folder or title, then user messages, then answers. `title` is the session title, or the first prompt when untitled. */
 export type SearchMatch = 'folder' | 'title' | 'user' | 'answer';
 
 /**
  * One session matched by `slopq.search`, with the same fields as an `slopq ls` row. Results are ranked by
- * `match`: folder or title (the first prompt, including a worker's first task), then user messages, then
+ * `match`: folder or title (the session title, or the first prompt when untitled), then user messages, then
  * answers (including messages with a `sender`); newer `activity` first within a group. `excerpt` is a
  * cleaned single-line snippet around the match in the highest-ranked matching group.
  */
@@ -91,7 +91,8 @@ export async function searchSessions(
   for (const summary of summaries) {
     options.signal?.throwIfAborted();
     const folder = excerpt(summary.cwd, regex);
-    const title = folder === undefined ? excerpt(summary.prompt, regex) : undefined;
+    const title =
+      folder === undefined ? excerpt(summary.title ?? summary.prompt, regex) : undefined;
     let result: SearchResult | undefined;
     if (folder !== undefined) result = { ...summary, match: 'folder', excerpt: folder };
     else if (title !== undefined) result = { ...summary, match: 'title', excerpt: title };

@@ -12,6 +12,12 @@ export function stateView(state) {
   return STATE_TABLE[state] ?? { marker: 'pending', label: state, tone: 'neutral' };
 }
 
+export function reasonView(reason) {
+  if (!reason || reason === 'stop') return undefined;
+  if (reason === 'error') return { marker: 'failed', label: 'failed', tone: 'error' };
+  return { marker: 'stop', label: reason, tone: 'waiting' };
+}
+
 export const recentWindowMs = 7 * 24 * 60 * 60 * 1000;
 const projectSessionLimit = 5;
 const activeStates = new Set(['running', 'waiting', 'pending']);
@@ -90,6 +96,12 @@ function orderIds(previous, known, groupKey, items, compare, idOf) {
   return ordered;
 }
 
+export function sessionName(session) {
+  const value =
+    typeof session.title === 'string' && session.title.trim() ? session.title : session.prompt;
+  return typeof value === 'string' ? value.trim() : '';
+}
+
 export function ancestorIds(byId, id) {
   const ids = [];
   const seen = new Set();
@@ -143,8 +155,7 @@ export function buildSidebar(
       parents.add(session.parentId);
   }
   const list = all.filter((session) => {
-    if ((typeof session.prompt === 'string' && session.prompt.trim()) || session.id === selectedId)
-      return true;
+    if (sessionName(session) || session.id === selectedId) return true;
     if (session.state && session.state !== 'idle') return true;
     return parents.has(session.id);
   });

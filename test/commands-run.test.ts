@@ -194,6 +194,7 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
     'attach',
     'interrupt',
     'clear',
+    'edit',
     'compact',
     'login',
     'logout',
@@ -277,6 +278,7 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
     'search',
     'interrupt',
     'clear',
+    'edit',
     'messages',
     'events',
   ]);
@@ -369,7 +371,7 @@ test('only human-facing terminal output strips control characters', async (t) =>
   assert.equal(ok(['ls']).replace(/\t\d+s\t/, '\t'), `${id}\tdefault\tidle\t${cwd}\t\n`);
   assert.match(
     tty('ls').replace(/ {2}\d+s {2}/, '  AGE  '),
-    new RegExp(`^id +agent +state +age +cwd +prompt\r\n${id} +default +idle +AGE +~/hello\r\n$`),
+    new RegExp(`^id +agent +state +age +cwd +title\r\n${id} +default +idle +AGE +~/hello\r\n$`),
   );
   const event = JSON.stringify({ seq: 1, type: 'user', text: raw });
   writeFileSync(path(id, 'events.jsonl'), `${event}\n`);

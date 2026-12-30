@@ -172,6 +172,23 @@ test('missing cwd, model and runner startup failures are visible and release own
   assert.match(s.ok(['ls']), new RegExp(`^${bad}\\tdefault\\terror\\t`, 'm'));
 });
 
+test('a metadata change that breaks the agent during the last run leaves the session idle', async (t) => {
+  const s = session(t);
+  s.hold('tool');
+  t.after(() => rmSync(s.file('tool'), { force: true }));
+  s.send('tool');
+  await s.wait('tool-ready');
+  const meta = JSON.parse(readFileSync(s.path('meta.json'), 'utf8'));
+  writeFileSync(s.path('meta.json'), JSON.stringify({ ...meta, model: 'faux/missing' }));
+  s.release('tool');
+  await until(() => s.unlocked(s.id) && s.status().state !== 'running');
+  assert.deepEqual(s.status(), { state: 'idle' });
+  assert.equal(
+    s.events().some((event) => event.type === 'error'),
+    false,
+  );
+});
+
 test('background retry diagnostics sanitize non-TTY runner.log output', async (t) => {
   const s = session(t);
   s.settings({ retry: { maxRetries: 1, baseDelayMs: 0, maxDelayMs: 0 } });

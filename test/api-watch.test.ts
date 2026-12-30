@@ -17,7 +17,8 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { createSlopq, type Slopq, type SessionUpdate } from '../packages/cli/src/api.ts';
+import { createSlopq, type Slopq } from '../packages/cli/src/api.ts';
+import type { SessionUpdate } from '../packages/cli/src/session.ts';
 import { createSession, loadSession, type SessionMessage } from '../packages/cli/src/session.ts';
 import { holdRunnerLock, localHome, until, wrapFlock } from './support/home.ts';
 import {

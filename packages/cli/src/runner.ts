@@ -13,6 +13,7 @@ import {
 import { open, readdir, stat } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
 
 import type { AgentEvent, AgentMessage, AgentToolResult } from '@earendil-works/pi-agent-core';
 import type { AssistantMessage, ImageContent } from '@earendil-works/pi-ai';
@@ -364,16 +365,20 @@ async function drain(session: Session, dir: string) {
     }
   }
   let contextWindow: number | undefined;
-  const agent = await createAgent(
-    session,
-    runtime,
-    onEvent,
-    (window) => {
-      contextWindow = Number.isFinite(window) ? window : undefined;
-    },
-    undefined,
-    (notice) => emit({ type: 'notice', ...notice }),
-  );
+  function createRunnerAgent(target: Session) {
+    return createAgent(
+      target,
+      runtime,
+      onEvent,
+      (window) => {
+        contextWindow = Number.isFinite(window) ? window : undefined;
+      },
+      undefined,
+      (notice) => emit({ type: 'notice', ...notice }),
+    );
+  }
+  let agent = await createRunnerAgent(session);
+  let loaded = session;
   function path(id: string) {
     return join(dir, 'inbox', id);
   }
@@ -471,6 +476,11 @@ async function drain(session: Session, dir: string) {
     const pending = inbox(dir);
     const [first] = pending;
     if (!first) break;
+    const latest = loadSession(session.id);
+    if (!isDeepStrictEqual(latest, loaded)) {
+      agent = await createRunnerAgent(latest);
+      loaded = latest;
+    }
     const runId = randomUUID();
     const cancel = join(dir, `interrupt-${runId}`);
     const queued = new Set(pending);
@@ -756,7 +766,8 @@ export async function listSessions(
         events.mtimeMs,
         pending ? (await stat(join(dir, 'inbox'))).mtimeMs : 0,
       );
-      if (events.size !== 0 || pending || state !== 'idle') activities.set(id, activity);
+      if (events.size !== 0 || pending || state !== 'idle' || session.title !== undefined)
+        activities.set(id, activity);
     } catch (error) {
       if (!isMissing(error)) throw error;
       continue;
@@ -773,7 +784,7 @@ export async function listSessions(
   const ordered = dateFiltered ? rows.toReversed() : rows;
   for (const row of ordered) {
     const { session, state } = row;
-    const { id, agent, cwd } = session;
+    const { id, agent, model, cwd, title } = session;
     if (dateFiltered) {
       if (session.parentId !== undefined && ids.has(session.parentId)) {
         const inherited = newest.get(session.parentId);
@@ -796,10 +807,12 @@ export async function listSessions(
         id,
         ...(session.parentId === undefined ? {} : { parentId: session.parentId }),
         agent,
+        model,
         cwd,
         activity,
         state,
         prompt,
+        ...(title === undefined ? {} : { title }),
       });
     } catch (error) {
       if (!isMissing(error)) throw error;

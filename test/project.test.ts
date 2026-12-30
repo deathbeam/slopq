@@ -760,6 +760,7 @@ test('agent metadata validates optional matching name and nonempty description w
     ['blank', '---\ndescription: "  "\n---\nPrompt', /description must be nonempty/],
     ['null', '---\ndescription:\n---\nPrompt', /description must be nonempty/],
     ['list', '---\ndescription: [a]\n---\nPrompt', /description must be nonempty/],
+    ['model-list', '---\nmodel: [a]\n---\nPrompt', /Invalid model/],
   ] as const) {
     writeFileSync(join(agentDir, `${agent}.md`), source);
     const result = cli(['new', '--agent', agent, '--model', 'faux/faux-1']);

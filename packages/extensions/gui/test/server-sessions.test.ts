@@ -5,10 +5,17 @@ import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { openStream, request, startGui, writePrompt } from '../../../../test/support/gui.ts';
-import { holdRunnerLock, localHome, until } from '../../../../test/support/home.ts';
+import { holdRunnerLock, localHome, until, writeAgent } from '../../../../test/support/home.ts';
 import { sessionDir, writeJsonAtomic } from '../../../cli/src/session.ts';
 
-type RowUpdate = { id: string; state: string; prompt: string };
+type RowUpdate = {
+  id: string;
+  state: string;
+  prompt: string;
+  title?: string;
+  agent?: string;
+  model?: string;
+};
 
 function rowsFrom(message: unknown): RowUpdate[] {
   const update = message as { type?: string; upsert?: RowUpdate[] };
@@ -68,7 +75,7 @@ test('session list is trimmed, shared and silent when unchanged', async (t) => {
   assert.equal(row.cwd, h.env.HOME);
   assert.equal(typeof row.activity, 'number');
   assert.equal(typeof row.prompt, 'string');
-  assert.ok((row.prompt as string).length <= 200);
+  assert.ok((row.prompt as string).length <= 640);
   assert.ok((row.prompt as string).startsWith('A very long prompt'));
   assert.deepEqual(Object.keys(row).sort(), [
     'activity',
@@ -78,10 +85,8 @@ test('session list is trimmed, shared and silent when unchanged', async (t) => {
     'model',
     'prompt',
     'state',
-    'thinking',
   ]);
   assert.equal(row.model, 'faux/faux-1');
-  assert.equal(row.thinking, 'off');
 
   // Two clients share the same session stream and snapshot.
   const one = await openStream(gui.port, `/api/sessions/stream?token=${gui.token}`);
@@ -249,6 +254,48 @@ test('idle refreshes skip slopq.ls while nothing changed', async (t) => {
     replaceStatus(h, id, { state: 'error', message: 'failed' });
     await hasRow(stream, id, (row) => row.state === 'error');
     assert.ok(readFileSync(log, 'utf8').length > before);
+  } finally {
+    stream.close();
+  }
+});
+
+test('editing a session title reaches connected GUI clients through the session stream', async (t) => {
+  const h = localHome(t);
+  h.fake();
+  const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
+  h.markUsed(id);
+  writePrompt(h, id, 'first prompt');
+  const stream = await connected(t, h);
+  try {
+    await until(() => stream.messages.length >= 1);
+    h.ok(['edit', id, '--title', 'Readable name']);
+    await hasRow(stream, id, (row) => row.title === 'Readable name', 5000);
+    h.ok(['edit', id, '--title', 'Second name']);
+    await hasRow(stream, id, (row) => row.title === 'Second name', 5000);
+  } finally {
+    stream.close();
+  }
+});
+
+test('editing a session model and agent reaches connected GUI clients', async (t) => {
+  const h = localHome(t);
+  h.fake();
+  writeAgent(h.env.HOME, 'two', '---\ntools: []\n---\nTwo.');
+  const id = h.ok(['new', '--model', 'faux/faux-1', '--title', 'Editable']).trim();
+  h.markUsed(id);
+  writePrompt(h, id, 'first prompt');
+  const stream = await connected(t, h);
+  try {
+    await until(() => stream.messages.length >= 1);
+    h.ok(['edit', id, '--model', 'faux/faux-2:high']);
+    await hasRow(stream, id, (row) => row.model === 'faux/faux-2:high', 5000);
+    h.ok(['edit', id, '--agent', 'two']);
+    await hasRow(
+      stream,
+      id,
+      (row) => row.agent === 'two' && row.model === 'faux/faux-2:high',
+      5000,
+    );
   } finally {
     stream.close();
   }

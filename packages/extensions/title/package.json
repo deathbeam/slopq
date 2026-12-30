@@ -1,0 +1,38 @@
+{
+  "name": "@slopq/title",
+  "version": "0.0.1",
+  "description": "Automatic titles for untitled top-level sessions after the first answer",
+  "keywords": [
+    "slopq-package"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/deathbeam/slopq.git",
+    "directory": "packages/extensions/title"
+  },
+  "files": [
+    "extensions",
+    "README.md",
+    "LICENSE"
+  ],
+  "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@slopq/cli": "*"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-ai": {
+      "optional": true
+    },
+    "@slopq/cli": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24.3.0"
+  }
+}

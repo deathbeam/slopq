@@ -15,7 +15,6 @@ import type {
   AssistantMessage,
   CacheRetention,
   ImageContent,
-  ModelThinkingLevel,
   StopReason,
   TextContent,
   ToolResultMessage,
@@ -25,6 +24,7 @@ import type {
 import { MODEL_THINKING_LEVELS } from '@earendil-works/pi-ai/providers/model-schema';
 
 import { isMissing, requireDirectory, stateDir } from './config.ts';
+import { withDirLock } from './lock.ts';
 import { readAgent } from './project.ts';
 
 const memory = new Map<string | undefined, Map<string, unknown>>();
@@ -39,10 +39,19 @@ export interface SessionOptions {
   cwd?: string;
 }
 
+export interface NewSessionOptions extends SessionOptions {
+  title?: string;
+}
+
+export interface EditSessionOptions {
+  title?: string;
+  model?: string;
+  agent?: string;
+}
+
 export interface SessionConfig {
   agent: string;
   model: string;
-  thinking: ModelThinkingLevel;
   cacheRetention?: CacheRetention;
   tools: string[];
   systemPrompt: string;
@@ -51,6 +60,7 @@ export interface SessionConfig {
 
 export interface SessionMeta extends SessionConfig {
   parentId?: string;
+  title?: string;
 }
 
 /**
@@ -83,10 +93,12 @@ export interface SessionSummary {
   id: string;
   parentId?: string;
   agent: string;
+  model: string;
   cwd: string;
   activity: number;
   state: SessionState;
   prompt: string;
+  title?: string;
 }
 
 /** A message sender: without `reason` it is the parent session; with `reason` it is a worker report. */
@@ -151,6 +163,39 @@ export type EventInput =
 /** An event saved in events.jsonl. `time` is Unix time in milliseconds when it was written; old logs omit it. */
 export type SessionEvent = { seq: number; time?: number } & EventInput;
 
+/**
+ * One update from `slopq.watch`, which replays the session log from the start and follows it live.
+ *
+ * - `event` and `message` are yielded in their log's file order. Before a batch of messages, events
+ *   already written to the event log are yielded first, so events that explain a message precede it.
+ *   After a `clear` event, no message from before the clear is yielded, and messages restart from the new log.
+ * - Messages inline image data like `messages()` does; a stored image whose file is missing becomes an
+ *   `[image no longer available]` text block.
+ * - `state`, `queued` and `live` are yielded only when they change, not from every poll. `state` is
+ *   yielded only at the end of a complete pass over events, messages, queued prompts and live blocks; a
+ *   pass that sees a `clear` starts over before yielding state; a `clear` or `run_start` forgets the
+ *   known state and starts a new state read immediately. `state` comes from the nonblocking session
+ *   state read in the background, so watching never blocks a runner and a slow state read never delays
+ *   events; if that read fails, `state` falls back to the session's status file. `queued` is the
+ *   full current list of uncommitted prompts in inbox order, each with its request `id` (the ID `send`
+ *   returns), raw `text`
+ *   and optional `sender`; `live` is the non-empty thinking and text blocks `{ id, text }` of the
+ *   assistant message being written, empty when idle. Block ids match `thinking_start`, `text_start`
+ *   and the saved message.
+ * - The iterator ends normally when the session is deleted, when a watched session file (event log, message
+ *   log, inbox or status) is missing (`ENOENT`), or when `signal` aborts, matching `events({ follow })`.
+ *   It rejects for an unknown session or one outside the client's parent scope. Breaking out of the loop
+ *   closes its file watchers and cancels its reads and timers. A caller iterating by hand must cancel a
+ *   pending `next()` with `signal`; `return()` cannot settle it while it waits (normal async generator
+ *   behavior), and `for await` does not wait that way.
+ */
+export type SessionUpdate =
+  | { type: 'event'; event: SessionEvent }
+  | { type: 'message'; message: SessionMessage }
+  | { type: 'state'; state: SessionState }
+  | { type: 'queued'; prompts: { id: string; text: string; sender?: Sender }[] }
+  | { type: 'live'; blocks: { id: string; text: string }[] };
+
 function parseSession(data: string, id: string, parentId?: string): Session {
   const meta: SessionMeta = JSON.parse(data);
   if (parentId && meta.parentId !== parentId)
@@ -161,6 +206,34 @@ function parseSession(data: string, id: string, parentId?: string): Session {
 function sessionError(error: unknown, id: string): never {
   if (isMissing(error)) throw unknownSession(id);
   throw error;
+}
+
+async function updateSessionMeta(id: string, update: (meta: SessionMeta) => void) {
+  const dir = sessionDir(id);
+  try {
+    // Use the directory gate, not the runner's owner lock, so a running session stays editable.
+    await withDirLock(dir, async () => {
+      const meta: SessionMeta = JSON.parse(readFileSync(join(dir, 'meta.json'), 'utf8'));
+      update(meta);
+      writeJsonAtomic(dir, 'meta.json', meta);
+    });
+  } catch (error) {
+    sessionError(error, id);
+  }
+}
+
+async function validateModel(reference: string) {
+  const { model } = parseModel(reference);
+  const { getRuntime } = await import('./extensions.ts');
+  const { loadCachedModels } = await import('./models.ts');
+  const runtime = await getRuntime();
+  if (runtime.errors[0]) throw runtime.errors[0];
+  const slash = model.indexOf('/');
+  const provider = model.slice(0, slash);
+  if (!runtime.registry.getProvider(provider)) throw new Error(`Unknown model: ${reference}`);
+  await loadCachedModels(runtime.registry);
+  if (!runtime.registry.getModel(provider, model.slice(slash + 1)))
+    throw new Error(`Unknown model: ${reference}`);
 }
 
 export function parseInboxRequest(value: unknown): InboxRequest {
@@ -233,20 +306,16 @@ export async function sessionConfig(
   const parsed = readAgent(agent, cwd);
   const { model: agentModel, cacheRetention, systemPrompt } = parsed;
   const reference = options.model === undefined ? agentModel : options.model;
-  const selected =
-    reference === undefined
-      ? parent && { model: parent.model, thinking: parent.thinking }
-      : parseModel(reference);
-  if (!selected)
+  const model = reference === undefined ? parent?.model : reference;
+  if (model === undefined)
     throw new Error('Select a model with --model provider/model or configure the agent');
-  const { model, thinking = 'off' } = selected;
+  parseModel(model);
   const { composeSystemPrompt, getRuntime } = await import('./extensions.ts');
   runtime ??= await getRuntime();
   const tools = [...parsed.agent.tools];
   return {
     agent,
     model,
-    thinking,
     ...(cacheRetention === undefined ? {} : { cacheRetention }),
     tools,
     systemPrompt: await composeSystemPrompt(parsed.agent, systemPrompt, cwd, parentId, runtime),
@@ -273,6 +342,48 @@ export function writeJsonAtomic(dir: string, name: string, value: unknown) {
   const tmp = join(dir, `.${randomUUID()}`);
   writeFileSync(tmp, data, { mode: 0o600 });
   renameSync(tmp, join(dir, name));
+}
+
+export function normalizeTitle(title: unknown) {
+  if (typeof title !== 'string') throw new TypeError('Expected title text');
+  const text = title.replace(/\s+/g, ' ').trim();
+  if (!text) throw new Error('Title must not be blank');
+  return text;
+}
+
+export async function editSession(id: string, options: EditSessionOptions = {}) {
+  if (options.title === undefined && options.model === undefined && options.agent === undefined)
+    throw new Error(
+      'No edit options given; available: --title <title>, --model <provider/model[:thinking]>, --agent <name>',
+    );
+  const title = options.title === undefined ? undefined : normalizeTitle(options.title);
+  if (options.model !== undefined) await validateModel(options.model);
+  let config: SessionConfig | undefined;
+  if (options.agent !== undefined) {
+    const existing = loadSession(id);
+    config = await sessionConfig(
+      { agent: options.agent, model: options.model ?? existing.model },
+      existing,
+      existing.parentId,
+    );
+  }
+  await updateSessionMeta(id, (meta) => {
+    if (title !== undefined) meta.title = title;
+    if (options.model !== undefined) meta.model = options.model;
+    if (config !== undefined) {
+      meta.agent = config.agent;
+      meta.tools = config.tools;
+      meta.systemPrompt = config.systemPrompt;
+      if (config.cacheRetention === undefined) delete meta.cacheRetention;
+      else meta.cacheRetention = config.cacheRetention;
+    }
+  });
+}
+
+export async function clearSessionTitle(id: string) {
+  await updateSessionMeta(id, (meta) => {
+    delete meta.title;
+  });
 }
 
 /**
@@ -322,12 +433,14 @@ export function clearSessionData(sessionId: string) {
 }
 
 export async function createSession(
-  options?: SessionOptions,
+  options?: NewSessionOptions,
   parent?: Session,
   runtime?: Awaited<ReturnType<typeof import('./extensions.ts').createRuntime>>,
 ): Promise<Session> {
+  const title = options?.title === undefined ? undefined : normalizeTitle(options.title);
   const config: SessionMeta = await sessionConfig(options, parent, parent?.id, runtime);
   if (parent) config.parentId = parent.id;
+  if (title !== undefined) config.title = title;
   const id = randomUUID();
   if (parent) {
     const workers = join(sessionDir(parent.id), 'workers');

@@ -34,7 +34,7 @@ needs node `^22.19.0 || >=24.3.0`, bash, and flock.
 
 ```sh
 npm install -g @slopq/cli
-slopq install @slopq/{bash,combo,compaction,environment,gui,instructions,plan,skills,tui,usage,web,worker}
+slopq install @slopq/{bash,combo,compaction,environment,gui,instructions,plan,skills,title,tui,usage,web,worker}
 ```
 
 see [packages](#packages) for the full list.
@@ -77,6 +77,43 @@ put that to `settings.json` and then `slopq login anthropic`. the `combo` settin
 
 `retry` in `settings.json` controls retries of failed model calls: `maxRetries` (3) retries after the first attempt, `baseDelayMs` (2000) starts the backoff, which doubles after each retry, and `maxDelayMs` (60000) caps the backoff.
 
+## use
+
+start a chat:
+
+```sh
+slopq attach "$(slopq new --agent orchestrator)"   # in the terminal
+slopq gui "$(slopq new --agent orchestrator)"      # in the browser
+```
+
+type a message to start. you can send more while the agent works, or close the chat and let it keep going. `/help` in `slopq attach` lists the chat commands.
+
+come back later:
+
+```sh
+slopq ls                    # list sessions
+slopq search 'login bug'    # find one by its text
+slopq attach                # continue the last chat in this directory
+slopq gui                   # open the newest session
+```
+
+work with a session without opening it:
+
+```sh
+slopq send "$id" 'also update the docs'
+slopq send "$id" --image shot.png 'what is wrong here?'
+slopq interrupt "$id"
+slopq edit "$id" --title 'release check' --model combo/strong:high
+```
+
+ask once, without a session:
+
+```sh
+slopq run --agent worker 'explain this project'
+```
+
+`slopq --help` lists everything, and `slopq <command> --help` explains one command.
+
 ## packages
 
 `slopq install <package>` adds packages to `~/.config/slopq/packages`, and `slopq uninstall <package>` removes them.
@@ -93,20 +130,11 @@ put that to `settings.json` and then `slopq login anthropic`. the `combo` settin
 - `@slopq/opencode` - live models and free model support for the built-in `opencode` provider
 - `@slopq/plan` - `plan`, `plan_task`, `plan_update`, `plan_get` and `plan_list` tools, and the `plans` command
 - `@slopq/skills` - skills system prompt section, the `skills` command and a bundled `slopq` skill
+- `@slopq/title` - automatic titles after the first answer in untitled top-level sessions, with settings under `title`
 - `@slopq/tui` - `attach` command and terminal UI for viewing and steering a session
 - `@slopq/usage` - `usage` command for per-model tokens and cost, and cache miss notices
 - `@slopq/web` - `web_search` and `web_fetch` tools
 - `@slopq/worker` - `worker`, `worker_list`, `worker_cancel`, `worker_apply` and `worker_discard` tools, and the available-agents section in the system prompt
-
-## use
-
-`slopq send <id> --image shot.png "what is wrong here?"` attaches an image to a prompt, and Ctrl+V in `slopq attach` pastes an image or text from the clipboard.
-
-In `slopq attach`, `/help` lists commands.
-
-`slopq events "$id"` and `slopq messages "$id"` print the event and message logs as raw NDJSON. Both accept `--follow` to keep reading.
-
-`slopq --help` lists everything else, and `slopq <command> --help` explains it.
 
 ## recipes
 
@@ -121,12 +149,6 @@ sqn() {
 
 sqn         # start with the orchestrator
 sqn worker  # start with another agent
-```
-
-continue the last used session in this directory:
-
-```sh
-slopq attach
 ```
 
 pick from the sessions that need attention:

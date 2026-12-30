@@ -3,6 +3,8 @@ import { stripVTControlCharacters } from 'node:util';
 
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 
+import { shortenText } from './transcript.ts';
+
 // Even an escape sequence split across deltas must not reach the terminal.
 export function sanitizeText(text: string) {
   return stripVTControlCharacters(text).replace(
@@ -45,11 +47,6 @@ export function table(columns: readonly string[], rows: readonly (readonly strin
   );
 }
 
-export function sessionSubject(prompt: string) {
-  return (
-    sanitizeText(oneLine(prompt))
-      .trim()
-      .replace(/\s+/gu, ' ')
-      .match(/^.{0,80}/u)?.[0] ?? ''
-  );
+export function sessionSubject(prompt: string, max = 80) {
+  return shortenText(sanitizeText(oneLine(prompt)).trim().replace(/\s+/gu, ' '), max);
 }

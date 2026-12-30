@@ -16,7 +16,7 @@ import {
   type Transcript,
 } from '@slopq/cli/transcript';
 
-import type { SessionUpdate } from '../packages/cli/src/api.ts';
+import type { SessionUpdate } from '../packages/cli/src/session.ts';
 import type { Sender, SessionEvent, SessionMessage } from '../packages/cli/src/session.ts';
 import { localHome, until, writeAgent } from './support/home.ts';
 import { usage } from './support/transcript-fixture.ts';
@@ -2112,4 +2112,52 @@ test('clear resets user requests before a later event fills them', () => {
   ]);
   const last = cleared.items.at(-1);
   assert.equal(last?.kind === 'user' ? last.images : null, undefined);
+});
+
+test('tool row preview puts a description first and keeps the other arguments', () => {
+  const state = createTranscript();
+  apply(
+    state,
+    assistant('m1', [
+      call('described', 'bash', { command: 'npm test', description: 'Run the tests' }),
+      call('empty', 'bash', { command: 'npm test', description: '  ' }),
+      call('missing', 'bash', { command: 'npm test' }),
+      call('null', 'bash', { command: 'npm test', description: null }),
+    ]),
+  );
+  const tools = rows(state.items);
+  assert.deepEqual(
+    tools.map((tool) => tool.preview),
+    ['Run the tests · npm test', 'npm test', 'npm test', 'npm test'],
+  );
+  assert.deepEqual(tools[0]!.body?.args, [
+    { key: 'command', text: 'npm test', format: 'text' },
+    { key: 'description', text: 'Run the tests', format: 'text' },
+  ]);
+});
+
+test('tool row preview and thinking preview cut at 640 code points with an ellipsis', () => {
+  function preview(command: string) {
+    const state = createTranscript();
+    apply(state, assistant('m1', [call('t', 'bash', { command })]));
+    return rows(state.items)[0]!.preview;
+  }
+  assert.equal(preview('a'.repeat(640)), 'a'.repeat(640));
+  assert.equal(preview('a'.repeat(641)), `${'a'.repeat(639)}…`);
+  const emoji = preview(`${'a'.repeat(638)}😀zz`);
+  assert.equal(emoji, `${'a'.repeat(638)}😀…`);
+  assert.equal(Array.from(emoji).length, 640);
+  assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(emoji));
+
+  function thought(value: string) {
+    const state = createTranscript();
+    apply(state, event({ type: 'thinking_start', id: 'm1:0' }), {
+      type: 'live',
+      blocks: [{ id: 'm1:0', text: value }],
+    });
+    return rows(state.items)[0]!.preview;
+  }
+  assert.equal(thought('t'.repeat(640)), 't'.repeat(640));
+  assert.equal(thought('t'.repeat(641)), `${'t'.repeat(639)}…`);
+  assert.equal(thought(`${'a'.repeat(638)}😀zz`), `${'a'.repeat(638)}😀…`);
 });

@@ -3,7 +3,8 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { createSlopq, type SessionUpdate } from '../packages/cli/src/api.ts';
+import { createSlopq } from '../packages/cli/src/api.ts';
+import type { SessionUpdate } from '../packages/cli/src/session.ts';
 import type { SessionEvent, SessionMessage } from '../packages/cli/src/session.ts';
 import { createTranscript, type RowItem } from '../packages/cli/src/transcript.ts';
 import { localHome, until } from './support/home.ts';

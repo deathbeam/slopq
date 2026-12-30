@@ -5,7 +5,14 @@ import { copyFile, lstat, mkdir, realpath, rm, writeFile } from 'node:fs/promise
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 
-import { type AgentInfo, type ExtensionAPI, sessionSubject, slopq, withFileLock } from '@slopq/cli';
+import {
+  type AgentInfo,
+  type ExtensionAPI,
+  type SessionSummary,
+  sessionSubject,
+  slopq,
+  withFileLock,
+} from '@slopq/cli';
 import type { ExtensionContext } from '@slopq/cli';
 
 const workerPrompt =
@@ -31,6 +38,7 @@ const idParameters = {
 
 interface WorkerArgs {
   task: string;
+  description: string;
   agent?: string;
   id?: string;
   model?: string;
@@ -45,6 +53,13 @@ type GitOptions = {
   indexFile?: string;
   allowCode?: number;
 };
+
+function prepareWorkerArgs(args: unknown): WorkerArgs {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return args as WorkerArgs;
+  const params = { ...(args as Record<string, unknown>) };
+  if (typeof params.description !== 'string') params.description = '';
+  return params as unknown as WorkerArgs;
+}
 
 function describeAgents(agent: string, agents: readonly AgentInfo[]) {
   const available = agents.filter((entry) => entry.id !== agent && entry.description);
@@ -107,6 +122,41 @@ async function findCopy(path: string) {
       } catch {}
     if (dirname(dir) === dir) return undefined;
   }
+}
+
+async function treeRoot(path: string) {
+  const cwd = await realpath(path).catch(() => resolve(path));
+  try {
+    const root = (await git(['rev-parse', '--show-toplevel'], { cwd })).trim();
+    return await realpath(root).catch(() => root);
+  } catch {
+    return cwd;
+  }
+}
+
+async function activeSessionsInTree(cwd: string, sessionId?: string, signal?: AbortSignal) {
+  const rows = await slopq.ls({ state: ['running', 'pending'], signal });
+  const active =
+    sessionId === undefined
+      ? rows
+      : rows.filter((row) => row.id !== sessionId && row.parentId !== sessionId);
+  if (!active.length) return [];
+  const root = await treeRoot(cwd);
+  const shared: SessionSummary[] = [];
+  for (const row of active) {
+    if ((await treeRoot(row.cwd)) === root) shared.push(row);
+  }
+  return shared;
+}
+
+function sharedTreeText(rows: readonly SessionSummary[]) {
+  return [
+    'Other sessions are active in this tree:',
+    ...rows.map(
+      ({ agent, state, title, prompt }) =>
+        `- ${agent} ${state} ${JSON.stringify(sessionSubject(title ?? prompt))}`,
+    ),
+  ].join('\n');
 }
 
 async function withCopy<T>(
@@ -265,6 +315,10 @@ export default function register(api: ExtensionAPI) {
       type: 'object',
       properties: {
         task: { type: 'string', pattern: '\\S' },
+        description: {
+          type: 'string',
+          description: "Say what the job is in 3 to 8 plain words, in the user's language.",
+        },
         agent: { type: 'string' },
         id: { type: 'string' },
         model: { type: 'string' },
@@ -272,16 +326,17 @@ export default function register(api: ExtensionAPI) {
         isolated: {
           type: 'boolean',
           description:
-            'Give the worker its own clone, with uncommitted changes but without ignored files. Use for parallel edits to the same files, or tests that need a stable tree.',
+            'Give the worker its own clone, with uncommitted changes but without ignored files. Use for parallel edits to the same files, or tests that need a stable tree. When another session is active in the same tree, starting without isolated fails. Pass isolated: false to share the tree.',
         },
       },
-      required: ['task'],
+      required: ['task', 'description'],
       additionalProperties: false,
     },
+    prepareArguments: prepareWorkerArgs,
     async execute(
       _toolCallId,
-      { task, agent, id: workerId, model, cwd: requestedCwd, isolated },
-      _signal,
+      { task, description, agent, id: workerId, model, cwd: requestedCwd, isolated },
+      signal,
       _onUpdate,
       ctx,
     ) {
@@ -301,6 +356,12 @@ export default function register(api: ExtensionAPI) {
         (!candidate.description && candidate.id !== 'worker')
       )
         throw new Error(`Agent not available for delegation: ${target}`);
+      const shared =
+        isolated !== true ? await activeSessionsInTree(cwd, ctx.session.id, signal) : [];
+      if (shared.length && isolated === undefined)
+        throw new Error(
+          `${sharedTreeText(shared)}\n\nPass isolated: true for a separate clone or isolated: false to share the tree.`,
+        );
       const copy = isolated ? await createCopy(cwd) : undefined;
       let id: string;
       try {
@@ -308,13 +369,17 @@ export default function register(api: ExtensionAPI) {
           agent: target,
           model: model || undefined,
           cwd: copy?.cwd ?? cwd,
+          ...(description.trim() ? { title: description } : {}),
         });
       } catch (error) {
         if (copy) await rm(copy.copy, { recursive: true, force: true }).catch(() => {});
         throw error;
       }
       await ctx.slopq.send(id, task);
-      return { content: [{ type: 'text', text: copy ? `${id}\nclone: ${copy.copy}` : id }] };
+      const text = [id];
+      if (copy) text.push(`clone: ${copy.copy}`);
+      if (shared.length) text.push(sharedTreeText(shared));
+      return { content: [{ type: 'text', text: text.join('\n') }] };
     },
   });
 
@@ -332,7 +397,7 @@ export default function register(api: ExtensionAPI) {
           `Your changes could not be applied to the main tree:\n${outcome.conflict}\n\nFinish any merge or rebase in progress, rebase onto slopq/main, resolve the conflicts, rerun your checks and report.`,
         );
         const summary = `${outcome.conflict}\nThe main tree is unchanged. The worker is resolving this; call worker_apply again after its report.`;
-        return { content: [{ type: 'text', text: summary }] };
+        throw new Error(summary);
       }
       return { content: [{ type: 'text', text: outcome.text }] };
     },
@@ -359,19 +424,19 @@ export default function register(api: ExtensionAPI) {
   api.registerTool({
     name: 'worker_list',
     label: 'List workers',
-    description: "List this session's direct workers as compact id, agent, state and prompt rows.",
+    description: "List this session's direct workers as compact id, agent, state and title rows.",
     parameters: { type: 'object', properties: {}, additionalProperties: false },
     async execute(_toolCallId, _args, signal, _onUpdate, ctx) {
       const rows = await ctx.slopq.ls({ signal });
       const text = (
         await Promise.all(
-          rows.map(async ({ id, agent, state, prompt, cwd }) =>
+          rows.map(async ({ id, agent, state, title, prompt, cwd }) =>
             [
               id,
               agent,
               state,
               ...((await findCopy(cwd)) ? ['isolated'] : []),
-              JSON.stringify(sessionSubject(prompt)),
+              JSON.stringify(sessionSubject(title ?? prompt)),
             ].join('\t'),
           ),
         )

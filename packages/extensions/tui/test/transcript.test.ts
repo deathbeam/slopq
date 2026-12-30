@@ -906,6 +906,40 @@ test('narrow terminals keep rows within width, keep the time readable and cut wi
   assert.deepEqual(transcript.render(80), initial);
 });
 
+test('collapsed rows fill wide terminals and keep one ellipsis, the time and the arrow', () => {
+  const transcript = new Transcript();
+  const command = `echo ${'x'.repeat(700)}`;
+  replay(transcript, { type: 'tool_execution_end', toolCallId: 'call', toolName: 'bash' });
+  send(transcript, {
+    role: 'assistant',
+    content: [
+      {
+        type: 'toolCall',
+        id: 'call',
+        name: 'bash',
+        arguments: { description: 'Run the long command', command },
+      },
+    ],
+  });
+  send(transcript, {
+    role: 'toolResult',
+    toolCallId: 'call',
+    content: [{ type: 'text', text: 'ok' }],
+    durationMs: 1200,
+  });
+  const narrow = plain(lineWith(transcript, 'bash', 80));
+  const wide = plain(lineWith(transcript, 'bash', 250));
+  for (const line of [narrow, wide]) {
+    assert.ok(visibleWidth(line) <= 250);
+    assert.match(line, /1\.2s\s+▸$/);
+    assert.equal(line.match(/…/g)?.length, 1);
+    assert.doesNotMatch(line, /……/);
+  }
+  assert.ok(visibleWidth(narrow) <= 80);
+  assert.ok(wide.includes(`x`.repeat(200)));
+  assert.ok(!narrow.includes(`x`.repeat(70)));
+});
+
 test('Ctrl+O opens all rows, opens failed rows by default and closes all when all are open', () => {
   const transcript = new Transcript();
   replay(

@@ -1,7 +1,7 @@
 import { chatWindow, pageSize } from '/chat-window.js';
 import { clock } from '/clock.js';
 import { createMarkdown, renderMarkdownBlocks } from '/markdown.js';
-import { stateView } from '/sessions.js';
+import { reasonView, sessionName, stateView } from '/sessions.js';
 import {
   applySessionEvent,
   api,
@@ -133,16 +133,18 @@ function Message({ item, sessions }) {
     scrollOpenRef.current = false;
     revealOpen(ref.current, lineRef.current);
   }, [open]);
-  const clamped = long !== false && !open;
-  const reason = report && sender.reason && sender.reason !== 'stop' ? sender.reason : '';
-  const trail = long
-    ? html`<span class="row-trail"><${Icon} name="arrow" class="chevron" /></span>`
-    : null;
+  const hasText = Boolean(item.text?.trim());
+  const clamped = hasText && long !== false && !open;
+  const reason = report ? reasonView(sender.reason) : undefined;
+  const trail =
+    hasText && long
+      ? html`<span class="row-trail"><${Icon} name="arrow" class="chevron" /></span>`
+      : null;
   const content = html`<span class="sender-lead">
       ${report ? html`<${Creature} name=${name} />` : html`<${Icon} name="player" />`}
     </span>
     <span class="sender">${report ? name : 'You'}</span>
-    ${reason ? html`<${Marker} state=${reason} showLabel=${true} class="sender-reason" />` : null}
+    ${reason ? html`<${Marker} state=${sender.reason} info=${reason} showLabel=${true} class="sender-reason" />` : null}
     ${trail}`;
   const line = long
     ? html`<button
@@ -176,13 +178,17 @@ function Message({ item, sessions }) {
           : null
       }
     </div>
-    <div class=${`message-body${clamped ? ' message-clamped' : ''}`} ref=${bodyRef}>
-      ${
-        report
-          ? html`<${Markdown} text=${item.text} />`
-          : html`<div class="bubble">${item.text}</div>`
-      }
-    </div>
+    ${
+      hasText
+        ? html`<div class=${`message-body${clamped ? ' message-clamped' : ''}`} ref=${bodyRef}>
+            ${
+              report
+                ? html`<${Markdown} text=${item.text} />`
+                : html`<div class="bubble">${item.text}</div>`
+            }
+          </div>`
+        : null
+    }
     ${
       item.images?.length
         ? html`<${ImageGallery}
@@ -668,17 +674,13 @@ function Header() {
   const row = useStore(store, selectedRow);
   const streamError = useStreamError();
   const prompt = (row?.prompt || '').trim();
-  const base = prompt || 'New session';
+  const name = sessionName(row || {});
+  const base = name || 'New session';
   const title = row ? base : streamError ? 'Session unavailable' : base;
-  const hasTitle = row ? Boolean(prompt) : Boolean(streamError);
+  const hasTitle = row ? Boolean(name) : Boolean(streamError);
   const agent = row?.agent || 'default';
   const path = shortPath(row?.cwd || '');
-  const model =
-    typeof row?.model === 'string' && row.model
-      ? row.thinking && row.thinking !== 'off'
-        ? `${row.model}:${row.thinking}`
-        : row.model
-      : '';
+  const model = typeof row?.model === 'string' ? row.model : '';
   useEffect(() => {
     document.title = hasTitle ? `${title} · slopq` : 'slopq';
   }, [hasTitle, title]);
@@ -686,7 +688,7 @@ function Header() {
     <div class="topbar-inner">
       <${MenuButton} />
       <${Creature} name=${agent} class="top" />
-      <h1 id="session-title" class="session-title" title=${prompt || 'New session'}>${title}</h1>
+      <h1 id="session-title" class="session-title" title=${prompt || base}>${title}</h1>
       <span class="session-meta">
         <span class="session-agent" title=${agent}>${agent}</span>
         ${model ? html`<span class="session-model" title=${model}>${model}</span>` : null}

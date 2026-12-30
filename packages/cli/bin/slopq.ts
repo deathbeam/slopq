@@ -28,8 +28,9 @@ import {
 import { readBatches } from '../src/log.ts';
 import type { ProviderStatus } from '../src/models.ts';
 import {
+  type EditSessionOptions,
   loadSession,
-  type SessionOptions,
+  type NewSessionOptions,
   type SessionSummary,
   sessionDir,
   sessionStates,
@@ -37,7 +38,7 @@ import {
 import { displayPath, sanitizeText, sessionSubject, table } from '../src/text.ts';
 
 const activeStates = new Set(['running', 'pending', 'waiting']);
-const sessionColumns = ['id', 'agent', 'state', 'age', 'cwd', 'prompt'];
+const sessionColumns = ['id', 'agent', 'state', 'age', 'cwd', 'title'];
 const searchColumns = [...sessionColumns, 'excerpt'];
 
 type SessionFilterOptions = Omit<ListSessionsOptions, 'after' | 'before' | 'signal'> & {
@@ -93,8 +94,8 @@ function age(activity: number) {
   return `${Math.floor(seconds / 86400)}d`;
 }
 
-function sessionFields({ id, agent, state, activity, cwd, prompt }: SessionSummary) {
-  return [id, agent, state, age(activity), displayPath(cwd), sessionSubject(prompt)];
+function sessionFields({ id, agent, state, activity, cwd, title, prompt }: SessionSummary) {
+  return [id, agent, state, age(activity), displayPath(cwd), sessionSubject(title ?? prompt)];
 }
 
 function sessionRows(sessions: readonly SessionSummary[]) {
@@ -287,10 +288,11 @@ async function main() {
       .addOption(agentOption(session?.agent ?? 'default'))
       .addOption(modelOption())
       .addOption(cwdOption(context))
-      .action(async (options: SessionOptions) => {
+      .addOption(new Option('--title <title>', 'name the session'))
+      .action(async (options: NewSessionOptions) => {
         const inherited =
           session && command.getOptionValueSource('agent') === 'default'
-            ? { model: `${session.model}:${session.thinking}` }
+            ? { model: session.model }
             : {};
         const id = await context.slopq.new({
           ...inherited,
@@ -355,7 +357,7 @@ async function main() {
     command
       .helpGroup('Sessions:')
       .summary('Search sessions')
-      .description('Search sessions by folder, first prompt and message text')
+      .description('Search sessions by folder, title or first prompt, and message text')
       .argument('<text>', 'text to find, case-insensitive');
     sessionFilterOptions(command, context).action(
       async (text: string, { after, before, ...options }) => {
@@ -386,6 +388,20 @@ async function main() {
       .description('Clear session history')
       .addArgument(sessionArgument(context))
       .action((id: string) => context.slopq.clear(id, { signal: context.signal }));
+  });
+
+  builtin('edit', (command, context) => {
+    command
+      .helpGroup('Sessions:')
+      .summary('Edit a session')
+      .description(
+        'Edit session settings. Switching the agent rebuilds the tools and system prompt. It also changes what the bash sandbox allows through SLOPQ_AGENT.',
+      )
+      .addOption(new Option('--title <title>', 'set the session title'))
+      .addOption(modelOption())
+      .addOption(agentOption())
+      .addArgument(sessionArgument(context))
+      .action((id: string, options: EditSessionOptions) => context.slopq.edit(id, options));
   });
 
   for (const name of ['messages', 'events'] as const)

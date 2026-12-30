@@ -32,6 +32,13 @@ const nonInteractive = {
   npm_config_yes: 'true',
 };
 
+interface BashArgs {
+  command: string;
+  description: string;
+  images?: string[];
+  timeout?: number;
+}
+
 function readBashSettings() {
   const { bash } = readSettings();
   if (bash !== undefined && (!bash || typeof bash !== 'object' || Array.isArray(bash)))
@@ -66,8 +73,15 @@ function resolveTimeout(bash: Record<string, unknown>, timeout: number | undefin
   return timeout ?? configured ?? defaultTimeout;
 }
 
+function prepareBashArgs(args: unknown): BashArgs {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return args as BashArgs;
+  const params = { ...(args as Record<string, unknown>) };
+  if (typeof params.description !== 'string') params.description = '';
+  return params as unknown as BashArgs;
+}
+
 export default function register(api: ExtensionAPI) {
-  api.registerTool<{ command: string; images?: string[]; timeout?: number }>({
+  api.registerTool<BashArgs>({
     name: 'bash',
     label: 'Bash',
     description: 'Run a Bash command in the session directory.',
@@ -75,6 +89,11 @@ export default function register(api: ExtensionAPI) {
       type: 'object',
       properties: {
         command: { type: 'string', minLength: 1 },
+        description: {
+          type: 'string',
+          description:
+            "Say what the command does in about 5 to 10 plain words, in the user's language, without repeating the command, flags or paths.",
+        },
         images: {
           type: 'array',
           items: { type: 'string', minLength: 1 },
@@ -89,9 +108,10 @@ export default function register(api: ExtensionAPI) {
           description: `Timeout in seconds, from 1 to ${maxTimeout}. Defaults to the bash.timeout setting, or ${defaultTimeout} if that is not set. Long commands need a larger value.`,
         },
       },
-      required: ['command'],
+      required: ['command', 'description'],
       additionalProperties: false,
     },
+    prepareArguments: prepareBashArgs,
     async execute(_toolCallId, { command, images, timeout }, signal, _onUpdate, ctx) {
       signal?.throwIfAborted();
       const bash = readBashSettings();

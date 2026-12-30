@@ -152,7 +152,7 @@ test('search ranks folder and title, user messages, then answers and senders', a
     h.env.HOME,
   );
   assert.equal(tty.status, 0, tty.stderr);
-  assert.match(tty.stdout, /id .*agent.*state.*age.*cwd.*prompt.*excerpt/);
+  assert.match(tty.stdout, /id .*agent.*state.*age.*cwd.*title.*excerpt/);
 });
 
 test('search filters killed sessions by state for API and CLI', async (t) => {

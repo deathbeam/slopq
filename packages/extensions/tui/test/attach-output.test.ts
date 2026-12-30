@@ -443,6 +443,44 @@ test('PTY command output and error stay pinned until Esc', async (t) => {
   await screen.done();
 });
 
+test('PTY collapsed tool rows follow the terminal width on resize', async (t) => {
+  const h = localHome(t);
+  const { env } = h;
+  const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
+  const command = `echo ${'x'.repeat(500)}`;
+  appendFileSync(
+    h.path(id, 'events.jsonl'),
+    lines({ type: 'user', requestId: 'r', text: 'run' }, start('call'), end('call')),
+  );
+  appendFileSync(
+    h.path(id, 'messages.jsonl'),
+    lines(
+      assistant(call('call', { description: 'Run the long command', command })),
+      result('call', 'ok', 1200),
+    ),
+  );
+  const screen = await attached(t, env, id);
+  function toolLine() {
+    const line = screen
+      .frame()
+      .split('\n')
+      .find((row) => row.includes('sample') && row.includes('1.2s'))
+      ?.trimEnd();
+    assert.ok(line, screen.frame());
+    assert.match(line, /1\.2s\s+▸$/);
+    assert.equal(line.match(/…/g)?.length, 1);
+    assert.doesNotMatch(line, /……/);
+    return line;
+  }
+  await until(() => screen.frame().includes('Run the long command'));
+  assert.ok(!toolLine().includes('x'.repeat(100)));
+  await screen.resize(12, 160);
+  await until(() => screen.frame().includes('x'.repeat(100)));
+  assert.ok(visibleWidth(toolLine()) <= 160);
+  screen.type('\x03');
+  await screen.done();
+});
+
 test('PTY command output rerenders after the terminal shrinks', async (t) => {
   const { env, fake, ok, extension } = home(t);
   fake();

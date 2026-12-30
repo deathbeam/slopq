@@ -321,7 +321,7 @@ for (const [name, responses, expected] of cacheMissCases) {
     });
     const notices: Notice[] = [];
     const agent = await freshAgent(
-      await createSession({ model: 'cache/m1', cwd: h.env.HOME }),
+      await createSession({ model: 'cache/m1', cwd: h.env.HOME, title: 'Cache test' }),
       undefined,
       (notice) => notices.push(notice),
     );

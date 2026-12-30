@@ -30,7 +30,7 @@ test('package and CLI share sessions, but only a scoped send requests a worker r
   assert.equal(session.parentId, id);
   assert.equal(session.cwd, env.XDG_CONFIG_HOME);
   assert.ok(!('dirs' in session));
-  assert.equal(session.thinking, 'high');
+  assert.equal(session.model, 'faux/faux-1:high');
   // @ts-expect-error Extra JS arguments cannot override the reporting destination.
   const request = await children.send(child, 'task', { parentId: 'spoof' });
   assert.ok(request);

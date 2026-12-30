@@ -111,7 +111,6 @@ export function listCommands(
       id: 'attached',
       agent: '',
       model: '',
-      thinking: 'off',
       tools: [],
       systemPrompt: '',
       cwd,

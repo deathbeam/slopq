@@ -450,6 +450,12 @@ export class Transcript implements Component {
     return { context, cache: cache?.ratio, cacheTokens: cache?.tokens ?? 0 };
   }
 
+  setAgent(agent: string) {
+    if (this.agent === agent) return;
+    this.agent = agent;
+    this.invalidate();
+  }
+
   apply(update: SessionUpdate): boolean {
     return this.state.apply(update);
   }

@@ -854,3 +854,27 @@ test('interrupt kills the bash group even after the shell exits with a child hol
   assert.equal(text(report), '');
   assert.deepEqual(report?.role === 'user' && report.sender, { id, reason: 'aborted' });
 });
+
+test('bash has a required description and missing or null descriptions still run', async (t) => {
+  const { tools, bash } = await setup(t);
+  const tool = tools.get('bash');
+  assert.ok(tool);
+  const parameters = tool.parameters as {
+    properties: { description: { type: string; description: string } };
+    required: string[];
+  };
+  const properties = Object.keys(parameters.properties);
+  assert.ok(properties.indexOf('description') === properties.indexOf('command') + 1);
+  assert.equal(parameters.properties.description.type, 'string');
+  assert.match(parameters.properties.description.description, /5 to 10 plain words/);
+  assert.deepEqual(parameters.required, ['command', 'description']);
+  assert.equal(await bash('printf missing'), 'missing');
+  assert.equal(
+    (await runTool(tools, 'bash', { command: 'printf null', description: null })).trim(),
+    'null',
+  );
+  assert.equal(
+    (await runTool(tools, 'bash', { command: 'printf kept', description: 'Print kept' })).trim(),
+    'kept',
+  );
+});

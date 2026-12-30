@@ -32,6 +32,7 @@ import {
   clearSessionData,
   modelText,
   type Notice,
+  parseModel,
   type Sender,
   type Session,
   type SessionConfig,
@@ -76,6 +77,7 @@ async function buildAgent(
   checkRuntime(session, runtime);
   if (!session.model)
     throw new Error('Select a model with --model provider/model or configure the agent');
+  const { model: reference, thinking = 'off' } = parseModel(session.model);
   const retry = readRetrySettings(readSettings()); // Fail before the runner commits input.
   const { registry, hooks } = runtime;
   const ctx: ExtensionContext = {
@@ -98,8 +100,8 @@ async function buildAgent(
   };
   const available = bindTools(runtime.tools, ctx);
   await loadCachedModels(registry);
-  const slash = session.model.indexOf('/');
-  const model = registry.getModel(session.model.slice(0, slash), session.model.slice(slash + 1));
+  const slash = reference.indexOf('/');
+  const model = registry.getModel(reference.slice(0, slash), reference.slice(slash + 1));
   if (!model) throw new Error(`Unknown model: ${session.model}`);
   const tools = session.tools.flatMap((name) => available.get(name) ?? []);
   const dir = 'id' in session ? sessionDir(sessionId) : undefined;
@@ -171,7 +173,7 @@ async function buildAgent(
     initialState: {
       systemPrompt: session.systemPrompt,
       model,
-      thinkingLevel: session.thinking,
+      thinkingLevel: thinking,
       tools,
       messages,
     },

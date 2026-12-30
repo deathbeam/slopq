@@ -15,12 +15,17 @@ import {
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 
-import { localHome, until, withEnvironment } from '../../../../test/support/home.ts';
+import {
+  holdRunnerLock,
+  localHome,
+  until,
+  withEnvironment,
+} from '../../../../test/support/home.ts';
 import { directTools, runTool } from '../../../../test/support/tool-helpers.ts';
 import { createSlopq } from '../../../cli/src/api.ts';
 import '../../../../test/support/faux.ts';
 import { readAgent } from '../../../cli/src/project.ts';
-import { createSession, loadSession } from '../../../cli/src/session.ts';
+import { createSession, loadSession, sessionConfig } from '../../../cli/src/session.ts';
 
 const gitBin = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
 
@@ -96,6 +101,16 @@ function initRepo(dir: string) {
 function commitAll(dir: string, message: string) {
   git(dir, ['add', '-A']);
   git(dir, ['commit', '-qm', message]);
+}
+
+async function rejectionMessage(promise: Promise<unknown>) {
+  let message = '';
+  await assert.rejects(promise, (error: unknown) => {
+    assert.ok(error instanceof Error);
+    message = error.message;
+    return true;
+  });
+  return message;
 }
 
 function read(cwd: string, path: string) {
@@ -177,6 +192,25 @@ async function isolated(s: Setup, args: Record<string, unknown> = {}) {
   assert.ok(output.includes(copy));
   s.sends.length = 0;
   return { id, copy, cwd, output };
+}
+
+function markActive(t: TestContext, s: Setup, id: string, state: 'running' | 'pending') {
+  if (state === 'pending') {
+    writeFileSync(s.h.path(id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
+    return;
+  }
+  writeFileSync(
+    s.h.path(id, 'status.json'),
+    JSON.stringify({ state: 'running', runId: 'test', pid: process.pid }),
+  );
+  holdRunnerLock(t, s.h.path(id, 'lock'));
+}
+
+function writePrompt(s: Setup, id: string, text: string) {
+  writeFileSync(
+    s.h.path(id, 'messages.jsonl'),
+    `${JSON.stringify({ role: 'user', content: [{ type: 'text', text }], timestamp: 1 })}\n`,
+  );
 }
 
 function refOf(copy: string) {
@@ -528,7 +562,7 @@ test('conflicts leave main untouched and the worker resolves text, binary and de
   const mainBefore = hashMain(s.project);
   const gitBefore = hashDir(join(s.project, '.git'));
 
-  const result = await runTool(s.tools, 'worker_apply', { id });
+  const result = await rejectionMessage(runTool(s.tools, 'worker_apply', { id }));
   assert.match(result, /main tree is unchanged/);
   assert.match(result, /CONFLICT .*shared\.txt/);
   assert.match(result, /CONFLICT .*binary\.dat/);
@@ -551,7 +585,10 @@ test('conflicts leave main untouched and the worker resolves text, binary and de
   assert.equal(hashMain(s.project), mainBefore);
 
   s.sends.length = 0;
-  assert.match(await runTool(s.tools, 'worker_apply', { id }), /CONFLICT .*shared\.txt/);
+  assert.match(
+    await rejectionMessage(runTool(s.tools, 'worker_apply', { id })),
+    /CONFLICT .*shared\.txt/,
+  );
   assert.equal(s.sends.length, 1);
   assert.equal(hashMain(s.project), mainBefore);
 
@@ -561,7 +598,7 @@ test('conflicts leave main untouched and the worker resolves text, binary and de
       existsSync(join(copy, '.git', 'rebase-apply')),
   );
   s.sends.length = 0;
-  const unfinished = await runTool(s.tools, 'worker_apply', { id });
+  const unfinished = await rejectionMessage(runTool(s.tools, 'worker_apply', { id }));
   assert.match(unfinished, /The clone has an unfinished merge or rebase\./);
   assert.match(unfinished, /main tree is unchanged/);
   assert.equal(s.sends.length, 1);
@@ -574,7 +611,7 @@ test('conflicts leave main untouched and the worker resolves text, binary and de
   writeFileSync(join(copy, 'kept.txt'), 'worker\n');
   git(copy, ['add', 'shared.txt', 'binary.dat', 'kept.txt']);
   s.sends.length = 0;
-  const rebasing = await runTool(s.tools, 'worker_apply', { id });
+  const rebasing = await rejectionMessage(runTool(s.tools, 'worker_apply', { id }));
   assert.match(rebasing, /The clone has an unfinished merge or rebase\./);
   assert.equal(s.sends.length, 1);
   assert.equal(hashMain(s.project), mainBefore);
@@ -599,7 +636,7 @@ test('the worker can merge slopq/main instead of rebasing and later main edits s
   const { id, copy } = await isolated(s);
   writeFileSync(join(copy, 'shared.txt'), 'line1\nline2 worker\nline3\nline4\nline5\n');
   writeFileSync(join(s.project, 'shared.txt'), 'line1\nline2 main\nline3\nline4\nline5\n');
-  assert.match(await runTool(s.tools, 'worker_apply', { id }), /CONFLICT/);
+  assert.match(await rejectionMessage(runTool(s.tools, 'worker_apply', { id })), /CONFLICT/);
   writeFileSync(
     join(s.project, 'shared.txt'),
     'line1\nline2 main\nline3\nline4 main-late\nline5\n',
@@ -609,7 +646,7 @@ test('the worker can merge slopq/main instead of rebasing and later main edits s
 
   assert.throws(() => git(copy, ['merge', 'slopq/main']));
   s.sends.length = 0;
-  const merging = await runTool(s.tools, 'worker_apply', { id });
+  const merging = await rejectionMessage(runTool(s.tools, 'worker_apply', { id }));
   assert.match(merging, /The clone has an unfinished merge or rebase\./);
   assert.equal(hashMain(s.project), mainLate);
   writeFileSync(join(copy, 'shared.txt'), 'line1\nline2 resolved\nline3\nline4\nline5\n');
@@ -633,7 +670,7 @@ test('apply finishes a staged merge that has no content change', async (t) => {
   const { id, copy } = await isolated(s);
   writeFileSync(join(copy, 'shared.txt'), 'line1\nline2 worker\nline3\nline4\nline5\n');
   writeFileSync(join(s.project, 'shared.txt'), 'line1\nline2 main\nline3\nline4\nline5\n');
-  assert.match(await runTool(s.tools, 'worker_apply', { id }), /CONFLICT/);
+  assert.match(await rejectionMessage(runTool(s.tools, 'worker_apply', { id })), /CONFLICT/);
   assert.throws(() => git(copy, ['merge', 'slopq/main']));
   writeFileSync(join(copy, 'shared.txt'), 'line1\nline2 worker\nline3\nline4\nline5\n');
   git(copy, ['add', 'shared.txt']);
@@ -780,7 +817,7 @@ test('discard sees untracked files with status.showUntrackedFiles=no and conflic
   writeFileSync(join(copy, 'shared.txt'), 'line1\nline2 worker\nline3\nline4\nline5\n');
   writeFileSync(join(s.project, 'shared.txt'), 'line1\nline2 main\nline3\nline4\nline5\n');
   const mainBefore = hashMain(s.project);
-  const result = await runTool(s.tools, 'worker_apply', { id });
+  const result = await rejectionMessage(runTool(s.tools, 'worker_apply', { id }));
   assert.match(result, /CONFLICT .*shared\.txt/);
   assert.equal(hashMain(s.project), mainBefore);
   assert.throws(() => git(copy, ['rebase', 'slopq/main']));
@@ -957,4 +994,196 @@ test('sending to a discarded isolated worker rejects before queueing and keeps s
   await assert.rejects(s.realSend(id, 'again'), new RegExp(copy));
   assert.deepEqual(s.h.pending(id), []);
   assert.deepEqual(s.h.json(id, 'status'), status);
+});
+
+test('worker shared-tree check lists active sessions and requires an isolation choice', async (t) => {
+  const s = await setup(t);
+  const running = await createSession({
+    agent: 'orchestrator',
+    model: 'faux/faux-1',
+    cwd: s.project,
+    title: 'Root running work',
+  });
+  markActive(t, s, running.id, 'running');
+  const pending = await createSession({
+    agent: 'reviewer',
+    model: 'faux/faux-1',
+    cwd: join(s.project, 'sub'),
+  });
+  writePrompt(s, pending.id, 'Nested pending work');
+  markActive(t, s, pending.id, 'pending');
+  const sessionsBefore = readdirSync(s.h.path('')).sort();
+  const worktreesBefore = worktrees(s.project);
+  const expected = [
+    ['orchestrator', 'running', 'Root running work'],
+    ['reviewer', 'pending', 'Nested pending work'],
+  ];
+  function assertListed(text: string) {
+    for (const [agent, state, subject] of expected)
+      assert.ok(
+        text.includes(`- ${agent} ${state} ${JSON.stringify(subject)}`),
+        `missing ${agent} ${state} ${subject} in ${text}`,
+      );
+  }
+
+  await assert.rejects(
+    runTool(s.tools, 'worker', {
+      task: 'work',
+      description: 'Share work',
+      model: 'faux/faux-1',
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assertListed(error.message);
+      assert.match(
+        error.message,
+        /Pass isolated: true for a separate clone or isolated: false to share the tree\.$/,
+      );
+      return true;
+    },
+  );
+  assert.deepEqual(readdirSync(s.h.path('')).sort(), sessionsBefore);
+  assert.deepEqual(worktrees(s.project), worktreesBefore);
+  assert.equal(s.sends.length, 0);
+
+  const shared = await runTool(s.tools, 'worker', {
+    task: 'work',
+    description: 'Share work',
+    model: 'faux/faux-1',
+    isolated: false,
+  });
+  const [sharedId] = shared.split('\n');
+  assert.match(sharedId ?? '', /^[0-9a-f-]{36}$/);
+  assertListed(shared);
+  assert.equal(loadSession(sharedId!).parentId, s.parent.id);
+  assert.equal(s.sends.length, 1);
+
+  const isolatedRun = await isolated(s);
+  assert.doesNotMatch(isolatedRun.output, /Other sessions are active in this tree/);
+  assert.ok(existsSync(isolatedRun.copy));
+});
+
+test('a one-off run without a session id checks active sessions in the tree', async (t) => {
+  const s = await setup(t);
+  const other = await createSession({
+    agent: 'orchestrator',
+    model: 'faux/faux-1',
+    cwd: s.project,
+    title: 'One-off blocker',
+  });
+  markActive(t, s, other.id, 'running');
+  const config = await sessionConfig({
+    agent: 'orchestrator',
+    model: 'faux/faux-1',
+    cwd: s.project,
+  });
+  const tools = await directTools({ ...config, tools: ['worker'] });
+  await assert.rejects(
+    runTool(tools, 'worker', {
+      task: 'work',
+      description: 'One-off work',
+      model: 'faux/faux-1',
+    }),
+    /One-off blocker/,
+  );
+});
+
+test('worker starts normally without isolation when no other session is active in its tree', async (t) => {
+  const s = await setup(t);
+  const result = await runTool(s.tools, 'worker', {
+    task: 'work',
+    description: 'Normal work',
+    model: 'faux/faux-1',
+  });
+  assert.match(result, /^[0-9a-f-]{36}$/);
+});
+
+test('worker shared-tree check ignores self, own workers, idle sessions and isolated clones', async (t) => {
+  const s = await setup(t);
+  markActive(t, s, s.parent.id, 'running');
+  const ownWorker = await createSession(
+    { agent: 'worker', model: 'faux/faux-1', cwd: s.project },
+    loadSession(s.parent.id),
+  );
+  markActive(t, s, ownWorker.id, 'running');
+  await createSession({
+    agent: 'orchestrator',
+    model: 'faux/faux-1',
+    cwd: s.project,
+    title: 'Idle other',
+  });
+  const { copy } = await isolated(s);
+  const cloneOther = await createSession({
+    agent: 'orchestrator',
+    model: 'faux/faux-1',
+    cwd: copy,
+    title: 'Clone other',
+  });
+  markActive(t, s, cloneOther.id, 'running');
+
+  const result = await runTool(s.tools, 'worker', {
+    task: 'work',
+    description: 'Normal work',
+    model: 'faux/faux-1',
+  });
+  assert.match(result, /^[0-9a-f-]{36}$/);
+  assert.ok(!result.includes('Idle other'));
+  assert.ok(!result.includes('Clone other'));
+});
+
+test('worker shared-tree check uses the target cwd git root and plain directory', async (t) => {
+  const s = await setup(t);
+  const nested = await createSession({
+    agent: 'orchestrator',
+    model: 'faux/faux-1',
+    cwd: join(s.project, 'sub'),
+    title: 'Nested other',
+  });
+  markActive(t, s, nested.id, 'running');
+  await assert.rejects(
+    runTool(s.tools, 'worker', {
+      task: 'work',
+      description: 'Nested work',
+      model: 'faux/faux-1',
+      cwd: 'sub',
+    }),
+    /Nested other/,
+  );
+
+  const otherRepo = join(s.h.env.HOME, 'other-repo');
+  mkdirSync(otherRepo);
+  initRepo(otherRepo);
+  const elsewhere = await runTool(s.tools, 'worker', {
+    task: 'work',
+    description: 'Work elsewhere',
+    model: 'faux/faux-1',
+    cwd: '../other-repo',
+  });
+  assert.match(elsewhere, /^[0-9a-f-]{36}$/);
+
+  const plain = join(s.h.env.HOME, 'plain');
+  mkdirSync(join(plain, 'sub'), { recursive: true });
+  const plainOther = await createSession({
+    agent: 'orchestrator',
+    model: 'faux/faux-1',
+    cwd: plain,
+    title: 'Plain other',
+  });
+  markActive(t, s, plainOther.id, 'running');
+  await assert.rejects(
+    runTool(s.tools, 'worker', {
+      task: 'work',
+      description: 'Plain work',
+      model: 'faux/faux-1',
+      cwd: '../plain',
+    }),
+    /Plain other/,
+  );
+  const nestedPlain = await runTool(s.tools, 'worker', {
+    task: 'work',
+    description: 'Nested plain work',
+    model: 'faux/faux-1',
+    cwd: '../plain/sub',
+  });
+  assert.match(nestedPlain, /^[0-9a-f-]{36}$/);
 });

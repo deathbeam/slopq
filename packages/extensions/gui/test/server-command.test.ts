@@ -143,6 +143,10 @@ test('slash commands use attached hints before any session exists', async (t) =>
       '/interrupt [id]',
     );
     assert.equal(commands.find((command) => command.name === 'compact')?.usage, '/compact [id]');
+    assert.equal(
+      commands.find((command) => command.name === 'edit')?.usage,
+      '/edit [options] [id]',
+    );
   } finally {
     await gui.stop();
   }
@@ -198,6 +202,13 @@ test('slash commands return readable output and fall back to prompts', async (t)
     const builtin = await postGui(gui, '/api/command', { id: first, command: '/ls' });
     assert.equal(builtin.status, 200);
     assert.ok(JSON.parse(builtin.body).output.includes(first));
+
+    const edited = await postGui(gui, '/api/command', {
+      id: first,
+      command: '/edit --title "GUI title"',
+    });
+    assert.equal(edited.status, 200);
+    assert.equal(JSON.parse(readFileSync(h.path(first, 'meta.json'), 'utf8')).title, 'GUI title');
 
     const extension = await postGui(gui, '/api/command', { id: first, command: '/echo hello' });
     assert.equal(extension.status, 200);
@@ -441,6 +452,49 @@ test('gui and /attach work without @slopq/tui installed', async (t) => {
     });
     assert.equal(attach.status, 200);
     assert.equal(JSON.parse(attach.body).sessionId, second);
+  } finally {
+    await gui.stop();
+  }
+});
+
+test('edit in an open chat defaults to it, takes a related id and rejects unquoted words', async (t) => {
+  const h = localHome(t);
+  h.fake();
+  const first = h.ok(['new', '--model', 'faux/faux-1']).trim();
+  const child = h.ok(['new', '--model', 'faux/faux-1']).trim();
+  h.setParent(child, first);
+  h.markUsed(first);
+  h.markUsed(child);
+  const gui = await startGui(t, h.env, [first]);
+  try {
+    function run(command: string) {
+      return postGui(gui, '/api/command', { id: first, command });
+    }
+    function titleOf(id: string) {
+      return JSON.parse(readFileSync(h.path(id, 'meta.json'), 'utf8')).title;
+    }
+
+    let response = await run('/edit --title "Open chat title"');
+    assert.equal(response.status, 200);
+    assert.equal(titleOf(first), 'Open chat title');
+    assert.equal(titleOf(child), undefined);
+
+    response = await run(`/edit --title "Related title" ${child}`);
+    assert.equal(response.status, 200);
+    assert.equal(titleOf(first), 'Open chat title');
+    assert.equal(titleOf(child), 'Related title');
+
+    response = await run('/edit');
+    assert.equal(response.status, 200);
+    assert.match(JSON.parse(response.body).error ?? '', /--title <title>/);
+    assert.equal(titleOf(first), 'Open chat title');
+    assert.equal(titleOf(child), 'Related title');
+
+    response = await run('/edit --title New name');
+    assert.equal(response.status, 200);
+    assert.match(JSON.parse(response.body).error ?? '', /Invalid session ID/);
+    assert.equal(titleOf(first), 'Open chat title');
+    assert.equal(titleOf(child), 'Related title');
   } finally {
     await gui.stop();
   }

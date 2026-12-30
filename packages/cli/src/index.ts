@@ -15,7 +15,6 @@ export type {
   SearchResult,
   SendOptions,
   SessionOperation,
-  SessionUpdate,
   Slopq,
   SlopqContext,
 } from './api.ts';
@@ -79,17 +78,20 @@ export type {
   Notice,
   Sender,
   Session,
+  EditSessionOptions,
   SessionConfig,
   SessionEvent,
   SessionMessage,
+  NewSessionOptions,
   SessionOptions,
   SessionState,
   SessionSummary,
+  SessionUpdate,
 } from './session.ts';
 
 export { parseModel, sessionData, sessionsDir } from './session.ts';
 
 export { displayPath, oneLine, sanitizeText, sessionSubject, table } from './text.ts';
-export { formatTokens } from './transcript.ts';
+export { formatTokens, shortenText } from './transcript.ts';
 
 export { appendTruncationNote, createOutputCollector } from './truncate.ts';

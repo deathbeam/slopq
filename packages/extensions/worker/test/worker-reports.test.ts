@@ -143,8 +143,7 @@ test('worker returns before completion; only the short worker result wakes the i
     agent: 'worker',
     tools: ['bash', 'worker'],
     cwd: env.HOME,
-    model: 'faux/faux-2',
-    thinking: 'xhigh',
+    model: 'faux/faux-2:xhigh',
   });
   writeFileSync(join(env.HOME, 'release'), '');
   await idle(id);
@@ -202,8 +201,7 @@ test('the final worker result steers a busy parent once without cancelling bash'
   let requestId: string;
   try {
     await wait('ready');
-    assert.equal(json(id, 'meta').model, 'faux/faux-2');
-    assert.equal(json(id, 'meta').thinking, 'off');
+    assert.equal(json(id, 'meta').model, 'faux/faux-2:off');
     const steer = ok(['send', id, bash('printf corrected')]).trim();
     await wait(`steer-${steer}`);
     ok(['send', parent, task]);

@@ -17,10 +17,10 @@ import {
   type ExtensionAPI,
   type RegisteredCommand,
   type SearchResult,
-  type Session,
   type SessionState,
   type SessionSummary,
   type SessionUpdate,
+  shortenText,
   type Slopq,
   sessionsDir,
 } from '@slopq/cli';
@@ -33,7 +33,7 @@ const maxBodyBytes = 1024 * 1024;
 const maxSendBodyBytes = 32 * 1024 * 1024;
 const imageRoutes = new Set(['/api/send', '/api/command']);
 const storedImageRoute = '/api/images/';
-const maxPromptChars = 200;
+const maxPromptChars = 640;
 const activeStates = new Set<SessionState>(['running', 'pending', 'waiting']);
 const staticDir = join(import.meta.dirname, '..', 'static');
 
@@ -124,8 +124,8 @@ interface SessionRow {
   activity: number;
   state: SessionState;
   prompt: string;
+  title?: string;
   model: string;
-  thinking: Session['thinking'];
 }
 
 interface SessionClient {
@@ -142,14 +142,10 @@ function errorMessage(error: unknown) {
 }
 
 function shortPrompt(prompt: string) {
-  const text = prompt.replace(/\s+/g, ' ').trim();
-  return text.length > maxPromptChars ? `${text.slice(0, maxPromptChars - 1)}\u2026` : text;
+  return shortenText(prompt.replace(/\s+/g, ' ').trim(), maxPromptChars);
 }
 
-function sessionRow(
-  summary: SessionSummary,
-  meta: Pick<Session, 'model' | 'thinking'>,
-): SessionRow {
+function sessionRow(summary: SessionSummary): SessionRow {
   return {
     id: summary.id,
     ...(summary.parentId === undefined ? {} : { parentId: summary.parentId }),
@@ -158,8 +154,8 @@ function sessionRow(
     activity: summary.activity,
     state: summary.state,
     prompt: shortPrompt(summary.prompt),
-    model: meta.model,
-    thinking: meta.thinking,
+    ...(summary.title === undefined ? {} : { title: shortPrompt(summary.title) }),
+    model: summary.model,
   };
 }
 
@@ -369,10 +365,7 @@ export async function runGui(options: GuiOptions): Promise<void> {
   const extras = new Map<string, SessionRow>();
   function addExtra(id: string) {
     const session = slopq.session(id);
-    const row = sessionRow(
-      { ...session, activity: Date.now(), state: 'idle', prompt: '' },
-      session,
-    );
+    const row = sessionRow({ ...session, activity: Date.now(), state: 'idle', prompt: '' });
     extras.set(id, row);
     return row;
   }
@@ -446,19 +439,7 @@ export async function runGui(options: GuiOptions): Promise<void> {
     const next = new Map<string, SessionRow>();
     for (const summary of sessions) {
       extras.delete(summary.id);
-      const previous = sessionRows.get(summary.id);
-      let session: Session | undefined;
-      if (!previous) {
-        try {
-          session = slopq.session(summary.id);
-        } catch {
-          continue;
-        }
-      }
-      next.set(
-        summary.id,
-        sessionRow(summary, session ?? { model: previous!.model, thinking: previous!.thinking }),
-      );
+      next.set(summary.id, sessionRow(summary));
     }
     for (const [id, extra] of extras) {
       try {
@@ -672,6 +653,7 @@ export async function runGui(options: GuiOptions): Promise<void> {
         return results.map((result: SearchResult) => ({
           ...result,
           prompt: shortPrompt(result.prompt),
+          ...(result.title === undefined ? {} : { title: shortPrompt(result.title) }),
         }));
       } catch (error) {
         if (!controller.signal.aborted && !signal.aborted) operationError(error);

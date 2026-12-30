@@ -28,9 +28,13 @@ import {
 import { type SearchResult, searchSessions } from './search.ts';
 import {
   clearSessionData,
+  clearSessionTitle,
   createSession,
+  type EditSessionOptions,
+  editSession,
   type ExtensionData,
   loadSession,
+  type NewSessionOptions,
   parseInboxRequest,
   type Notice,
   readStatus,
@@ -43,6 +47,7 @@ import {
   type SessionOptions,
   type SessionState,
   type SessionSummary,
+  type SessionUpdate,
   sessionConfig,
   sessionDir,
   writeJsonAtomic,
@@ -76,39 +81,6 @@ export interface EventsOptions {
   follow?: boolean;
   signal?: AbortSignal;
 }
-
-/**
- * One update from `slopq.watch`, which replays the session log from the start and follows it live.
- *
- * - `event` and `message` are yielded in their log's file order. Before a batch of messages, events
- *   already written to the event log are yielded first, so events that explain a message precede it.
- *   After a `clear` event, no message from before the clear is yielded, and messages restart from the new log.
- * - Messages inline image data like `messages()` does; a stored image whose file is missing becomes an
- *   `[image no longer available]` text block.
- * - `state`, `queued` and `live` are yielded only when they change, not from every poll. `state` is
- *   yielded only at the end of a complete pass over events, messages, queued prompts and live blocks; a
- *   pass that sees a `clear` starts over before yielding state; a `clear` or `run_start` forgets the
- *   known state and starts a new state read immediately. `state` comes from the nonblocking session
- *   state read in the background, so watching never blocks a runner and a slow state read never delays
- *   events; if that read fails, `state` falls back to the session's status file. `queued` is the
- *   full current list of uncommitted prompts in inbox order, each with its request `id` (the ID `send`
- *   returns), raw `text`
- *   and optional `sender`; `live` is the non-empty thinking and text blocks `{ id, text }` of the
- *   assistant message being written, empty when idle. Block ids match `thinking_start`, `text_start`
- *   and the saved message.
- * - The iterator ends normally when the session is deleted, when a watched session file (event log, message
- *   log, inbox or status) is missing (`ENOENT`), or when `signal` aborts, matching `events({ follow })`.
- *   It rejects for an unknown session or one outside the client's parent scope. Breaking out of the loop
- *   closes its file watchers and cancels its reads and timers. A caller iterating by hand must cancel a
- *   pending `next()` with `signal`; `return()` cannot settle it while it waits (normal async generator
- *   behavior), and `for await` does not wait that way.
- */
-export type SessionUpdate =
-  | { type: 'event'; event: SessionEvent }
-  | { type: 'message'; message: SessionMessage }
-  | { type: 'state'; state: SessionState }
-  | { type: 'queued'; prompts: { id: string; text: string; sender?: Sender }[] }
-  | { type: 'live'; blocks: { id: string; text: string }[] };
 
 export type Slopq = ReturnType<typeof createSlopq>;
 
@@ -436,6 +408,7 @@ export async function clear(id: string, parentId?: string, signal?: AbortSignal)
     session,
     async () => {
       clearSessionData(session.id);
+      await clearSessionTitle(session.id);
       const emit = createEventWriter(dir);
       truncateSync(join(dir, 'messages.jsonl'));
       removeLive(dir);
@@ -495,7 +468,7 @@ export function createSlopq(session?: SessionConfig | Session) {
       const { registry } = await loadRuntime();
       return listProviders(registry, options);
     },
-    async new(options: SessionOptions = {}): Promise<string> {
+    async new(options: NewSessionOptions = {}): Promise<string> {
       return (await createSession(options, persistentParent())).id;
     },
     async ls({ cwd, state, parent, after, before, signal }: ListSessionsOptions = {}): Promise<
@@ -551,6 +524,10 @@ export function createSlopq(session?: SessionConfig | Session) {
     interrupt: (id: string): void => interrupt(id, persistentParent()?.id),
     async clear(id: string, { signal }: { signal?: AbortSignal } = {}): Promise<void> {
       return clear(id, persistentParent()?.id, signal);
+    },
+    async edit(id: string, options: EditSessionOptions = {}): Promise<void> {
+      const session = loadSession(id, persistentParent()?.id);
+      await editSession(session.id, options);
     },
     /**
      * Runs `fn` while owning the session, with the same parent scope, busy check and cancellation as other

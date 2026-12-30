@@ -125,11 +125,11 @@ test('PTY completes arguments without changing what Enter runs', async (t) => {
   );
   const editor = editorInput(h);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  const other = ok(['new', '--model', 'faux/faux-1']).trim();
+  const other = ok(['new', '--model', 'faux/faux-1', '--title', 'other subject']).trim();
   h.setParent(id, other);
   ok(['send', other, 'other subject']);
   await idle(other);
-  const unrelated = ok(['new', '--model', 'faux/faux-1']).trim();
+  const unrelated = ok(['new', '--model', 'faux/faux-1', '--title', 'unrelated subject']).trim();
   ok(['send', unrelated, 'unrelated subject']);
   await idle(unrelated);
   const now = Date.now() / 1000;
@@ -313,7 +313,7 @@ test('PTY completes option names, option values, and positionals', async (t) => 
      })`,
   );
   const id = ok(['new', '--model', 'faux/faux-1', '--cwd', cwd]).trim();
-  const other = ok(['new', '--model', 'faux/faux-1']).trim();
+  const other = ok(['new', '--model', 'faux/faux-1', '--title', 'parent subject']).trim();
   ok(['send', other, 'parent subject']);
   await idle(other);
   const screen = await attached(t, env, id);

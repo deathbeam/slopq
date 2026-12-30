@@ -78,12 +78,20 @@ test('worker uses a static description and accepts described or worker targets u
   assert.doesNotMatch(toolDescription, /reviewer:|worker:|SECRET|Available agents/);
   const parameters = tool.parameters as {
     properties: {
+      task: { type?: string };
+      description: { type?: string; description?: string };
       agent: { enum?: string[] };
       id: { type?: string };
       thinking?: { type?: string };
       cwd: { type?: string };
     };
+    required: string[];
   };
+  const properties = Object.keys(parameters.properties);
+  assert.ok(properties.indexOf('description') === properties.indexOf('task') + 1);
+  assert.equal(parameters.properties.description.type, 'string');
+  assert.match(parameters.properties.description.description ?? '', /3 to 8 plain words/);
+  assert.deepEqual(parameters.required, ['task', 'description']);
   assert.equal(parameters.properties.agent.enum, undefined);
   assert.equal(parameters.properties.id.type, 'string');
   assert.equal(parameters.properties.thinking, undefined);
@@ -202,7 +210,6 @@ test('worker registration does not read agent directories', async (t) => {
   const session = {
     agent: 'default',
     model: 'faux/faux-1',
-    thinking: 'off' as const,
     tools: [],
     systemPrompt: '',
     cwd: env.HOME,
@@ -285,22 +292,21 @@ test('worker resolves model suffixes over agent and parent defaults', async (t) 
       `---${model ? `\nmodel: ${model}` : ''}\n---\nWork.`,
     );
   }
-  async function check(args: JsonObject, model: string, thinking: string) {
+  async function check(args: JsonObject, model: string) {
     const child = loadSession(await runTool(h.tools, 'worker', { task: 'work', ...args }));
     assert.equal(child.model, model);
-    assert.equal(child.thinking, thinking);
   }
 
   worker('faux/faux-1:high');
-  await check({ model: 'combo/cheap' }, 'combo/cheap', 'off');
-  await check({ model: 'combo/cheap:max' }, 'combo/cheap', 'max');
-  await check({ model: 'faux/faux-2:medium' }, 'faux/faux-2', 'medium');
-  await check({ model: 'faux/faux-2:custom' }, 'faux/faux-2:custom', 'off');
+  await check({ model: 'combo/cheap' }, 'combo/cheap');
+  await check({ model: 'combo/cheap:max' }, 'combo/cheap:max');
+  await check({ model: 'faux/faux-2:medium' }, 'faux/faux-2:medium');
+  await check({ model: 'faux/faux-2:custom' }, 'faux/faux-2:custom');
 
   worker('faux/faux-1');
-  await check({}, 'faux/faux-1', 'off');
+  await check({}, 'faux/faux-1');
   worker();
-  await check({}, 'faux/faux-1', 'xhigh');
+  await check({}, 'faux/faux-1:xhigh');
 });
 
 test('worker treats an empty id as a new worker', async (t) => {
@@ -316,6 +322,36 @@ test('worker treats an empty id as a new worker', async (t) => {
   assert.equal(child.model, 'faux/faux-2');
 });
 
+test('worker description titles a new session and is ignored when continuing by id', async (t) => {
+  const h = await workerTools(t, {});
+  const id = await runTool(h.tools, 'worker', {
+    task: 'work',
+    description: 'Add session titles',
+  });
+  assert.equal(loadSession(id).title, 'Add session titles');
+  assert.equal(
+    await runTool(h.tools, 'worker', {
+      task: 'continue',
+      id,
+      description: 'Different row label',
+    }),
+    id,
+  );
+  assert.equal(loadSession(id).title, 'Add session titles');
+});
+
+test('worker starts untitled when description is missing or blank', async (t) => {
+  const h = await workerTools(t, {});
+  for (const description of [undefined, '', '  \n ', null]) {
+    const args: JsonObject = {
+      task: 'work',
+      ...(description === undefined ? {} : { description }),
+    };
+    const id = await runTool(h.tools, 'worker', args);
+    assert.equal(loadSession(id).title, undefined);
+  }
+});
+
 test('worker treats empty agent and model placeholders as omitted for new workers', async (t) => {
   const h = await workerTools(t, {});
   const defaults = loadSession(await runTool(h.tools, 'worker', { task: 'work' }));
@@ -323,7 +359,6 @@ test('worker treats empty agent and model placeholders as omitted for new worker
     const child = loadSession(await runTool(h.tools, 'worker', { task: 'work', ...options }));
     assert.equal(child.agent, defaults.agent);
     assert.equal(child.model, defaults.model);
-    assert.equal(child.thinking, defaults.thinking);
   }
 });
 
@@ -588,7 +623,15 @@ test('worker_list caps long multiline subjects at 80 code points in one JSON row
   const h = await workerTools(t, {});
   const prompt = `first line\n${'😀'.repeat(100)}\tsecond`;
   h.slopq.ls = async () => [
-    { id: 'worker', agent: 'worker', cwd: h.env.HOME, activity: 0, state: 'idle', prompt },
+    {
+      id: 'worker',
+      agent: 'worker',
+      model: 'faux/faux-1',
+      cwd: h.env.HOME,
+      activity: 0,
+      state: 'idle',
+      prompt,
+    },
   ];
 
   const output = await runTool(h.tools, 'worker_list', {});
@@ -596,7 +639,40 @@ test('worker_list caps long multiline subjects at 80 code points in one JSON row
   assert.equal(rows.length, 1);
   const fields = rows[0].split('\t');
   assert.equal(fields.length, 4);
-  assert.equal(JSON.parse(fields[3]), `first line ${'😀'.repeat(69)}`);
+  assert.equal(JSON.parse(fields[3]), `first line ${'😀'.repeat(68)}…`);
+});
+
+test('worker_list uses the title when present and falls back to the first prompt', async (t) => {
+  const h = await workerTools(t, {});
+  h.slopq.ls = async () => [
+    {
+      id: 'titled',
+      agent: 'worker',
+      model: 'faux/faux-1',
+      cwd: h.env.HOME,
+      activity: 0,
+      state: 'idle',
+      prompt: 'first prompt',
+      title: 'Readable title',
+    },
+    {
+      id: 'untitled',
+      agent: 'worker',
+      model: 'faux/faux-1',
+      cwd: h.env.HOME,
+      activity: 0,
+      state: 'idle',
+      prompt: 'first prompt',
+    },
+  ];
+  const rows = (await runTool(h.tools, 'worker_list', {})).split('\n');
+  assert.deepEqual(
+    rows.map((row) => [row.split('\t')[0], JSON.parse(row.split('\t')[3])]),
+    [
+      ['titled', 'Readable title'],
+      ['untitled', 'first prompt'],
+    ],
+  );
 });
 
 test('worker_list passes its abort signal to the listing', async (t) => {

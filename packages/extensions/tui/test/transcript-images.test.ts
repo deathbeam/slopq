@@ -9,7 +9,7 @@ import {
   visibleWidth,
 } from '@earendil-works/pi-tui';
 
-import type { SessionUpdate } from '../../../cli/src/api.ts';
+import type { SessionUpdate } from '../../../cli/src/session.ts';
 import { renderAttachFrame } from '../src/attach.ts';
 import { Transcript } from '../src/transcript.ts';
 

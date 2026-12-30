@@ -14,4 +14,4 @@ Read the live sources before answering or writing code:
 
 `realpath "$(command -v slopq)"` prints a file in `bin/` inside `@slopq/cli`. The installed packages are in the same `node_modules` directory as this skill's package.
 
-The system prompt is built once, when a session is created. Changes to prompts, agents or skills need a new session.
+The system prompt is built once, when a session is created, and changes only when someone switches the agent with `slopq edit --agent`. Changes to prompts, agents or skills otherwise need a new session.

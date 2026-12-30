@@ -1020,7 +1020,8 @@ test('6. actual member identity replays into a following turn answered by anothe
       `second member answered ${prompt ? contentText(prompt.content) : ''}`,
     );
   });
-  const id = (await createSession({ model: 'combo/cheap', cwd: h.env.HOME })).id;
+  const id = (await createSession({ model: 'combo/cheap', cwd: h.env.HOME, title: 'Combo test' }))
+    .id;
   const initial = await freshAgent(loadSession(id));
   await initial.prompt('first');
   assert.equal(initial.state.messages.at(-1)?.role, 'assistant');
@@ -1056,7 +1057,11 @@ test('6. a fully failed combo retries all members in order before succeeding', a
     firstCalls.length === 1 ? earlyError('first temporary') : fauxAssistantMessage('recovered'),
   );
   const secondCalls = script(second, () => earlyError('second temporary'));
-  const session = await createSession({ model: 'combo/cheap', cwd: h.env.HOME });
+  const session = await createSession({
+    model: 'combo/cheap',
+    cwd: h.env.HOME,
+    title: 'Combo test',
+  });
   const agent = await freshAgent(session);
   await agent.prompt('question');
   assert.equal(firstCalls.length, 2);
@@ -1079,7 +1084,11 @@ test('6. connection aborted makes a combo with another quota failure retryable',
   const secondCalls = script(second, () =>
     secondCalls.length === 1 ? earlyError('insufficient_quota') : fauxAssistantMessage('recovered'),
   );
-  const session = await createSession({ model: 'combo/cheap', cwd: h.env.HOME });
+  const session = await createSession({
+    model: 'combo/cheap',
+    cwd: h.env.HOME,
+    title: 'Combo test',
+  });
   const agent = await freshAgent(session);
   await agent.prompt('question');
   assert.equal(firstCalls.length, 2);
@@ -1109,7 +1118,11 @@ test('6. a quota failure before a connection aborted failure is still retried', 
     firstCalls.length === 1 ? earlyError('insufficient_quota') : fauxAssistantMessage('recovered'),
   );
   const secondCalls = script(second, () => earlyError('connection aborted'));
-  const session = await createSession({ model: 'combo/cheap', cwd: h.env.HOME });
+  const session = await createSession({
+    model: 'combo/cheap',
+    cwd: h.env.HOME,
+    title: 'Combo test',
+  });
   const agent = await freshAgent(session);
   await agent.prompt('question');
   assert.equal(firstCalls.length, 2);
@@ -1136,7 +1149,11 @@ test('6. quota on every combo member is not retried and names every member', asy
   t.mock.method(console, 'error', () => {});
   const firstCalls = script(first, () => earlyError('insufficient_quota'));
   const secondCalls = script(second, () => earlyError('billing limit'));
-  const session = await createSession({ model: 'combo/cheap', cwd: h.env.HOME });
+  const session = await createSession({
+    model: 'combo/cheap',
+    cwd: h.env.HOME,
+    title: 'Combo test',
+  });
   const agent = await freshAgent(session);
   await agent.prompt('question');
   assert.equal(firstCalls.length, 1);
@@ -1168,7 +1185,11 @@ test('6. usage-only member output prevents fallback and a whole-combo retry', as
   });
   t.mock.method(console, 'error', () => {});
   const secondCalls = script(second, () => earlyError('second unknown'));
-  const session = await createSession({ model: 'combo/cheap', cwd: h.env.HOME });
+  const session = await createSession({
+    model: 'combo/cheap',
+    cwd: h.env.HOME,
+    title: 'Combo test',
+  });
   const agent = await freshAgent(session);
   await agent.prompt('question');
   assert.equal(firstCalls, 1);
@@ -1316,7 +1337,7 @@ test('8. combo notifies the first member, a fallback, and ignores failed and rep
   script(second, () => (++secondCalls === 3 ? earlyError('b down') : fauxAssistantMessage('b')));
   const notices: Notice[] = [];
   const agent = await freshAgent(
-    await createSession({ model: 'combo/cheap', cwd: h.env.HOME }),
+    await createSession({ model: 'combo/cheap', cwd: h.env.HOME, title: 'Combo test' }),
     undefined,
     (notice) => notices.push(notice),
   );

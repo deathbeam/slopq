@@ -141,7 +141,11 @@ test('an unknown error is retried by default with one history message and one cl
   const calls = script(faux, () =>
     calls.length === 1 ? earlyError('odd gateway blip') : fauxAssistantMessage('answer'),
   );
-  const session = await createSession({ model: 'faux/main', cwd: h.env.HOME });
+  const session = await createSession({
+    model: 'faux/main',
+    cwd: h.env.HOME,
+    title: 'Retry test',
+  });
   const events: AgentEvent[] = [];
   const agent = await freshAgent(session, (event) => {
     events.push(event);
@@ -204,7 +208,7 @@ test('a retry after a tool step does not repeat the tool or user message', async
     return fauxAssistantMessage('done');
   });
   const session = await createSession(
-    { agent: 'retry', model: 'faux/main', cwd: h.env.HOME },
+    { agent: 'retry', model: 'faux/main', cwd: h.env.HOME, title: 'Retry test' },
     undefined,
     await createRuntime(),
   );
@@ -226,7 +230,11 @@ test('quota is not retried', async (t) => {
   const { h, faux } = environment(t, { maxRetries: 3, baseDelayMs: 0, maxDelayMs: 0 });
   captureWarnings(t);
   const calls = script(faux, () => earlyError('insufficient_quota: billing limit'));
-  const session = await createSession({ model: 'faux/main', cwd: h.env.HOME });
+  const session = await createSession({
+    model: 'faux/main',
+    cwd: h.env.HOME,
+    title: 'Retry test',
+  });
   const agent = await freshAgent(session);
   await agent.prompt('goal');
   assert.equal(calls.length, 1);
@@ -260,7 +268,11 @@ test('missing credentials from the auth resolver are not retried', async (t) => 
   assert.ok(auth);
   auth.resolve = async () => undefined;
   faux.setResponses([fauxAssistantMessage('must not run')]);
-  const session = await createSession({ model: 'faux/main', cwd: h.env.HOME });
+  const session = await createSession({
+    model: 'faux/main',
+    cwd: h.env.HOME,
+    title: 'Retry test',
+  });
   const agent = await freshAgent(session);
   await agent.prompt('goal');
   assert.equal(faux.state.callCount, 0);
@@ -283,7 +295,11 @@ for (const [name, content] of [
         errorMessage: 'odd gateway blip',
       }),
     );
-    const session = await createSession({ model: 'faux/main', cwd: h.env.HOME });
+    const session = await createSession({
+      model: 'faux/main',
+      cwd: h.env.HOME,
+      title: 'Retry test',
+    });
     const agent = await freshAgent(session);
     await agent.prompt('goal');
     assert.equal(calls.length, 1);
@@ -297,7 +313,7 @@ test('zero disables retries', async (t) => {
   const { h, faux } = environment(t, { maxRetries: 0, baseDelayMs: 0, maxDelayMs: 0 });
   captureWarnings(t);
   const calls = script(faux, () => earlyError('odd gateway blip'));
-  const session = await createSession({ model: 'faux/main', cwd: h.env.HOME });
+  const session = await createSession({ model: 'faux/main', cwd: h.env.HOME, title: 'Retry test' });
   const agent = await freshAgent(session);
   await agent.prompt('goal');
   assert.equal(calls.length, 1);
@@ -312,7 +328,7 @@ test('exhausted retries return the last error after exactly 1 + maxRetries reque
   const delays = mockBackoff(t);
   const warnings = captureWarnings(t);
   const calls = script(faux, () => earlyError('odd gateway blip'));
-  const session = await createSession({ model: 'faux/main', cwd: h.env.HOME });
+  const session = await createSession({ model: 'faux/main', cwd: h.env.HOME, title: 'Retry test' });
   const agent = await freshAgent(session);
   await agent.prompt('goal');
   assert.equal(calls.length, 3);
@@ -340,7 +356,7 @@ test('abort during the retry wait ends the run as aborted', async (t) => {
   const delays = mockBackoff(t, true);
   captureWarnings(t);
   const calls = script(faux, () => earlyError('odd gateway blip'));
-  const session = await createSession({ model: 'faux/main', cwd: h.env.HOME });
+  const session = await createSession({ model: 'faux/main', cwd: h.env.HOME, title: 'Retry test' });
   const agent = await freshAgent(session);
   t.after(() => agent.abort());
   const prompting = agent.prompt('goal');
@@ -359,7 +375,7 @@ test('connection aborted is retried like an unknown transport error', async (t) 
   const calls = script(faux, () =>
     calls.length === 1 ? earlyError('connection aborted') : fauxAssistantMessage('recovered'),
   );
-  const session = await createSession({ model: 'faux/main', cwd: h.env.HOME });
+  const session = await createSession({ model: 'faux/main', cwd: h.env.HOME, title: 'Retry test' });
   const agent = await freshAgent(session);
   await agent.prompt('goal');
   assert.equal(calls.length, 2);

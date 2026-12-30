@@ -3,8 +3,9 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { createSlopq, type SessionUpdate } from '../packages/cli/src/api.ts';
+import { createSlopq } from '../packages/cli/src/api.ts';
 import { send } from '../packages/cli/src/runner.ts';
+import type { SessionUpdate } from '../packages/cli/src/session.ts';
 import { createSession, loadSession } from '../packages/cli/src/session.ts';
 import { firstText, localHome, until } from './support/home.ts';
 

@@ -157,7 +157,6 @@ function environment(
   const config: SessionConfig = {
     agent: 'default',
     model: 'faux/main',
-    thinking: 'off',
     tools: [],
     systemPrompt: 'system',
     cwd: project,
@@ -171,7 +170,10 @@ async function save(config: SessionConfig, messages: SessionMessage[]) {
     undefined,
     await freshRuntime(),
   );
-  writeFileSync(join(sessionDir(id), 'meta.json'), JSON.stringify(config));
+  writeFileSync(
+    join(sessionDir(id), 'meta.json'),
+    JSON.stringify({ ...config, title: 'Compaction' }),
+  );
   writeFileSync(
     join(sessionDir(id), 'messages.jsonl'),
     messages.map((message) => `${JSON.stringify(message)}\n`).join(''),

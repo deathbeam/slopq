@@ -163,10 +163,15 @@ test('PTY commands reuse CLI operations and preserve literal slash prompts', asy
   screen.type('/ls\r');
   await until(() => text().slice(before).includes(other));
   const listing = text().slice(before).replace(/│/g, '');
-  assert.match(listing, /id\s+agent\s+state\s+age\s+cwd\s+prompt/);
+  assert.match(listing, /id\s+agent\s+state\s+age\s+cwd\s+title/);
   assert.match(listing, new RegExp(other));
   assert.match(listing, new RegExp(id));
   assert.match(listing, /└─/);
+  before = text().length;
+  screen.type('/edit --title "Attached title"\r');
+  await until(
+    () => JSON.parse(readFileSync(h.path(id, 'meta.json'), 'utf8')).title === 'Attached title',
+  );
   before = text().length;
   screen.type('/last one two\r');
   await until(() => text().slice(before).includes('too many arguments'));
@@ -202,6 +207,7 @@ test('PTY commands reuse CLI operations and preserve literal slash prompts', asy
     '/constructor',
     '/unknown literal',
     '/last one two',
+    '/edit --title "Attached title"',
     '/ls',
     '/last',
     '/models mistral --refresh',
@@ -748,7 +754,7 @@ test('PTY new inherits the session settings and lets options win', async (t) => 
   const offFrame = screen.text().slice(beforeOff);
   assert.ok(offFrame.includes('faux/faux-2'));
   assert.ok(!offFrame.includes('faux/faux-2:off'));
-  assert.deepEqual(json(created(), 'meta'), { ...original, thinking: 'off' });
+  assert.deepEqual(json(created(), 'meta'), { ...original, model: 'faux/faux-2' });
   await screen.shows('/new --agent two\r', 'faux/faux-1:medium');
   const { agent, cwd: newCwd } = json(created(), 'meta');
   assert.deepEqual({ agent, newCwd }, { agent: 'two', newCwd: cwd });
@@ -1236,6 +1242,7 @@ test('PTY help lists the attach commands', async (t) => {
     '/search',
     '/interrupt',
     '/clear',
+    '/edit',
   ]);
   assert.deepEqual(commandNames(agents), [
     '/agents',

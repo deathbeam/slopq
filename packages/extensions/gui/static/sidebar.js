@@ -3,6 +3,7 @@ import {
   buildSidebar,
   formatRelativeTime,
   groupEntries,
+  sessionName,
   stateView,
 } from '/sessions.js';
 import {
@@ -251,7 +252,7 @@ export function Sidebar() {
     };
   }
   function treeNode(row, depth, worker = false, flat = false) {
-    const task = (row.prompt || '').trim() || 'New session';
+    const task = sessionName(row) || 'New session';
     const workers = worker || flat ? undefined : sidebar.workersByRoot.get(row.id);
     const children = flat
       ? []

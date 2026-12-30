@@ -39,9 +39,16 @@ export function Button({ variant = '', class: extra = '', type = 'button', child
   return html`<button type=${type} class=${className} ...${props}>${children}</button>`;
 }
 
-export function Marker({ state, sr, showLabel = false, class: extra = '', ...props }) {
-  const info = stateView(state);
-  if (!info.marker && !showLabel) return null;
+export function Marker({
+  state,
+  info: provided,
+  sr,
+  showLabel = false,
+  class: extra = '',
+  ...props
+}) {
+  const info = provided ?? stateView(state);
+  if (!info || (!info.marker && !showLabel)) return null;
   const spoken = sr ?? info.label;
   return html`<span
     class=${`marker ${extra}`.trim()}

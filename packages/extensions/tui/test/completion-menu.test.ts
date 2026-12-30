@@ -974,3 +974,24 @@ test('PTY caches completion function results until submit', async (t) => {
   screen.type('\x03');
   await screen.done();
 });
+
+test('PTY session completion shows a title and follows the terminal width', async (t) => {
+  const h = localHome(t);
+  const { env } = h;
+  const parent = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const other = await createSession({ cwd: env.HOME, model: 'faux/faux-1' }, parent);
+  h.markUsed(parent.id);
+  h.markUsed(other.id);
+  const title =
+    'A session title long enough to be shortened at seventy columns and then shown at a hundred and twenty columns';
+  h.ok(['edit', other.id, '--title', title]);
+  const screen = await attached(t, env, parent.id);
+  const start = title.slice(0, 20);
+  await screen.shows('/attach ', start);
+  await until(() => screen.frame().includes(start));
+  assert.ok(!screen.frame().includes(title));
+  await screen.resize(10, 160);
+  await until(() => screen.frame().includes(title));
+  screen.type('\x03');
+  await screen.done();
+});

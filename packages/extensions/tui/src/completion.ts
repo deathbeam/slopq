@@ -284,7 +284,9 @@ export function createCompletion(
         )
         .sort((a, b) => Number(b.id === parent) - Number(a.id === parent));
     }
-    return items.map((item) => displayItem(item.id, sessionSubject(item.prompt)));
+    return items.map((item) =>
+      displayItem(item.id, sessionSubject(item.title ?? item.prompt, 640)),
+    );
   }
   function agentCompletionItems() {
     agentItems ??= slopq.agents({ cwd }).map((agent) => displayItem(agent.id, agent.description));

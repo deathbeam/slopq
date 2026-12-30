@@ -67,6 +67,8 @@ function readAgentFile(agent: string, path: string) {
     };
   const { name, description, model, cacheRetention, tools = [] } = frontmatter;
   const retention = CACHE_RETENTIONS.find((value) => value === cacheRetention);
+  if (model !== undefined && typeof model !== 'string')
+    throw new Error(`Invalid model ${JSON.stringify(model)}, expected provider/model`);
   if (name !== undefined && name !== agent) throw new Error('Agent name must match its filename');
   if (description !== undefined && (typeof description !== 'string' || !description.trim()))
     throw new Error('Agent description must be nonempty text');
