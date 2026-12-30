@@ -74,12 +74,10 @@ bundled agents (list them with `slopq agents`):
 
 - `default` - helpful assistant, with no model set
 - `explorer` - read-only codebase search
-- `orchestrator` - plans work and delegates to workers
-- `researcher` - web research with cited sources
 - `reviewer` - independent review of a diff, plan or finished change
-- `worker` - delegated coding tasks
+- `worker` - coding tasks
 
-all bundled agents except `default` use `combo/cheap`, `combo/balanced` or `combo/strong`. [packages/cli/agents](https://github.com/deathbeam/slopq/tree/main/packages/cli/agents) has the full prompts and models.
+`@slopq/worker` adds `orchestrator` for planning work and delegating to workers. `@slopq/web` adds `researcher` for web research with cited sources. all bundled agents except `default` use `combo/cheap`, `combo/balanced` or `combo/strong`. [packages/cli/agents](https://github.com/deathbeam/slopq/tree/main/packages/cli/agents) has the CLI agent prompts and models. the `orchestrator` and `researcher` prompts and models are in the `agents/` directory of their package.
 
 ## use
 
@@ -150,8 +148,8 @@ the CLI includes the agent runtime, built-in model providers and bundled agents.
 - `@slopq/title` - automatic titles after the first answer in untitled top-level sessions, with settings under `title`
 - `@slopq/tui` - `attach` command and terminal UI for viewing and steering a session
 - `@slopq/usage` - `usage` command for per-model tokens and cost, and cache miss notices
-- `@slopq/web` - `web_search` and `web_fetch` tools
-- `@slopq/worker` - `worker`, `worker_list`, `worker_cancel`, `worker_apply` and `worker_discard` tools, and the available-agents section in the system prompt
+- `@slopq/web` - `web_search` and `web_fetch` tools, and the `researcher` agent
+- `@slopq/worker` - `worker`, `worker_list`, `worker_cancel`, `worker_apply` and `worker_discard` tools, the `orchestrator` agent, and the available-agents section in the system prompt
 
 ## recipes
 

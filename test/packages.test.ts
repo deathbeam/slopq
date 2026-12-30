@@ -55,7 +55,7 @@ test('slopq loads no extensions by default', (t) => {
   const h = home(t, { packages: false });
   assert.doesNotMatch(h.ok(['--help']), /\nExtensions:/);
   assert.doesNotMatch(h.ok(['providers']), /inferhub|combo/);
-  assert.doesNotMatch(h.ok(['prompt', '--agent', 'orchestrator']), /<environment>/);
+  assert.doesNotMatch(h.ok(['prompt', '--agent', 'default']), /<environment>/);
   assert.match(h.cli(['plans']).stderr, /unknown command 'plans'/);
 });
 

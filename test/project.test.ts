@@ -870,7 +870,7 @@ test('agent lookup precedence is nearest local, parent project, global, then bun
   async function prompt(cwd: string) {
     return (await sessionConfig({ model: 'faux/faux-1', agent: 'worker', cwd })).systemPrompt;
   }
-  assert.match(await prompt(nested), /You are a delegated coding agent/);
+  assert.match(await prompt(nested), /You are a coding agent/);
   writeFileSync(join(agentDir, 'worker.md'), '---\ndescription: Global worker\n---\nGlobal prompt');
   assert.equal(await prompt(nested), withShippedSkill(env, 'Global prompt', nested));
   writeAgent(project, 'worker', '---\ndescription: Root worker\n---\nRoot prompt');
@@ -999,7 +999,7 @@ test('body-less agent files stack until a file with a body', (t) => {
   });
   assert.equal(read.model, 'faux/faux-1');
   assert.equal(read.cacheRetention, 'long');
-  assert.match(read.systemPrompt, /^You are a delegated coding agent\./);
+  assert.match(read.systemPrompt, /^You are a coding agent\./);
   assert.deepEqual(
     listAgents(nested).find((agent) => agent.id === 'worker'),
     read.agent,
@@ -1067,7 +1067,7 @@ test('a direct overlay in a 0111 agents directory resolves the same in readAgent
     const read = readAgent('worker', project);
     assert.equal(read.agent.path, overlay);
     assert.deepEqual(read.agent.tools, ['bash', 'plan_get', 'extra']);
-    assert.match(read.systemPrompt, /^You are a delegated coding agent\./);
+    assert.match(read.systemPrompt, /^You are a coding agent\./);
     assert.deepEqual(
       listAgents(project).find((agent) => agent.id === 'worker'),
       read.agent,
@@ -1169,7 +1169,7 @@ test('a package overlay applies to the bundled agent', (t) => {
     join(env.XDG_CONFIG_HOME, 'slopq/packages/node_modules/@test/overlay/agents/worker.md'),
   );
   assert.equal(read.model, 'combo/cheap:high');
-  assert.match(read.systemPrompt, /^You are a delegated coding agent\./);
+  assert.match(read.systemPrompt, /^You are a coding agent\./);
   assert.deepEqual(
     listAgents(project).find((agent) => agent.id === 'worker'),
     read.agent,
@@ -1298,7 +1298,7 @@ test('old XDG agent directory is ignored', async (t) => {
   assert.ok(!listAgents(env.HOME).some((agent) => agent.id === 'legacy'));
   assert.match(
     (await sessionConfig({ model: 'faux/faux-1', agent: 'worker', cwd: env.HOME })).systemPrompt,
-    /You are a delegated coding agent/,
+    /You are a coding agent/,
   );
 });
 
@@ -1319,7 +1319,7 @@ test('regular .agents files do not break agent discovery', async (t) => {
     );
     assert.match(
       (await sessionConfig({ model: 'faux/faux-1', agent: 'worker', cwd })).systemPrompt,
-      /You are a delegated coding agent/,
+      /You are a coding agent/,
     );
     assert.ok(listAgents(cwd).some((agent) => agent.id === 'shared'));
   }
@@ -1370,7 +1370,7 @@ test('non-file agent entries fail directly, are omitted from listings and mask l
     assert.ok(!result.listed.includes(id));
   }
   assert.ok(result.listed.includes('lower-agent'));
-  assert.match(result.bundled, /You are a delegated coding agent/);
+  assert.match(result.bundled, /You are a coding agent/);
 });
 
 function describedAgent(root: string, id: string, description: string, tools = ['bash']) {
@@ -1668,7 +1668,10 @@ test('CLI agents and skills align IDs and shorten home paths in a terminal, whil
     ['a', 'explorer', 'longer-id', 'researcher', 'reviewer'],
   );
   assert.equal(agents[1].path, bundled('explorer.md'));
-  assert.equal(agents[3].path, bundled('researcher.md'));
+  assert.equal(
+    agents[3].path,
+    join(env.XDG_CONFIG_HOME, 'slopq/packages/node_modules/@slopq/web/agents/researcher.md'),
+  );
   assert.equal(agents[4].path, bundled('reviewer.md'));
   assert.deepEqual(terminal('agents', nested).split('\n'), [
     'agent       path',
