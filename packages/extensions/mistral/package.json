@@ -1,7 +1,7 @@
 {
   "name": "@slopq/mistral",
-  "version": "0.0.2",
-  "description": "Mistral provider with conversation affinity and live models",
+  "version": "0.0.3",
+  "description": "@slopq/cli extension that adds conversation affinity and live models for the built-in mistral provider",
   "keywords": [
     "slopq-package"
   ],

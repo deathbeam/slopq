@@ -1,6 +1,6 @@
 # @slopq/combo
 
-Adds the `combo` provider. A combo model tries its listed models in order and falls back to the next one when a model fails.
+Extension for [@slopq/cli](https://www.npmjs.com/package/@slopq/cli). Adds the `combo` provider. A combo model tries its listed models in order and falls back to the next one when a model fails.
 
 ```sh
 slopq install @slopq/combo

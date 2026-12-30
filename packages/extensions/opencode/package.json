@@ -1,7 +1,7 @@
 {
   "name": "@slopq/opencode",
-  "version": "0.0.2",
-  "description": "OpenCode provider with live models and authentication",
+  "version": "0.0.3",
+  "description": "@slopq/cli extension that adds live models and free model support for the built-in opencode provider",
   "keywords": [
     "slopq-package"
   ],

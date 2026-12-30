@@ -1,7 +1,7 @@
 {
   "name": "@slopq/cli",
-  "version": "0.0.12",
-  "description": "Scriptable agent sessions that live in files: drive them from a shell, a script or another agent, with no daemon",
+  "version": "0.0.13",
+  "description": "A small core for running agent sessions, where everything is an extension",
   "keywords": [
     "agent",
     "ai",

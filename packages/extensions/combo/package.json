@@ -1,7 +1,7 @@
 {
   "name": "@slopq/combo",
-  "version": "0.0.4",
-  "description": "Provider for model combos that fall back to the next model when one fails",
+  "version": "0.0.5",
+  "description": "@slopq/cli extension that adds the combo provider, which tries models in order and falls back when one fails",
   "keywords": [
     "slopq-package"
   ],

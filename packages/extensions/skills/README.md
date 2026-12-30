@@ -1,6 +1,6 @@
 # @slopq/skills
 
-Adds skills from project and home `.agents/skills` directories and from installed packages to the system prompt.
+Extension for [@slopq/cli](https://www.npmjs.com/package/@slopq/cli). Adds skills from project and home `.agents/skills` directories and from installed packages to the system prompt.
 
 ```sh
 slopq install @slopq/skills

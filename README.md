@@ -1,6 +1,8 @@
 # slopq
 
-scriptable agent sessions that live in files. drive them from your shell, browser, script or another agent.
+a small core for running agent sessions, where everything is an extension. use it from your shell, terminal UI, browser, scripts or other agents.
+
+after [install](#install) and [configure](#configure):
 
 ```sh
 id=$(slopq new --agent worker)
@@ -17,65 +19,67 @@ slopq gui "$id"      # open it as a chat in browser
 
 ## why
 
-unlike most agent harnesses that are apps that own the conversation, slopq session operates directly on files and listens to their changes
+a session is a directory of plain files. messages and events are NDJSON logs you can read, follow or grep. the CLI and both UIs work on those files, so no app or server has to stay open.
 
-- **sessions are files** - messages and events are NDJSON logs you can read, follow or grep
-- **no daemon** - a process runs only while an agent is working, and it keeps going after you close the terminal
-- **every step is a command** - nothing needs a terminal UI, and you, your scripts and other agents use the same commands
-- **plays well with pipes** - pipe a diff in, get an answer out
-- **agents are markdown** - a prompt and a list of tools, override any of them with your own file
-- **extensible** - tools, commands and providers are small extensions you can read or replace
+- **everything is an extension.** bash, the terminal UI, the browser UI, compaction, `AGENTS.md`, skills and workers are packages you can install, remove or replace.
+- **closing a UI does not stop the agent.** you can open the session again with `attach` or `gui` at any time.
+- **every session operation is a command.** from any shell, you can `send` to a running session, `wait` for it, read its `last` answer or `interrupt` it.
+- **there is no daemon.** each session runs in its own background process, which exits when the work is done.
+- **workers are ordinary sessions.** you can open, inspect and steer a worker like any other session.
 
 built on the [pi](https://github.com/earendil-works/pi) libraries for models, the agent loop and the terminal UI.
 
 ## install
 
-needs node `^22.19.0 || >=24.3.0`, bash, and flock.
+needs Linux, node `^22.19.0 || >=24.3.0` and flock. `slopq install` needs npm, and the `bash` tool needs bash.
 
 ```sh
 npm install -g @slopq/cli
 slopq install @slopq/{bash,combo,compaction,environment,gui,instructions,plan,skills,title,tui,usage,web,worker}
 ```
 
-see [packages](#packages) for the full list.
+see [packages](#packages) for the full list. to upgrade, run `npm install -g @slopq/cli` for the CLI first, then `slopq install -u` for packages.
 
-to upgrade, run `npm install -g @slopq/cli` for the CLI first, then `slopq install -u` for packages.
+extensions load only from installed packages and run with your full user permissions, so install only packages you trust. `bash` commands also run with your full permissions unless `bash.wrapper` is set.
 
 ## configure
 
 - `~/.config/slopq/settings.json` - configuration
 - `~/.config/slopq/packages` - installed extension packages
-- `~/.agents/AGENTS.md`, `$PWD/AGENTS.md` - instructions, need `@slopq/instructions`
-- `~/.agents/agents`, `$PWD/.agents/agents` - agent definitions
-- `~/.agents/skills`, `$PWD/.agents/skills` - skill definitions, need `@slopq/skills`
 - `~/.local/state/slopq` - sessions, images and saved credentials
+- `AGENTS.md`, `.agents/agents` and `.agents/skills` - read from the Git root down to cwd, or only cwd outside Git, plus `~/.agents`
 
-`XDG_CONFIG_HOME` and `XDG_STATE_HOME` are respected.
+skills are `<name>/SKILL.md`. `AGENTS.md` needs `@slopq/instructions`, and skills need `@slopq/skills`. installed packages can add more agents and skills. `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME` are respected.
 
 ```json
 {
   "combo": {
     "models": {
-      "cheap": [
-        "anthropic/claude-haiku-5-5"
-      ],
-      "balanced": [
-        "anthropic/claude-sonnet-5-5"
-      ],
-      "strong": [
-        "anthropic/claude-opus-5-6"
-      ]
+      "cheap": ["openai/gpt-6-luna"],
+      "balanced": ["openai/gpt-6.2-sol"],
+      "strong": ["openai/gpt-6.3-astra"]
     }
   },
-  "compaction": {
-    "model": "combo/cheap:high"
-  }
+  "compaction": { "model": "combo/cheap:high" }
 }
 ```
 
-put that to `settings.json` and then `slopq login anthropic`. the `combo` settings name the model lists that the bundled agents use as `combo/cheap`, `combo/balanced` and `combo/strong`.
+save that as `~/.config/slopq/settings.json` and run `slopq login openai` to sign in with ChatGPT.
 
-`retry` in `settings.json` controls retries of failed model calls: `maxRetries` (3) retries after the first attempt, `baseDelayMs` (2000) starts the backoff, which doubles after each retry, and `maxDelayMs` (60000) caps the backoff.
+models use `provider/model[:thinking]`. the thinking level is `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`, and no suffix means `off`. combo models use `combo/<name>[:thinking]`.
+
+`slopq providers` lists providers and auth status. `slopq login <provider>` uses OAuth when the provider supports it. `slopq login <provider> --api-key` stores an API key instead.
+
+bundled agents (list them with `slopq agents`):
+
+- `default` - helpful assistant, with no model set
+- `explorer` - read-only codebase search
+- `orchestrator` - plans work and delegates to workers
+- `researcher` - web research with cited sources
+- `reviewer` - independent review of a diff, plan or finished change
+- `worker` - delegated coding tasks
+
+all bundled agents except `default` use `combo/cheap`, `combo/balanced` or `combo/strong`. [packages/cli/agents](https://github.com/deathbeam/slopq/tree/main/packages/cli/agents) has the full prompts and models.
 
 ## use
 
@@ -86,7 +90,7 @@ slopq attach "$(slopq new --agent orchestrator)"   # in the terminal
 slopq gui "$(slopq new --agent orchestrator)"      # in the browser
 ```
 
-type a message to start. you can send more while the agent works, or close the chat and let it keep going. `/help` in `slopq attach` lists the chat commands.
+type a message to start. you can send more while the agent works, or close the chat and let it keep going. `/help` lists the chat commands.
 
 come back later:
 
@@ -95,7 +99,7 @@ slopq ls                    # list sessions
 slopq ls --watch            # follow the list
 slopq search 'login bug'    # find one by its text
 slopq attach                # continue the last chat in this directory
-slopq gui                   # open the newest session
+slopq gui                   # open the newest top-level session from any directory
 ```
 
 work with a session without opening it:
@@ -105,7 +109,8 @@ slopq send "$id" 'also update the docs'
 slopq send "$id" --image shot.png 'what is wrong here?'
 slopq interrupt "$id"
 slopq edit "$id" --title 'release check' --model combo/strong:high
-slopq transcript "$id"      # replay its events, messages and live state
+slopq transcript "$id"          # print its events, messages and live state as NDJSON
+slopq transcript "$id" --watch  # follow new updates
 ```
 
 ask once, without a session:
@@ -114,14 +119,24 @@ ask once, without a session:
 slopq run --agent worker 'explain this project'
 ```
 
-`slopq --help` lists everything, and `slopq <command> --help` explains one command.
+`slopq run` answers in the CLI process without saving a session or starting a background process. `slopq --help` lists everything, and `slopq <command> --help` explains one command.
+
+to use slopq from JavaScript, run `npm install @slopq/cli` in your project. save this as an ES module such as `script.mjs`:
+
+```js
+import { slopq } from '@slopq/cli';
+const id = await slopq.new({ agent: 'worker' });
+await slopq.send(id, 'fix the failing tests');
+await slopq.wait(id);
+console.log(await slopq.last(id));
+```
 
 ## packages
 
-`slopq install <package>` adds packages to `~/.config/slopq/packages`, and `slopq uninstall <package>` removes them.
+the CLI includes the agent runtime, built-in model providers and bundled agents. these packages add the rest. `slopq install <package>` adds a package to `~/.config/slopq/packages`, and `slopq uninstall <package>` removes it.
 
-- `@slopq/anthropic` - Claude Code OAuth billing and model version handling for the built-in `anthropic` provider
-- `@slopq/bash` - `bash` tool with streaming output, truncation and image support
+- `@slopq/anthropic` - Claude Code OAuth billing headers and model version handling for the built-in `anthropic` provider
+- `@slopq/bash` - `bash` tool with truncation and image support
 - `@slopq/combo` - `combo` provider that tries models in order, with settings under `combo`
 - `@slopq/compaction` - `compact` command and automatic context compaction, with settings under `compaction`
 - `@slopq/environment` - `<environment>` system prompt section with cwd, os and date
@@ -140,45 +155,28 @@ slopq run --agent worker 'explain this project'
 
 ## recipes
 
-start and attach with an agent:
+pick from running, pending and waiting sessions plus the latest top-level session:
 
 ```sh
-sqn() {
-  local id
-  id=$(slopq new --agent "${1:-orchestrator}") || return
-  slopq attach "$id"
-}
-
-sqn         # start with the orchestrator
-sqn worker  # start with another agent
-```
-
-pick from the sessions that need attention:
-
-```sh
+# enter attaches; ctrl-r reviews the working tree in tuicr and sends it
 sqp() {
-  slopq ls --active | fzf \
+  slopq ls --active | fzf --delimiter $'\t' \
     --bind 'enter:become(slopq attach {1})' \
     --bind 'ctrl-r:become(cd {5} && tuicr -w --stdout | slopq send {1})'
 }
-
-sqp
 ```
 
 search sessions and attach to the first match:
 
 ```sh
-slopq attach "$(slopq search 'failing tests' | cut -f1 | head -n1)"
+id=$(slopq search 'failing tests' | cut -f1 | head -n1)
+if [ -n "$id" ]; then slopq attach "$id"; fi
 ```
 
-wrap each bash command with your own script (like [sandbox](./scripts/sandbox)):
+wrap each bash command with your own script, such as the bubblewrap sandbox in [scripts/sandbox](https://github.com/deathbeam/slopq/blob/main/scripts/sandbox). it is not in the npm package: copy it from this repo to a directory in your `PATH`. it needs `bwrap`.
 
 ```json
-{
-  "bash": {
-    "wrapper": ["sandbox"]
-  }
-}
+{ "bash": { "wrapper": ["sandbox"] } }
 ```
 
 one-off questions with pipes:
@@ -210,23 +208,14 @@ done
 
 ## extend
 
-see [agents](./packages/cli/agents) and [extension packages](./packages/extensions) for examples.
-
-- agents are markdown files with a prompt and a `tools` list
-- an agent file with a blank body overlays the next same-name file in lookup order. Its `tools` are added to the lower agent's tools, and its `model`, `description` and `cacheRetention` override when set.
-- a file with a body replaces everything below it.
-- extension packages ship `extensions/`, `agents/` and `skills/` directories and are added with `slopq install`
+- agents are markdown files with a prompt and a `tools` list, as in [agents](https://github.com/deathbeam/slopq/tree/main/packages/cli/agents)
+- extension packages need an `extensions/` directory. `agents/` and `skills/` are optional, as in [extension packages](https://github.com/deathbeam/slopq/tree/main/packages/extensions)
 - to use a new tool, add it to an agent's `tools` list
 
 to write your own extension, make a folder with a `package.json` that sets `"type": "module"` and an `extensions/<name>.ts` file that default-exports a registration function:
 
 ```json
-{
-  "name": "my-extension",
-  "version": "1.0.0",
-  "keywords": ["slopq-package"],
-  "type": "module"
-}
+{ "name": "my-extension", "type": "module" }
 ```
 
 ```ts
@@ -235,9 +224,7 @@ export default function register(api) {
     name: 'hello',
     description: 'Say hello',
     parameters: { type: 'object', properties: {} },
-    async execute() {
-      return { content: [{ type: 'text', text: 'hello' }] };
-    },
+    execute: async () => ({ content: [{ type: 'text', text: 'hello' }] }),
   });
 }
 ```

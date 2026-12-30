@@ -1,6 +1,6 @@
 # @slopq/anthropic
 
-Adds Claude Code OAuth billing headers and model version handling to the built-in `anthropic` provider. API-key requests pass through unchanged, and the built-in provider works without this package.
+Extension for [@slopq/cli](https://www.npmjs.com/package/@slopq/cli). Adds Claude Code OAuth billing headers and model version handling to the built-in `anthropic` provider. API-key requests pass through unchanged and work without this package. OAuth requests need this package for the billing headers.
 
 ```sh
 slopq install @slopq/anthropic

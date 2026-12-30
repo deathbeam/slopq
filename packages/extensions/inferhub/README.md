@@ -1,6 +1,6 @@
 # @slopq/inferhub
 
-Adds the `inferhub` provider with a live model catalog.
+Extension for [@slopq/cli](https://www.npmjs.com/package/@slopq/cli). Adds the `inferhub` provider with a live model catalog.
 
 ```sh
 slopq install @slopq/inferhub

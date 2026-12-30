@@ -1,7 +1,7 @@
 {
   "name": "@slopq/anthropic",
-  "version": "0.0.2",
-  "description": "Anthropic provider with Claude Code OAuth and billing support",
+  "version": "0.0.3",
+  "description": "@slopq/cli extension that adds Claude Code OAuth billing headers and model version handling to the built-in anthropic provider",
   "keywords": [
     "slopq-package"
   ],

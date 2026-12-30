@@ -1,7 +1,7 @@
 {
   "name": "@slopq/bash",
-  "version": "0.0.5",
-  "description": "Bash tool with streaming output, truncation and image support",
+  "version": "0.0.6",
+  "description": "@slopq/cli extension that adds the bash tool, with truncation and image support",
   "keywords": [
     "slopq-package"
   ],

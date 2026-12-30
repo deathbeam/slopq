@@ -1,6 +1,6 @@
 # @slopq/bash
 
-Adds the `bash` tool for running commands in the session directory, with streaming output, truncation and image support.
+Extension for [@slopq/cli](https://www.npmjs.com/package/@slopq/cli). Adds the `bash` tool for running commands in the session directory, with truncation and image support.
 
 ```sh
 slopq install @slopq/bash

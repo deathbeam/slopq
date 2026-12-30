@@ -1,6 +1,6 @@
 # @slopq/gui
 
-Adds the `gui` command, a local browser interface for viewing and steering sessions.
+Extension for [@slopq/cli](https://www.npmjs.com/package/@slopq/cli). Adds the `gui` command, a local browser interface for viewing and steering sessions.
 
 ```sh
 slopq install @slopq/gui

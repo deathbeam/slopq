@@ -1,6 +1,6 @@
 # @slopq/web
 
-Adds the `web_search` and `web_fetch` tools.
+Extension for [@slopq/cli](https://www.npmjs.com/package/@slopq/cli). Adds the `web_search` and `web_fetch` tools.
 
 ```sh
 slopq install @slopq/web

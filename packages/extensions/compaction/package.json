@@ -1,7 +1,7 @@
 {
   "name": "@slopq/compaction",
-  "version": "0.0.4",
-  "description": "Compaction command, hooks and automatic context compaction",
+  "version": "0.0.5",
+  "description": "@slopq/cli extension that adds automatic context compaction and the compact command",
   "keywords": [
     "slopq-package"
   ],

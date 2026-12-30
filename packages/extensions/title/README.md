@@ -1,6 +1,6 @@
 # @slopq/title
 
-Gives an untitled top-level session a short title after its first finished answer. A title you set yourself is kept. The title call stops after 10 seconds. Because it runs before the run ends, a slow provider can delay the end of the first run by that much. A failed call leaves the session untitled and is not retried until `slopq clear`.
+Extension for [@slopq/cli](https://www.npmjs.com/package/@slopq/cli). Gives an untitled top-level session a short title after its first finished answer. A title you set yourself is kept. The title call stops after 10 seconds. Because it runs before the run ends, a slow provider can delay the end of the first run by that much. A failed call leaves the session untitled and is not retried until `slopq clear`.
 
 ```sh
 slopq install @slopq/title

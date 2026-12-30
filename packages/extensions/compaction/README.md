@@ -1,6 +1,6 @@
 # @slopq/compaction
 
-Adds automatic context compaction before model calls and the `slopq compact` command. Compaction replaces earlier messages, tool results included, with a summary.
+Extension for [@slopq/cli](https://www.npmjs.com/package/@slopq/cli). Adds automatic context compaction before model calls and the `slopq compact` command. Compaction replaces earlier messages, tool results included, with a summary.
 
 ```sh
 slopq install @slopq/compaction
