@@ -17,7 +17,7 @@ import {
 } from '@slopq/cli/transcript';
 
 import type { SessionUpdate } from '../packages/cli/src/api.ts';
-import type { SessionEvent, SessionMessage } from '../packages/cli/src/session.ts';
+import type { Sender, SessionEvent, SessionMessage } from '../packages/cli/src/session.ts';
 import { localHome, until, writeAgent } from './support/home.ts';
 import { usage } from './support/transcript-fixture.ts';
 
@@ -61,6 +61,34 @@ function toolResult(toolCallId: string, text: string, durationMs?: number) {
     content: [{ type: 'text', text }],
     ...(durationMs === undefined ? {} : { durationMs }),
   });
+}
+
+let nextRequest = 1;
+
+function userEvent(requestId: string, time?: number): SessionUpdate {
+  return event({ type: 'user', requestId, ...(time === undefined ? {} : { time }) });
+}
+
+function userMessage(
+  requestId: string,
+  content: unknown[] | string,
+  sender?: Sender,
+): SessionUpdate {
+  return message({
+    role: 'user',
+    requestId,
+    content,
+    timestamp: 0,
+    ...(sender ? { sender } : {}),
+  });
+}
+
+function user(text: string, fields: { sender?: Sender; time?: number } = {}): SessionUpdate[] {
+  const requestId = `request-${nextRequest++}`;
+  return [
+    userEvent(requestId, fields.time),
+    userMessage(requestId, [{ type: 'text', text }], fields.sender),
+  ];
 }
 
 function call(id: string, name: string, args: unknown = {}) {
@@ -178,7 +206,7 @@ test('replays events, messages and tool results in order', () => {
   const changed = apply(
     state,
     { type: 'state', state: 'running' },
-    event({ type: 'user', text: 'check the tests' }),
+    ...user('check the tests'),
     message({
       role: 'assistant',
       id: 'm1',
@@ -233,10 +261,10 @@ test('streaming deltas append to one answer and a turn end keeps it', () => {
   assert.equal(state.items[0]?.kind === 'answer' ? state.items[0].text : undefined, 'Hello, world');
   apply(
     state,
-    event({ type: 'user', text: 'next' }),
+    ...user('next'),
     event({ type: 'text_delta', delta: 'first and only chunk' }),
     event({ type: 'assistant_end', stopReason: 'stop' }),
-    event({ type: 'user', text: 'again' }),
+    ...user('again'),
   );
   assert.deepEqual(
     state.items.filter((item) => item.kind === 'answer').map((item) => item.text),
@@ -417,7 +445,7 @@ test('tool arguments render by type and empty values are filtered', () => {
     args: [{ key: 'value', text: 'plain text', format: 'text' }],
   });
   assert.deepEqual(weird[1]!.body, {
-    args: [{ key: 'value', text: '[\n  1,\n  2\n]', format: 'pre' }],
+    args: [{ key: 'value', text: '- 1\n- 2', format: 'pre' }],
   });
   assert.equal(weird[2]!.body, undefined);
   const bash = rows(state.items).filter((item) => item.name === 'bash');
@@ -442,6 +470,41 @@ test('tool arguments render by type and empty values are filtered', () => {
       ['upload', 'connection reset', { text: 'connection reset' }, 'failed'],
     ],
   );
+});
+
+test('list arguments render strings, objects and mixed items uniformly', () => {
+  const state = createTranscript();
+  const calls = [
+    call('string', 'singleString', { items: ['one'] }),
+    call('object', 'singleObject', { items: [{ nested: true }] }),
+    call('strings', 'strings', { items: ['one', 'two'] }),
+    call('mixed', 'mixed', { items: ['one', { nested: true }] }),
+  ];
+  apply(
+    state,
+    assistant('m1', calls),
+    ...calls.flatMap((entry) => [
+      event({ type: 'tool_execution_start', toolCallId: entry.id, toolName: entry.name }),
+      event({ type: 'tool_execution_end', toolCallId: entry.id, toolName: entry.name }),
+    ]),
+  );
+  const byName = new Map(rows(state.items).map((item) => [item.name, item]));
+  assert.deepEqual(byName.get('singleString')?.body, {
+    args: [{ key: 'items', text: 'one', format: 'text' }],
+  });
+  assert.equal(byName.get('singleString')?.preview, 'one');
+  assert.deepEqual(byName.get('singleObject')?.body, {
+    args: [{ key: 'items', text: '{\n  "nested": true\n}', format: 'pre' }],
+  });
+  assert.equal(byName.get('singleObject')?.preview, '{"nested":true}');
+  assert.deepEqual(byName.get('strings')?.body, {
+    args: [{ key: 'items', text: '- one\n- two', format: 'text' }],
+  });
+  assert.equal(byName.get('strings')?.preview, 'one, two');
+  assert.deepEqual(byName.get('mixed')?.body, {
+    args: [{ key: 'items', text: '- one\n- {"nested":true}', format: 'pre' }],
+  });
+  assert.equal(byName.get('mixed')?.preview, 'one, {"nested":true}');
 });
 
 test('context and cache usage accumulate across turns and reset on clear', () => {
@@ -614,7 +677,7 @@ test('interrupt and error in the middle of an answer keep the saved text once', 
     const state = createTranscript();
     apply(
       state,
-      event({ type: 'user', text: 'go' }),
+      ...user('go'),
       event({ type: 'text_start', id: 'm1:0', time: 1000 }),
       { type: 'live', blocks: [{ id: 'm1:0', text: 'Half' }] },
       fact,
@@ -634,7 +697,7 @@ test('very fast answers and old text_delta logs share the same answer rows', () 
   const state = createTranscript();
   apply(
     state,
-    event({ type: 'user', requestId: 'r1', text: 'fast' }),
+    userEvent('r1'),
     event({ type: 'text_start', id: 'm2:0' }),
     event({ type: 'assistant_end', stopReason: 'stop' }),
     message({
@@ -650,7 +713,7 @@ test('very fast answers and old text_delta logs share the same answer rows', () 
   );
   apply(
     state,
-    event({ type: 'user', requestId: 'r3', text: 'old' }),
+    userEvent('r3'),
     event({ type: 'text_delta', messageId: 'm1', delta: 'old' }),
     event({ type: 'text_delta', delta: ' answer' }),
     event({ type: 'assistant_end', stopReason: 'stop' }),
@@ -671,7 +734,7 @@ test('several thinking and text blocks in one message fill in start order', () =
   const state = createTranscript();
   apply(
     state,
-    event({ type: 'user', text: 'go' }),
+    ...user('go'),
     event({ type: 'thinking_start', id: 'm1:0', time: 1000 }),
     event({ type: 'text_start', id: 'm1:1', time: 1100 }),
     event({ type: 'thinking_start', id: 'm1:2', time: 1200 }),
@@ -756,7 +819,7 @@ test('error state drops live text until a saved message fills it', () => {
   const state = createTranscript();
   apply(
     state,
-    event({ type: 'user', text: 'go' }),
+    ...user('go'),
     event({ type: 'thinking_start', id: 'm1:0', time: 1000 }),
     event({ type: 'text_start', id: 'm1:1', time: 1100 }),
     {
@@ -781,7 +844,7 @@ test('killed state drops live text and fails running rows', () => {
   const state = createTranscript();
   apply(
     state,
-    event({ type: 'user', text: 'go' }),
+    ...user('go'),
     event({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'bash', time: 1000 }),
     event({ type: 'text_start', id: 'm1:0', time: 1100 }),
     { type: 'live', blocks: [{ id: 'm1:0', text: 'unsaved answer' }] },
@@ -811,11 +874,10 @@ test('live text survives an empty live update and run end until saved', () => {
 });
 
 test('replay order matches live order for thinking around tools and text', () => {
-  const user = { requestId: 'request-1', text: 'go' };
-  const userEvent = event({ type: 'user', ...user });
+  const userEvent = event({ type: 'user', requestId: 'request-1' });
   const userMessage = message({
     role: 'user',
-    ...user,
+    requestId: 'request-1',
     content: [{ type: 'text', text: 'go' }],
   });
   const thinkingOne = [
@@ -899,7 +961,7 @@ test('aborted and error turns skip saved tool calls and show no thinking without
     const state = createTranscript();
     apply(
       state,
-      event({ type: 'user', text: 'go' }),
+      ...user('go'),
       event({ type: 'tool_execution_start', toolCallId: 'stopped', toolName: 'bash' }),
       message({
         role: 'assistant',
@@ -927,11 +989,11 @@ test('text deltas keep answers separate by message id and saved messages add no 
   const state = createTranscript();
   apply(
     state,
-    event({ type: 'user', requestId: 'r1', text: 'first' }),
+    userEvent('r1'),
     event({ type: 'text_delta', messageId: 'm1', delta: 'same' }),
     event({ type: 'text_delta', delta: ' answer' }),
     event({ type: 'assistant_end', messageId: 'm1', stopReason: 'stop' }),
-    event({ type: 'user', requestId: 'r2', text: 'second' }),
+    userEvent('r2'),
     event({ type: 'text_delta', messageId: 'm2', delta: 'same answer' }),
     event({ type: 'assistant_end', messageId: 'm2', stopReason: 'stop' }),
     message({ role: 'user', requestId: 'r1', content: [{ type: 'text', text: 'first' }] }),
@@ -951,17 +1013,17 @@ test('old sessions without message ids or thinking events keep messages, answers
   const state = createTranscript();
   apply(
     state,
-    event({ type: 'user', requestId: 'r1', text: 'first' }),
+    userEvent('r1'),
     event({ type: 'text_delta', delta: 'one' }),
     event({ type: 'assistant_end', stopReason: 'stop' }),
-    event({ type: 'user', requestId: 'r2', text: 'second' }),
+    userEvent('r2'),
     event({ type: 'text_delta', delta: 'two' }),
     event({ type: 'assistant_end', stopReason: 'stop' }),
     event({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'bash' }),
     event({ type: 'tool_execution_end', toolCallId: 't1', toolName: 'bash' }),
-    message({ role: 'user', content: [{ type: 'text', text: 'first' }] }),
+    userMessage('r1', [{ type: 'text', text: 'first' }]),
     assistant(undefined, [think('old thought'), call('t1', 'bash', { command: 'echo hi' })]),
-    message({ role: 'user', content: [{ type: 'text', text: 'second' }] }),
+    userMessage('r2', [{ type: 'text', text: 'second' }]),
     assistant(undefined, [think('new thought'), { type: 'text', text: 'two' }]),
     toolResult('t1', 'hi'),
   );
@@ -1037,11 +1099,11 @@ test('legacy notices without ids each get their own row and never fail', () => {
 
 test('clear and reconnect keep answers paired by id', () => {
   const updates = [
-    event({ type: 'user', requestId: 'r1', text: 'first' }),
+    userEvent('r1'),
     event({ type: 'text_delta', messageId: 'm1', delta: 'same' }),
     event({ type: 'assistant_end', messageId: 'm1', stopReason: 'stop' }),
     event({ type: 'clear' }),
-    event({ type: 'user', requestId: 'r2', text: 'second' }),
+    userEvent('r2'),
     event({ type: 'thinking_start', id: 'm3:0', time: 1000 }),
     event({ type: 'thinking_end', id: 'm3:0', time: 1200 }),
     event({ type: 'text_delta', messageId: 'm3', delta: 'same' }),
@@ -1064,7 +1126,6 @@ test('clear and reconnect keep answers paired by id', () => {
   const live = createTranscript();
   apply(live, ...updates);
   assert.deepEqual(labels(live.items), [
-    ['user', 'first'],
     ['answer', 'same'],
     ['divider', '[cleared]'],
     ['user', 'second'],
@@ -1085,27 +1146,35 @@ test('queued prompts are the last shared rows and unchanged queues are ignored',
   );
   apply(state, { type: 'queued', prompts: [] });
   assert.equal(state.items.length, 0);
-  assert.equal(apply(state, { type: 'queued', prompts }), true);
-  assert.equal(
-    apply(state, event({ type: 'user', requestId: 'p1', text: '  queued\n prompt  ' })),
-    true,
-  );
-  assert.deepEqual(labels(state.items), [['user', '  queued\n prompt  ']]);
-  assert.equal(apply(state, { type: 'queued', prompts: [] }), false);
+
+  const event = userEvent('p1');
+  const message = userMessage('p1', [{ type: 'text', text: '  queued\n prompt  ' }]);
+  for (const order of ['event-first', 'message-first'] as const) {
+    const ordered = createTranscript();
+    apply(ordered, { type: 'queued', prompts });
+    const updates = order === 'event-first' ? [event, message] : [message, event];
+    for (const [index, update] of updates.entries()) {
+      assert.equal(apply(ordered, update), true, `${order} update ${index}`);
+      assert.equal(ordered.items.length, 1, `${order} update ${index}`);
+      if (index === 0) {
+        assert.equal(ordered.items[0]?.kind, 'row');
+        assert.equal(ordered.items[0]?.kind === 'row' && ordered.items[0].type, 'queued');
+      } else {
+        assert.deepEqual(labels(ordered.items), [['user', '  queued\n prompt  ']]);
+      }
+    }
+    assert.equal(apply(ordered, { type: 'queued', prompts: [] }), false);
+  }
 });
 
 test('invented agent, tool, notice and report reason pass through unchanged', () => {
   const state = createTranscript();
   apply(
     state,
-    event({
-      type: 'user',
-      text: '**zorp**\n\nbody',
-      sender: { id: 'acme-42', reason: 'puzzled' },
-    }),
-    event({ type: 'user', text: '[worker missing]' }),
-    event({ type: 'user', text: 'failed body', sender: { id: 'acme-42', reason: 'error' } }),
-    event({ type: 'user', text: 'do this', sender: { id: 'parent-1' } }),
+    ...user('**zorp**\n\nbody', { sender: { id: 'acme-42', reason: 'puzzled' } }),
+    ...user('[worker missing]'),
+    ...user('failed body', { sender: { id: 'acme-42', reason: 'error' } }),
+    ...user('do this', { sender: { id: 'parent-1' } }),
     message({
       role: 'assistant',
       id: 'm1',
@@ -1162,7 +1231,7 @@ test('typed text that only looks like a worker prefix stays a typed message', ()
     '[Worker acme-42 stop] uppercase',
     'worker acme-42 stop]',
   ];
-  apply(state, ...texts.map((text) => event({ type: 'user', text })));
+  apply(state, ...texts.flatMap((text) => user(text)));
   const users = state.items.filter((item) => item.kind === 'user');
   assert.equal(users.length, 4);
   assert.ok(users.every((item) => item.kind === 'user' && item.sender === undefined));
@@ -1176,7 +1245,7 @@ test('a tool between two thinking messages keeps each thinking with its own mess
   const state = createTranscript();
   apply(
     state,
-    event({ type: 'user', text: 'go' }),
+    ...user('go'),
     event({ type: 'thinking_start', id: 'm1:0', time: 1000 }),
     { type: 'live', blocks: [{ id: 'm1:0', text: 'Before tool' }] },
     event({ type: 'thinking_end', id: 'm1:0', time: 1200 }),
@@ -1279,7 +1348,7 @@ test('saved thinking fills its row and keeps its timing across orders and stop s
     const state = createTranscript();
     apply(
       state,
-      event({ type: 'user', text: 'go' }),
+      ...user('go'),
       event({ type: 'thinking_start', id: 'm1:0', time: 1000 }),
       { type: 'live', blocks: [{ id: 'm1:0', text: 'Think' }] },
       event({ type: 'text_delta', messageId: 'm1', delta: 'answer' }),
@@ -1341,7 +1410,7 @@ test('empty and redacted thinking stays hidden in every order', () => {
   const end = event({ type: 'thinking_end', id: 'm1:0', time: 1400 });
   const variants = [
     [start, end],
-    [event({ type: 'user', text: 'go' }), start, end, event({ type: 'clear', time: 2000 })],
+    [...user('go'), start, end, event({ type: 'clear', time: 2000 })],
     [start, event({ type: 'clear', time: 2000 })],
     [start, end, { type: 'state', state: 'error' }],
     [{ type: 'state', state: 'error' }, start, end],
@@ -1382,7 +1451,7 @@ test('opening mid-run while a saved message and its thinking file exist shows on
   const state = createTranscript();
   apply(
     state,
-    event({ type: 'user', text: 'go' }),
+    ...user('go'),
     event({ type: 'thinking_start', id: 'm1:0', time: 1000 }),
     event({ type: 'thinking_end', id: 'm1:0', time: 1600 }),
     message({
@@ -1410,7 +1479,7 @@ test('two messages with identical thinking keep separate rows', () => {
   const state = createTranscript();
   apply(
     state,
-    event({ type: 'user', text: 'one' }),
+    ...user('one'),
     event({ type: 'thinking_start', id: 'm1:0', time: 1000 }),
     { type: 'live', blocks: [{ id: 'm1:0', text: 'Same thought' }] },
     event({ type: 'thinking_end', id: 'm1:0', time: 1100 }),
@@ -1420,7 +1489,7 @@ test('two messages with identical thinking keep separate rows', () => {
       content: [{ type: 'thinking', thinking: 'Same thought' }],
       stopReason: 'stop',
     }),
-    event({ type: 'user', text: 'two' }),
+    ...user('two'),
     event({ type: 'thinking_start', id: 'm2:0', time: 2000 }),
     { type: 'live', blocks: [{ id: 'm2:0', text: 'Same thought' }] },
     event({ type: 'thinking_end', id: 'm2:0', time: 2100 }),
@@ -1480,7 +1549,7 @@ test('opening in the middle of a run counts from each start time', () => {
   apply(
     state,
     { type: 'state', state: 'running' },
-    event({ type: 'user', text: 'go', time: 1000 }),
+    ...user('go', { time: 1000 }),
     event({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'bash', time: 2000 }),
     event({
       type: 'notice',
@@ -1550,7 +1619,7 @@ test('several thinking blocks keep their own order and duration', () => {
   const state = createTranscript();
   apply(
     state,
-    event({ type: 'user', text: 'go' }),
+    ...user('go'),
     event({ type: 'thinking_start', id: 'm1:0', time: 1000 }),
     { type: 'live', blocks: [{ id: 'm1:0', text: 'first' }] },
     event({ type: 'thinking_end', id: 'm1:0', time: 1080 }),
@@ -1660,7 +1729,7 @@ test('clear stops running tools, notices and live thinking and resets usage', ()
   const state = createTranscript();
   apply(
     state,
-    event({ type: 'user', text: 'go', time: 1000 }),
+    ...user('go', { time: 1000 }),
     event({ type: 'tool_execution_start', toolCallId: 'a', toolName: 'bash', time: 2000 }),
     event({
       type: 'notice',
@@ -1706,7 +1775,7 @@ test('old sessions without times, ids or durations show nothing', () => {
   assert.equal(apply(state, { type: 'live', blocks: [] }), false);
   apply(
     state,
-    event({ type: 'user', text: 'old' }),
+    ...user('old'),
     event({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'bash' }),
     event({ type: 'tool_execution_end', toolCallId: 't1', toolName: 'bash' }),
     message({ role: 'toolResult', toolCallId: 't1', content: [{ type: 'text', text: 'ok' }] }),
@@ -1837,4 +1906,210 @@ test('pasted image placeholders number and select the images to send', () => {
     'third',
   ]);
   assert.deepEqual(imagesInText('look', images), []);
+});
+
+test('user message is the only source of text, sender and images in either order', () => {
+  const file = `${'a'.repeat(64)}.png`;
+  const image = { type: 'image', data: 'AAAA', mimeType: 'image/png', file };
+  const sender = { id: 'parent-1' };
+  const afterEvent = createTranscript();
+  apply(
+    afterEvent,
+    userEvent('r1'),
+    userMessage('r1', [{ type: 'text', text: 'look' }, image], sender),
+  );
+  const afterUser = afterEvent.items[0];
+  assert.ok(afterUser?.kind === 'user');
+  assert.equal(afterUser.text, 'look');
+  assert.deepEqual(afterUser.sender, sender);
+  assert.deepEqual(afterUser.images, [{ mimeType: 'image/png', file, data: 'AAAA' }]);
+
+  const waiting = createTranscript();
+  apply(waiting, userEvent('r2'));
+  assert.equal(waiting.items.length, 0);
+
+  const beforeEvent = createTranscript();
+  apply(beforeEvent, userMessage('r3', [{ type: 'text', text: 'look' }, image], sender));
+  assert.equal(beforeEvent.items.length, 0);
+  apply(beforeEvent, userEvent('r3'));
+  const beforeUser = beforeEvent.items[0];
+  assert.ok(beforeUser?.kind === 'user');
+  assert.equal(beforeUser.text, 'look');
+  assert.deepEqual(beforeUser.sender, sender);
+  assert.deepEqual(beforeUser.images, [{ mimeType: 'image/png', file, data: 'AAAA' }]);
+
+  const stable = createTranscript();
+  apply(stable, userEvent('r4'), userMessage('r4', [{ type: 'text', text: 'look' }]));
+  const id = stable.items[0]?.id;
+  apply(stable, userMessage('r4', [{ type: 'text', text: 'changed' }, image]));
+  assert.equal(stable.items[0]?.id, id);
+  assert.equal(stable.items[0]?.kind === 'user' ? stable.items[0].text : '', 'changed');
+});
+
+test('saved user message with empty text and a sender stays visible', () => {
+  const state = createTranscript();
+  apply(
+    state,
+    userEvent('empty'),
+    userMessage('empty', [{ type: 'text', text: '' }], { id: 'worker-1', reason: 'stop' }),
+  );
+  assert.deepEqual(labels(state.items), [['user', '']]);
+  const user = state.items[0];
+  assert.ok(user?.kind === 'user');
+  assert.deepEqual(user.sender, { id: 'worker-1', reason: 'stop' });
+});
+
+test('user message text joins text blocks and accepts string content', () => {
+  const blocks = createTranscript();
+  apply(
+    blocks,
+    userEvent('blocks'),
+    userMessage('blocks', [
+      { type: 'text', text: 'first' },
+      { type: 'text', text: 'second' },
+    ]),
+  );
+  assert.deepEqual(labels(blocks.items), [['user', 'first\nsecond']]);
+
+  const string = createTranscript();
+  apply(string, userEvent('string'), userMessage('string', 'plain string'));
+  assert.deepEqual(labels(string.items), [['user', 'plain string']]);
+});
+
+test('old user events with text and sender are ignored and saved messages supply content', () => {
+  const state = createTranscript();
+  apply(
+    state,
+    event({
+      type: 'user',
+      requestId: 'old',
+      text: 'event text',
+      sender: { id: 'worker-1', reason: 'stop' },
+    }),
+  );
+  assert.equal(state.items.length, 0);
+  apply(state, userMessage('old', [{ type: 'text', text: 'message text' }]));
+  const user = state.items[0];
+  assert.ok(user?.kind === 'user');
+  assert.equal(user.text, 'message text');
+  assert.equal(user.sender, undefined);
+
+  const reopened = createTranscript();
+  apply(reopened, event({ type: 'user', requestId: 'old', text: 'old' }), event({ type: 'clear' }));
+  assert.deepEqual(labels(reopened.items), [['divider', '[cleared]']]);
+});
+
+test('user images keep structured data and tool results keep missing image notes', () => {
+  const state = createTranscript();
+  apply(
+    state,
+    userEvent('r1'),
+    userMessage('r1', [
+      { type: 'text', text: 'look' },
+      { type: 'text', text: '[image no longer available]' },
+    ]),
+    event({ type: 'tool_execution_start', toolCallId: 'call', toolName: 'bash' }),
+    event({ type: 'tool_execution_end', toolCallId: 'call', toolName: 'bash' }),
+    message({
+      role: 'toolResult',
+      toolCallId: 'call',
+      content: [
+        { type: 'text', text: 'output' },
+        { type: 'image', data: null, mimeType: 'image/png', file: `${'b'.repeat(64)}.png` },
+        { type: 'text', text: '[image no longer available]' },
+      ],
+    }),
+  );
+  const user = state.items.find((item) => item.kind === 'user');
+  assert.ok(user?.kind === 'user');
+  assert.equal(user.text, 'look\n[image no longer available]');
+  assert.equal(user.images, undefined);
+
+  const missingBefore = createTranscript();
+  apply(
+    missingBefore,
+    userMessage('m', [
+      { type: 'text', text: 'look' },
+      { type: 'text', text: '[image no longer available]' },
+    ]),
+    userEvent('m'),
+  );
+  const missingUser = missingBefore.items.find((item) => item.kind === 'user');
+  assert.ok(missingUser?.kind === 'user');
+  assert.equal(missingUser.text, 'look\n[image no longer available]');
+  assert.equal(missingUser.images, undefined);
+  const tool = rows(state.items).find((item) => item.type === 'tool');
+  assert.equal(tool?.body?.output, 'output\n[image no longer available]');
+  assert.deepEqual(tool?.images, [
+    { mimeType: 'image/png', file: `${'b'.repeat(64)}.png`, data: null },
+  ]);
+
+  const imagesOnly = createTranscript();
+  apply(
+    imagesOnly,
+    event({ type: 'tool_execution_start', toolCallId: 'only', toolName: 'bash' }),
+    event({ type: 'tool_execution_end', toolCallId: 'only', toolName: 'bash' }),
+    message({
+      role: 'toolResult',
+      toolCallId: 'only',
+      content: [{ type: 'image', data: 'AAAA', mimeType: 'image/png' }],
+    }),
+  );
+  const row = rows(imagesOnly.items).find((item) => item.type === 'tool');
+  assert.equal(row?.body, undefined);
+  assert.deepEqual(row?.images, [{ mimeType: 'image/png', data: 'AAAA' }]);
+});
+
+test('image blocks pass through unchanged as facts', () => {
+  const cases = [
+    { mimeType: 'image/png\x1b[2J\x1b]52;c;leak\x07', data: 'AAAA' },
+    { mimeType: 'image/svg+xml', data: 'AAAA' },
+    { mimeType: 'image/png', data: 'AAAA\x1b\\\x1b]52;c;leak\x07' },
+    { mimeType: 'image/png', data: 'AAAA', file: '../escape.png' },
+    { mimeType: 'image/png', data: null },
+    { mimeType: 'image/png', data: 'A'.repeat(1_000_000) + '!' },
+  ];
+  for (const image of cases) {
+    const state = createTranscript();
+    apply(
+      state,
+      userEvent('r'),
+      userMessage('r', [
+        { type: 'text', text: 'look' },
+        { type: 'image', ...image },
+      ]),
+    );
+    const user = state.items.find((item) => item.kind === 'user');
+    assert.ok(user?.kind === 'user');
+    assert.deepEqual(user.images, [image]);
+  }
+});
+
+test('clear resets user requests before a later event fills them', () => {
+  const image = { type: 'image', mimeType: 'image/png', data: 'AAAA' };
+  const cleared = createTranscript();
+  apply(
+    cleared,
+    userEvent('old'),
+    userMessage('old', [{ type: 'text', text: 'old' }]),
+    userMessage('next', [{ type: 'text', text: 'from before clear' }, image]),
+    event({ type: 'clear' }),
+  );
+  assert.deepEqual(labels(cleared.items), [
+    ['user', 'old'],
+    ['divider', '[cleared]'],
+  ]);
+  apply(cleared, userEvent('next'));
+  assert.deepEqual(labels(cleared.items), [
+    ['user', 'old'],
+    ['divider', '[cleared]'],
+  ]);
+  apply(cleared, userMessage('next', [{ type: 'text', text: 'look' }]));
+  assert.deepEqual(labels(cleared.items), [
+    ['user', 'old'],
+    ['divider', '[cleared]'],
+    ['user', 'look'],
+  ]);
+  const last = cleared.items.at(-1);
+  assert.equal(last?.kind === 'user' ? last.images : null, undefined);
 });

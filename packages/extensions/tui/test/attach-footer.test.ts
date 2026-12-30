@@ -227,10 +227,7 @@ test('queued previews follow IDs through handoff, kill recovery and clear', asyn
   await until(() => !queuedIds().includes('queued-a'));
   assert.ok(existsSync(h.path(session.id, 'inbox/a')));
   rmSync(h.path(session.id, 'inbox/a'));
-  appendFileSync(
-    h.path(session.id, 'events.jsonl'),
-    lines({ type: 'user', requestId: 'a', text: 'same text' }),
-  );
+  appendFileSync(h.path(session.id, 'events.jsonl'), lines({ type: 'user', requestId: 'a' }));
   await until(() =>
     transcript.state.items.some((item) => item.kind === 'user' && item.text === 'same text'),
   );
@@ -325,8 +322,17 @@ test('PTY footer replays and follows context and the summed session cache rate a
         contextWindow: 200000,
         usage: usage(0, 500, 0, 0),
       },
-      { type: 'user', requestId: 'marker', text: 'still-here' },
+      { type: 'user', requestId: 'marker' },
     ),
+  );
+  appendFileSync(
+    h.path(session.id, 'messages.jsonl'),
+    lines({
+      role: 'user',
+      requestId: 'marker',
+      content: [{ type: 'text', text: 'still-here' }],
+      timestamp: 0,
+    }),
   );
   await until(() => plain(screen.text().slice(before)).includes('still-here'));
   await screen.resize(10, 90);
@@ -544,12 +550,14 @@ test('PTY shows sender agent names from sessions for reports and parent instruct
     model: 'faux/faux-1',
   });
   const worker = await createSession({ agent: 'reviewer', cwd: env.HOME }, parent);
+  appendFileSync(path(parent.id, 'events.jsonl'), lines({ type: 'user', requestId: 'r' }));
   appendFileSync(
-    path(parent.id, 'events.jsonl'),
+    path(parent.id, 'messages.jsonl'),
     lines({
-      type: 'user',
+      role: 'user',
       requestId: 'r',
-      text: 'worker report',
+      content: [{ type: 'text', text: 'worker report' }],
+      timestamp: 0,
       sender: { id: worker.id, reason: 'stop' },
     }),
   );
@@ -560,9 +568,16 @@ test('PTY shows sender agent names from sessions for reports and parent instruct
   parentScreen.type('\x03');
   await parentScreen.done();
 
+  appendFileSync(path(worker.id, 'events.jsonl'), lines({ type: 'user', requestId: 'i' }));
   appendFileSync(
-    path(worker.id, 'events.jsonl'),
-    lines({ type: 'user', requestId: 'i', text: 'parent instruction', sender: { id: parent.id } }),
+    path(worker.id, 'messages.jsonl'),
+    lines({
+      role: 'user',
+      requestId: 'i',
+      content: [{ type: 'text', text: 'parent instruction' }],
+      timestamp: 0,
+      sender: { id: parent.id },
+    }),
   );
   const workerScreen = await attached(t, env, worker.id);
   await until(() => plain(workerScreen.text()).includes('orchestrator'));

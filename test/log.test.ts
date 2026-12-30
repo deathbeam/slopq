@@ -470,3 +470,39 @@ test('inline images with their own file field stay unchanged', async (t) => {
   });
   assert.deepEqual(after, before);
 });
+
+test('empty image data stays inline without creating files', (t) => {
+  const h = localHome(t);
+  const message = {
+    role: 'user',
+    content: [{ type: 'image', mimeType: image.mimeType, data: '' }],
+    timestamp: 1,
+  } as UserMessage;
+  assert.equal(JSON.stringify(saveImages(message)), JSON.stringify(message));
+  assert.equal(existsSync(imagesDir(h)), false);
+});
+
+test('failed image writes remove the temp file and cleanup errors do not escape', (t) => {
+  const h = localHome(t);
+  const dir = join(imagesDir(h), imageName);
+  mkdirSync(dir, { recursive: true });
+  const message = {
+    role: 'user',
+    content: [{ ...image }],
+    timestamp: 1,
+  } as UserMessage;
+  assert.equal(JSON.stringify(saveImages(message)), JSON.stringify(message));
+  assert.deepEqual(readdirSync(imagesDir(h)), [imageName]);
+
+  const rm = t.mock.method(fs, 'rmSync', () => {
+    throw new Error('cleanup failed');
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.equal(JSON.stringify(saveImages(message)), JSON.stringify(message));
+    assert.equal(rm.mock.calls.length, 1);
+  } finally {
+    rm.mock.restore();
+    syncBuiltinESMExports();
+  }
+});

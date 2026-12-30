@@ -1,6 +1,6 @@
 // Served to the browser as /transcript.js, so this file has no runtime imports.
 
-import type { TextContent, Usage } from '@earendil-works/pi-ai';
+import type { ImageContent, TextContent, Usage } from '@earendil-works/pi-ai';
 
 import type { SessionUpdate } from './api.ts';
 import type {
@@ -19,6 +19,14 @@ export interface RowArg {
   format: 'text' | 'pre';
 }
 
+export interface ChatImage {
+  mimeType: string;
+  /** Stored file name under the state images directory, when the message came from disk. */
+  file?: string;
+  /** Inline base64 data, or null when the transport strips it (GUI SSE). */
+  data?: string | null;
+}
+
 /** One conversation row. It carries facts only; each UI picks icons, colours and words. */
 export interface RowItem {
   kind: 'row';
@@ -29,6 +37,7 @@ export interface RowItem {
   preview: string;
   /** Undefined when the row has nothing to open. */
   body?: { args?: RowArg[]; output?: string; text?: string };
+  images?: ChatImage[];
   /** Unix time in milliseconds when the work started, when the log recorded it. */
   startedAt?: number;
   /** Total time in milliseconds once known. */
@@ -41,6 +50,7 @@ export interface UserItem {
   id: string;
   text: string;
   sender?: Sender;
+  images?: ChatImage[];
 }
 
 export interface AnswerItem {
@@ -92,6 +102,7 @@ interface State {
   items: ChatItem[];
   toolGroups: Map<string, ToolGroup>;
   openNotices: Map<string, RowItem>;
+  userRequests: Map<string, UserItem>;
   answerItem: AnswerItem | null;
   nextId: number;
   usage: { context?: ContextUsage; cache?: CacheUsage };
@@ -136,6 +147,20 @@ function findRow(state: State, id: string) {
   return state.items.find((item): item is RowItem => item.kind === 'row' && item.id === id);
 }
 
+function imagesOf(content: readonly (TextContent | ImageContent)[]) {
+  return content
+    .filter((block): block is ImageContent & { file?: string } => block.type === 'image')
+    .map(({ mimeType, data, file }) => ({
+      mimeType,
+      ...(file === undefined ? {} : { file }),
+      ...(data === undefined ? {} : { data }),
+    }));
+}
+
+function argText(value: unknown, indent?: number) {
+  return typeof value === 'string' ? value : (JSON.stringify(value, null, indent) ?? String(value));
+}
+
 function bodyOf(item: RowItem, patch: { args?: RowArg[]; output?: string; text?: string }) {
   const body = { ...item.body, ...patch };
   if (!body.args?.length) delete body.args;
@@ -164,6 +189,30 @@ function toolGroup(state: State, id: string) {
   const group = state.toolGroups.get(id) ?? { blocks: [], starts: 0, calls: 0 };
   state.toolGroups.set(id, group);
   return group;
+}
+
+function userItem(state: State, requestId: string) {
+  let item = state.userRequests.get(requestId);
+  if (!item) {
+    item = { kind: 'user', id: nextItemId(state, 'user'), text: '' };
+    state.userRequests.set(requestId, item);
+  }
+  return item;
+}
+
+function settleUser(state: State, requestId: string, item: UserItem) {
+  // Saved user messages always have text or a sender, so neither means the message has not arrived.
+  if ((!item.text && !item.sender) || !state.items.includes(item)) return;
+  state.queued = state.queued.filter((queued) => queued.id !== `queued-${requestId}`);
+}
+
+function messageText(content: string | readonly (TextContent | { type: string })[]) {
+  return typeof content === 'string'
+    ? content
+    : content
+        .filter((block): block is TextContent => block.type === 'text')
+        .map((block) => block.text)
+        .join('\n');
 }
 
 function toolBlock(state: State, group: ToolGroup, index: number) {
@@ -263,10 +312,17 @@ function applyAssistantMessage(state: State, message: StoredAssistantMessage) {
     if (isRecord(args))
       for (const [key, value] of Object.entries(args)) {
         if (emptyArg(value)) continue;
-        if (typeof value === 'string') parts.push({ key, text: value, format: 'text' });
-        else
-          parts.push({ key, text: JSON.stringify(value, null, 2) ?? String(value), format: 'pre' });
-        preview.push(typeof value === 'string' ? value : (JSON.stringify(value) ?? ''));
+        const items = Array.isArray(value) ? value : [value];
+        const text =
+          items.length === 1
+            ? argText(items[0], 2)
+            : items.map((item) => `- ${argText(item)}`).join('\n');
+        parts.push({
+          key,
+          text,
+          format: items.every((item) => typeof item === 'string') ? 'text' : 'pre',
+        });
+        preview.push(items.map((item) => argText(item)).join(', '));
       }
     item.preview = preview.join(' ').replace(/\s+/g, ' ').slice(0, 160);
     bodyOf(item, { args: parts });
@@ -326,14 +382,9 @@ function applyEvent(state: State, event: SessionEvent) {
       break;
     }
     case 'user': {
-      const sender = event.sender;
-      pushItem(state, {
-        kind: 'user',
-        id: nextItemId(state, sender ? 'agent' : 'user'),
-        text: event.text,
-        ...(sender ? { sender } : {}),
-      });
-      state.queued = state.queued.filter((item) => item.id !== `queued-${event.requestId}`);
+      const item = userItem(state, event.requestId);
+      pushItem(state, item);
+      settleUser(state, event.requestId, item);
       break;
     }
     case 'tool_execution_start': {
@@ -411,6 +462,7 @@ function applyEvent(state: State, event: SessionEvent) {
       state.toolGroups = new Map();
       state.saved = new Set();
       state.live = new Map();
+      state.userRequests = new Map();
       pushItem(state, {
         kind: 'divider',
         id: nextItemId(state, 'divider'),
@@ -421,16 +473,26 @@ function applyEvent(state: State, event: SessionEvent) {
   }
 }
 
+function applyUserMessage(state: State, message: SessionMessage & { role: 'user' }) {
+  const requestId = message.requestId;
+  if (!requestId) return;
+  const item = userItem(state, requestId);
+  item.text = messageText(message.content);
+  if (message.sender) item.sender = message.sender;
+  const images = typeof message.content === 'string' ? [] : imagesOf(message.content);
+  if (images.length) item.images = images;
+  settleUser(state, requestId, item);
+}
+
 function applyMessage(state: State, message: SessionMessage) {
-  if (message.role === 'user') return;
+  if (message.role === 'user') return applyUserMessage(state, message);
   if (message.role === 'assistant') return applyAssistantMessage(state, message);
   const group = toolGroup(state, message.toolCallId);
   const item = toolBlock(state, group, Math.max(0, group.calls - 1));
-  const text = message.content
-    .filter((block): block is TextContent => block.type === 'text')
-    .map((block) => block.text)
-    .join('\n');
+  const text = messageText(message.content);
   if (text) bodyOf(item, { output: text });
+  const images = imagesOf(message.content);
+  if (images.length) item.images = images;
   item.status = message.isError || item.status === 'failed' ? 'failed' : 'done';
   if (message.durationMs !== undefined) item.durationMs = message.durationMs;
 }
@@ -538,6 +600,7 @@ export function createTranscript(): Transcript {
     items: [],
     toolGroups: new Map(),
     openNotices: new Map(),
+    userRequests: new Map(),
     answerItem: null,
     nextId: 1,
     usage: {},
@@ -552,6 +615,7 @@ export function createTranscript(): Transcript {
         ...state.items.filter((item) => {
           if (item.kind === 'row' && item.type === 'thinking')
             return item.status === 'running' || Boolean(item.preview);
+          if (item.kind === 'user') return Boolean(item.text || item.sender);
           return item.kind !== 'answer' || Boolean(item.text);
         }),
         ...state.queued,

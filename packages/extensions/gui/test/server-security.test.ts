@@ -96,6 +96,7 @@ test('static files are a fixed set and request bodies are capped', async (t) => 
     ['/state.js', 'text/javascript', 'reconnect'],
     ['/ui.js', 'text/javascript', 'function Icon'],
     ['/chat.js', 'text/javascript', 'function Chat'],
+    ['/images.js', 'text/javascript', 'imageViews'],
     ['/sidebar.js', 'text/javascript', 'function Sidebar'],
     ['/sessions.js', 'text/javascript', 'buildSidebar'],
     ['/markdown.js', 'text/javascript', 'renderMarkdownBlocks'],

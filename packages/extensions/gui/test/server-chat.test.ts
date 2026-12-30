@@ -27,10 +27,14 @@ function hasAssistantText(messages: unknown[], text: string) {
   });
 }
 
-function hasUserEvent(messages: unknown[], text: string) {
+function hasUserMessage(messages: unknown[], text: string) {
   return messages.some((raw) => {
     const update = raw as SessionUpdate;
-    return update.type === 'event' && update.event?.type === 'user' && update.event.text === text;
+    return (
+      update.type === 'message' &&
+      update.message?.role === 'user' &&
+      (update.message.content ?? []).some((block) => block.type === 'text' && block.text === text)
+    );
   });
 }
 
@@ -71,7 +75,7 @@ test('sends a prompt, streams updates over SSE and replays on reconnect', async 
     });
     assert.equal(sent.status, 200);
 
-    await until(() => hasUserEvent(stream.messages, 'hello gui'), 15000);
+    await until(() => hasUserMessage(stream.messages, 'hello gui'), 15000);
     await until(() => hasAssistantText(stream.messages, 'hello gui'), 15000);
     await h.idle(id);
 
@@ -82,7 +86,7 @@ test('sends a prompt, streams updates over SSE and replays on reconnect', async 
 
     const replay = await openStream(gui.port, `/api/stream?id=${id}&token=${gui.token}`);
     try {
-      await until(() => hasUserEvent(replay.messages, 'hello gui'));
+      await until(() => hasUserMessage(replay.messages, 'hello gui'));
       await until(() => hasAssistantText(replay.messages, 'hello gui'));
     } finally {
       replay.close();

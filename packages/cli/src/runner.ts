@@ -439,12 +439,7 @@ async function drain(session: Session, dir: string) {
       // createAgent's earlier listener has committed this exact ID to messages.jsonl.
       if (fromParent(session.parentId, sender)) oweReport(readStatus(dir));
       unlinkSync(path(requestId));
-      emit({
-        type: 'user',
-        requestId,
-        text: contentText(message.content),
-        sender,
-      });
+      emit({ type: 'user', requestId });
     } else if (type === 'message_end' && event.message.role === 'assistant') {
       const { message } = event;
       closeThinking();

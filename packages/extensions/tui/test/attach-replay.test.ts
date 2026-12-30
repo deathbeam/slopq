@@ -49,7 +49,8 @@ test('PTY attach replays a session into one drawing after the first state', asyn
                const signal = options?.signal;
                for (let i = 0; i < 5; i++) {
                  if (signal?.aborted) return;
-                 yield { type: 'event', event: { type: 'user', requestId: 'r' + i, text: 'REPLAY-LINE ' + i } };
+                 yield { type: 'event', event: { type: 'user', requestId: 'r' + i } };
+                 yield { type: 'message', message: { role: 'user', requestId: 'r' + i, content: [{ type: 'text', text: 'REPLAY-LINE ' + i }], timestamp: 0 } };
                  if (i === 1) writeFileSync(${JSON.stringify(ready)}, '');
                  if (i === 1) while (!existsSync(${JSON.stringify(proceed)})) await sleep(10);
                  await sleep(40);

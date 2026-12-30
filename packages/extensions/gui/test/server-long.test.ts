@@ -8,9 +8,16 @@ import { localHome, until } from '../../../../test/support/home.ts';
 
 interface Update {
   type: string;
-  event?: { type: string; text?: string; delta?: string; [key: string]: unknown };
+  event?: {
+    type: string;
+    requestId?: string;
+    text?: string;
+    delta?: string;
+    [key: string]: unknown;
+  };
   message?: {
     role: string;
+    requestId?: string;
     toolCallId?: string;
     content?: unknown;
   };
@@ -48,7 +55,7 @@ function buildLongSession(h: ReturnType<typeof localHome>, id: string) {
     if (isLarge && !isError) largeResults++;
     const result = isError ? `Failed ${turn}` : isLarge ? largeText : `ok ${turn}`;
     events.push(
-      { type: 'user', requestId: `req-${turn}`, text: user },
+      { type: 'user', requestId: `req-${turn}` },
       { type: 'run_start', runId: `run-${turn}` },
       { type: 'tool_execution_start', toolName, toolCallId: callId },
       {
@@ -66,7 +73,12 @@ function buildLongSession(h: ReturnType<typeof localHome>, id: string) {
       { type: 'run_end', runId: `run-${turn}`, stopReason: 'stop' },
     );
     messages.push(
-      { role: 'user', content: [{ type: 'text', text: user }], timestamp: at },
+      {
+        role: 'user',
+        requestId: `req-${turn}`,
+        content: [{ type: 'text', text: user }],
+        timestamp: at,
+      },
       {
         role: 'assistant',
         content: [{ type: 'toolCall', id: callId, name: toolName, arguments: args }],
@@ -99,9 +111,10 @@ function buildLongSession(h: ReturnType<typeof localHome>, id: string) {
     );
   }
   // Final turn with 12 consecutive tool calls.
-  events.push({ type: 'user', requestId: 'final', text: 'Final verification' });
+  events.push({ type: 'user', requestId: 'final' });
   messages.push({
     role: 'user',
+    requestId: 'final',
     content: [{ type: 'text', text: 'Final verification' }],
     timestamp: at,
   });
@@ -201,6 +214,11 @@ test('long transcript replays every message, tool call and large result in order
     }
     assert.equal([...byCall.values()].filter((text) => text === largeText).length, largeResults);
 
+    const userText = new Map(
+      deliveredMessages
+        .filter((update) => update.message?.role === 'user')
+        .map((update) => [update.message?.requestId ?? '', textOf(update.message?.content)]),
+    );
     const rendered: { role: string; text: string }[] = [];
     let answer = '';
     for (const update of updates) {
@@ -214,7 +232,8 @@ test('long transcript replays every message, tool call and large result in order
         rendered.push({ role: 'assistant', text: answer });
         answer = '';
       }
-      if (event.type === 'user') rendered.push({ role: 'user', text: event.text ?? '' });
+      if (event.type === 'user')
+        rendered.push({ role: 'user', text: userText.get(event.requestId ?? '') ?? '' });
     }
     const expected = (messages as { role: string; content: unknown }[])
       .filter(

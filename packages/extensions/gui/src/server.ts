@@ -10,8 +10,10 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 
 import {
+  readStoredImage,
   requireDirectory,
   resolvePath,
+  saveImages,
   type ExtensionAPI,
   type RegisteredCommand,
   type SearchResult,
@@ -30,6 +32,7 @@ const maxBodyBytes = 1024 * 1024;
 // shortcut: 32 MiB caps one send request, raise it if larger multi-image messages are needed.
 const maxSendBodyBytes = 32 * 1024 * 1024;
 const imageRoutes = new Set(['/api/send', '/api/command']);
+const storedImageRoute = '/api/images/';
 const maxPromptChars = 200;
 const activeStates = new Set<SessionState>(['running', 'pending', 'waiting']);
 const staticDir = join(import.meta.dirname, '..', 'static');
@@ -47,6 +50,7 @@ const staticFiles: Record<string, { file?: string; package?: string; type: strin
   '/state.js': { file: 'state.js', type: 'text/javascript; charset=utf-8' },
   '/ui.js': { file: 'ui.js', type: 'text/javascript; charset=utf-8' },
   '/chat.js': { file: 'chat.js', type: 'text/javascript; charset=utf-8' },
+  '/images.js': { file: 'images.js', type: 'text/javascript; charset=utf-8' },
   '/sidebar.js': { file: 'sidebar.js', type: 'text/javascript; charset=utf-8' },
   '/sessions.js': { file: 'sessions.js', type: 'text/javascript; charset=utf-8' },
   '/markdown.js': { file: 'markdown.js', type: 'text/javascript; charset=utf-8' },
@@ -246,10 +250,11 @@ function withoutImageData(update: SessionUpdate): SessionUpdate {
   const { message } = update;
   if (!Array.isArray(message.content) || !message.content.some((block) => block.type === 'image'))
     return update;
-  const content = message.content.map((block) =>
+  const saved = saveImages(message, { refresh: false });
+  const content = (saved.content as typeof message.content).map((block) =>
     block.type === 'image' ? { ...block, data: null } : block,
   );
-  return { ...update, message: { ...message, content } } as SessionUpdate;
+  return { ...update, message: { ...saved, content } } as SessionUpdate;
 }
 
 function expandEnv(value: string) {
@@ -394,7 +399,9 @@ export async function runGui(options: GuiOptions): Promise<void> {
     if (typeof header === 'string') return header;
     if (
       req.method === 'GET' &&
-      (url.pathname === '/api/stream' || url.pathname === '/api/sessions/stream')
+      (url.pathname === '/api/stream' ||
+        url.pathname === '/api/sessions/stream' ||
+        url.pathname.startsWith(storedImageRoute))
     )
       return url.searchParams.get('token') ?? undefined;
     return undefined;
@@ -795,6 +802,20 @@ export async function runGui(options: GuiOptions): Promise<void> {
     }),
   };
   async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL) {
+    if (url.pathname.startsWith(storedImageRoute)) {
+      if (req.method !== 'GET') throw statusError(405, 'Method not allowed');
+      try {
+        const { body, type } = readStoredImage(url.pathname.slice(storedImageRoute.length));
+        res.writeHead(200, {
+          'Content-Type': type,
+          'Content-Length': String(body.length),
+        });
+        res.end(body);
+      } catch (error) {
+        operationError(error);
+      }
+      return;
+    }
     const route = routes[url.pathname];
     if (!route) throw statusError(404, 'Not found');
     if (req.method !== route.method) throw statusError(405, 'Method not allowed');

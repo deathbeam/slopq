@@ -57,8 +57,9 @@ test('worker reports store sender and text separately while the model sees the p
   assert.deepEqual(workerUser?.role === 'user' && workerUser.sender, { id: parent.id });
   const workerEvent = h.events(worker.id).find((event) => event.type === 'user');
   assert.ok(workerEvent?.type === 'user');
-  assert.equal(workerEvent.text, 'task');
-  assert.deepEqual(workerEvent.sender, { id: parent.id });
+  assert.equal(workerEvent.requestId, workerUser?.role === 'user' ? workerUser.requestId : '');
+  assert.equal('text' in workerEvent, false);
+  assert.equal('sender' in workerEvent, false);
 
   const parentUser = h.messages(parent.id).find((message) => message.role === 'user');
   assert.equal(firstText(parentUser), 'task');
@@ -68,8 +69,9 @@ test('worker reports store sender and text separately while the model sees the p
   });
   const parentEvent = h.events(parent.id).find((event) => event.type === 'user');
   assert.ok(parentEvent?.type === 'user');
-  assert.equal(parentEvent.text, 'task');
-  assert.deepEqual(parentEvent.sender, { id: worker.id, reason: 'stop' });
+  assert.equal(parentEvent.requestId, parentUser?.role === 'user' ? parentUser.requestId : '');
+  assert.equal('text' in parentEvent, false);
+  assert.equal('sender' in parentEvent, false);
 
   const logged = models();
   assert.deepEqual(
@@ -86,12 +88,9 @@ test('worker reports store sender and text separately while the model sees the p
     h.ok(['messages', parent.id]),
     new RegExp(`"sender":\\{"id":"${worker.id}","reason":"stop"\\}`),
   );
-  assert.match(
-    h.ok(['events', parent.id]),
-    new RegExp(`"sender":\\{"id":"${worker.id}","reason":"stop"\\}`),
-  );
+  assert.doesNotMatch(h.ok(['events', parent.id]), /"sender":|"text":/);
   assert.match(h.ok(['messages', worker.id]), new RegExp(`"sender":\\{"id":"${parent.id}"\\}`));
-  assert.match(h.ok(['events', worker.id]), new RegExp(`"sender":\\{"id":"${parent.id}"\\}`));
+  assert.doesNotMatch(h.ok(['events', worker.id]), /"sender":|"text":/);
   assert.equal(h.ok(['last', worker.id]), 'task\n');
   assert.equal(h.ok(['last', parent.id]), `[worker ${worker.id} stop] task\n`);
 });

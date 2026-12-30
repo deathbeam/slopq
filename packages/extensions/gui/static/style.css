@@ -103,12 +103,6 @@ button {
 button:disabled {
     cursor: default;
 }
-summary {
-    list-style: none;
-}
-summary::-webkit-details-marker {
-    display: none;
-}
 :focus-visible {
     outline: 2px solid var(--focus);
     outline-offset: 2px;
@@ -176,7 +170,7 @@ summary::-webkit-details-marker {
     grid-template-columns: minmax(0, 1fr);
     padding: var(--space-1) 0;
 }
-.row:is(button, summary) {
+.row:is(button) {
     cursor: pointer;
 }
 :is(.btn, .project-trail) {
@@ -186,7 +180,7 @@ summary::-webkit-details-marker {
 :is(.topbar, .topbar-end, .context, .composer-wrap, .composer-actions) {
     flex: none;
 }
-.row:is(button, summary):hover,
+.row:is(button):hover,
 .sender-line:is(button):hover,
 .btn.quiet:hover,
 .markdown code,
@@ -505,7 +499,7 @@ summary::-webkit-details-marker {
 .sender-line .chevron {
     color: var(--ink-muted);
 }
-:is(.row-details[open] > summary, .sender-line[aria-expanded='true']) .chevron {
+:is(.sender-line, .transcript-row)[aria-expanded='true'] .chevron {
     transform: rotate(90deg);
 }
 :is(
@@ -757,6 +751,58 @@ summary::-webkit-details-marker {
     padding: 0 var(--chat-pad) 0 var(--chat-text);
     white-space: pre-wrap;
 }
+.images {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    min-width: 0;
+}
+:is(.turn.user, .row-details) > .images {
+    padding: 0 var(--chat-pad) 0 var(--chat-text);
+}
+.image-button {
+    display: block;
+    flex: 0 0 auto;
+    max-width: 100%;
+    padding: 0;
+    border: 1px solid var(--line);
+    background: transparent;
+    line-height: 0;
+    cursor: zoom-in;
+}
+.image-thumb {
+    display: block;
+    height: 120px;
+    width: auto;
+    max-width: min(100%, 320px);
+    object-fit: contain;
+}
+.image-dialog {
+    max-width: calc(100vw - 32px);
+    max-height: calc(100vh - 32px);
+    padding: 0;
+    border: 1px solid var(--line);
+    background: var(--bg);
+    color: var(--ink);
+}
+.image-dialog::backdrop {
+    background: rgb(0 0 0 / 0.6);
+}
+.image-dialog-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    padding: var(--space-3);
+}
+.image-dialog-close {
+    align-self: flex-end;
+}
+.image-full {
+    display: block;
+    max-width: 100%;
+    max-height: calc(100vh - 128px);
+    object-fit: contain;
+}
 :is(.sender-line, .transcript-row) {
     display: grid;
     grid-template-columns: var(--chat-row-columns);
@@ -905,6 +951,9 @@ summary::-webkit-details-marker {
 }
 .row-details {
     display: flow-root;
+}
+.row-details > .images {
+    margin-top: var(--space-3);
 }
 .transcript-row {
     padding-right: var(--chat-pad);

@@ -8,7 +8,6 @@ import { slopq } from '@slopq/cli';
 
 import {
   attached,
-  firstUserText,
   fullRedraw,
   holdReasoning,
   plain,
@@ -492,13 +491,31 @@ for (const [scheme, background, foreground, high, low, reportInk] of [
     appendFileSync(
       path(id, 'events.jsonl'),
       lines(
-        { type: 'user', text: 'question' },
+        { type: 'user', requestId: 'question' },
         { ...start('running'), toolName: 'running' },
-        { type: 'user', text: 'report', sender: { id: '123', reason: 'stop' } },
+        { type: 'user', requestId: 'report' },
         end('x'),
         { ...end('y'), isError: true },
         { type: 'error', message: 'oops' },
         { type: 'text_delta', delta: '`inline`' },
+      ),
+    );
+    appendFileSync(
+      path(id, 'messages.jsonl'),
+      lines(
+        {
+          role: 'user',
+          requestId: 'question',
+          content: [{ type: 'text', text: 'question' }],
+          timestamp: 0,
+        },
+        {
+          role: 'user',
+          requestId: 'report',
+          content: [{ type: 'text', text: 'report' }],
+          timestamp: 0,
+          sender: { id: '123', reason: 'stop' },
+        },
       ),
     );
     const screen = tty(t, { ...env, PI_TRUE_COLOR: '1' }, id);
@@ -570,9 +587,9 @@ for (const [scheme, background, foreground, high, low, reportInk] of [
     rmSync(path(id, 'inbox/queued'));
     appendFileSync(path(id, 'events.jsonl'), lines({ ...end('running'), toolName: 'running' }));
     screen.type(' intact\r');
-    await until(() => messages(id).some((m) => m.role === 'user'));
+    await until(() => userTexts(messages(id)).includes('draft intact'));
     await idle(id);
-    assert.equal(firstUserText(messages(id)), 'draft intact');
+    assert.equal(userTexts(messages(id)).at(-1), 'draft intact');
     screen.type('\x04');
     await screen.done();
   });
@@ -582,13 +599,16 @@ test('PTY streams while editing, expands offscreen details, and detaches without
   const { ok, path, env, messages, idle, json } = home(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const log = path(id, 'events.jsonl');
-  appendFileSync(
-    log,
-    lines(start('x'), end('x'), { type: 'user', text: 'many rows\n'.repeat(15) }),
-  );
+  appendFileSync(log, lines(start('x'), end('x'), { type: 'user', requestId: 'many' }));
   appendFileSync(
     path(id, 'messages.jsonl'),
     lines(
+      {
+        role: 'user',
+        requestId: 'many',
+        content: [{ type: 'text', text: 'many rows\n'.repeat(15) }],
+        timestamp: 0,
+      },
       assistant(call('x', { value: 'args' })),
       result('x', '1\n2\n3\n4\n5\nhidden detail', 2500),
     ),
@@ -607,9 +627,9 @@ test('PTY streams while editing, expands offscreen details, and detaches without
   );
   await until(() => screen.text().includes('\x1b[1mstreaming'));
   screen.type('\nsecond line\r');
-  await until(() => messages(id).some((m) => m.role === 'user'));
+  await until(() => userTexts(messages(id)).includes('draft\nsecond line'));
   await idle(id);
-  assert.equal(firstUserText(messages(id)), 'draft\nsecond line');
+  assert.equal(userTexts(messages(id)).at(-1), 'draft\nsecond line');
   const gate = join(env.HOME, 'tool');
   writeFileSync(gate, '');
   try {

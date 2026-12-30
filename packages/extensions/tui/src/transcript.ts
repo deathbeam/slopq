@@ -1,5 +1,7 @@
 import {
   type Component,
+  getCapabilities,
+  Image,
   Markdown,
   setCapabilityOverrides,
   truncateToWidth,
@@ -15,6 +17,7 @@ import {
   rowName,
   senderName,
   type AnswerItem,
+  type ChatImage,
   type ChatItem,
   type DividerItem,
   type RowItem,
@@ -24,16 +27,22 @@ import {
 import { bold, createTheme } from './theme.ts';
 
 // Display link destinations as text, never as terminal actions (even with PI_HYPERLINKS=1).
-setCapabilityOverrides({ hyperlinks: false, images: null });
+setCapabilityOverrides({ hyperlinks: false });
 
 type Tone = ReturnType<typeof createTheme>['input'];
 type AgentOf = (id: string) => string | undefined;
+type ImageEntry = { data: string; mimeType: string; maxHeight: number; component: Image };
 
 const MARGIN_X = 1;
 const TICK_MS = 160;
+const MAX_IMAGE_HEIGHT = 12;
 const SPINNER = ['◐', '◓', '◑', '◒'] as const;
 
-type ViewEnv = { theme: ReturnType<typeof createTheme>; agentOf: AgentOf };
+type ViewEnv = {
+  theme: ReturnType<typeof createTheme>;
+  agentOf: AgentOf;
+  maxImageHeight: number;
+};
 
 function lineText(text: string) {
   return sanitizeText(text).replace(/\s+/g, ' ').trim();
@@ -103,6 +112,7 @@ class View {
   markdownText = '';
   private lastStatus?: string;
   private lastStartedAt?: number;
+  private imageEntries = new Map<number, ImageEntry>();
   private cache?: { key: readonly unknown[]; lines: readonly string[] };
 
   constructor(item: ChatItem) {
@@ -114,12 +124,68 @@ class View {
   }
 
   get closed() {
-    return Boolean(this.row && (!this.row.body || !this.open));
+    return Boolean(this.row && !this.row.images?.length && (!this.row.body || !this.open));
   }
 
   invalidate() {
     this.cache = undefined;
     this.markdown?.invalidate();
+    for (const entry of this.imageEntries.values()) entry.component.invalidate();
+  }
+
+  private imageEntry(
+    image: ChatImage,
+    data: string,
+    maxHeight: number,
+    env: ViewEnv,
+    index: number,
+  ) {
+    const previous = this.imageEntries.get(index);
+    if (
+      previous &&
+      previous.data === data &&
+      previous.mimeType === image.mimeType &&
+      previous.maxHeight === maxHeight
+    )
+      return previous;
+    const imageId =
+      previous?.data === data && previous.mimeType === image.mimeType
+        ? previous.component.getImageId()
+        : undefined;
+    const safeData = Buffer.from(data, 'base64').toString('base64');
+    const mimeType = lineText(image.mimeType);
+    // shortcut: Kitty needs PNG, so non-PNG images use pi-tui's text fallback unless a transcoder is registered.
+    const component = new Image(
+      safeData,
+      mimeType,
+      { fallbackColor: env.theme.quiet },
+      {
+        maxHeightCells: maxHeight,
+        ...(imageId === undefined ? {} : { imageId }),
+      },
+    );
+    return { data, mimeType: image.mimeType, maxHeight, component };
+  }
+
+  /** Image lines stay raw so the terminal protocol sequence is never wrapped, padded or tinted. */
+  renderImages(images: readonly ChatImage[] | undefined, width: number, env: ViewEnv) {
+    if (!images?.length) {
+      this.imageEntries.clear();
+      return [];
+    }
+    const entries = new Map<number, ImageEntry>();
+    const lines: { line: string; raw: boolean }[] = [];
+    const caps = getCapabilities();
+    for (const [index, image] of images.entries()) {
+      if (!image.data) continue;
+      const entry = this.imageEntry(image, image.data, env.maxImageHeight, env, index);
+      entries.set(index, entry);
+      const rendered = entry.component.render(width);
+      const raw = caps.images === 'iterm2' || entry.component.getImageId() !== undefined;
+      for (const line of rendered) lines.push({ line, raw });
+    }
+    this.imageEntries = entries;
+    return lines;
   }
 
   render(width: number, env: ViewEnv): readonly string[] {
@@ -175,8 +241,10 @@ function viewKey(view: View, width: number): readonly unknown[] {
       item.startedAt,
       item.sender?.id,
       item.sender?.reason,
+      item.images,
     ];
-  if (item.kind === 'user') return [width, item.text, item.sender?.id, item.sender?.reason];
+  if (item.kind === 'user')
+    return [width, item.text, item.sender?.id, item.sender?.reason, item.images];
   return [width, item.text];
 }
 
@@ -211,7 +279,7 @@ function drawRow(view: View, item: RowItem, width: number, env: ViewEnv) {
     item.type === 'queued' ? '' : formatDuration(unfinished ? view.elapsed : item.durationMs);
   const hasBody = Boolean(item.body);
   const arrow = hasBody ? (view.open ? '▾' : '▸') : ' ';
-  const { margin, usable } = layout(width);
+  const { margin, limit, usable } = layout(width);
   const arrowRight = theme.quiet(arrow);
   const padded = time.padStart(Math.max(6, visibleWidth(time)));
   const fitted = [padded, time].find((text) => visibleWidth(text) + 2 <= usable);
@@ -231,6 +299,8 @@ function drawRow(view: View, item: RowItem, width: number, env: ViewEnv) {
   }
   const pad = ' '.repeat(Math.max(0, usable - visibleWidth(left) - visibleWidth(right)));
   const lines = [`${margin}${left}${pad}${right}`];
+  for (const { line, raw } of view.renderImages(item.images, width, env))
+    lines.push(raw ? line : clamp(`${margin}  ${line}`, limit));
   if (!view.open || !hasBody) return lines;
   lines.push(...drawBody(item, width, env));
   return lines;
@@ -323,7 +393,11 @@ function drawUser(view: View, item: UserItem, width: number, env: ViewEnv) {
     for (const line of wrapLines(text.replaceAll('\t', '  '), wrapWidth))
       lines.push(padTinted(`${indent}${line}`, width, tone));
   }
+  const images = view.renderImages(item.images, width, env);
+  for (const { line, raw } of images)
+    if (!raw) lines.push(padTinted(`${indent}${line}`, width, tone));
   lines.push(padTinted('', width, tone));
+  for (const { line, raw } of images) if (raw) lines.push(line);
   return lines;
 }
 
@@ -356,8 +430,19 @@ export class Transcript implements Component {
   private agent: string;
 
   constructor(senderAgent?: AgentOf, agent = '') {
-    this.env = { theme: this.theme, agentOf: senderAgent ?? (() => undefined) };
+    this.env = {
+      theme: this.theme,
+      agentOf: senderAgent ?? (() => undefined),
+      maxImageHeight: MAX_IMAGE_HEIGHT,
+    };
     this.agent = agent;
+  }
+
+  setTerminalRows(rows: number) {
+    const maxImageHeight = Math.max(1, Math.min(MAX_IMAGE_HEIGHT, rows));
+    if (maxImageHeight === this.env.maxImageHeight) return;
+    this.env = { ...this.env, maxImageHeight };
+    this.invalidate();
   }
 
   get usageStats() {

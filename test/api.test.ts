@@ -215,7 +215,7 @@ test('shell and JS clients steer a worker and collect its report without attach'
     assert.ok(existsSync(`/proc/${pid}`));
     const [running] = await slopq.ls({ parent, cwd, state: ['running'] });
     assert.equal(running?.id, worker);
-    assert.match(ok(['events', worker]), /"text":"assigned task"/);
+    assert.match(ok(['messages', worker]), /"text":"assigned task"/);
     const steer = await slopq.send(worker, jsCorrection);
     assert.ok(steer);
     await until(() => existsSync(join(cwd, `steer-${steer}`)));

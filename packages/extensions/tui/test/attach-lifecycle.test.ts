@@ -662,8 +662,9 @@ test('PTY interrupt and clear use the attached session without entering chat', a
   await until(() => events(id).some((event) => event.type === 'clear'));
   await idle(id);
   assert.deepEqual(messages(id), []);
-  const prompts = events(id).flatMap((event) => (event.type === 'user' ? [event.text] : []));
-  assert.deepEqual(prompts, ['tool']);
+  const prompts = events(id).filter((event) => event.type === 'user');
+  assert.equal(prompts.length, 1);
+  assert.equal('text' in prompts[0]!, false);
   assert.doesNotMatch(readFileSync(path(id, 'events.jsonl'), 'utf8'), /\/interrupt|\/clear/);
   screen.type('\x03');
   await screen.done();
@@ -674,7 +675,16 @@ test('PTY switches sessions while the first keeps working and leaks no listeners
   env.NODE_OPTIONS = `--import=${new URL('../../../../test/support/runner-fixture.ts', import.meta.url)}`;
   const first = ok(['new', '--model', 'faux/faux-1']).trim();
   const second = ok(['new', '--model', 'faux/faux-1']).trim();
-  appendFileSync(path(second, 'events.jsonl'), lines({ type: 'user', text: 'second log' }));
+  appendFileSync(path(second, 'events.jsonl'), lines({ type: 'user', requestId: 'second' }));
+  appendFileSync(
+    path(second, 'messages.jsonl'),
+    lines({
+      role: 'user',
+      requestId: 'second',
+      content: [{ type: 'text', text: 'second log' }],
+      timestamp: 0,
+    }),
+  );
   const gate = join(env.HOME, 'tool');
   writeFileSync(gate, '');
   const screen = await attached(t, env, first);
@@ -692,7 +702,7 @@ test('PTY switches sessions while the first keeps working and leaks no listeners
   await idle(first);
   assert.ok(!existsSync(join(env.HOME, 'aborted')));
   assert.deepEqual(userTexts(messages(first)), ['tool']);
-  assert.deepEqual(userTexts(messages(second)), ['hello']);
+  assert.deepEqual(userTexts(messages(second)), ['second log', 'hello']);
   // More switches than Node's default limit of ten listeners per event.
   for (let i = 0; i < 6; i++) {
     await screen.shows(`/attach ${first}\r`, 'gate');
@@ -941,7 +951,16 @@ test('PTY switches and detaches without waiting for the next log poll', async (t
   fake();
   const first = ok(['new', '--model', 'faux/faux-1']).trim();
   const second = ok(['new', '--model', 'faux/faux-1']).trim();
-  appendFileSync(path(second, 'events.jsonl'), lines({ type: 'user', text: 'second log' }));
+  appendFileSync(path(second, 'events.jsonl'), lines({ type: 'user', requestId: 'second' }));
+  appendFileSync(
+    path(second, 'messages.jsonl'),
+    lines({
+      role: 'user',
+      requestId: 'second',
+      content: [{ type: 'text', text: 'second log' }],
+      timestamp: 0,
+    }),
+  );
   // Attach drops input until the poll ends, so a poll that never ends makes the loss certain.
   preload(`import timers from 'node:timers/promises';
     import { syncBuiltinESMExports } from 'node:module';
@@ -952,8 +971,8 @@ test('PTY switches and detaches without waiting for the next log poll', async (t
   const screen = await attached(t, env, first);
   await screen.shows(`/attach ${second}\r`, 'second log');
   screen.type('do not delete files\r');
-  await until(() => userTexts(messages(second)).length === 1);
-  assert.deepEqual(userTexts(messages(second)), ['do not delete files']);
+  await until(() => userTexts(messages(second)).includes('do not delete files'));
+  assert.deepEqual(userTexts(messages(second)), ['second log', 'do not delete files']);
   screen.type('\x03');
   await screen.done();
 });

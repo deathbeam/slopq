@@ -12,6 +12,7 @@ import {
   selectSession,
   setPanel,
   store,
+  token,
   useStore,
 } from '/state.js';
 import {
@@ -24,7 +25,7 @@ import {
   rowName,
   senderName,
 } from '/transcript.js';
-import { Button, Creature, Icon, Line, Marker, html } from '/ui.js';
+import { Button, Creature, Icon, ImageGallery, Line, Marker, html } from '/ui.js';
 import MarkdownIt from '/vendor/markdown-it.js';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 
@@ -182,6 +183,15 @@ function Message({ item, sessions }) {
           : html`<div class="bubble">${item.text}</div>`
       }
     </div>
+    ${
+      item.images?.length
+        ? html`<${ImageGallery}
+            images=${item.images}
+            label=${report ? name : 'You'}
+            token=${token}
+          />`
+        : null
+    }
   </article>`;
 }
 
@@ -350,13 +360,16 @@ function Row({ row, agentOf }) {
   }, [open]);
   const name = rowName(row, agentOf);
   const line = html`<${Line}
-    tag=${hasBody ? 'summary' : 'div'}
+    tag=${hasBody ? 'button' : 'div'}
+    type=${hasBody ? 'button' : undefined}
     class="transcript-row"
+    aria-expanded=${hasBody ? (open ? 'true' : 'false') : undefined}
     data-tone=${failed ? 'error' : undefined}
     onClick=${
       hasBody
         ? () => {
             scrollOpenRef.current = true;
+            setOpen((value) => !value);
           }
         : undefined
     }
@@ -371,14 +384,12 @@ function Row({ row, agentOf }) {
       </span>
     </span>
   </${Line}>`;
-  if (!hasBody) return line;
-  return html`<details
-    ref=${detailsRef}
-    class="row-details"
-    open=${open}
-    onToggle=${(event) => setOpen(event.currentTarget.open)}
-  >
-    ${line}
+  const images = row.images?.length
+    ? html`<${ImageGallery} images=${row.images} label=${row.name || 'Tool'} token=${token} />`
+    : null;
+  if (!hasBody && !images) return line;
+  return html`<div ref=${detailsRef} class="row-details">
+    ${line} ${images}
     ${
       open
         ? html`<div class="row-body">
@@ -386,7 +397,7 @@ function Row({ row, agentOf }) {
           </div>`
         : null
     }
-  </details>`;
+  </div>`;
 }
 
 function groupTurns(items, initialBoundary = 'start') {

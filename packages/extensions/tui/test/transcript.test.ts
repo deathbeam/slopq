@@ -9,16 +9,30 @@ import { slopq } from '@slopq/cli';
 import { localHome, until } from '../../../../test/support/home.ts';
 import { lines, type EventFixture, usage } from '../../../../test/support/transcript-fixture.ts';
 import { parseRecords } from '../../../cli/src/log.ts';
-import type { SessionEvent } from '../../../cli/src/session.ts';
+import type { Sender, SessionEvent, SessionMessage } from '../../../cli/src/session.ts';
 import { Transcript } from '../src/transcript.ts';
 
 function updateMessage(value: unknown) {
   return { type: 'message' as const, message: value as any };
 }
 
-function replay(transcript: Transcript, ...events: EventFixture[]) {
-  for (const event of parseRecords<SessionEvent>(Buffer.from(lines(...events))))
-    transcript.apply({ type: 'event', event });
+function replay(transcript: Transcript, ...items: (EventFixture | Partial<SessionMessage>)[]) {
+  for (const item of items) {
+    if ('role' in item) transcript.apply(updateMessage(item));
+    else
+      for (const event of parseRecords<SessionEvent>(Buffer.from(lines(item))))
+        transcript.apply({ type: 'event', event });
+  }
+}
+
+let nextUser = 1;
+
+function user(text: string, sender?: Sender): (EventFixture | Partial<SessionMessage>)[] {
+  const requestId = `request-${nextUser++}`;
+  return [
+    { type: 'user', requestId },
+    { role: 'user', requestId, content: [{ type: 'text', text }], timestamp: 0, sender },
+  ];
 }
 
 function send(transcript: Transcript, message: Record<string, unknown>) {
@@ -82,7 +96,7 @@ test('messages have a bold lowercase sender above a tinted block with empty tint
     palette: Array.from({ length: 6 }, () => ({ r: 0, g: 0, b: 0 })),
     background: { r: 0, g: 0, b: 0 },
   });
-  replay(transcript, { type: 'user', text: 'hello\nworld' });
+  replay(transcript, ...user('hello\nworld'));
   const raw = transcript.render(40);
   const text = raw.map(plain);
   assert.equal(text[0], ' '.repeat(40));
@@ -101,9 +115,9 @@ test('senders show their session agent name while pasted prefixes stay user text
   );
   replay(
     transcript,
-    { type: 'user', text: '[worker 1234-5678 stop] pasted' },
-    { type: 'user', text: 'report', sender: { id: 'worker-1', reason: 'stop' } },
-    { type: 'user', text: 'instruction', sender: { id: 'parent-1' } },
+    ...user('[worker 1234-5678 stop] pasted'),
+    ...user('report', { id: 'worker-1', reason: 'stop' }),
+    ...user('instruction', { id: 'parent-1' }),
   );
   const raw = transcript.render(100);
   const text = raw.map(plain);
@@ -120,22 +134,17 @@ test('senders show their session agent name while pasted prefixes stay user text
 
 test('streamed Markdown, ANSI labels and errors are safe at narrow widths', () => {
   const transcript = new Transcript();
-  replay(
-    transcript,
-    { type: 'user', text: '⚡ question\x1b]52;c;secret\x07' },
-    { type: 'text_delta', delta: '**first' },
-  );
+  replay(transcript, ...user('⚡ question\x1b]52;c;secret\x07'), {
+    type: 'text_delta',
+    delta: '**first',
+  });
   assert.match(plain(output(transcript, 55)), /first/);
   replay(
     transcript,
     { type: 'text_delta', delta: ' answer** [link](file:///tmp/demo)\x1b' },
     { type: 'text_delta', delta: '[3J\u202e' },
     { type: 'assistant_end', text: 'private' },
-    {
-      type: 'user',
-      text: '1\n2\n3\n4\n5\nlast line',
-      sender: { id: '1234-5678', reason: 'stop' },
-    },
+    ...user('1\n2\n3\n4\n5\nlast line', { id: '1234-5678', reason: 'stop' }),
   );
   const raw = output(transcript, 55);
   assert.match(raw, /\x1b\[1mfirst answer/);
@@ -369,9 +378,9 @@ test('turn names start each agent turn without repeating, and skip commands and 
   const transcript = new Transcript(undefined, 'Orchestrator');
   replay(transcript, { type: 'text_delta', delta: 'start' });
   replay(transcript, { type: 'tool_execution_end', toolCallId: 't', toolName: 'sample' });
-  replay(transcript, { type: 'user', text: 'question' });
+  replay(transcript, ...user('question'));
   replay(transcript, { type: 'text_delta', delta: 'answer two' });
-  replay(transcript, { type: 'user', text: 'worker report', sender: { id: 'w', reason: 'stop' } });
+  replay(transcript, ...user('worker report', { id: 'w', reason: 'stop' }));
   replay(transcript, { type: 'text_delta', delta: 'after worker' });
   replay(transcript, { type: 'interrupt' });
   replay(transcript, { type: 'text_delta', delta: 'after divider' });
@@ -403,7 +412,7 @@ test('messages, answers and dividers start in column one while rows keep columns
     palette: Array.from({ length: 6 }, () => ({ r: 0, g: 0, b: 0 })),
     background: { r: 0, g: 0, b: 0 },
   });
-  replay(transcript, { type: 'user', text: 'hello' }, { type: 'text_delta', delta: 'answer text' });
+  replay(transcript, ...user('hello'), { type: 'text_delta', delta: 'answer text' });
   const raw = transcript.render(60);
   const text = raw.map(plain);
   const you = text.find((line) => line.trim() === 'you')!;
@@ -449,7 +458,7 @@ test('theme mixes one quiet shade from terminal colors and invalidates cached vi
   const transcript = new Transcript();
   assert.equal(transcript.theme.quiet('x'), '\x1b[2mx\x1b[22m');
   replay(transcript, { type: 'text_delta', delta: 'answer' });
-  replay(transcript, { type: 'user', text: 'hello' });
+  replay(transcript, ...user('hello'));
   replay(transcript, { type: 'interrupt' });
   assert.ok(output(transcript, 40).includes('\x1b[2m'));
   transcript.theme.apply({
@@ -731,7 +740,7 @@ test('old session events without times or ids render without times', () => {
   const transcript = new Transcript();
   replay(
     transcript,
-    { type: 'user', text: 'old question' },
+    ...user('old question'),
     { type: 'tool_execution_start', toolCallId: 'old', toolName: 'bash' },
     { type: 'tool_execution_end', toolCallId: 'old', toolName: 'bash' },
   );
@@ -862,7 +871,7 @@ test('narrow terminals keep rows within width, keep the time readable and cut wi
   const wide = '日本語のプレビューと终端界面' + 'x'.repeat(80);
   replay(
     transcript,
-    { type: 'user', text: wide },
+    ...user(wide),
     { type: 'tool_execution_end', toolCallId: 'w', toolName: 'bash' },
     { type: 'text_delta', delta: wide },
   );
@@ -911,7 +920,7 @@ test('Ctrl+O opens all rows, opens failed rows by default and closes all when al
       isError: true,
       error: 'boom',
     },
-    { type: 'user', text: 'go' },
+    ...user('go'),
   );
   send(transcript, toolResult('ok', 'ok output'));
   let raw = transcript.render(80);
@@ -1033,7 +1042,7 @@ test('all session text is sanitized before it reaches the terminal', () => {
   const unsafe = 'text\x1b[3J\x1b]52;c;secret\x07\u202e\u2028\r\nsecond';
   replay(
     transcript,
-    { type: 'user', text: unsafe, sender: { id: 'w', reason: 'stop' } },
+    ...user(unsafe, { id: 'w', reason: 'stop' }),
     { type: 'tool_execution_start', toolCallId: 't', toolName: `\x1b[3Jtool${unsafe}` },
     {
       type: 'notice',

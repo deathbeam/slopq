@@ -147,6 +147,33 @@ export function renderFooter({ width, state, agent, model, cwd, usage, theme }: 
   return truncateToWidth(left, width);
 }
 
+export function renderAttachFrame({
+  transcript,
+  editor,
+  footer,
+  ready,
+  width,
+  rows,
+}: {
+  transcript: Transcript;
+  editor: Component;
+  footer: Component;
+  ready: boolean;
+  width: number;
+  rows: number;
+}) {
+  const editorLines = editor.render(width);
+  const footerLines = footer.render(width);
+  const below = editorLines.length + footerLines.length + (ready ? 1 : 0);
+  transcript.setTerminalRows(Math.max(1, rows - below));
+  const content = ready ? transcript.render(width) : [];
+  const lines = [...content];
+  if (content.length) lines.push('');
+  lines.push(...editorLines, ...footerLines);
+  if (ready) transcript.setViewport(lines.length, rows);
+  return lines;
+}
+
 /** Runs until the user detaches or the session is deleted. Returns the session to attach next, if any. */
 export async function attach(
   session: Session,
@@ -225,12 +252,14 @@ export async function attach(
   };
   const root: Component = {
     render(width) {
-      const content = ready ? transcript.render(width) : [];
-      const lines = [...content];
-      if (content.length) lines.push('');
-      lines.push(...editor.render(width), ...footer.render(width));
-      if (ready) transcript.setViewport(lines.length, tui.terminal.rows);
-      return lines;
+      return renderAttachFrame({
+        transcript,
+        editor,
+        footer,
+        ready,
+        width,
+        rows: tui.terminal.rows,
+      });
     },
     invalidate() {
       transcript.invalidate();

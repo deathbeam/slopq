@@ -193,8 +193,8 @@ test('abort clears only the current Pi run; queued and mid-abort requests surviv
     s
       .events()
       .filter((e) => e.type === 'user')
-      .map((e) => e.text),
-    ['tool', 'queued', 'during', 'next'],
+      .map((e) => e.requestId),
+    [first, queued, during, next],
   );
   assert.equal(s.events().find((e) => e.type === 'tool_execution_end')?.error, 'cancelled');
 });

@@ -59,6 +59,7 @@ export type {
 export type { FileLockOptions } from './lock.ts';
 export { withFileLock } from './lock.ts';
 export { loadImage, type LoadImageOptions } from './image.ts';
+export { readStoredImage, saveImages } from './log.ts';
 export type { ListModelsOptions } from './models.ts';
 export type { InstallOptions, PackageOptions } from './packages.ts';
 

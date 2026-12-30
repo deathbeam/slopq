@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
@@ -72,11 +72,18 @@ test('sends pasted images to the model and leaves image data out of the stream',
     await until(() =>
       stream.messages.some(
         (raw) =>
-          (raw as { type: string; event?: { type: string; text: string } }).type === 'event' &&
-          (raw as { event: { type: string; text: string } }).event.type === 'user' &&
-          (raw as { event: { text: string } }).event.text === 'look [image 1]',
+          (raw as { type: string; event?: { type: string } }).type === 'event' &&
+          (raw as { event: { type: string } }).event.type === 'user',
       ),
     );
+    const userEvent = stream.messages.find(
+      (raw) =>
+        (raw as { type: string; event?: { type: string } }).type === 'event' &&
+        (raw as { event: { type: string } }).event.type === 'user',
+    ) as { event: Record<string, unknown> };
+    assert.equal(typeof userEvent.event.requestId, 'string');
+    assert.equal('text' in userEvent.event, false);
+    assert.equal('sender' in userEvent.event, false);
     await until(() =>
       stream.messages.some(
         (raw) =>
@@ -91,7 +98,7 @@ test('sends pasted images to the model and leaves image data out of the stream',
     ) as { message: { content: unknown } };
     assert.deepEqual(streamed.message.content, [
       { type: 'text', text: 'look [image 1]' },
-      { type: 'image', data: null, mimeType: 'image/png' },
+      { type: 'image', data: null, mimeType: 'image/png', file: imageName },
     ]);
     assert.ok(!JSON.stringify(stream.messages).includes(png));
 
@@ -259,5 +266,127 @@ test('send rejects a message over the body cap with a readable error', async (t)
     });
     assert.equal(response.status, 413, path);
     assert.deepEqual(JSON.parse(response.body), { error: 'Request body too large' });
+  }
+});
+
+test('serves stored images with auth, strict names, content types and 404s', async (t) => {
+  const h = localHome(t);
+  h.fake();
+  const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
+  const gui = await startGui(t, h.env, [id]);
+  const images = join(h.env.XDG_STATE_HOME, 'slopq/images');
+  mkdirSync(images, { recursive: true });
+  const bytes = Buffer.from('stored image bytes');
+  const files = [
+    [imageName, 'image/png'],
+    [`${'a'.repeat(64)}.jpg`, 'image/jpeg'],
+    [`${'b'.repeat(64)}.gif`, 'image/gif'],
+    [`${'c'.repeat(64)}.webp`, 'image/webp'],
+  ] as const;
+  for (const [name] of files) writeFileSync(join(images, name), bytes);
+
+  for (const [name, type] of files) {
+    const response = await request(gui.port, `/api/images/${name}?token=${gui.token}`);
+    assert.equal(response.status, 200, name);
+    assert.equal(response.body, bytes.toString());
+    assert.equal(response.headers['content-type'], type, name);
+    assert.equal(response.headers['x-content-type-options'], 'nosniff', name);
+  }
+  assert.equal((await request(gui.port, `/api/images/${imageName}`)).status, 401);
+  assert.equal((await request(gui.port, `/api/images/${imageName}?token=wrong`)).status, 401);
+  assert.equal(
+    (
+      await request(gui.port, `/api/images/${imageName}?token=${gui.token}`, {
+        headers: { host: 'evil.example' },
+      })
+    ).status,
+    403,
+  );
+  for (const name of [
+    'not-an-image.png',
+    `${'a'.repeat(63)}.png`,
+    `${'a'.repeat(64)}.exe`,
+    '..%2Fsecret.png',
+    '%2e%2e%2fsecret.png',
+    `${'a'.repeat(64)}.png%00`,
+  ]) {
+    const response = await request(gui.port, `/api/images/${name}?token=${gui.token}`);
+    assert.equal(response.status, 400, name);
+  }
+  const missing = `${'d'.repeat(64)}.png`;
+  const notFound = await request(gui.port, `/api/images/${missing}?token=${gui.token}`);
+  assert.equal(notFound.status, 404);
+});
+
+test('streams old inline images, stores them once and never leaks base64', async (t) => {
+  const h = localHome(t);
+  h.fake();
+  const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
+  const bytes = Buffer.from('old inline image bytes');
+  const data = bytes.toString('base64');
+  const name = `${createHash('sha256').update(bytes).digest('hex')}.png`;
+  const nonCanonical = 'not base64!';
+  const unknownMime = Buffer.from('unknown mime bytes').toString('base64');
+  writeFileSync(
+    h.path(id, 'messages.jsonl'),
+    `${JSON.stringify({
+      role: 'user',
+      requestId: 'old',
+      timestamp: 1,
+      content: [
+        { type: 'text', text: 'old inline' },
+        { type: 'image', mimeType: 'image/png', data },
+        { type: 'image', mimeType: 'image/png', data: nonCanonical },
+        { type: 'image', mimeType: 'image/avif', data: unknownMime },
+      ],
+    })}\n`,
+  );
+  const gui = await startGui(t, h.env, [id]);
+  function userContent(messages: unknown[]) {
+    const update = messages.find(
+      (raw) =>
+        (raw as { type: string; message?: { role: string } }).type === 'message' &&
+        (raw as { message: { role: string } }).message.role === 'user',
+    ) as { message: { content: unknown } } | undefined;
+    assert.ok(update, 'missing user message update');
+    return update.message.content;
+  }
+  const stream = await openStream(gui.port, `/api/stream?id=${id}&token=${gui.token}`);
+  try {
+    await until(() => stream.messages.some((raw) => (raw as { type: string }).type === 'message'));
+    const content = userContent(stream.messages);
+    assert.deepEqual(content, [
+      { type: 'text', text: 'old inline' },
+      { type: 'image', mimeType: 'image/png', data: null, file: name },
+      { type: 'image', mimeType: 'image/png', data: null },
+      { type: 'image', mimeType: 'image/avif', data: null },
+    ]);
+    const wire = JSON.stringify(stream.messages);
+    for (const value of [data, nonCanonical, unknownMime]) assert.ok(!wire.includes(value));
+
+    const images = join(h.env.XDG_STATE_HOME, 'slopq/images');
+    const file = join(images, name);
+    assert.equal(readFileSync(file).toString(), bytes.toString());
+    const before = statSync(file);
+    const replay = await openStream(gui.port, `/api/stream?id=${id}&token=${gui.token}`);
+    try {
+      await until(() =>
+        replay.messages.some((raw) => (raw as { type: string }).type === 'message'),
+      );
+      assert.deepEqual(userContent(replay.messages), content);
+    } finally {
+      replay.close();
+    }
+    const after = statSync(file);
+    assert.equal(after.ino, before.ino);
+    assert.equal(after.mtimeMs, before.mtimeMs);
+    assert.deepEqual(readdirSync(images), [name]);
+
+    const response = await request(gui.port, `/api/images/${name}?token=${gui.token}`);
+    assert.equal(response.status, 200);
+    assert.equal(response.body, bytes.toString());
+    assert.equal(response.headers['content-type'], 'image/png');
+  } finally {
+    stream.close();
   }
 });

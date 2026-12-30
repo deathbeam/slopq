@@ -6,12 +6,13 @@ import test from 'node:test';
 
 import { contentText, fauxAssistantMessage } from '@earendil-works/pi-ai';
 import { slopq } from '@slopq/cli';
+import { createTranscript } from '@slopq/cli/transcript';
 
 import { createSlopq } from '../packages/cli/src/api.ts';
 import { loadImage } from '../packages/cli/src/image.ts';
 import { loadSession, type SessionMessage } from '../packages/cli/src/session.ts';
 import { faux } from './support/faux.ts';
-import { holdRunnerLock, localHome } from './support/home.ts';
+import { holdRunnerLock, localHome, until } from './support/home.ts';
 
 const png =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEX/AAAZ4gk3AAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==';
@@ -156,6 +157,46 @@ test('CLI send --image delivers the image to the faux model and commits a file r
     { type: 'text', text: 'look' },
     { type: 'image', data: png, mimeType: 'image/png' },
   ]);
+});
+
+test('client send with an image watches it back and events.jsonl hides the text and base64', async (t) => {
+  const h = localHome(t);
+  h.fake();
+  const cwd = join(h.env.HOME, 'work');
+  mkdirSync(cwd);
+  const image = join(cwd, 'shot.png');
+  writeFileSync(image, Buffer.from(png, 'base64'));
+  const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
+  const transcript = createTranscript();
+  const controller = new AbortController();
+  const watching = (async () => {
+    for await (const update of createSlopq().watch(id, { signal: controller.signal }))
+      transcript.apply(update);
+  })().catch(() => {});
+  try {
+    await slopq.send(id, 'hidden prompt', { images: [image] });
+    await h.idle(id);
+    await until(() => transcript.items.some((item) => item.kind === 'user'));
+    const user = transcript.items.find((item) => item.kind === 'user');
+    assert.ok(user?.kind === 'user');
+    assert.equal(user.text, 'hidden prompt');
+    assert.deepEqual(user.images, [{ mimeType: 'image/png', data: png }]);
+    const events = readFileSync(h.path(id, 'events.jsonl'), 'utf8');
+    assert.ok(!events.includes('hidden prompt'));
+    assert.ok(!events.includes(png));
+    const userEvents = events
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter((entry) => entry.type === 'user');
+    assert.equal(userEvents.length, 1);
+    assert.equal(typeof userEvents[0]!.requestId, 'string');
+    assert.equal('text' in userEvents[0]!, false);
+    assert.equal('sender' in userEvents[0]!, false);
+  } finally {
+    controller.abort();
+    await watching;
+  }
 });
 
 test('client send queues image file references and rejects bad input before queuing', async (t) => {

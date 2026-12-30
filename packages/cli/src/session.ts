@@ -127,7 +127,7 @@ export interface Notice {
 
 /** Block event ids pair start, end and live blocks. `text_delta` is only in old logs, with `messageId` only on its first event. */
 export type EventInput =
-  | { type: 'user'; requestId: string; text: string; sender?: Sender }
+  | { type: 'user'; requestId: string }
   | { type: 'thinking_start'; id: string }
   | { type: 'thinking_end'; id: string }
   | { type: 'text_start'; id: string }

@@ -375,9 +375,15 @@ test('PTY Enter submits while async argument completion is pending', async (t) =
   );
   const first = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
   const target = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  appendFileSync(path(target.id, 'events.jsonl'), lines({ type: 'user', requestId: 'stale' }));
   appendFileSync(
-    path(target.id, 'events.jsonl'),
-    lines({ type: 'user', text: 'stale menu switched' }),
+    path(target.id, 'messages.jsonl'),
+    lines({
+      role: 'user',
+      requestId: 'stale',
+      content: [{ type: 'text', text: 'stale menu switched' }],
+      timestamp: 0,
+    }),
   );
   const screen = await attached(t, env, first.id);
   await screen.shows('/attach', 'Attach to a session');
@@ -478,9 +484,15 @@ for (const key of ['\r', '\t'])
     const { env, path } = h;
     const first = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
     const target = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+    appendFileSync(path(target.id, 'events.jsonl'), lines({ type: 'user', requestId: 'stale' }));
     appendFileSync(
-      path(target.id, 'events.jsonl'),
-      lines({ type: 'user', text: 'stale menu switched' }),
+      path(target.id, 'messages.jsonl'),
+      lines({
+        role: 'user',
+        requestId: 'stale',
+        content: [{ type: 'text', text: 'stale menu switched' }],
+        timestamp: 0,
+      }),
     );
     const refresh = holdEditorRefresh(h, { text: `/attach ${target.id}` });
     wrapFlock(

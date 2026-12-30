@@ -2,12 +2,14 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   appendFileSync,
   closeSync,
+  existsSync,
   fstatSync,
   mkdirSync,
   openSync,
   readFileSync,
   readSync,
   renameSync,
+  rmSync,
   truncateSync,
   writeFileSync,
 } from 'node:fs';
@@ -77,9 +79,22 @@ function updateImages<T extends SessionMessage>(
   return { ...message, content } as T;
 }
 
-export function saveImages<T extends SessionMessage>(message: T): T {
+export function readStoredImage(name: string) {
+  const path = imagePath(name);
+  const extension = name.slice(name.indexOf('.') + 1);
+  const type = Object.keys(imageExtensions).find(
+    (mimeType) => imageExtensions[mimeType] === extension,
+  )!;
+  return { body: readFileSync(path), type };
+}
+
+export function saveImages<T extends SessionMessage>(
+  message: T,
+  { refresh = true }: { refresh?: boolean } = {},
+): T {
   return updateImages(message, (block) => {
-    if (block.file !== undefined || typeof block.data !== 'string') return block;
+    if (block.file !== undefined || typeof block.data !== 'string' || !block.data) return block;
+    let temporary: string | undefined;
     try {
       const extension = imageExtensions[block.mimeType];
       if (!extension) return block;
@@ -87,13 +102,18 @@ export function saveImages<T extends SessionMessage>(message: T): T {
       if (bytes.toString('base64') !== block.data) return block;
       const name = `${createHash('sha256').update(bytes).digest('hex')}.${extension}`;
       const path = imagePath(name);
+      if (!refresh && existsSync(path)) return { ...block, data: null, file: name };
       const dir = dirname(path);
       mkdirSync(dir, { recursive: true, mode: 0o700 });
-      const temporary = join(dir, `.${randomUUID()}`);
+      temporary = join(dir, `.${randomUUID()}`);
       writeFileSync(temporary, bytes, { mode: 0o600 });
       renameSync(temporary, path);
+      temporary = undefined;
       return { ...block, data: null, file: name };
     } catch {
+      try {
+        if (temporary) rmSync(temporary, { force: true });
+      } catch {}
       return block;
     }
   });
