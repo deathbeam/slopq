@@ -148,7 +148,7 @@ test('the orchestrator delegates to bundled agents, but not to an override witho
     runTool(h.tools, 'worker', { task: 'research', agent: 'researcher' }),
     /Agent not available for delegation: researcher/,
   );
-  assert.equal((await h.slopq.ls()).length, 3);
+  assert.equal((await Array.fromAsync(h.slopq.ls())).length, 3);
 });
 
 test('only child sessions get the worker instructions, once per request', async (t) => {
@@ -279,7 +279,7 @@ test('worker cwd resolves relatively and controls agent discovery and creation',
     contentText(outcome.result.content),
     /Validation failed for tool "worker"[\s\S]*cwd/,
   );
-  assert.equal((await h.slopq.ls()).length, 1);
+  assert.equal((await Array.fromAsync(h.slopq.ls())).length, 1);
 });
 
 test('worker resolves model suffixes over agent and parent defaults', async (t) => {
@@ -378,7 +378,7 @@ test('bare model names fail and id rejects every creation option without changin
     runTool(h.tools, 'worker', { task: 'work', model: 'cheap' }),
     /Invalid model "cheap", expected provider\/model/,
   );
-  assert.equal((await h.slopq.ls()).length, 0);
+  assert.equal((await Array.fromAsync(h.slopq.ls())).length, 0);
 
   const id = await runTool(h.tools, 'worker', { task: 'work', model: 'faux/faux-2' });
   const before = loadSession(id);
@@ -393,7 +393,7 @@ test('bare model names fail and id rejects every creation option without changin
     );
   }
   assert.deepEqual(loadSession(id), before);
-  assert.equal((await h.slopq.ls()).length, 1);
+  assert.equal((await Array.fromAsync(h.slopq.ls())).length, 1);
 });
 
 test('pi-ai rejects removed worker thinking input before execution', async (t) => {
@@ -622,8 +622,8 @@ test('a broken extension fails each detached attempt before committing input', a
 test('worker_list caps long multiline subjects at 80 code points in one JSON row', async (t) => {
   const h = await workerTools(t, {});
   const prompt = `first line\n${'😀'.repeat(100)}\tsecond`;
-  h.slopq.ls = async () => [
-    {
+  h.slopq.ls = async function* () {
+    yield {
       id: 'worker',
       agent: 'worker',
       model: 'faux/faux-1',
@@ -631,8 +631,8 @@ test('worker_list caps long multiline subjects at 80 code points in one JSON row
       activity: 0,
       state: 'idle',
       prompt,
-    },
-  ];
+    };
+  } as typeof h.slopq.ls;
 
   const output = await runTool(h.tools, 'worker_list', {});
   const rows = output.split('\n');
@@ -644,8 +644,8 @@ test('worker_list caps long multiline subjects at 80 code points in one JSON row
 
 test('worker_list uses the title when present and falls back to the first prompt', async (t) => {
   const h = await workerTools(t, {});
-  h.slopq.ls = async () => [
-    {
+  h.slopq.ls = async function* () {
+    yield {
       id: 'titled',
       agent: 'worker',
       model: 'faux/faux-1',
@@ -654,8 +654,8 @@ test('worker_list uses the title when present and falls back to the first prompt
       state: 'idle',
       prompt: 'first prompt',
       title: 'Readable title',
-    },
-    {
+    };
+    yield {
       id: 'untitled',
       agent: 'worker',
       model: 'faux/faux-1',
@@ -663,8 +663,8 @@ test('worker_list uses the title when present and falls back to the first prompt
       activity: 0,
       state: 'idle',
       prompt: 'first prompt',
-    },
-  ];
+    };
+  } as typeof h.slopq.ls;
   const rows = (await runTool(h.tools, 'worker_list', {})).split('\n');
   assert.deepEqual(
     rows.map((row) => [row.split('\t')[0], JSON.parse(row.split('\t')[3])]),

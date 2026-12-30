@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { createSlopq } from '../packages/cli/src/api.ts';
-import type { SessionUpdate } from '../packages/cli/src/session.ts';
+import type { TranscriptUpdate } from '../packages/cli/src/session.ts';
 import type { SessionEvent, SessionMessage } from '../packages/cli/src/session.ts';
 import { createTranscript, type RowItem } from '../packages/cli/src/transcript.ts';
 import { localHome, until } from './support/home.ts';
@@ -12,11 +12,11 @@ import { localHome, until } from './support/home.ts';
 const runnerFixture = new URL('./support/runner-fixture.ts', import.meta.url).href;
 const pi = import.meta.resolve('@earendil-works/pi-ai');
 
-function eventsOf(updates: SessionUpdate[]) {
+function eventsOf(updates: TranscriptUpdate[]) {
   return updates.flatMap((update) => (update.type === 'event' ? [update.event] : []));
 }
 
-function messagesOf(updates: SessionUpdate[]) {
+function messagesOf(updates: TranscriptUpdate[]) {
   return updates.flatMap((update) => (update.type === 'message' ? [update.message] : []));
 }
 
@@ -192,10 +192,13 @@ test('watch opened mid-run gets event times and thinking events', async (t) => {
   h.ok(['send', id, 'live-tool']);
   await until(() => existsSync(join(h.env.HOME, 'tool-ready')));
 
-  const updates: SessionUpdate[] = [];
+  const updates: TranscriptUpdate[] = [];
   const controller = new AbortController();
   const watching = (async () => {
-    for await (const update of createSlopq().watch(id, { signal: controller.signal })) {
+    for await (const update of createSlopq().transcript(id, {
+      watch: true,
+      signal: controller.signal,
+    })) {
       updates.push(update);
     }
   })().catch(() => {});
@@ -303,7 +306,10 @@ test('several thinking blocks in one message get their own events and times', as
   const state = createTranscript();
   const controller = new AbortController();
   const watching = (async () => {
-    for await (const update of createSlopq().watch(id, { signal: controller.signal })) {
+    for await (const update of createSlopq().transcript(id, {
+      watch: true,
+      signal: controller.signal,
+    })) {
       state.apply(update);
     }
   })().catch(() => {});
@@ -432,7 +438,10 @@ test('interrupt during thinking clears live text and settles the row', async (t)
   const state = createTranscript();
   const controller = new AbortController();
   const watching = (async () => {
-    for await (const update of createSlopq().watch(id, { signal: controller.signal })) {
+    for await (const update of createSlopq().transcript(id, {
+      watch: true,
+      signal: controller.signal,
+    })) {
       state.apply(update);
     }
   })().catch(() => {});
@@ -536,7 +545,10 @@ test('opening mid-answer shows the live text so far then the saved answer once',
   const state = createTranscript();
   const controller = new AbortController();
   const watching = (async () => {
-    for await (const update of createSlopq().watch(id, { signal: controller.signal })) {
+    for await (const update of createSlopq().transcript(id, {
+      watch: true,
+      signal: controller.signal,
+    })) {
       state.apply(update);
     }
   })().catch(() => {});
@@ -593,7 +605,10 @@ test('interrupt mid-answer clears live blocks and keeps the saved text', async (
   const state = createTranscript();
   const controller = new AbortController();
   const watching = (async () => {
-    for await (const update of createSlopq().watch(id, { signal: controller.signal })) {
+    for await (const update of createSlopq().transcript(id, {
+      watch: true,
+      signal: controller.signal,
+    })) {
       state.apply(update);
     }
   })().catch(() => {});
@@ -641,7 +656,10 @@ test('error mid-answer clears live blocks and keeps the saved text', async (t) =
   const state = createTranscript();
   const controller = new AbortController();
   const watching = (async () => {
-    for await (const update of createSlopq().watch(id, { signal: controller.signal })) {
+    for await (const update of createSlopq().transcript(id, {
+      watch: true,
+      signal: controller.signal,
+    })) {
       state.apply(update);
     }
   })().catch(() => {});
@@ -679,7 +697,10 @@ test('a very fast answer appears once without a live file', async (t) => {
   const state = createTranscript();
   const controller = new AbortController();
   const watching = (async () => {
-    for await (const update of createSlopq().watch(id, { signal: controller.signal })) {
+    for await (const update of createSlopq().transcript(id, {
+      watch: true,
+      signal: controller.signal,
+    })) {
       state.apply(update);
     }
   })().catch(() => {});

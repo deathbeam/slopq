@@ -7,7 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { openStream, request, startGui } from '../../../../test/support/gui.ts';
 import { localHome, until, writeAgent } from '../../../../test/support/home.ts';
 
-interface SessionUpdate {
+interface TranscriptUpdate {
   type: string;
   event?: { type: string; text?: string };
   message?: {
@@ -18,7 +18,7 @@ interface SessionUpdate {
 
 function hasAssistantText(messages: unknown[], text: string) {
   return messages.some((raw) => {
-    const update = raw as SessionUpdate;
+    const update = raw as TranscriptUpdate;
     return (
       update.type === 'message' &&
       update.message?.role === 'assistant' &&
@@ -29,12 +29,22 @@ function hasAssistantText(messages: unknown[], text: string) {
 
 function hasUserMessage(messages: unknown[], text: string) {
   return messages.some((raw) => {
-    const update = raw as SessionUpdate;
+    const update = raw as TranscriptUpdate;
     return (
       update.type === 'message' &&
       update.message?.role === 'user' &&
       (update.message.content ?? []).some((block) => block.type === 'text' && block.text === text)
     );
+  });
+}
+
+function sessionRows(messages: unknown[]) {
+  return messages.flatMap((raw) => {
+    const update = raw as {
+      type?: string;
+      upsert?: { id: string; parentId?: string; prompt?: string; agent?: string }[];
+    };
+    return update.type === 'sessions' ? (update.upsert ?? []) : [];
   });
 }
 
@@ -53,16 +63,17 @@ test('sends a prompt, streams updates over SSE and replays on reconnect', async 
   });
   assert.equal(JSON.parse(config.body).initialId, id);
 
-  const sessionsAfter = JSON.parse(
-    (await request(gui.port, '/api/sessions', { headers: { 'x-slopq-token': gui.token } })).body,
-  ) as { id: string; parentId?: string }[];
-  assert.equal(sessionsAfter.find((session) => session.id === worker)?.parentId, id);
-
+  const sessions = await openStream(gui.port, `/api/sessions/stream?token=${gui.token}`);
   const stream = await openStream(gui.port, `/api/stream?id=${id}&token=${gui.token}`);
   try {
+    await until(() => sessions.messages.length >= 1);
+    assert.equal(
+      sessionRows(sessions.messages).find((session) => session.id === worker)?.parentId,
+      id,
+    );
     assert.equal(stream.status, 200);
     assert.ok((stream.headers['content-type'] ?? '').startsWith('text/event-stream'));
-    await until(() => stream.messages.some((raw) => (raw as SessionUpdate).type === 'state'));
+    await until(() => stream.messages.some((raw) => (raw as TranscriptUpdate).type === 'state'));
 
     const sent = await request(gui.port, '/api/send', {
       method: 'POST',
@@ -78,11 +89,11 @@ test('sends a prompt, streams updates over SSE and replays on reconnect', async 
     await until(() => hasUserMessage(stream.messages, 'hello gui'), 15000);
     await until(() => hasAssistantText(stream.messages, 'hello gui'), 15000);
     await h.idle(id);
-
-    const sessions = JSON.parse(
-      (await request(gui.port, '/api/sessions', { headers: { 'x-slopq-token': gui.token } })).body,
-    ) as { id: string; prompt: string }[];
-    assert.equal(sessions.find((session) => session.id === id)?.prompt, 'hello gui');
+    await until(
+      () =>
+        sessionRows(sessions.messages).some((row) => row.id === id && row.prompt === 'hello gui'),
+      5000,
+    );
 
     const replay = await openStream(gui.port, `/api/stream?id=${id}&token=${gui.token}`);
     try {
@@ -114,6 +125,7 @@ test('sends a prompt, streams updates over SSE and replays on reconnect', async 
     }
   } finally {
     stream.close();
+    sessions.close();
   }
 });
 
@@ -147,9 +159,10 @@ test('creates a session from a chosen cwd, agent and optional model', async (t) 
   assert.equal(created.status, 200);
   const { id, row: createdRow } = JSON.parse(created.body) as {
     id: string;
-    row: { model: string; cwd: string };
+    row: { model: string; cwd: string; agent: string };
   };
   assert.equal(h.json(id, 'meta').agent, 'faux-agent');
+  assert.equal(createdRow.agent, 'faux-agent');
   assert.equal(createdRow.model, 'faux/faux-1');
   assert.equal(createdRow.cwd, workspace);
   assert.ok(existsSync(h.path(id, 'meta.json')));
@@ -178,12 +191,6 @@ test('creates a session from a chosen cwd, agent and optional model', async (t) 
   const unknownAgent = await create({ cwd: '~/projects', agent: 'missing-agent' });
   assert.equal(unknownAgent.status, 400);
   assert.match(JSON.parse(unknownAgent.body).error, /Unknown agent/);
-
-  const sessions = JSON.parse((await request(gui.port, '/api/sessions', { headers })).body) as {
-    id: string;
-    agent: string;
-  }[];
-  assert.equal(sessions.find((session) => session.id === id)?.agent, 'faux-agent');
 });
 
 test('Ctrl-C closes open streams and exits cleanly', async (t) => {
@@ -196,7 +203,7 @@ test('Ctrl-C closes open streams and exits cleanly', async (t) => {
   const sessions = await openStream(gui.port, `/api/sessions/stream?token=${gui.token}`);
   assert.equal(stream.status, 200);
   assert.equal(sessions.status, 200);
-  await until(() => stream.messages.some((raw) => (raw as SessionUpdate).type === 'state'));
+  await until(() => stream.messages.some((raw) => (raw as TranscriptUpdate).type === 'state'));
   await until(() => sessions.messages.length > 0);
 
   const code = await gui.stop();

@@ -32,7 +32,10 @@ test('the CLI creates, edits, lists, searches and clears titles in meta.json', a
   assert.equal(loadSession(id).title, 'Second title');
   assert.equal(JSON.parse(readFileSync(h.path(id, 'meta.json'), 'utf8')).title, 'Second title');
   assert.ok(h.ok(['ls']).includes('Second title'));
-  assert.equal((await slopq.ls()).find((row) => row.id === id)?.title, 'Second title');
+  assert.equal(
+    (await Array.fromAsync(slopq.ls())).find((row) => row.id === id)?.title,
+    'Second title',
+  );
   assert.equal(slopq.session(id).title, 'Second title');
   const searched = await slopq.search('Second');
   assert.equal(searched.find((row) => row.id === id)?.match, 'title');
@@ -41,7 +44,7 @@ test('the CLI creates, edits, lists, searches and clears titles in meta.json', a
   await slopq.clear(id);
   assert.equal(loadSession(id).title, undefined);
   assert.ok(!('title' in JSON.parse(readFileSync(h.path(id, 'meta.json'), 'utf8'))));
-  assert.equal((await slopq.ls()).find((row) => row.id === id)?.title, undefined);
+  assert.equal((await Array.fromAsync(slopq.ls())).find((row) => row.id === id)?.title, undefined);
 });
 
 test('new takes a title while workers do not inherit it and scoped edit checks parents', async (t) => {
@@ -112,7 +115,7 @@ test('edit rejects unknown ids, blank titles and no options, and ownership and c
     h.fail(['new', '--model', 'faux/faux-1', '--title', '  ']),
     /Title must not be blank/,
   );
-  assert.equal((await slopq.ls()).length, 1);
+  assert.equal((await Array.fromAsync(slopq.ls())).length, 1);
   assert.match(h.fail(['run', 'hi', '--title', 'Title']), /unknown option '--title'/);
 });
 

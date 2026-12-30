@@ -17,7 +17,7 @@ import { fauxAssistantMessage, fauxText, fauxThinking } from '@earendil-works/pi
 
 import { clear, createSlopq } from '../packages/cli/src/api.ts';
 import { last, listSessions, readSessionState, send } from '../packages/cli/src/runner.ts';
-import type { SessionUpdate } from '../packages/cli/src/session.ts';
+import type { TranscriptUpdate } from '../packages/cli/src/session.ts';
 import { createSession, loadSession, sessionDir } from '../packages/cli/src/session.ts';
 import { createTranscript } from '../packages/cli/src/transcript.ts';
 import { firstText, holdRunnerLock, home, localHome, until, withEnv } from './support/home.ts';
@@ -394,10 +394,13 @@ test('live blocks wait for a block start event when the partial is ahead', async
   s.hold('hold-text_delta-1');
   withEnv(t, s.env);
   const transcript = createTranscript();
-  const updates: SessionUpdate[] = [];
+  const updates: TranscriptUpdate[] = [];
   const controller = new AbortController();
   const watching = (async () => {
-    for await (const update of createSlopq().watch(id, { signal: controller.signal })) {
+    for await (const update of createSlopq().transcript(id, {
+      watch: true,
+      signal: controller.signal,
+    })) {
       updates.push(update);
       transcript.apply(update);
     }

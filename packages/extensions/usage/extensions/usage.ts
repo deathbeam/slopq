@@ -24,11 +24,13 @@ function tokens(row: UsageRow) {
 async function collectUsage(ctx: CommandContext, after?: number, before?: number) {
   const start = after ?? (before === undefined ? new Date().setHours(0, 0, 0, 0) : undefined);
   const rows = new Map<string, UsageRow>();
-  const sessions = await ctx.slopq.ls({
-    parent: ctx.session?.id,
-    after: start,
-    signal: ctx.signal,
-  });
+  const sessions = await Array.fromAsync(
+    ctx.slopq.ls({
+      parent: ctx.session?.id,
+      after: start,
+      signal: ctx.signal,
+    }),
+  );
   for (const { id } of sessions) {
     try {
       for await (const message of ctx.slopq.messages(id, { signal: ctx.signal })) {

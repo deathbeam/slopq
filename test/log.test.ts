@@ -115,7 +115,7 @@ test('readers resume at LF byte offsets, preserve raw JSON and stop following on
   assert.equal(ok(['events', id]), line);
   assert.deepEqual(await Array.fromAsync(slopq.events(id)), [{ text: '👋' }]);
   const controller = new AbortController();
-  const stream = slopq.events(id, { follow: true, signal: controller.signal });
+  const stream = slopq.events(id, { watch: true, signal: controller.signal });
   assert.deepEqual((await stream.next()).value, { text: '👋' });
   appendFileSync(log, 'next"}\n');
   assert.deepEqual((await stream.next()).value, { text: 'next' });
@@ -135,7 +135,7 @@ test('event followers drain committed events and end when their session is delet
   const last = { seq: 2, type: 'user', text: 'last' } as const;
   writeFileSync(log, `${JSON.stringify(first)}\n`);
   const signal = AbortSignal.timeout(5000);
-  const stream = slopq.events(id, { follow: true, signal });
+  const stream = slopq.events(id, { watch: true, signal });
   assert.deepEqual((await stream.next()).value, first);
   appendFileSync(log, `${JSON.stringify(last)}\n`);
   fs.rmSync(path(id), { recursive: true, force: true });
@@ -160,7 +160,7 @@ test('message followers read across clear and end when their session is deleted'
   const last = { role: 'user', content: [{ type: 'text', text: 'new' }], timestamp: 2 };
   writeFileSync(history, `${JSON.stringify(first)}\n`);
   const signal = AbortSignal.timeout(5000);
-  const stream = slopq.messages(id, { follow: true, signal });
+  const stream = slopq.messages(id, { watch: true, signal });
   assert.deepEqual((await stream.next()).value, first);
   await slopq.clear(id);
   writeFileSync(history, `${JSON.stringify(last)}\n`);

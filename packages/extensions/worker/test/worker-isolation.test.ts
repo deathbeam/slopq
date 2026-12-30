@@ -572,10 +572,12 @@ test('conflicts leave main untouched and the worker resolves text, binary and de
   assert.equal(s.sends.length, 1);
   assert.equal(s.sends[0]!.id, id);
   const sent = s.sends[0]!.text;
+  assert.match(sent, /Your clone could not be merged into the main tree\. In your clone:/);
   assert.match(sent, /CONFLICT/);
   assert.match(sent, /shared\.txt/);
-  assert.match(sent, /rebase onto slopq\/main/);
-  assert.match(sent, /could not be applied to the main tree/);
+  assert.match(sent, /Run `git rebase slopq\/main`/);
+  assert.match(sent, /git merge-base --is-ancestor slopq\/main HEAD/);
+  assert.doesNotMatch(sent, /origin\/main/);
   assert.equal(read(copy, 'shared.txt'), 'line1\nline2 worker\nline3\nline4\nline5\n');
   assert.deepEqual(bytes(copy, 'binary.dat'), [0, 9, 9]);
   assert.ok(!existsSync(join(copy, 'gone.txt')));
@@ -592,6 +594,8 @@ test('conflicts leave main untouched and the worker resolves text, binary and de
   assert.equal(s.sends.length, 1);
   assert.equal(hashMain(s.project), mainBefore);
 
+  git(copy, ['rebase', 'origin/main']);
+  assert.throws(() => git(copy, ['merge-base', '--is-ancestor', 'slopq/main', 'HEAD']));
   assert.throws(() => git(copy, ['rebase', 'slopq/main']));
   assert.ok(
     existsSync(join(copy, '.git', 'rebase-merge')) ||
@@ -602,7 +606,8 @@ test('conflicts leave main untouched and the worker resolves text, binary and de
   assert.match(unfinished, /The clone has an unfinished merge or rebase\./);
   assert.match(unfinished, /main tree is unchanged/);
   assert.equal(s.sends.length, 1);
-  assert.match(s.sends[0]!.text, /rebase onto slopq\/main/);
+  assert.match(s.sends[0]!.text, /Reason:\nThe clone has an unfinished merge or rebase\./);
+  assert.match(s.sends[0]!.text, /Run `git rebase slopq\/main`/);
   assert.equal(hashMain(s.project), mainBefore);
 
   writeFileSync(join(copy, 'shared.txt'), 'line1\nline2 resolved\nline3\nline4\nline5\n');
@@ -616,6 +621,7 @@ test('conflicts leave main untouched and the worker resolves text, binary and de
   assert.equal(s.sends.length, 1);
   assert.equal(hashMain(s.project), mainBefore);
   git(copy, ['rebase', '--continue']);
+  assert.doesNotThrow(() => git(copy, ['merge-base', '--is-ancestor', 'slopq/main', 'HEAD']));
   assert.equal(git(copy, ['rev-list', '--count', 'refs/slopq/main..HEAD']).trim(), '2');
   assert.equal(git(copy, ['status', '--porcelain']), '');
   assert.equal(hashMain(s.project), mainBefore);

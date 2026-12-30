@@ -101,6 +101,15 @@ export interface SessionSummary {
   title?: string;
 }
 
+/** A session that left the list from `slopq.ls({ watch: true })`. */
+export interface RemovedSession {
+  id: string;
+  removed: true;
+}
+
+/** One item from `slopq.ls({ watch: true })`: a full session row or a removed id. */
+export type SessionListUpdate = SessionSummary | RemovedSession;
+
 /** A message sender: without `reason` it is the parent session; with `reason` it is a worker report. */
 export interface Sender {
   id: string;
@@ -164,7 +173,8 @@ export type EventInput =
 export type SessionEvent = { seq: number; time?: number } & EventInput;
 
 /**
- * One update from `slopq.watch`, which replays the session log from the start and follows it live.
+ * One update from `slopq.transcript`, which replays the session log from the start. With `watch: true` it
+ * follows the session live; without it, it yields one complete pass and ends.
  *
  * - `event` and `message` are yielded in their log's file order. Before a batch of messages, events
  *   already written to the event log are yielded first, so events that explain a message precede it.
@@ -178,18 +188,19 @@ export type SessionEvent = { seq: number; time?: number } & EventInput;
  *   state read in the background, so watching never blocks a runner and a slow state read never delays
  *   events; if that read fails, `state` falls back to the session's status file. `queued` is the
  *   full current list of uncommitted prompts in inbox order, each with its request `id` (the ID `send`
- *   returns), raw `text`
- *   and optional `sender`; `live` is the non-empty thinking and text blocks `{ id, text }` of the
- *   assistant message being written, empty when idle. Block ids match `thinking_start`, `text_start`
- *   and the saved message.
- * - The iterator ends normally when the session is deleted, when a watched session file (event log, message
- *   log, inbox or status) is missing (`ENOENT`), or when `signal` aborts, matching `events({ follow })`.
- *   It rejects for an unknown session or one outside the client's parent scope. Breaking out of the loop
- *   closes its file watchers and cancels its reads and timers. A caller iterating by hand must cancel a
- *   pending `next()` with `signal`; `return()` cannot settle it while it waits (normal async generator
- *   behavior), and `for await` does not wait that way.
+ *   returns), raw `text` and optional `sender`; `live` is the non-empty thinking and text blocks
+ *   `{ id, text }` of the assistant message being written, empty when idle. Block ids match
+ *   `thinking_start`, `text_start` and the saved message.
+ * - Without `watch`, it yields one complete pass over messages and events, then queued prompts and live
+ *   text when present, then the state exactly once, and ends. With `watch: true`, it keeps going and ends
+ *   normally when the session is deleted, when a watched session file (event log, message log, inbox or
+ *   status) is missing (`ENOENT`), or when `signal` aborts, matching `events({ watch: true })`. It rejects
+ *   for an unknown session or one outside the client's parent scope. Breaking out of the loop closes its
+ *   file watchers and cancels its reads and timers. A caller iterating by hand must cancel a pending
+ *   `next()` with `signal`; `return()` cannot settle it while it waits (normal async generator behavior),
+ *   and `for await` does not wait that way.
  */
-export type SessionUpdate =
+export type TranscriptUpdate =
   | { type: 'event'; event: SessionEvent }
   | { type: 'message'; message: SessionMessage }
   | { type: 'state'; state: SessionState }
@@ -234,6 +245,14 @@ async function validateModel(reference: string) {
   await loadCachedModels(runtime.registry);
   if (!runtime.registry.getModel(provider, model.slice(slash + 1)))
     throw new Error(`Unknown model: ${reference}`);
+}
+
+/** Sort sessions as `ls` does: parent filter first, activity descending, then id. */
+export function compareSessions(parent?: string) {
+  return (a: SessionSummary, b: SessionSummary) =>
+    Number(b.id === parent) - Number(a.id === parent) ||
+    b.activity - a.activity ||
+    a.id.localeCompare(b.id);
 }
 
 export function parseInboxRequest(value: unknown): InboxRequest {

@@ -281,6 +281,7 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
     'edit',
     'messages',
     'events',
+    'transcript',
   ]);
   assert.deepEqual(names(builtins.slice(agentsAt + '\nAgents and models:\n'.length, packagesAt)), [
     'agents',

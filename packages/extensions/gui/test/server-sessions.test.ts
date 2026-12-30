@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -63,32 +63,6 @@ test('session list is trimmed, shared and silent when unchanged', async (t) => {
   writePrompt(h, other, 'other session');
   writeFileSync(h.path(pending, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
   const gui = await startGui(t, h.env);
-  const listed = await request(gui.port, '/api/sessions', {
-    headers: { 'x-slopq-token': gui.token },
-  });
-  assert.equal(listed.status, 200);
-  const rows = JSON.parse(listed.body) as Record<string, unknown>[];
-  const row = rows.find((entry) => entry.id === pending);
-  assert.ok(row);
-  assert.equal(row.state, 'pending');
-  assert.equal(row.agent, 'default');
-  assert.equal(row.cwd, h.env.HOME);
-  assert.equal(typeof row.activity, 'number');
-  assert.equal(typeof row.prompt, 'string');
-  assert.ok((row.prompt as string).length <= 640);
-  assert.ok((row.prompt as string).startsWith('A very long prompt'));
-  assert.deepEqual(Object.keys(row).sort(), [
-    'activity',
-    'agent',
-    'cwd',
-    'id',
-    'model',
-    'prompt',
-    'state',
-  ]);
-  assert.equal(row.model, 'faux/faux-1');
-
-  // Two clients share the same session stream and snapshot.
   const one = await openStream(gui.port, `/api/sessions/stream?token=${gui.token}`);
   const two = await openStream(gui.port, `/api/sessions/stream?token=${gui.token}`);
   try {
@@ -96,9 +70,31 @@ test('session list is trimmed, shared and silent when unchanged', async (t) => {
     assert.equal(two.status, 200);
     assert.ok((one.headers['content-type'] ?? '').startsWith('text/event-stream'));
     await until(() => one.messages.length >= 1 && two.messages.length >= 1);
-    const first = one.messages[0] as { type: string; upsert: { id: string }[]; remove: string[] };
+    const first = one.messages[0] as {
+      type: string;
+      upsert: Record<string, unknown>[];
+      remove: string[];
+    };
     assert.equal(first.type, 'sessions');
-    assert.ok(first.upsert.some((entry) => entry.id === pending));
+    const row = first.upsert.find((entry) => entry.id === pending);
+    assert.ok(row);
+    assert.equal(row.state, 'pending');
+    assert.equal(row.agent, 'default');
+    assert.equal(row.cwd, h.env.HOME);
+    assert.equal(typeof row.activity, 'number');
+    assert.equal(typeof row.prompt, 'string');
+    assert.ok((row.prompt as string).length <= 640);
+    assert.ok((row.prompt as string).startsWith('A very long prompt'));
+    assert.deepEqual(Object.keys(row).sort(), [
+      'activity',
+      'agent',
+      'cwd',
+      'id',
+      'model',
+      'prompt',
+      'state',
+    ]);
+    assert.equal(row.model, 'faux/faux-1');
     assert.ok(first.upsert.some((entry) => entry.id === other));
     assert.deepEqual(first.remove, []);
     assert.equal(two.messages.length, 1);
@@ -151,7 +147,9 @@ test('session stream refreshes on reconnect after no clients are connected', asy
     await until(() => replay.messages.length >= 1);
     const snapshot = replay.messages[0] as { type: string; upsert: { id: string }[] };
     assert.ok(snapshot.upsert.some((entry) => entry.id === first));
-    assert.ok(snapshot.upsert.some((entry) => entry.id === second));
+    await until(() =>
+      replay.messages.some((message) => rowsFrom(message).some((row) => row.id === second)),
+    );
     const config = await request(gui.port, '/api/config', {
       headers: { 'x-slopq-token': gui.token },
     });
@@ -245,6 +243,8 @@ test('idle refreshes skip slopq.ls while nothing changed', async (t) => {
     };
     syncBuiltinESMExports();
   `);
+  const old = Date.now() / 1000 - 3;
+  for (const session of [id, other]) utimesSync(h.path(session), old, old);
   const stream = await connected(t, h);
   try {
     const before = readFileSync(log, 'utf8').length;
@@ -254,6 +254,27 @@ test('idle refreshes skip slopq.ls while nothing changed', async (t) => {
     replaceStatus(h, id, { state: 'error', message: 'failed' });
     await hasRow(stream, id, (row) => row.state === 'error');
     assert.ok(readFileSync(log, 'utf8').length > before);
+  } finally {
+    stream.close();
+  }
+});
+
+test('a failed first list retries while a client is connected', async (t) => {
+  const h = localHome(t);
+  h.fake();
+  const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
+  h.markUsed(id);
+  writePrompt(h, id, 'existing session');
+  const gui = await startGui(t, h.env);
+  const stream = await openStream(gui.port, `/api/sessions/stream?token=${gui.token}`);
+  try {
+    await until(() => stream.messages.length >= 1);
+    const meta = readFileSync(h.path(id, 'meta.json'), 'utf8');
+    writeFileSync(h.path(id, 'meta.json'), '{');
+    await sleep(1200);
+    writeFileSync(h.path(id, 'meta.json'), meta);
+    h.ok(['edit', id, '--title', 'After retry']);
+    await hasRow(stream, id, (row) => row.title === 'After retry', 5000);
   } finally {
     stream.close();
   }
@@ -298,5 +319,69 @@ test('editing a session model and agent reaches connected GUI clients', async (t
     );
   } finally {
     stream.close();
+  }
+});
+
+test('session stream sends a snapshot for one fresh unlisted session', async (t) => {
+  const h = localHome(t);
+  h.fake();
+  const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
+  const gui = await startGui(t, h.env, [id]);
+  const stream = await openStream(gui.port, `/api/sessions/stream?token=${gui.token}`);
+  try {
+    await until(() => stream.messages.length >= 1, 1500);
+    const snapshot = stream.messages[0] as {
+      type: string;
+      upsert: RowUpdate[];
+      remove: string[];
+      full?: boolean;
+    };
+    assert.equal(snapshot.type, 'sessions');
+    assert.equal(snapshot.full, true);
+    assert.deepEqual(
+      snapshot.upsert.map((row) => row.id),
+      [id],
+    );
+    assert.equal(snapshot.upsert[0].state, 'idle');
+    assert.deepEqual(snapshot.remove, []);
+  } finally {
+    stream.close();
+  }
+});
+
+test('a second tab sees a session created through /api/new', async (t) => {
+  const h = localHome(t);
+  h.fake();
+  writeAgent(h.env.HOME, 'fresh', '---\nname: fresh\nmodel: faux/faux-1\n---\nFresh.');
+  const gui = await startGui(t, h.env);
+  const one = await openStream(gui.port, `/api/sessions/stream?token=${gui.token}`);
+  const two = await openStream(gui.port, `/api/sessions/stream?token=${gui.token}`);
+  try {
+    await until(() => one.messages.length >= 1 && two.messages.length >= 1);
+    const response = await request(gui.port, '/api/new', {
+      method: 'POST',
+      headers: {
+        'x-slopq-token': gui.token,
+        origin: gui.origin,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ cwd: h.env.HOME, agent: 'fresh' }),
+    });
+    assert.equal(response.status, 200);
+    const { id } = JSON.parse(response.body) as { id: string };
+    await until(
+      () => two.messages.some((message) => rowsFrom(message).some((row) => row.id === id)),
+      2500,
+    );
+    await until(
+      () => one.messages.some((message) => rowsFrom(message).some((row) => row.id === id)),
+      2500,
+    );
+    const row = two.messages.flatMap(rowsFrom).find((entry) => entry.id === id);
+    assert.equal(row?.state, 'idle');
+    assert.equal(row?.agent, 'fresh');
+  } finally {
+    one.close();
+    two.close();
   }
 });

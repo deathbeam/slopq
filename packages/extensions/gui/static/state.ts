@@ -1,4 +1,4 @@
-import type { SessionState, SessionSummary, SessionUpdate } from '@slopq/cli';
+import type { SessionState, SessionSummary, TranscriptUpdate } from '@slopq/cli';
 import { createTranscript } from '@slopq/cli/transcript';
 import type { CacheUsage, ChatItem, ContextUsage, Transcript } from '@slopq/cli/transcript';
 import { useEffect, useRef, useState } from 'preact/hooks';
@@ -326,7 +326,7 @@ export function Connection() {
     let source: EventSource | null = null;
     let closed = false;
     let frame = 0;
-    let updates: SessionUpdate[] = [];
+    let updates: TranscriptUpdate[] = [];
     let transcript: Transcript | null = null;
     const query = `token=${encodeURIComponent(token)}`;
     const listUrl = `/api/sessions/stream?${query}`;
@@ -402,7 +402,7 @@ export function Connection() {
           return;
         }
         if (!chat || !selectedId) return;
-        updates.push(message as SessionUpdate);
+        updates.push(message as TranscriptUpdate);
         if (frame === 0) frame = requestAnimationFrame(flush);
       };
       current.onerror = () => {

@@ -5,7 +5,7 @@ import test from 'node:test';
 
 import { createSlopq } from '../packages/cli/src/api.ts';
 import { send } from '../packages/cli/src/runner.ts';
-import type { SessionUpdate } from '../packages/cli/src/session.ts';
+import type { TranscriptUpdate } from '../packages/cli/src/session.ts';
 import { createSession, loadSession } from '../packages/cli/src/session.ts';
 import { firstText, localHome, until } from './support/home.ts';
 
@@ -102,9 +102,12 @@ test('queued prompts carry the sender and callers cannot set or fake it', async 
   const parent = await createSession({ model: 'faux/faux-1', cwd: h.env.HOME });
   const worker = await createSession({}, loadSession(parent.id));
   const controller = new AbortController();
-  const updates: SessionUpdate[] = [];
+  const updates: TranscriptUpdate[] = [];
   const running = (async () => {
-    for await (const update of createSlopq().watch(worker.id, { signal: controller.signal })) {
+    for await (const update of createSlopq().transcript(worker.id, {
+      watch: true,
+      signal: controller.signal,
+    })) {
       updates.push(update);
     }
   })();

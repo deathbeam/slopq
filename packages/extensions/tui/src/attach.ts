@@ -25,7 +25,7 @@ import {
   type LoginOptions,
   type Session,
   type SessionState,
-  type SessionUpdate,
+  type TranscriptUpdate,
 } from '@slopq/cli';
 import { addImage, imagesInText, usageMeter } from '@slopq/cli/transcript';
 
@@ -411,7 +411,7 @@ export async function attach(
   for (const name of signals) process.on(name, detach);
   process.stdin.on('end', detach).on('close', detach).on('error', fail);
   process.stdout.on('error', fail);
-  function applyUpdate(update: SessionUpdate) {
+  function applyUpdate(update: TranscriptUpdate) {
     const changed = transcript.apply(update);
     state = transcript.state.state;
     if (state) ready = true;
@@ -427,7 +427,7 @@ export async function attach(
     }
     tui.queryTerminalColors({ timeoutMs: 0, onLateReply: apply }).then(apply, () => {});
     try {
-      for await (const update of base.slopq.watch(id, { signal })) {
+      for await (const update of base.slopq.transcript(id, { watch: true, signal })) {
         if (applyUpdate(update) && ready) tui.requestRender();
       }
     } catch (error) {

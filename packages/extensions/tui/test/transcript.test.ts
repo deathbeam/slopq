@@ -486,7 +486,7 @@ test('parallel tools, late results and reused IDs across clear keep separate row
   function watchInto(target: Transcript) {
     const controller = new AbortController();
     const done = (async () => {
-      for await (const update of slopq.watch(id, { signal: controller.signal }))
+      for await (const update of slopq.transcript(id, { watch: true, signal: controller.signal }))
         target.apply(update);
     })();
     return async () => {

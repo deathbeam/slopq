@@ -105,9 +105,9 @@ async function buildAgent(
   if (!model) throw new Error(`Unknown model: ${session.model}`);
   const tools = session.tools.flatMap((name) => available.get(name) ?? []);
   const dir = 'id' in session ? sessionDir(sessionId) : undefined;
-  const history = dir && join(dir, 'messages.jsonl');
-  const messages: SessionMessage[] = history
-    ? repairAndReadLog(history)
+  const messagesPath = dir && join(dir, 'messages.jsonl');
+  const messages: SessionMessage[] = messagesPath
+    ? repairAndReadLog(messagesPath)
         .split('\n')
         .filter(Boolean)
         .map((line) => loadImages(JSON.parse(line)))
@@ -223,7 +223,7 @@ async function buildAgent(
   agent.subscribe((event) => {
     if (event.type === 'agent_start') overflowUsed = false;
   });
-  if (history) {
+  if (messagesPath) {
     let assistantId: string | undefined;
     agent.subscribe((event) => {
       if (event.type === 'message_start' && event.message.role === 'assistant') {
@@ -232,7 +232,7 @@ async function buildAgent(
       } else if (event.type === 'message_end' && event.message.role !== 'system') {
         if (event.message.role === 'assistant')
           (event.message as StoredAssistantMessage).id = assistantId;
-        appendFileSync(history, `${JSON.stringify(saveImages(event.message))}\n`);
+        appendFileSync(messagesPath, `${JSON.stringify(saveImages(event.message))}\n`);
       }
     });
   }

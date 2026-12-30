@@ -57,9 +57,12 @@ test('an extension command lists and runs built-in and extension commands with i
        const slopq = name === 'ls'
          ? {
              ...ctx.slopq,
-             ls: async options => {
-               rows = await ctx.slopq.ls(options);
-               return rows;
+             ls: async function* (options) {
+               rows = [];
+               for await (const row of ctx.slopq.ls(options)) {
+                 rows.push(row);
+                 yield row;
+               }
              },
            }
          : ctx.slopq;

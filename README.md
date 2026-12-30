@@ -92,6 +92,7 @@ come back later:
 
 ```sh
 slopq ls                    # list sessions
+slopq ls --watch            # follow the list
 slopq search 'login bug'    # find one by its text
 slopq attach                # continue the last chat in this directory
 slopq gui                   # open the newest session
@@ -104,6 +105,7 @@ slopq send "$id" 'also update the docs'
 slopq send "$id" --image shot.png 'what is wrong here?'
 slopq interrupt "$id"
 slopq edit "$id" --title 'release check' --model combo/strong:high
+slopq transcript "$id"      # replay its events, messages and live state
 ```
 
 ask once, without a session:

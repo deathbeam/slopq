@@ -182,7 +182,10 @@ test('queued previews follow IDs through handoff, kill recovery and clear', asyn
     transcript = new Transcript();
     const current = controller;
     finished = (async () => {
-      for await (const update of slopq.watch(session.id, { signal: current.signal }))
+      for await (const update of slopq.transcript(session.id, {
+        watch: true,
+        signal: current.signal,
+      }))
         transcript.apply(update);
     })().catch((error) => {
       if (!current.signal.aborted) throw error;

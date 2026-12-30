@@ -135,7 +135,7 @@ async function treeRoot(path: string) {
 }
 
 async function activeSessionsInTree(cwd: string, sessionId?: string, signal?: AbortSignal) {
-  const rows = await slopq.ls({ state: ['running', 'pending'], signal });
+  const rows = await Array.fromAsync(slopq.ls({ state: ['running', 'pending'], signal }));
   const active =
     sessionId === undefined
       ? rows
@@ -165,7 +165,7 @@ async function withCopy<T>(
   signal: AbortSignal | undefined,
   fn: (copy: string) => Promise<T>,
 ) {
-  const worker = (await ctx.slopq.ls({ signal })).find((row) => row.id === id);
+  const worker = (await Array.fromAsync(ctx.slopq.ls({ signal }))).find((row) => row.id === id);
   if (!worker) throw new Error(`Not a worker of this session: ${id}`);
   const copy = await findCopy(worker.cwd);
   if (!copy) throw new Error(`Worker ${id} is not isolated.`);
@@ -173,7 +173,7 @@ async function withCopy<T>(
     join(dirname(copy), '.lock'),
     async () => {
       if ((await findCopy(copy)) !== copy) throw new Error(`Not an isolated worker clone: ${copy}`);
-      const sessions = (await slopq.ls({ signal })).filter(
+      const sessions = (await Array.fromAsync(slopq.ls({ signal }))).filter(
         (row) => row.cwd === copy || row.cwd.startsWith(`${copy}${sep}`),
       );
       const run = sessions.toReversed().reduce(
@@ -394,7 +394,14 @@ export default function register(api: ExtensionAPI) {
       if ('conflict' in outcome) {
         await ctx.slopq.send(
           id,
-          `Your changes could not be applied to the main tree:\n${outcome.conflict}\n\nFinish any merge or rebase in progress, rebase onto slopq/main, resolve the conflicts, rerun your checks and report.`,
+          `Your clone could not be merged into the main tree. In your clone:
+
+1. Finish any merge or rebase in progress.
+2. Run \`git rebase slopq/main\` and resolve the conflicts. \`slopq/main\` is a local ref that holds the main tree, including its uncommitted changes. This step is done when \`git merge-base --is-ancestor slopq/main HEAD\` succeeds.
+3. Rerun your checks and report.
+
+Reason:
+${outcome.conflict}`,
         );
         const summary = `${outcome.conflict}\nThe main tree is unchanged. The worker is resolving this; call worker_apply again after its report.`;
         throw new Error(summary);
@@ -427,7 +434,7 @@ export default function register(api: ExtensionAPI) {
     description: "List this session's direct workers as compact id, agent, state and title rows.",
     parameters: { type: 'object', properties: {}, additionalProperties: false },
     async execute(_toolCallId, _args, signal, _onUpdate, ctx) {
-      const rows = await ctx.slopq.ls({ signal });
+      const rows = await Array.fromAsync(ctx.slopq.ls({ signal }));
       const text = (
         await Promise.all(
           rows.map(async ({ id, agent, state, title, prompt, cwd }) =>

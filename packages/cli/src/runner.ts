@@ -23,6 +23,7 @@ import { isMissing, stateDir } from './config.ts';
 import { type DirLockOptions, type Lock, withDirLock } from './lock.ts';
 import { createEventWriter, firstRecord, lastMessage, loadImages, saveImages } from './log.ts';
 import {
+  compareSessions,
   cwdKey,
   type InboxRequest,
   idPattern,
@@ -33,6 +34,7 @@ import {
   readStatus,
   type Sender,
   type Session,
+  type SessionListUpdate,
   type SessionState,
   type SessionStatus,
   type SessionSummary,
@@ -47,8 +49,19 @@ import { capText } from './truncate.ts';
 
 const liveFile = 'live.json';
 const ownerGates = new Map<string, Promise<void>>();
+const watchPollMs = 1000;
+const cacheMtimeMarginMs = 2000;
 
 type StateReading = { state: SessionState; pending: boolean; owned: boolean };
+
+interface CachedSession {
+  mtimeMs: number;
+  session: Session;
+  reading?: StateReading;
+  activity?: number;
+  hasEvents?: boolean;
+  prompt?: string;
+}
 
 type StateRow = { session: Session; state: SessionState; pending: boolean };
 type SessionScope = { root?: string; cwd?: string };
@@ -61,6 +74,11 @@ export interface ListSessionsOptions {
   after?: number;
   before?: number;
   signal?: AbortSignal;
+}
+
+function cacheable(reading: StateReading | undefined) {
+  // Killed changes when a send or runner writes a temp file into the session directory.
+  return reading !== undefined && !reading.pending && reading.state !== 'running';
 }
 
 function inbox(dir: string) {
@@ -158,7 +176,11 @@ async function readNames(path: string) {
   }
 }
 
-async function loadSessions({ root, cwd }: SessionScope, signal?: AbortSignal): Promise<Session[]> {
+async function loadSessions(
+  { root, cwd }: SessionScope,
+  signal?: AbortSignal,
+  cache?: Map<string, CachedSession>,
+): Promise<Session[]> {
   signal?.throwIfAborted();
   const fullScan = root === undefined && cwd === undefined;
   const names =
@@ -171,13 +193,26 @@ async function loadSessions({ root, cwd }: SessionScope, signal?: AbortSignal): 
   for (const id of names) {
     if (!idPattern.test(id) || sessions.has(id)) continue;
     try {
-      const session = await readSession(id, undefined, signal);
+      const dir = sessionDir(id);
+      // Read the folder mtime before its files so a write during the read forces a reread.
+      const mtimeMs = cache ? (await stat(dir)).mtimeMs : undefined;
+      const cached = cache?.get(id);
+      let session: Session;
+      if (cached && cached.mtimeMs === mtimeMs && cacheable(cached.reading)) {
+        session = cached.session;
+      } else {
+        cache?.delete(id);
+        session = loadSession(id);
+        if (mtimeMs !== undefined && Date.now() - mtimeMs >= cacheMtimeMarginMs)
+          cache?.set(id, { mtimeMs, session });
+      }
       sessions.set(id, session);
-      if (!fullScan) names.push(...(await readNames(join(sessionDir(id), 'workers'))));
+      if (!fullScan) names.push(...(await readNames(join(dir, 'workers'))));
     } catch (error) {
       if (!isMissing(error)) throw error;
     }
   }
+  if (cache) for (const id of cache.keys()) if (!sessions.has(id)) cache.delete(id);
   const children = Map.groupBy(sessions.values(), (session) =>
     session.parentId && sessions.has(session.parentId) ? session.parentId : undefined,
   );
@@ -195,6 +230,7 @@ async function loadSessions({ root, cwd }: SessionScope, signal?: AbortSignal): 
 function readSessionStates(
   scope: SessionScope,
   options?: { signal?: AbortSignal; nonblocking?: false },
+  cache?: Map<string, CachedSession>,
 ): Promise<StateRow[]>;
 function readSessionStates(
   scope: SessionScope,
@@ -203,13 +239,19 @@ function readSessionStates(
 async function readSessionStates(
   scope: SessionScope,
   options: DirLockOptions = {},
+  cache?: Map<string, CachedSession>,
 ): Promise<StateRow[] | undefined> {
   const rows: StateRow[] = [];
   const activeWorkers = new Set<string>();
-  for (const session of await loadSessions(scope, options.signal)) {
+  for (const session of await loadSessions(scope, options.signal, cache)) {
+    const entry = cache?.get(session.id);
     try {
-      const reading = await readState(sessionDir(session.id), options);
-      if (!reading) return undefined;
+      let reading = entry?.reading;
+      if (!reading) {
+        reading = await readState(sessionDir(session.id), options);
+        if (!reading) return undefined;
+        if (entry) entry.reading = reading;
+      }
       const { state: current, pending, owned } = reading;
       const active =
         current !== 'error' && current !== 'killed' && (owned || activeWorkers.has(session.id));
@@ -731,11 +773,13 @@ export async function listSessions(
     before,
     signal,
   }: ListSessionsOptions = {},
+  cache?: Map<string, CachedSession>,
 ): Promise<SessionSummary[]> {
   const dateFiltered = after !== undefined || before !== undefined;
   const rows = await readSessionStates(
     dateFiltered ? {} : { root: parentId || parentFilter, cwd: cwdFilter },
     { signal },
+    cache,
   );
   const ids = new Set(rows.map((row) => row.session.id));
   const now = Date.now();
@@ -757,23 +801,31 @@ export async function listSessions(
     const { session, state, pending } = row;
     const { id } = session;
     if (!dateFiltered && !matches(row)) continue;
+    const entry = cache?.get(id);
     const dir = sessionDir(id);
-    let activity: number;
-    try {
-      signal?.throwIfAborted();
-      const statusStat = await stat(join(dir, 'status.json'));
-      const events = await stat(join(dir, 'events.jsonl'));
-      activity = Math.max(
-        statusStat.mtimeMs,
-        events.mtimeMs,
-        pending ? (await stat(join(dir, 'inbox'))).mtimeMs : 0,
-      );
-      if (events.size !== 0 || pending || state !== 'idle' || session.title !== undefined)
-        activities.set(id, activity);
-    } catch (error) {
-      if (!isMissing(error)) throw error;
-      continue;
+    let activity = entry?.activity;
+    let hasEvents = entry?.hasEvents;
+    if (activity === undefined || hasEvents === undefined) {
+      try {
+        signal?.throwIfAborted();
+        const [statusStat, events, inboxStat] = await Promise.all([
+          stat(join(dir, 'status.json')),
+          stat(join(dir, 'events.jsonl')),
+          pending ? stat(join(dir, 'inbox')) : Promise.resolve(undefined),
+        ]);
+        activity = Math.max(statusStat.mtimeMs, events.mtimeMs, inboxStat?.mtimeMs ?? 0);
+        hasEvents = events.size !== 0;
+      } catch (error) {
+        if (!isMissing(error)) throw error;
+        continue;
+      }
+      if (entry) {
+        entry.activity = activity;
+        entry.hasEvents = hasEvents;
+      }
     }
+    const listed = hasEvents || pending || state !== 'idle' || session.title !== undefined;
+    if (listed) activities.set(id, activity);
     const value = Math.max(
       newest.get(id) ?? 0,
       pending || (state !== 'idle' && state !== 'error' && state !== 'killed') ? now : activity,
@@ -799,33 +851,64 @@ export async function listSessions(
     if (!matches(row)) continue;
     const activity = activities.get(id);
     if (activity === undefined) continue;
-    const dir = sessionDir(id);
-    try {
-      signal?.throwIfAborted();
-      // The agent omits system messages, so each conversation starts with the user.
-      const first = await firstRecord(join(dir, 'messages.jsonl'), signal);
-      const prompt = first?.role === 'user' ? contentText(first.content) : '';
-      summaries.push({
-        id,
-        ...(session.parentId === undefined ? {} : { parentId: session.parentId }),
-        agent,
-        model,
-        cwd,
-        activity,
-        state,
-        prompt,
-        ...(title === undefined ? {} : { title }),
-      });
-    } catch (error) {
-      if (!isMissing(error)) throw error;
+    const entry = cache?.get(id);
+    let prompt = entry?.prompt;
+    if (prompt === undefined) {
+      const dir = sessionDir(id);
+      try {
+        signal?.throwIfAborted();
+        // The agent omits system messages, so each conversation starts with the user.
+        const first = await firstRecord(join(dir, 'messages.jsonl'), signal);
+        prompt = first?.role === 'user' ? contentText(first.content) : '';
+        if (entry) entry.prompt = prompt;
+      } catch (error) {
+        if (!isMissing(error)) throw error;
+        continue;
+      }
     }
+    summaries.push({
+      id,
+      ...(session.parentId === undefined ? {} : { parentId: session.parentId }),
+      agent,
+      model,
+      cwd,
+      activity,
+      state,
+      prompt,
+      ...(title === undefined ? {} : { title }),
+    });
   }
-  return summaries.sort(
-    (a, b) =>
-      Number(b.id === parentFilter) - Number(a.id === parentFilter) ||
-      b.activity - a.activity ||
-      a.id.localeCompare(b.id),
-  );
+  return summaries.sort(compareSessions(parentFilter));
+}
+
+/**
+ * Polls every second and yields new or changed rows and removed ids. All items of one round are yielded
+ * without waiting for I/O between them. The cache reuses unchanged idle, error or killed sessions without
+ * pending prompts, while running and pending sessions are always reread. The first listing failure
+ * rejects; later failures are ignored and retried. Ends normally when `signal` aborts.
+ */
+export async function* streamSessions(
+  parentId: string | undefined,
+  options: ListSessionsOptions,
+): AsyncGenerator<SessionListUpdate, void, void> {
+  const { signal } = options;
+  const cache = new Map<string, CachedSession>();
+  let last: Map<string, SessionSummary> | undefined;
+  while (!signal?.aborted) {
+    try {
+      const sessions = await listSessions(parentId, options, cache);
+      const current = new Map(sessions.map((row) => [row.id, row]));
+      const changed = sessions.filter((row) => !isDeepStrictEqual(last?.get(row.id), row));
+      const removed = last ? [...last.keys()].filter((id) => !current.has(id)) : [];
+      last = current;
+      for (const row of changed) yield row;
+      for (const id of removed) yield { id, removed: true };
+    } catch (error) {
+      if (signal?.aborted) return;
+      if (last === undefined) throw error;
+    }
+    await sleep(watchPollMs, undefined, { signal }).catch(() => {});
+  }
 }
 
 export async function wait(id: string, parentId?: string) {

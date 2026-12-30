@@ -18,9 +18,9 @@ import test, { type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { createSlopq, type Slopq } from '../packages/cli/src/api.ts';
-import type { SessionUpdate } from '../packages/cli/src/session.ts';
+import type { TranscriptUpdate } from '../packages/cli/src/session.ts';
 import { createSession, loadSession, type SessionMessage } from '../packages/cli/src/session.ts';
-import { holdRunnerLock, localHome, until, wrapFlock } from './support/home.ts';
+import { holdDirLock, holdRunnerLock, localHome, until, wrapFlock } from './support/home.ts';
 import {
   assistant,
   assistantUsage,
@@ -32,9 +32,10 @@ import {
 } from './support/transcript-fixture.ts';
 
 function watcher(t: TestContext, scope: Slopq, id: string, signal?: AbortSignal) {
-  const updates: SessionUpdate[] = [];
+  const updates: TranscriptUpdate[] = [];
   const controller = new AbortController();
-  const iterator = scope.watch(id, {
+  const iterator = scope.transcript(id, {
+    watch: true,
     signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
   });
   let failure: unknown;
@@ -71,7 +72,7 @@ function watcher(t: TestContext, scope: Slopq, id: string, signal?: AbortSignal)
 }
 
 function openWatch(t: TestContext, scope: Slopq, id: string, controller = new AbortController()) {
-  const iterator = scope.watch(id, { signal: controller.signal });
+  const iterator = scope.transcript(id, { watch: true, signal: controller.signal });
   t.after(async () => {
     controller.abort();
     await bounded(iterator.return(), 'close watch').catch(() => {});
@@ -105,7 +106,7 @@ function countStatSync(t: TestContext, target: string) {
   return counter;
 }
 
-function messagesOf(updates: SessionUpdate[]): SessionMessage[] {
+function messagesOf(updates: TranscriptUpdate[]): SessionMessage[] {
   return updates.flatMap((update) => (update.type === 'message' ? [update.message] : []));
 }
 
@@ -229,6 +230,136 @@ exec ${JSON.stringify(real)} "$@"
   h.env.PATH = `${bin}:${h.env.PATH}`;
   return { started, nextStarted, release, checked, resume, done };
 }
+
+test('transcript without watch yields one complete idle pass then state and ends', async (t) => {
+  const h = localHome(t);
+  const session = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
+  const events = h.path(session.id, 'events.jsonl');
+  const history = h.path(session.id, 'messages.jsonl');
+  const user = {
+    role: 'user' as const,
+    requestId: 'req-1',
+    content: [{ type: 'text' as const, text: 'hello' }],
+    timestamp: 1,
+  };
+  const answer = assistantUsage(2, { output: 3 });
+  writeFileSync(
+    events,
+    lines({ type: 'user', requestId: 'req-1', text: 'hello' }, { type: 'text_delta', delta: 'hi' }),
+  );
+  writeFileSync(history, lines(user, answer));
+  const updates = await Array.fromAsync(createSlopq().transcript(session.id));
+  assert.deepEqual(
+    updates.map((update) => update.type),
+    ['event', 'event', 'message', 'message', 'state'],
+  );
+  assert.deepEqual(messagesOf(updates), [user, answer]);
+  assert.deepEqual(
+    updates.flatMap((update) => (update.type === 'event' ? [update.event.type] : [])),
+    ['user', 'text_delta'],
+  );
+  assert.deepEqual(
+    updates.filter((update) => update.type === 'state'),
+    [{ type: 'state', state: 'idle' }],
+  );
+});
+
+test('transcript without watch waits for a held session lock before yielding state', async (t) => {
+  const h = localHome(t);
+  const session = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
+  const release = holdDirLock(t, h.path(session.id));
+  writeFileSync(
+    h.path(session.id, 'status.json'),
+    JSON.stringify({ state: 'running', runId: 'held', pid: process.pid }),
+  );
+  const updatesPromise = Array.fromAsync(createSlopq().transcript(session.id));
+  let settled = false;
+  void updatesPromise.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    },
+  );
+  await sleep(150);
+  assert.equal(settled, false);
+  release();
+  const updates = await Promise.race([
+    updatesPromise,
+    sleep(1000).then(() => assert.fail('transcript did not finish after lock release')),
+  ]);
+  assert.deepEqual(updates, [{ type: 'state', state: 'killed' }]);
+});
+
+test('transcript without watch yields queued prompts and live text before one state', async (t) => {
+  const h = localHome(t);
+  const session = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
+  const dir = h.path(session.id);
+  holdRunnerLock(t, join(dir, 'lock'));
+  writeFileSync(
+    join(dir, 'status.json'),
+    JSON.stringify({ state: 'running', runId: 'held', pid: process.pid }),
+  );
+  writeFileSync(
+    join(dir, 'live.json'),
+    JSON.stringify({ runId: 'held', blocks: [{ id: 'm1:0', text: 'answer so far' }] }),
+  );
+  writeFileSync(join(dir, 'inbox/1-queued'), JSON.stringify({ text: 'queued prompt' }));
+  writeFileSync(join(dir, 'events.jsonl'), lines({ type: 'text_delta', delta: 'hi' }));
+  const updates = await Array.fromAsync(createSlopq().transcript(session.id));
+  assert.deepEqual(
+    updates.map((update) => update.type),
+    ['event', 'queued', 'live', 'state'],
+  );
+  assert.deepEqual(updates[1], {
+    type: 'queued',
+    prompts: [{ id: '1-queued', text: 'queued prompt' }],
+  });
+  assert.deepEqual(updates[2], {
+    type: 'live',
+    blocks: [{ id: 'm1:0', text: 'answer so far' }],
+  });
+  assert.deepEqual(updates[3], { type: 'state', state: 'running' });
+});
+
+test('transcript without watch restarts a pass interrupted by clear and yields one state', async (t) => {
+  const h = localHome(t);
+  const session = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
+  const events = h.path(session.id, 'events.jsonl');
+  const history = h.path(session.id, 'messages.jsonl');
+  const old = {
+    role: 'user' as const,
+    content: [{ type: 'text' as const, text: 'old' }],
+    timestamp: 1,
+  };
+  const fresh = {
+    role: 'user' as const,
+    requestId: 'req-new',
+    content: [{ type: 'text' as const, text: 'new' }],
+    timestamp: 2,
+  };
+  writeFileSync(events, lines({ type: 'user', requestId: 'old', text: 'old' }));
+  writeFileSync(history, lines(old));
+  const iterator = createSlopq().transcript(session.id);
+  const first = await iterator.next();
+  assert.ok(!first.done);
+  assert.equal(first.value.type, 'event');
+  await createSlopq().clear(session.id);
+  writeFileSync(history, lines(fresh));
+  const updates: TranscriptUpdate[] = [first.value];
+  for await (const update of iterator) updates.push(update);
+  const clearIndex = updates.findIndex(
+    (update) => update.type === 'event' && update.event.type === 'clear',
+  );
+  assert.ok(clearIndex > 0);
+  assert.deepEqual(messagesOf(updates.slice(clearIndex + 1)).map(textOf), ['new']);
+  assert.deepEqual(
+    updates.filter((update) => update.type === 'state'),
+    [{ type: 'state', state: 'idle' }],
+  );
+  assert.equal(updates.at(-1)?.type, 'state');
+});
 
 test('watch replays events and messages then follows live, yielding state only on change', async (t) => {
   const h = localHome(t);
@@ -412,7 +543,7 @@ test('watch drops pre-clear messages and restarts after a clear during a read', 
   writeFileSync(events, lines({ type: 'user', requestId: 'old', text: 'old' }));
 
   const iterator = openWatch(t, createSlopq(), session.id);
-  const collected: SessionUpdate[] = [];
+  const collected: TranscriptUpdate[] = [];
   while (!collected.some((update) => update.type === 'message')) {
     const next = await bounded(iterator.next(), 'replay first message');
     assert.ok(!next.done);
@@ -474,7 +605,7 @@ test('watch drops pre-clear messages and restarts after a clear during a read', 
   assert.equal(firstUpdate.value.type, 'event');
   writeFileSync(emptyHistory, '');
   appendFileSync(emptyEvents, lines({ type: 'clear' }));
-  const afterFirst: SessionUpdate[] = [firstUpdate.value];
+  const afterFirst: TranscriptUpdate[] = [firstUpdate.value];
   while (
     !afterFirst.some((update) => update.type === 'state') ||
     !afterFirst.some((update) => update.type === 'event' && update.event.type === 'clear')
@@ -528,7 +659,7 @@ test('watch forgets a state read started before a run_start', async (t) => {
   writeFileSync(probe.resume, '');
   await realUntil(() => existsSync(probe.done), 5000);
   await sleep(10);
-  const collected: SessionUpdate[] = [first.value];
+  const collected: TranscriptUpdate[] = [first.value];
   while (
     !collected.some((update) => update.type === 'state') ||
     !collected.some((update) => update.type === 'live' && update.blocks.length > 0)
@@ -600,7 +731,7 @@ test('watch forgets a state read started before a clear', async (t) => {
   await realUntil(() => existsSync(probe.done), 5000);
   await sleep(10);
 
-  const collected: SessionUpdate[] = [first.value, beforeClear.value, clearUpdate.value];
+  const collected: TranscriptUpdate[] = [first.value, beforeClear.value, clearUpdate.value];
   const clearIndex = 2;
   while (
     !collected.slice(clearIndex + 1).some((update) => update.type === 'state') ||
@@ -711,7 +842,7 @@ test('watch yields live blocks when they change and empties them when the run en
   await w.stop();
 });
 
-test('watch ends normally on abort and on session deletion, like events({ follow })', async (t) => {
+test('watch ends normally on abort and on session deletion, like events({ watch: true })', async (t) => {
   const h = localHome(t);
   const session = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
   const events = h.path(session.id, 'events.jsonl');
@@ -724,10 +855,13 @@ test('watch ends normally on abort and on session deletion, like events({ follow
   await until(() => aborted.settled());
   await aborted.stop();
 
-  assert.deepEqual(await scope.watch(session.id, { signal: AbortSignal.abort() }).next(), {
-    done: true,
-    value: undefined,
-  });
+  assert.deepEqual(
+    await scope.transcript(session.id, { watch: true, signal: AbortSignal.abort() }).next(),
+    {
+      done: true,
+      value: undefined,
+    },
+  );
 
   // Aborting while a batch is paused stops before the next update.
   writeFileSync(
@@ -841,7 +975,7 @@ test('watch follows a direct worker and rejects other sessions', async (t) => {
   await bounded(allowed.return(), 'scoped child return');
 
   await assert.rejects(
-    bounded(bound.watch(parent.id).next(), 'parent scope'),
+    bounded(bound.transcript(parent.id, { watch: true }).next(), 'parent scope'),
     /Not a worker of this session/,
   );
 });

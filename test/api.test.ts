@@ -43,7 +43,7 @@ test('package and CLI share sessions, but only a scoped send requests a worker r
   assert.equal(await children.last(child), 'task');
   assert.equal(ok(['last', id]), `[worker ${child} stop] task\n`);
   assert.deepEqual(await Array.fromAsync(children.events(child)), events(child));
-  assert.equal((await children.ls())[0].prompt, 'task');
+  assert.equal((await Array.fromAsync(children.ls()))[0].prompt, 'task');
   assert.equal(await slopq.send(child, '   '), undefined);
   // @ts-expect-error Extra JS arguments cannot request an unscoped report.
   await slopq.send(child, 'ordinary', { parentId: id });
@@ -71,13 +71,13 @@ test('child scope checks every target before reading or writing; run has no pers
   assert.equal(loadSession(child).model, 'faux/faux-2');
   assert.equal(loadSession(child).cwd, env.HOME);
   assert.deepEqual(
-    (await children.ls()).map((row) => row.id),
+    (await Array.fromAsync(children.ls())).map((row) => row.id),
     [child],
   );
   const stateless = createSlopq(await sessionConfig({ model: 'faux/faux-1' }));
   const missing = /Workers need a saved session/;
   await assert.rejects(stateless.new(), missing);
-  await assert.rejects(stateless.ls(), missing);
+  await assert.rejects(Array.fromAsync(stateless.ls()), missing);
   for (const [scope, error] of [
     [children, /Not a worker of this session/],
     [stateless, missing],
@@ -92,7 +92,7 @@ test('child scope checks every target before reading or writing; run has no pers
       error,
     );
     await assert.rejects(scope.events(foreign).next(), error);
-    await assert.rejects(scope.watch(foreign).next(), error);
+    await assert.rejects(scope.transcript(foreign, { watch: true }).next(), error);
   }
   assert.ok(existsSync(path(foreign)));
   assert.deepEqual(pending(foreign), []);
@@ -168,7 +168,7 @@ test('persisted errors allow no message', async (t) => {
   const id = await slopq.new({ cwd: env.HOME, model: 'faux/faux-1' });
   writeFileSync(path(id, 'status.json'), JSON.stringify({ state: 'error' }));
   appendFileSync(path(id, 'events.jsonl'), `${JSON.stringify({ seq: 1, type: 'error' })}\n`);
-  assert.equal((await slopq.ls())[0].state, 'error');
+  assert.equal((await Array.fromAsync(slopq.ls()))[0].state, 'error');
   assert.deepEqual(await Array.fromAsync(slopq.events(id)), [{ seq: 1, type: 'error' }]);
 });
 
@@ -184,7 +184,7 @@ test('shell and JS clients steer a worker and collect its report without attach'
   markUsed(parent);
   markUsed(other);
   assert.deepEqual(
-    (await slopq.ls({ cwd })).map((session) => session.id).sort(),
+    (await Array.fromAsync(slopq.ls({ cwd }))).map((session) => session.id).sort(),
     [parent, other].sort(),
   );
   ok(['send', other, 'Separate conversation']);
@@ -213,7 +213,7 @@ test('shell and JS clients steer a worker and collect its report without attach'
     assert.equal(status.state, 'running');
     pid = status.pid;
     assert.ok(existsSync(`/proc/${pid}`));
-    const [running] = await slopq.ls({ parent, cwd, state: ['running'] });
+    const [running] = await Array.fromAsync(slopq.ls({ parent, cwd, state: ['running'] }));
     assert.equal(running?.id, worker);
     assert.match(ok(['messages', worker]), /"text":"assigned task"/);
     const steer = await slopq.send(worker, jsCorrection);

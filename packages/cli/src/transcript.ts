@@ -7,7 +7,7 @@ import type {
   SessionEvent,
   SessionMessage,
   SessionState,
-  SessionUpdate,
+  TranscriptUpdate,
   StoredAssistantMessage,
 } from './session.ts';
 
@@ -103,8 +103,8 @@ export interface Transcript {
   readonly items: readonly ChatItem[];
   readonly usage: { context?: ContextUsage; cache?: CacheUsage };
   readonly state?: SessionState;
-  /** Applies one update from `slopq.watch`. Returns whether something to draw changed. */
-  apply(update: SessionUpdate): boolean;
+  /** Applies one update from `slopq.transcript`. Returns whether something to draw changed. */
+  apply(update: TranscriptUpdate): boolean;
 }
 
 interface State {
@@ -122,7 +122,7 @@ interface State {
   sessionState?: SessionState;
 }
 
-type QueuedPrompt = Extract<SessionUpdate, { type: 'queued' }>['prompts'][number];
+type QueuedPrompt = Extract<TranscriptUpdate, { type: 'queued' }>['prompts'][number];
 
 function blockId(messageId: string, contentIndex: number) {
   return `${messageId}:${contentIndex}`;
@@ -533,7 +533,7 @@ function fillLive(state: State, id: string) {
   if (text) setBlockText(state, id, text);
 }
 
-function applyLive(state: State, update: Extract<SessionUpdate, { type: 'live' }>) {
+function applyLive(state: State, update: Extract<TranscriptUpdate, { type: 'live' }>) {
   let changed = false;
   for (const { id, text } of update.blocks) {
     if (!id || !text.trim() || state.saved.has(id)) continue;
@@ -579,7 +579,7 @@ function updateUsage(state: State, usage: Usage | undefined, contextWindow?: num
   else delete state.usage.cache;
 }
 
-function applyUpdate(state: State, update: SessionUpdate) {
+function applyUpdate(state: State, update: TranscriptUpdate) {
   if (update.type === 'event') {
     applyEvent(state, update.event);
     return true;

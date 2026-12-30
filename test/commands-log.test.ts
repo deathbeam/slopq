@@ -54,7 +54,7 @@ test('events replays and follows raw records without rewriting the log', async (
   appendFileSync(log, replay);
   appendFileSync(log, next.subarray(0, split));
   assert.equal(ok(['events', id]), replay);
-  const raw = viewer(t, env, 'events', id, '--follow');
+  const raw = viewer(t, env, 'events', id, '--watch');
   await until(() => raw.text() === replay);
   assert.deepEqual(
     readFileSync(log),
@@ -103,14 +103,67 @@ test('messages prints messages.jsonl byte for byte and keeps image data as a fil
   assert.ok(!output.includes(bytes.toString('base64')));
 });
 
-test('messages --follow keeps reading after clear truncates the log', async (t) => {
+test('transcript prints JSON updates, ends by default and watches with --watch', async (t) => {
+  const { env, ok, path } = home(t);
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const bytes = Buffer.from('fake png bytes');
+  const name = `${'c'.repeat(64)}.png`;
+  const images = join(env.XDG_STATE_HOME, 'slopq/images');
+  mkdirSync(images, { recursive: true });
+  writeFileSync(join(images, name), bytes);
+  writeFileSync(
+    path(id, 'events.jsonl'),
+    `${JSON.stringify({ seq: 1, type: 'user', text: 'hello' })}\n`,
+  );
+  writeFileSync(
+    path(id, 'messages.jsonl'),
+    `${JSON.stringify({
+      role: 'user',
+      requestId: 'req-1',
+      content: [
+        { type: 'text', text: 'look' },
+        { type: 'image', data: null, mimeType: 'image/png', file: name },
+      ],
+      timestamp: 1,
+    })}\n`,
+  );
+  const output = ok(['transcript', id]);
+  assert.ok(!output.includes(bytes.toString('base64')));
+  const updates = output
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line) as { type: string; [key: string]: unknown });
+  assert.equal(updates.at(-1)?.type, 'state');
+  assert.ok(updates.some((update) => update.type === 'event'));
+  const message = updates.find((update) => update.type === 'message') as
+    | { message: { content: { type: string; data?: string | null; file?: string }[] } }
+    | undefined;
+  const image = message?.message.content.find((block) => block.type === 'image');
+  assert.ok(image);
+  assert.equal(image.data, null);
+  assert.equal(typeof image.file, 'string');
+
+  const watcher = viewer(t, env, 'transcript', id, '--watch');
+  await until(() => watcher.text().trim().split('\n').length >= updates.length);
+  const before = watcher.text().trim().split('\n').length;
+  appendFileSync(
+    path(id, 'events.jsonl'),
+    `${JSON.stringify({ seq: 2, type: 'text_delta', delta: 'live' })}\n`,
+  );
+  await until(() => watcher.text().includes('"delta":"live"'));
+  assert.ok(watcher.text().trim().split('\n').length > before);
+  assert.ok(!watcher.text().includes(bytes.toString('base64')));
+  watcher.child.kill();
+});
+
+test('messages --watch keeps reading after clear truncates the log', async (t) => {
   const { env, ok, path } = home(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const history = path(id, 'messages.jsonl');
   const old = `${JSON.stringify({ role: 'assistant', content: [{ type: 'text', text: 'old '.repeat(100) }], timestamp: 1 })}\n`;
   const next = `${JSON.stringify({ role: 'user', content: [{ type: 'text', text: 'new' }], timestamp: 2 })}\n`;
   writeFileSync(history, old);
-  const follower = viewer(t, env, 'messages', id, '--follow');
+  const follower = viewer(t, env, 'messages', id, '--watch');
   await until(() => follower.text() === old);
   ok(['clear', id]);
   writeFileSync(history, next);
@@ -131,8 +184,8 @@ test('events and messages followers drain records and exit after session deletio
   );
   writeFileSync(eventLog, events[0]);
   writeFileSync(history, messages[0]);
-  const rawEvents = viewer(t, env, 'events', id, '--follow');
-  const rawMessages = viewer(t, env, 'messages', id, '--follow');
+  const rawEvents = viewer(t, env, 'events', id, '--watch');
+  const rawMessages = viewer(t, env, 'messages', id, '--watch');
   await until(() => rawEvents.text() === events[0] && rawMessages.text() === messages[0]);
   appendFileSync(eventLog, events[1]);
   appendFileSync(history, messages[1]);

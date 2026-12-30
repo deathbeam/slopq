@@ -18,7 +18,7 @@ import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { isMissing, stateDir } from './config.ts';
-import type { EventInput, SessionEvent, SessionMessage } from './session.ts';
+import type { EventInput, SessionEvent, SessionMessage, TranscriptUpdate } from './session.ts';
 
 export const logPollMs = 50;
 const blockSize = 64 * 1024;
@@ -119,6 +119,18 @@ export function saveImages<T extends SessionMessage>(
   });
 }
 
+export function withoutImageData(update: TranscriptUpdate): TranscriptUpdate {
+  if (update.type !== 'message') return update;
+  const { message } = update;
+  if (!Array.isArray(message.content) || !message.content.some((block) => block.type === 'image'))
+    return update;
+  const saved = saveImages(message, { refresh: false });
+  const content = (saved.content as typeof message.content).map((block) =>
+    block.type === 'image' ? { ...block, data: null } : block,
+  );
+  return { ...update, message: { ...saved, content } } as TranscriptUpdate;
+}
+
 export function loadImages<T extends SessionMessage>(message: T): T {
   return updateImages(message, (block) => {
     if (block.data !== null || block.file === undefined) return block;
@@ -138,16 +150,16 @@ export async function* readBatches(
   path: string,
   {
     offset = 0,
-    follow = false,
+    watch = false,
     signal,
-  }: { offset?: number; follow?: boolean; signal?: AbortSignal } = {},
+  }: { offset?: number; watch?: boolean; signal?: AbortSignal } = {},
 ) {
   if (signal?.aborted) return;
   const file = await open(path, 'r');
   try {
     while (!signal?.aborted) {
       const { size, nlink } = await file.stat();
-      // shortcut: a truncate and regrow past the old offset within one poll is missed, and clear truncates the same file, so a follower can resume mid-record; follow the clear event to reset the offset.
+      // shortcut: a truncate and regrow past the old offset within one poll is missed, and clear truncates the same file, so a watcher can resume mid-record; follow the clear event to reset the offset.
       if (offset > size) offset = 0;
       let length = blockSize;
       while (offset < size && !signal?.aborted) {
@@ -164,7 +176,7 @@ export async function* readBatches(
         if (signal?.aborted) return;
         yield { data: buffer.subarray(0, end), offset };
       }
-      if (signal?.aborted || !follow) return;
+      if (signal?.aborted || !watch) return;
       if (nlink === 0) return;
       await sleep(logPollMs);
     }

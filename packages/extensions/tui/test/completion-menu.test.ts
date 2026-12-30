@@ -209,7 +209,7 @@ test('PTY attach expands home in path options and completed paths', async (t) =>
   assert.equal(h.json(joined, 'meta').cwd, foo);
 
   async function homeIds() {
-    return (await slopq.ls({ cwd: env.HOME })).map(({ id }) => id);
+    return (await Array.fromAsync(slopq.ls({ cwd: env.HOME }))).map(({ id }) => id);
   }
   await screen.switches('/new --cwd ~\r');
   const firstHomeId = createdSession(h, known);

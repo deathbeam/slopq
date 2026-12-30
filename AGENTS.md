@@ -20,6 +20,7 @@ A change is done when `npm run check` and `npm test` both pass. Do not format or
 - If it changes how an agent works, start with a Markdown agent definition or an extension. A planner or orchestrator is an agent with instructions and tools, not a special kind of session.
 - Every operation works without a terminal first. `attach` is only a view over a session: if nobody ever runs it, a shell script or another agent must still be able to do the work and collect the result.
 - Give people, programs and agents the same operations. The CLI, `attach` and extension commands use the JavaScript client, and hosts give built-in and extension commands the same `CommandContext`.
+- Name a client method after its CLI command and an option after its flag; only `session` and `withSession` have no command. `ls`, `messages`, `events` and `transcript` return async generators that end, or continue with `watch: true` (`--watch`).
 - A worker is an ordinary session you can inspect and steer directly. In tools and hooks, session operations target direct workers.
 - Sessions are addressed by ID, not by directory: a directory can hold several conversations and one task can span directories. `run` is for a one-off answer. Inbox, messages and events stay on disk, so a viewer can follow a session without owning the runner and an idle session needs no process.
 - Keep pipes useful. `send` and `run` read stdin, and external tools own their UI.

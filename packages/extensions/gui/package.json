@@ -1,6 +1,6 @@
 {
   "name": "@slopq/gui",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "description": "Browser GUI for viewing and steering sessions",
   "keywords": [
     "slopq-package"

@@ -332,7 +332,10 @@ test('worker tool defaults to the worker agent without a description and refuses
   assert.ok(end);
   assert.equal(end.isError, true);
   assert.match(end.error ?? '', /Workers cannot delegate/);
-  assert.deepEqual((await createSlopq().ls()).map((row) => row.id).sort(), [parent, child].sort());
+  assert.deepEqual(
+    (await Array.fromAsync(createSlopq().ls())).map((row) => row.id).sort(),
+    [parent, child].sort(),
+  );
 });
 
 test('worker with id continues an idle or running worker and reports once per run', async (t) => {
@@ -404,7 +407,7 @@ test('worker with id rejects creation options, unknown ids and another parent', 
   await idle(worker);
   await idle(parent);
   async function sessions() {
-    return (await createSlopq().ls()).map((row) => row.id).sort();
+    return (await Array.fromAsync(createSlopq().ls())).map((row) => row.id).sort();
   }
   const before = [parent, other, worker].sort();
   assert.deepEqual(await sessions(), before);

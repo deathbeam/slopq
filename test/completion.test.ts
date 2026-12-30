@@ -61,7 +61,9 @@ function fixture(
     ...(options.parentId === undefined ? {} : { parentId: options.parentId }),
   };
   const slopq = {
-    ls: async () => options.sessions ?? [],
+    ls: async function* () {
+      yield* options.sessions ?? [];
+    },
     agents: () =>
       (options.agents ?? []).map((agent) => ({
         id: agent.id,
@@ -521,9 +523,9 @@ test('createCommands expires completion cache and run drops it when a command se
   };
   const slopq = {
     ...context.slopq,
-    ls: async () => {
+    ls: async function* () {
       lsCalls++;
-      return sessions;
+      yield* sessions;
     },
   } as Slopq;
   const commands = createCommands({ ...context, slopq, commands: [pick, create] }, registry, {
@@ -605,7 +607,10 @@ test('failed stale loads do not clear newer completion cache entries', async (t)
     ...context.slopq,
     ls: () => {
       lsCalls++;
-      return sessionLoads[lsCalls - 1]!.promise;
+      const load = sessionLoads[lsCalls - 1]!;
+      return (async function* () {
+        yield* await load.promise;
+      })();
     },
   } as Slopq;
   const registry = {

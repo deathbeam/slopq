@@ -170,7 +170,10 @@ test('client send with an image watches it back and events.jsonl hides the text 
   const transcript = createTranscript();
   const controller = new AbortController();
   const watching = (async () => {
-    for await (const update of createSlopq().watch(id, { signal: controller.signal }))
+    for await (const update of createSlopq().transcript(id, {
+      watch: true,
+      signal: controller.signal,
+    }))
       transcript.apply(update);
   })().catch(() => {});
   try {

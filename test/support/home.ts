@@ -92,6 +92,30 @@ function agentsSection(agents: { id: string; description: string; tools: readonl
   ].join('\n');
 }
 
+function holdPathLock(t: TestContext, path: string, flags: 'a' | 'r') {
+  const fd = openSync(path, flags, 0o600);
+  function flock(flag: '-x' | '-u') {
+    const child = spawnSync('flock', [flag, '3'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'ignore', 'pipe', fd],
+    });
+    assert.equal(child.status, 0, child.stderr);
+  }
+  flock('-x');
+  let held = true;
+  function release() {
+    if (!held) return;
+    held = false;
+    try {
+      flock('-u');
+    } finally {
+      closeSync(fd);
+    }
+  }
+  t.after(release);
+  return release;
+}
+
 export async function runChild(env: NodeJS.ProcessEnv, script: string, cwd = env.HOME) {
   const child = exec(process.execPath, ['--input-type=module', '-e', script], {
     env,
@@ -126,27 +150,11 @@ export function wrapFlock(h: ReturnType<typeof home>, name: string, probe: strin
 }
 
 export function holdRunnerLock(t: TestContext, path: string) {
-  const fd = openSync(path, 'a', 0o600);
-  function flock(flag: '-x' | '-u') {
-    const child = spawnSync('flock', [flag, '3'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'ignore', 'pipe', fd],
-    });
-    assert.equal(child.status, 0, child.stderr);
-  }
-  flock('-x');
-  let held = true;
-  function release() {
-    if (!held) return;
-    held = false;
-    try {
-      flock('-u');
-    } finally {
-      closeSync(fd);
-    }
-  }
-  t.after(release);
-  return release;
+  return holdPathLock(t, path, 'a');
+}
+
+export function holdDirLock(t: TestContext, dir: string) {
+  return holdPathLock(t, dir, 'r');
 }
 
 export function withEnv(t: TestContext, env: NodeJS.ProcessEnv) {

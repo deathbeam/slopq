@@ -2,11 +2,11 @@ import { spawn } from 'node:child_process';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import { accessSync, constants, readdirSync, readFileSync } from 'node:fs';
-import { readdir, stat } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { stripTypeScriptTypes } from 'node:module';
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -14,17 +14,16 @@ import {
   readStoredImage,
   requireDirectory,
   resolvePath,
-  saveImages,
+  withoutImageData,
   type ExtensionAPI,
   type RegisteredCommand,
   type SearchResult,
   type Session,
   type SessionState,
+  type SessionListUpdate,
   type SessionSummary,
-  type SessionUpdate,
   shortenText,
   type Slopq,
-  sessionsDir,
 } from '@slopq/cli';
 
 import { createGuiCommands, executeCommand, maxCommandChars } from './commands.ts';
@@ -36,7 +35,7 @@ const maxSendBodyBytes = 32 * 1024 * 1024;
 const imageRoutes = new Set(['/api/send', '/api/command']);
 const storedImageRoute = '/api/images/';
 const maxPromptChars = 640;
-const activeStates = new Set<SessionState>(['running', 'pending', 'waiting']);
+const watchRetryMs = 1000;
 const staticDir = join(import.meta.dirname, '..', 'static');
 
 const importMap = `{
@@ -125,11 +124,6 @@ interface SessionRow {
   prompt: string;
   title?: string;
   model: string;
-}
-
-interface SessionClient {
-  res: ServerResponse;
-  needsSnapshot: boolean;
 }
 
 function statusError(status: number, message: string): Error {
@@ -238,18 +232,6 @@ function decodeImages(body: Record<string, unknown>) {
   )
     throw statusError(400, 'images must be an array of base64 strings');
   return body.images.map((image) => Buffer.from(image, 'base64'));
-}
-
-function withoutImageData(update: SessionUpdate): SessionUpdate {
-  if (update.type !== 'message') return update;
-  const { message } = update;
-  if (!Array.isArray(message.content) || !message.content.some((block) => block.type === 'image'))
-    return update;
-  const saved = saveImages(message, { refresh: false });
-  const content = (saved.content as typeof message.content).map((block) =>
-    block.type === 'image' ? { ...block, data: null } : block,
-  );
-  return { ...update, message: { ...saved, content } } as SessionUpdate;
 }
 
 function expandEnv(value: string) {
@@ -377,13 +359,28 @@ export async function runGui(options: GuiOptions): Promise<void> {
     }
   }
   const extras = new Map<string, SessionRow>();
+  const sessionClients = new Set<ServerResponse>();
+  let sessionRows = new Map<string, SessionRow>();
+  // shortcut: sessions deleted by hand or with no client connected stay until a non-empty round; slopq has no delete command.
+  function sendSession(res: ServerResponse, update: unknown) {
+    if (res.destroyed || res.writableEnded) return;
+    try {
+      res.write(`data: ${JSON.stringify(update)}\n\n`);
+    } catch {}
+  }
+  function sendRows(upsert: SessionRow[], remove: string[] = []) {
+    for (const res of sessionClients) sendSession(res, { type: 'sessions', upsert, remove });
+  }
   function addExtra(id: string) {
     const session = slopq.session(id);
     const row = sessionRow({ ...session, activity: Date.now(), state: 'idle', prompt: '' });
     extras.set(id, row);
+    sessionRows.set(id, row);
+    sendRows([row]);
     return row;
   }
-  const initialSessions = await slopq.ls({ signal });
+  const initialSessions = await Array.fromAsync(slopq.ls({ signal }));
+  for (const summary of initialSessions) sessionRows.set(summary.id, sessionRow(summary));
   let start = initialId ?? initialSessions.find(({ parentId }) => parentId === undefined)?.id;
   if (start !== undefined && !initialSessions.some(({ id }) => id === start)) addExtra(start);
   const assets = loadAssets();
@@ -436,131 +433,80 @@ export async function runGui(options: GuiOptions): Promise<void> {
       return url.searchParams.get('token') ?? undefined;
     return undefined;
   }
-  const sessionClients = new Set<SessionClient>();
-  let sessionRows = new Map<string, SessionRow>();
-  let refreshPromise: Promise<void> | undefined;
-  let refreshQueued = false;
-  let refreshTimer: NodeJS.Timeout | undefined;
+  let watchController: AbortController | undefined;
+  let watchTask: Promise<void> | undefined;
   let searchQueue: Promise<unknown> = Promise.resolve();
-  let lastKey: string | undefined;
-  async function sessionKey() {
-    const root = sessionsDir();
-    let names: string[];
-    try {
-      names = await readdir(root);
-    } catch {
-      return '';
-    }
-    const entries = await Promise.all(
-      names.map(async (name) => {
-        try {
-          return `${name}:${(await stat(join(root, name))).mtimeMs}`;
-        } catch {
-          return `${name}:0`;
-        }
-      }),
-    );
-    return entries.join('|');
-  }
-  async function refreshOnce() {
-    const active = [...sessionRows.values()].some(({ state }) => activeStates.has(state));
-    const key = active ? undefined : await sessionKey();
-    if (!active && key === lastKey) return;
-    let sessions: SessionSummary[];
-    try {
-      sessions = await slopq.ls({ signal });
-    } catch {
-      return;
-    }
-    if (key !== undefined && !refreshQueued) lastKey = key;
-    const next = new Map<string, SessionRow>();
-    for (const summary of sessions) {
-      extras.delete(summary.id);
-      next.set(summary.id, sessionRow(summary));
-    }
-    for (const [id, extra] of extras) {
+  function addExtras(rows: Map<string, SessionRow>) {
+    for (const [id, row] of extras) {
       try {
         slopq.session(id);
+        rows.set(id, row);
       } catch {
         extras.delete(id);
-        continue;
+        rows.delete(id);
       }
-      next.set(id, extra);
     }
-    const upsert: SessionRow[] = [];
-    const remove: string[] = [];
-    for (const [id, row] of next) {
-      const previous = sessionRows.get(id);
-      if (!previous || !isDeepStrictEqual(previous, row)) upsert.push(row);
+  }
+  function applyRound(items: readonly SessionListUpdate[], replace: boolean) {
+    const next = replace ? new Map<string, SessionRow>() : new Map(sessionRows);
+    for (const item of items) {
+      if ('removed' in item) next.delete(item.id);
+      else {
+        next.set(item.id, sessionRow(item));
+        extras.delete(item.id);
+      }
     }
-    for (const id of sessionRows.keys()) if (!next.has(id)) remove.push(id);
+    addExtras(next);
+    const upsert = [...next].flatMap(([id, row]) =>
+      isDeepStrictEqual(sessionRows.get(id), row) ? [] : [row],
+    );
+    const remove = [...sessionRows.keys()].filter((id) => !next.has(id));
     sessionRows = next;
-    const changed = upsert.length > 0 || remove.length > 0;
-    for (const client of sessionClients) {
-      if (client.res.destroyed || client.res.writableEnded) {
-        sessionClients.delete(client);
-        continue;
-      }
-      try {
-        if (client.needsSnapshot) {
-          client.needsSnapshot = false;
-          client.res.write(
-            `data: ${JSON.stringify({ type: 'sessions', upsert: [...next.values()], remove: [], full: true })}\n\n`,
-          );
-        } else if (changed) {
-          client.res.write(`data: ${JSON.stringify({ type: 'sessions', upsert, remove })}\n\n`);
-        }
-      } catch {
-        sessionClients.delete(client);
-      }
-    }
-  }
-  function scheduleSessionRefresh() {
-    if (refreshTimer !== undefined) {
-      clearTimeout(refreshTimer);
-      refreshTimer = undefined;
-    }
-    if (signal.aborted || sessionClients.size === 0) return;
-    refreshTimer = setTimeout(() => {
-      refreshTimer = undefined;
-      void requestSessionRefresh(false);
-    }, 2000);
-  }
-  function requestSessionRefresh(reset = true): Promise<void> {
-    if (signal.aborted) return Promise.resolve();
-    if (reset) lastKey = undefined;
-    refreshQueued = true;
-    if (refreshTimer !== undefined) {
-      clearTimeout(refreshTimer);
-      refreshTimer = undefined;
-    }
-    refreshPromise ??= (async () => {
-      try {
-        while (refreshQueued) {
-          refreshQueued = false;
-          await refreshOnce();
-        }
-      } finally {
-        refreshPromise = undefined;
-        scheduleSessionRefresh();
-      }
-    })();
-    return refreshPromise;
-  }
-  async function sendAndRefresh(id: string, text: string, images?: Uint8Array[]) {
-    await slopq.send(id, text, images?.length ? { images } : undefined);
-    void requestSessionRefresh();
+    if (upsert.length > 0 || remove.length > 0) sendRows(upsert, remove);
   }
   function addSessionClient(res: ServerResponse) {
-    const client: SessionClient = { res, needsSnapshot: true };
-    sessionClients.add(client);
+    sessionClients.add(res);
     function cleanup() {
-      if (!sessionClients.delete(client) || sessionClients.size > 0) return;
-      if (refreshTimer !== undefined) clearTimeout(refreshTimer);
-      refreshTimer = undefined;
+      if (!sessionClients.delete(res) || sessionClients.size > 0) return;
+      watchController?.abort();
+      watchController = undefined;
     }
     res.on('close', cleanup).on('error', cleanup);
-    void requestSessionRefresh();
+    sendSession(res, {
+      type: 'sessions',
+      upsert: [...sessionRows.values()],
+      remove: [],
+      full: true,
+    });
+    startSessionWatch();
+  }
+  function startSessionWatch() {
+    if (signal.aborted || watchController) return;
+    const controller = new AbortController();
+    watchController = controller;
+    const watchSignal = AbortSignal.any([signal, controller.signal]);
+    watchTask = (async () => {
+      while (!watchSignal.aborted) {
+        let round: SessionListUpdate[] = [];
+        let replace = true;
+        function flush() {
+          if (watchSignal.aborted || !round.length) return;
+          applyRound(round, replace);
+          round = [];
+          replace = false;
+        }
+        try {
+          for await (const item of slopq.ls({ watch: true, signal: watchSignal })) {
+            round.push(item);
+            if (round.length === 1) setImmediate(flush);
+          }
+        } catch {}
+        flush();
+        if (watchSignal.aborted) break;
+        await sleep(watchRetryMs, undefined, { signal: watchSignal }).catch(() => {});
+      }
+      if (watchController === controller) watchController = undefined;
+    })();
   }
   async function streamSession(id: string, res: ServerResponse) {
     const controller = new AbortController();
@@ -625,7 +571,10 @@ export async function runGui(options: GuiOptions): Promise<void> {
       res.on('close', () => controller.abort());
       let end: { error: string; missing?: boolean } | undefined;
       try {
-        for await (const update of slopq.watch(id, { signal: controller.signal })) {
+        for await (const update of slopq.transcript(id, {
+          watch: true,
+          signal: controller.signal,
+        })) {
           if (controller.signal.aborted || res.destroyed || res.writableEnded) break;
           batch += `data: ${JSON.stringify(withoutImageData(update))}\n\n`;
           if (batch.length >= 16 * 1024) await queueFlush();
@@ -638,7 +587,6 @@ export async function runGui(options: GuiOptions): Promise<void> {
         await queueFlush();
         if (end && !controller.signal.aborted && !res.destroyed && !res.writableEnded) {
           res.write(`event: end\ndata: ${JSON.stringify(end)}\n\n`);
-          void requestSessionRefresh();
         }
         if (timer !== undefined) clearTimeout(timer);
         controllers.delete(controller);
@@ -673,7 +621,6 @@ export async function runGui(options: GuiOptions): Promise<void> {
       home: process.env.HOME || homedir(),
       commands: commandList,
     })),
-    '/api/sessions': get(async () => (await requestSessionRefresh(), [...sessionRows.values()])),
     '/api/sessions/stream': get((_url, res) => {
       openEventStream(res);
       addSessionClient(res);
@@ -756,7 +703,7 @@ export async function runGui(options: GuiOptions): Promise<void> {
       const commandSignal = AbortSignal.any([signal, controller.signal]);
       try {
         if (text.startsWith('//')) {
-          await sendAndRefresh(id, text.slice(1), images);
+          await slopq.send(id, text.slice(1), { images });
           return { sent: true };
         }
         const result = await executeCommand({
@@ -768,7 +715,7 @@ export async function runGui(options: GuiOptions): Promise<void> {
           text,
         });
         if (result.kind === 'prompt') {
-          await sendAndRefresh(id, text, images);
+          await slopq.send(id, text, { images });
           return { sent: true };
         }
         completionState = undefined;
@@ -781,7 +728,6 @@ export async function runGui(options: GuiOptions): Promise<void> {
           }
           row = sessionRows.get(result.sessionId) ?? extras.get(result.sessionId);
         }
-        void requestSessionRefresh();
         return {
           ...(result.output ? { output: result.output } : {}),
           ...(result.error ? { error: result.error } : {}),
@@ -806,7 +752,7 @@ export async function runGui(options: GuiOptions): Promise<void> {
       const text = stringField(body.text, 'text');
       const images = decodeImages(body);
       try {
-        await sendAndRefresh(id, text, images);
+        await slopq.send(id, text, { images });
         return {};
       } catch (error) {
         operationError(error);
@@ -836,7 +782,6 @@ export async function runGui(options: GuiOptions): Promise<void> {
           ...(model ? { model } : {}),
         });
         const row = addExtra(id);
-        void requestSessionRefresh();
         return { id, row };
       } catch (error) {
         operationError(error);
@@ -941,12 +886,9 @@ export async function runGui(options: GuiOptions): Promise<void> {
   print(url);
   if (open) launchBrowser(url);
   async function stop() {
-    if (refreshTimer !== undefined) {
-      clearTimeout(refreshTimer);
-      refreshTimer = undefined;
-    }
-    for (const client of sessionClients) {
-      if (!client.res.writableEnded) client.res.end();
+    watchController?.abort();
+    for (const res of sessionClients) {
+      if (!res.writableEnded) res.end();
     }
     sessionClients.clear();
     for (const controller of controllers) controller.abort();
@@ -954,7 +896,7 @@ export async function runGui(options: GuiOptions): Promise<void> {
       server.close(() => resolve());
       server.closeAllConnections();
     });
-    await Promise.allSettled([...streams, refreshPromise, closed]);
+    await Promise.allSettled([...streams, watchTask ?? Promise.resolve(), closed]);
   }
   try {
     if (!signal.aborted)

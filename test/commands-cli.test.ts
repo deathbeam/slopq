@@ -324,7 +324,7 @@ test('attach without an ID fails when the current directory has no top-level ses
 test('attach requires a terminal on stdin and stdout and points to raw log commands', async (t) => {
   const { env, ok, fail } = home(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  const hint = /attach requires an interactive terminal; use slopq events or slopq messages/;
+  const hint = /attach requires an interactive terminal; use slopq transcript/;
   assert.match(fail(['attach', id], 'piped\n'), hint);
   for (const command of [
     `exec "$NODE" "$BIN" attach ${id} >/dev/null`,

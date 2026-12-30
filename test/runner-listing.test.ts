@@ -216,13 +216,13 @@ test('ls filters by cwd and state for API and CLI and validates before listing',
   const root = env.HOME;
   for (const cwd of ['', null, 1]) {
     // @ts-expect-error cwd must be a nonempty string.
-    await assert.rejects(slopq.ls({ cwd }), {
+    await assert.rejects(Array.fromAsync(slopq.ls({ cwd })), {
       name: 'TypeError',
       message: 'Expected a directory path',
     });
   }
   writeFileSync(join(root, 'file'), '');
-  await assert.rejects(slopq.ls({ cwd: join(root, 'file') }), /Not a directory/);
+  await assert.rejects(Array.fromAsync(slopq.ls({ cwd: join(root, 'file') })), /Not a directory/);
 
   const dir = join(root, 'work');
   const nested = join(dir, 'nested');
@@ -255,18 +255,23 @@ test('ls filters by cwd and state for API and CLI and validates before listing',
   const all = sorted(rootIdle, dirIdle, dirPending, dirWaiting, nestedPending);
   const inDir = sorted(dirIdle, dirPending, dirWaiting);
 
-  assert.deepEqual(ids(await slopq.ls()), all);
-  assert.deepEqual(ids(await slopq.ls({ cwd: root })), [rootIdle]);
-  assert.deepEqual(ids(await slopq.ls({ cwd: link })), inDir);
+  assert.deepEqual(ids(await Array.fromAsync(slopq.ls())), all);
+  assert.deepEqual(ids(await Array.fromAsync(slopq.ls({ cwd: root }))), [rootIdle]);
+  assert.deepEqual(ids(await Array.fromAsync(slopq.ls({ cwd: link }))), inDir);
   const filter: ListSessionsOptions = { cwd: dir, state: ['idle', 'waiting'] };
-  assert.deepEqual(ids(await slopq.ls(filter)), sorted(dirIdle, dirWaiting));
+  assert.deepEqual(ids(await Array.fromAsync(slopq.ls(filter))), sorted(dirIdle, dirWaiting));
   assert.deepEqual(
-    ids(await slopq.ls({ state: ['idle', 'pending'] })),
+    ids(await Array.fromAsync(slopq.ls({ state: ['idle', 'pending'] }))),
     sorted(rootIdle, dirIdle, dirPending, nestedPending),
   );
-  assert.deepEqual(ids(await slopq.ls({ state: [] })), []);
-  assert.deepEqual(ids(await createSlopq(loadSession(dirWaiting)).ls()), [nestedPending]);
-  assert.deepEqual(ids(await createSlopq(loadSession(dirWaiting)).ls({ cwd: dir })), []);
+  assert.deepEqual(ids(await Array.fromAsync(slopq.ls({ state: [] }))), []);
+  assert.deepEqual(ids(await Array.fromAsync(createSlopq(loadSession(dirWaiting)).ls())), [
+    nestedPending,
+  ]);
+  assert.deepEqual(
+    ids(await Array.fromAsync(createSlopq(loadSession(dirWaiting)).ls({ cwd: dir }))),
+    [],
+  );
 
   assert.deepEqual(cliIds(ok(['ls'])), all);
   assert.deepEqual(cliIds(ok(['ls', '--cwd', '.'])), [rootIdle]);
@@ -302,7 +307,7 @@ test('ls filters by cwd and state for API and CLI and validates before listing',
   mkdirSync(gone);
   const goneId = (await createUsedSession({ cwd: gone, model: 'faux/faux-1' })).id;
   rmSync(gone, { recursive: true });
-  assert.deepEqual(ids(await slopq.ls({ cwd: gone })), [goneId]);
+  assert.deepEqual(ids(await Array.fromAsync(slopq.ls({ cwd: gone }))), [goneId]);
   assert.deepEqual(cliIds(ok(['ls', '--cwd', gone])), [goneId]);
 });
 
@@ -339,11 +344,11 @@ test('cwd index collisions do not leak rows between directories', async (t) => {
   const two = await createUsedSession({ cwd: second, model: 'faux/faux-1' });
 
   assert.deepEqual(
-    (await slopq.ls({ cwd: first })).map((row) => row.id),
+    (await Array.fromAsync(slopq.ls({ cwd: first }))).map((row) => row.id),
     [one.id],
   );
   assert.deepEqual(
-    (await slopq.ls({ cwd: second })).map((row) => row.id),
+    (await Array.fromAsync(slopq.ls({ cwd: second }))).map((row) => row.id),
     [two.id],
   );
 });
@@ -354,7 +359,7 @@ test('cwd index skips entries whose session is missing and does not fall back wh
   mkdirSync(dir);
   const deleted = await createUsedSession({ cwd: dir, model: 'faux/faux-1' });
   rmSync(h.path(deleted.id), { recursive: true });
-  assert.deepEqual(await slopq.ls({ cwd: dir }), []);
+  assert.deepEqual(await Array.fromAsync(slopq.ls({ cwd: dir })), []);
 
   const existing = await createUsedSession({ cwd: dir, model: 'faux/faux-1' });
   const index = join(h.env.XDG_STATE_HOME, 'slopq', 'by-cwd', cwdKey(dir));
@@ -363,7 +368,7 @@ test('cwd index skips entries whose session is missing and does not fall back wh
     (await listSessions()).map((row) => row.id),
     [existing.id],
   );
-  assert.deepEqual(await slopq.ls({ cwd: dir }), []);
+  assert.deepEqual(await Array.fromAsync(slopq.ls({ cwd: dir })), []);
 });
 
 test('ls filters a parent and its direct workers and intersects with the bound scope', async (t) => {
@@ -387,37 +392,52 @@ test('ls filters a parent and its direct workers and intersects with the bound s
       .filter(Boolean)
       .map((line) => line.split('\t')[0]);
   }
-  assert.deepEqual(ids(await slopq.ls({ parent: rootA })), [rootA, childA]);
-  assert.deepEqual(ids(await slopq.ls({ parent: rootA, cwd: dir })), [rootA, childA]);
-  assert.deepEqual(ids(await slopq.ls({ parent: rootA, cwd: other })), []);
-  assert.deepEqual(ids(await slopq.ls({ parent: rootA, state: ['idle'] })), [rootA, childA]);
-  assert.deepEqual(ids(await slopq.ls({ parent: rootA, state: ['pending'] })), []);
-  assert.deepEqual(ids(await slopq.ls({ parent: childA, cwd: dir })), [childA]);
-  assert.deepEqual(ids(await slopq.ls({ parent: childA, cwd: other })), [grandA]);
-  assert.deepEqual(ids(await slopq.ls({ parent: childA, state: ['idle'] })), [childA]);
-  assert.deepEqual(ids(await slopq.ls({ parent: childA, state: ['error'] })), [grandA]);
-  assert.deepEqual(ids(await slopq.ls({ parent: grandA })), [grandA]);
-  assert.deepEqual(ids(await slopq.ls({ parent: 'unknown' })), []);
-  assert.deepEqual(ids(await slopq.ls({ parent: '00000000-0000-0000-0000-000000000000' })), []);
+  assert.deepEqual(ids(await Array.fromAsync(slopq.ls({ parent: rootA }))), [rootA, childA]);
+  assert.deepEqual(ids(await Array.fromAsync(slopq.ls({ parent: rootA, cwd: dir }))), [
+    rootA,
+    childA,
+  ]);
+  assert.deepEqual(ids(await Array.fromAsync(slopq.ls({ parent: rootA, cwd: other }))), []);
+  assert.deepEqual(ids(await Array.fromAsync(slopq.ls({ parent: rootA, state: ['idle'] }))), [
+    rootA,
+    childA,
+  ]);
+  assert.deepEqual(ids(await Array.fromAsync(slopq.ls({ parent: rootA, state: ['pending'] }))), []);
+  assert.deepEqual(ids(await Array.fromAsync(slopq.ls({ parent: childA, cwd: dir }))), [childA]);
+  assert.deepEqual(ids(await Array.fromAsync(slopq.ls({ parent: childA, cwd: other }))), [grandA]);
+  assert.deepEqual(ids(await Array.fromAsync(slopq.ls({ parent: childA, state: ['idle'] }))), [
+    childA,
+  ]);
+  assert.deepEqual(ids(await Array.fromAsync(slopq.ls({ parent: childA, state: ['error'] }))), [
+    grandA,
+  ]);
+  assert.deepEqual(ids(await Array.fromAsync(slopq.ls({ parent: grandA }))), [grandA]);
+  assert.deepEqual(ids(await Array.fromAsync(slopq.ls({ parent: 'unknown' }))), []);
+  assert.deepEqual(
+    ids(await Array.fromAsync(slopq.ls({ parent: '00000000-0000-0000-0000-000000000000' }))),
+    [],
+  );
   assert.deepEqual(cliIds(ok(['ls', '--parent', rootA])), [rootA, childA]);
   assert.deepEqual(cliIds(ok(['ls', '--parent', rootA, '--cwd', dir])), [rootA, childA]);
   assert.deepEqual(cliIds(ok(['ls', '--parent', rootA, '--state', 'idle'])), [rootA, childA]);
   assert.equal(ok(['ls', '--parent', 'unknown']), '');
   const bound = createSlopq(loadSession(rootA));
-  assert.deepEqual(ids(await bound.ls()), [childA]);
-  assert.deepEqual(ids(await bound.ls({ parent: rootA })), [childA]);
-  assert.deepEqual(ids(await bound.ls({ parent: rootB })), []);
-  assert.deepEqual(ids(await bound.ls({ parent: rootA, cwd: other })), []);
+  assert.deepEqual(ids(await Array.fromAsync(bound.ls())), [childA]);
+  assert.deepEqual(ids(await Array.fromAsync(bound.ls({ parent: rootA }))), [childA]);
+  assert.deepEqual(ids(await Array.fromAsync(bound.ls({ parent: rootB }))), []);
+  assert.deepEqual(ids(await Array.fromAsync(bound.ls({ parent: rootA, cwd: other }))), []);
   rmSync(path(rootA), { recursive: true });
-  assert.deepEqual(ids(await slopq.ls({ parent: rootA })), []);
-  assert.ok(ids(await slopq.ls()).includes(childA));
+  assert.deepEqual(ids(await Array.fromAsync(slopq.ls({ parent: rootA }))), []);
+  assert.ok(ids(await Array.fromAsync(slopq.ls())).includes(childA));
 
   const expected = (await listSessions())
     .filter((row) => row.id === childA || row.parentId === childA)
     .toSorted((a, b) => a.id.localeCompare(b.id));
   writeFileSync(path(rootB, 'meta.json'), '{');
   assert.deepEqual(
-    (await slopq.ls({ parent: childA })).toSorted((a, b) => a.id.localeCompare(b.id)),
+    (await Array.fromAsync(slopq.ls({ parent: childA }))).toSorted((a, b) =>
+      a.id.localeCompare(b.id),
+    ),
     expected,
   );
   await assert.rejects(listSessions(), SyntaxError);
@@ -610,7 +630,7 @@ test('ls date filters propagate activity through unused idle sessions', async (t
       utimesSync(path(id, name), time / 1000, time / 1000);
   }
   async function ids() {
-    return (await slopq.ls({ after: cutoff })).map(({ id }) => id).sort();
+    return (await Array.fromAsync(slopq.ls({ after: cutoff }))).map(({ id }) => id).sort();
   }
 
   at(root.id, old);
@@ -644,19 +664,19 @@ test('ls date filters use whole-tree activity before cwd and parent filters', as
   }
 
   assert.deepEqual(
-    (await slopq.ls({ after: cutoff })).map(({ id }) => id),
+    (await Array.fromAsync(slopq.ls({ after: cutoff }))).map(({ id }) => id),
     [worker.id, root.id],
   );
   assert.deepEqual(
-    (await slopq.ls({ before: cutoff })).map(({ id }) => id),
+    (await Array.fromAsync(slopq.ls({ before: cutoff }))).map(({ id }) => id),
     [old.id],
   );
   assert.deepEqual(
-    (await slopq.ls({ after: now - 20000, before: cutoff })).map(({ id }) => id),
+    (await Array.fromAsync(slopq.ls({ after: now - 20000, before: cutoff }))).map(({ id }) => id),
     [old.id],
   );
   assert.deepEqual(
-    (await slopq.ls({ after: cutoff, cwd: dir })).map(({ id }) => id),
+    (await Array.fromAsync(slopq.ls({ after: cutoff, cwd: dir }))).map(({ id }) => id),
     [root.id],
   );
   assert.equal(
@@ -681,15 +701,15 @@ test('ls date filters keep active trees and honor inclusive after and exclusive 
   utimesSync(path(worker.id, 'inbox'), old / 1000, old / 1000);
 
   assert.deepEqual(
-    (await slopq.ls({ after: cutoff })).map(({ id }) => id).sort(),
+    (await Array.fromAsync(slopq.ls({ after: cutoff }))).map(({ id }) => id).sort(),
     [active.id, worker.id].sort(),
   );
   assert.deepEqual(
-    (await slopq.ls({ before: cutoff })).map(({ id }) => id),
+    (await Array.fromAsync(slopq.ls({ before: cutoff }))).map(({ id }) => id),
     [idle.id],
   );
   assert.deepEqual(
-    (await slopq.ls({ after: cutoff, state: ['idle'] })).map(({ id }) => id),
+    (await Array.fromAsync(slopq.ls({ after: cutoff, state: ['idle'] }))).map(({ id }) => id),
     [active.id],
   );
   assert.match(
@@ -701,10 +721,12 @@ test('ls date filters keep active trees and honor inclusive after and exclusive 
   for (const name of ['status.json', 'events.jsonl'])
     utimesSync(path(idle.id, name), boundary / 1000, boundary / 1000);
   assert.deepEqual(
-    (await slopq.ls({ after: boundary, before: boundary + 1 })).map(({ id }) => id),
+    (await Array.fromAsync(slopq.ls({ after: boundary, before: boundary + 1 }))).map(
+      ({ id }) => id,
+    ),
     [idle.id],
   );
-  assert.deepEqual(await slopq.ls({ before: boundary }), []);
+  assert.deepEqual(await Array.fromAsync(slopq.ls({ before: boundary })), []);
   assert.match(ok(['ls', '--after', new Date(boundary).toISOString()]), new RegExp(idle.id));
   assert.equal(ok(['ls', '--before', new Date(boundary).toISOString()]), '');
 });
@@ -729,9 +751,12 @@ test('pending input protects error and stale-running trees in date filters', asy
     writeFileSync(path(root.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
     for (const name of ['status.json', 'events.jsonl', 'inbox'])
       utimesSync(path(root.id, name), old, old);
-    assert.equal((await slopq.ls({ before: cutoff, parent: root.id })).length, 0);
-    assert.equal((await slopq.ls({ after: cutoff, parent: root.id })).length, 1);
-    assert.equal((await slopq.ls({ parent: root.id }))[0].state, index === 0 ? 'error' : 'killed');
+    assert.equal((await Array.fromAsync(slopq.ls({ before: cutoff, parent: root.id }))).length, 0);
+    assert.equal((await Array.fromAsync(slopq.ls({ after: cutoff, parent: root.id }))).length, 1);
+    assert.equal(
+      (await Array.fromAsync(slopq.ls({ parent: root.id })))[0].state,
+      index === 0 ? 'error' : 'killed',
+    );
   }
 });
 
@@ -803,11 +828,11 @@ test('ls date filters keep orphans with a shared missing parent separate', async
       utimesSync(path(id, name), time / 1000, time / 1000);
   }
   assert.deepEqual(
-    (await slopq.ls({ after: cutoff })).map(({ id }) => id),
+    (await Array.fromAsync(slopq.ls({ after: cutoff }))).map(({ id }) => id),
     [recent.id],
   );
   assert.deepEqual(
-    (await slopq.ls({ before: cutoff })).map(({ id }) => id).sort(),
+    (await Array.fromAsync(slopq.ls({ before: cutoff }))).map(({ id }) => id).sort(),
     [oldRoot.id, oldChild.id].sort(),
   );
 });

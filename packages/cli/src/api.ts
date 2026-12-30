@@ -23,6 +23,7 @@ import {
   removeLive,
   runAsOwner,
   send,
+  streamSessions,
   wait,
 } from './runner.ts';
 import { type SearchResult, searchSessions } from './search.ts';
@@ -44,10 +45,11 @@ import {
   type SessionEvent,
   type SessionMeta,
   type SessionMessage,
+  type SessionListUpdate,
   type SessionOptions,
   type SessionState,
   type SessionSummary,
-  type SessionUpdate,
+  type TranscriptUpdate,
   sessionConfig,
   sessionDir,
   writeJsonAtomic,
@@ -56,7 +58,7 @@ import {
 const statePollMs = 500;
 
 export type { ExtensionData };
-export type { ListSessionsOptions };
+export type { ListSessionsOptions, SessionListUpdate };
 
 export interface RunOptions extends SessionOptions, SendOptions {
   signal?: AbortSignal;
@@ -77,8 +79,10 @@ export interface SendOptions {
   images?: (string | Uint8Array)[];
 }
 
-export interface EventsOptions {
-  follow?: boolean;
+/** Options for `messages`, `events` and `transcript`. */
+export interface LogOptions {
+  /** Keep reading new records or updates after the current pass. */
+  watch?: boolean;
   signal?: AbortSignal;
 }
 
@@ -128,8 +132,8 @@ export type SessionOperation<T> = (
 
 type LogRecord = SessionEvent | SessionMessage;
 
-async function* readRecords<T extends LogRecord>(file: string, { follow, signal }: EventsOptions) {
-  for await (const { data } of readBatches(file, { follow, signal })) {
+async function* readRecords<T extends LogRecord>(file: string, { watch, signal }: LogOptions) {
+  for await (const { data } of readBatches(file, { watch, signal })) {
     for (const record of parseRecords<T>(data)) {
       if (signal?.aborted) return;
       yield record;
@@ -141,10 +145,11 @@ function samePrompts(left: readonly { id: string }[], right: readonly { id: stri
   return left.length === right.length && left.every((value, index) => value.id === right[index].id);
 }
 
-async function* watchSession(
+async function* readTranscript(
   session: Session,
+  watching: boolean,
   signal?: AbortSignal,
-): AsyncGenerator<SessionUpdate, void, void> {
+): AsyncGenerator<TranscriptUpdate, void, void> {
   const dir = sessionDir(session.id);
   const controller = new AbortController();
   const stopSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
@@ -165,7 +170,10 @@ async function* watchSession(
   function startStateRead() {
     if (stopSignal.aborted || stateRead || Date.now() < stateDue) return;
     stateDue = Date.now() + statePollMs;
-    const read = readSessionState(session, { nonblocking: true, signal: stopSignal })
+    const read = readSessionState(
+      session,
+      watching ? { nonblocking: true, signal: stopSignal } : { signal: stopSignal },
+    )
       .then((next) => {
         if (stateRead !== read) return;
         if (next !== undefined) state = next;
@@ -186,7 +194,7 @@ async function* watchSession(
     stateRead = read;
   }
 
-  async function* drainEvents(): AsyncGenerator<SessionUpdate, void, void> {
+  async function* drainEvents(): AsyncGenerator<TranscriptUpdate, void, void> {
     if (statSync(eventsPath).size === eventOffset) return;
     for await (const { data, offset } of readBatches(eventsPath, {
       offset: eventOffset,
@@ -208,7 +216,7 @@ async function* watchSession(
     }
   }
 
-  async function* drainMessages(): AsyncGenerator<SessionUpdate, void, void> {
+  async function* drainMessages(): AsyncGenerator<TranscriptUpdate, void, void> {
     if (statSync(messagesPath).size === messageOffset) return;
     const current = generation;
     for await (const { data, offset } of readBatches(messagesPath, {
@@ -296,7 +304,7 @@ async function* watchSession(
     if (!watchers.length && !stopSignal.aborted)
       await sleep(logPollMs, undefined, { signal: stopSignal }).catch(() => {});
   }
-  if (!stopSignal.aborted)
+  if (watching && !stopSignal.aborted)
     for (const path of [dir, join(dir, 'inbox')]) {
       try {
         watchers.push(watch(path, wakeLoop).on('error', closeWatchers));
@@ -325,10 +333,12 @@ async function* watchSession(
       yield* drainEvents();
       if (generation !== passGeneration) continue;
       startStateRead();
+      if (!watching) await stateRead;
       if (state !== undefined && state !== lastState) {
         lastState = state;
         yield { type: 'state', state };
       }
+      if (!watching) return;
       await pause();
     }
   } catch (error) {
@@ -446,7 +456,56 @@ export function createSlopq(session?: SessionConfig | Session) {
     return Promise.all(images.map((image) => loadImage(image, { cwd, signal })));
   }
 
+  /**
+   * With `watch: true`, keeps polling and yields changed rows and removed ids. Updates carry no position,
+   * so keep rows in a Map and sort by activity:
+   *
+   * ```ts
+   * import { slopq } from '@slopq/cli';
+   *
+   * const rows = new Map<string, SessionSummary>();
+   * let pending = false;
+   * for await (const item of slopq.ls({ watch: true })) {
+   *   if ('removed' in item) rows.delete(item.id);
+   *   else rows.set(item.id, item);
+   *   if (!pending) {
+   *     pending = true;
+   *     setImmediate(() => {
+   *       pending = false;
+   *       render([...rows.values()].sort((a, b) => b.activity - a.activity));
+   *     });
+   *   }
+   * }
+   * ```
+   *
+   * Use `await Array.fromAsync(slopq.ls())` for an array. The first listing failure rejects; while
+   * watching, later failures are ignored and retried. Watch ends normally when `signal` aborts.
+   */
+  function ls(
+    options?: ListSessionsOptions & { watch?: false },
+  ): AsyncGenerator<SessionSummary, void, void>;
+  function ls(
+    options: ListSessionsOptions & { watch?: boolean },
+  ): AsyncGenerator<SessionListUpdate, void, void>;
+  async function* ls({
+    watch = false,
+    cwd,
+    ...options
+  }: ListSessionsOptions & { watch?: boolean } = {}) {
+    const parentId = persistentParent()?.id;
+    const listOptions = {
+      ...options,
+      cwd: cwd === undefined ? undefined : resolveDirectory(cwd),
+    };
+    if (!watch) {
+      for (const row of await listSessions(parentId, listOptions)) yield row;
+      return;
+    }
+    yield* streamSessions(parentId, listOptions);
+  }
+
   return {
+    ls,
     async login(
       provider: string,
       interaction: AuthInteraction,
@@ -470,18 +529,6 @@ export function createSlopq(session?: SessionConfig | Session) {
     },
     async new(options: NewSessionOptions = {}): Promise<string> {
       return (await createSession(options, persistentParent())).id;
-    },
-    async ls({ cwd, state, parent, after, before, signal }: ListSessionsOptions = {}): Promise<
-      SessionSummary[]
-    > {
-      return listSessions(persistentParent()?.id, {
-        cwd: cwd === undefined ? undefined : resolveDirectory(cwd),
-        state,
-        parent,
-        after,
-        before,
-        signal,
-      });
     },
     async search(
       text: string,
@@ -546,27 +593,29 @@ export function createSlopq(session?: SessionConfig | Session) {
     },
     async *messages(
       id: string,
-      options: EventsOptions = {},
+      options: LogOptions = {},
     ): AsyncGenerator<SessionMessage, void, void> {
       const dir = sessionDir(loadSession(id, persistentParent()?.id).id);
       for await (const message of readRecords<SessionMessage>(join(dir, 'messages.jsonl'), options))
         yield loadImages(message);
     },
-    async *events(
-      id: string,
-      options: EventsOptions = {},
-    ): AsyncGenerator<SessionEvent, void, void> {
+    async *events(id: string, options: LogOptions = {}): AsyncGenerator<SessionEvent, void, void> {
       const dir = sessionDir(loadSession(id, persistentParent()?.id).id);
       yield* readRecords<SessionEvent>(join(dir, 'events.jsonl'), options);
     },
     /**
-     * Replays and follows a session. See `SessionUpdate` for ordering, clear handling and end conditions.
+     * Replays a session, or follows it with `watch: true`. See `TranscriptUpdate` for ordering, clear
+     * handling and end conditions.
      */
-    async *watch(
+    async *transcript(
       id: string,
-      { signal }: { signal?: AbortSignal } = {},
-    ): AsyncGenerator<SessionUpdate, void, void> {
-      for await (const update of watchSession(loadSession(id, persistentParent()?.id), signal)) {
+      { watch = false, signal }: LogOptions = {},
+    ): AsyncGenerator<TranscriptUpdate, void, void> {
+      for await (const update of readTranscript(
+        loadSession(id, persistentParent()?.id),
+        watch,
+        signal,
+      )) {
         if (signal?.aborted) return;
         yield update;
       }

@@ -443,9 +443,9 @@ test('PTY slash commands accept quoted arguments and reject unmatched quotes', a
   assert.equal(h.json(created, 'meta').cwd, spaced);
   assert.equal(h.json(created, 'meta').model, 'faux/faux-1');
 
-  const count = (await slopq.ls()).length;
+  const count = (await Array.fromAsync(slopq.ls())).length;
   await screen.shows('/new --cwd "x\r', 'Unmatched quote');
-  assert.equal((await slopq.ls()).length, count);
+  assert.equal((await Array.fromAsync(slopq.ls())).length, count);
   assert.deepEqual(messages(created), []);
 
   const prompt = "/etc/foo doesn't work";

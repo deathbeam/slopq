@@ -529,7 +529,7 @@ test('attach from an extension command rejects a non-terminal like the CLI comma
   const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
   assert.match(
     h.fail(['jump', id]),
-    /attach requires an interactive terminal; use slopq events or slopq messages/,
+    /attach requires an interactive terminal; use slopq transcript/,
   );
 });
 

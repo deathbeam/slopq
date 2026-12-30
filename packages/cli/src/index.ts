@@ -3,7 +3,7 @@ import { createSlopq, type Slopq } from './api.ts';
 export const slopq: Slopq = createSlopq();
 
 export type {
-  EventsOptions,
+  LogOptions,
   ExtensionContext,
   ExtensionData,
   InventoryOptions,
@@ -14,6 +14,7 @@ export type {
   SearchMatch,
   SearchResult,
   SendOptions,
+  SessionListUpdate,
   SessionOperation,
   Slopq,
   SlopqContext,
@@ -58,7 +59,7 @@ export type {
 export type { FileLockOptions } from './lock.ts';
 export { withFileLock } from './lock.ts';
 export { loadImage, type LoadImageOptions } from './image.ts';
-export { readStoredImage, saveImages } from './log.ts';
+export { readStoredImage, withoutImageData } from './log.ts';
 export type { ListModelsOptions } from './models.ts';
 export type { InstallOptions, PackageOptions } from './packages.ts';
 
@@ -76,6 +77,7 @@ export { attemptStream, streamWithRetry } from './retry.ts';
 
 export type {
   Notice,
+  RemovedSession,
   Sender,
   Session,
   EditSessionOptions,
@@ -86,10 +88,10 @@ export type {
   SessionOptions,
   SessionState,
   SessionSummary,
-  SessionUpdate,
+  TranscriptUpdate,
 } from './session.ts';
 
-export { parseModel, sessionData, sessionsDir } from './session.ts';
+export { parseModel, sessionData } from './session.ts';
 
 export { displayPath, oneLine, sanitizeText, sessionSubject, table } from './text.ts';
 export { formatTokens, shortenText } from './transcript.ts';

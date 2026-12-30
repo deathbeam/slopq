@@ -185,7 +185,7 @@ export function createCompleter(context: CommandContext, registry: Models) {
   async function sessionCompletionItems(related = true): Promise<CompletionSuggestion[]> {
     if (signal?.aborted) return [];
     const current = cache;
-    let items = await (current.sessionItems ??= slopq.ls({ signal }).catch(() => {
+    let items = await (current.sessionItems ??= Array.fromAsync(slopq.ls({ signal })).catch(() => {
       current.sessionItems = undefined;
       return []; // An unreadable session must not end attach.
     }));

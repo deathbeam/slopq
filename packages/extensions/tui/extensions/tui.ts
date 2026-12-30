@@ -14,15 +14,13 @@ export default function register(api: ExtensionAPI) {
       .action(async (id: string | undefined) => {
         const target =
           id ??
-          (await context.slopq.ls({ cwd: context.cwd, signal: context.signal })).find(
-            ({ parentId }) => parentId === undefined,
-          )?.id;
+          (
+            await Array.fromAsync(context.slopq.ls({ cwd: context.cwd, signal: context.signal }))
+          ).find(({ parentId }) => parentId === undefined)?.id;
         if (target === undefined) throw new Error('No top-level session found in this directory');
         const session = context.slopq.session(target);
         if (!process.stdin.isTTY || !process.stdout.isTTY)
-          throw new Error(
-            'attach requires an interactive terminal; use slopq events or slopq messages',
-          );
+          throw new Error('attach requires an interactive terminal; use slopq transcript');
         const { attach } = await import('../src/attach.ts');
         let next: Session | undefined = session;
         while (next) next = await attach(next, context, api.registry);

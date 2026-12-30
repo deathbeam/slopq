@@ -63,9 +63,11 @@ test('attached ls lists the session and its direct workers by default', async (t
            session,
            slopq: {
              ...ctx.slopq,
-             ls: async options => {
-               rows = await ctx.slopq.ls(options);
-               return rows;
+             ls: async function* (options) {
+               for await (const row of ctx.slopq.ls(options)) {
+                 rows.push(row);
+                 yield row;
+               }
              },
            },
          }, api.registry, { helpWidth: () => 100 });
@@ -857,7 +859,7 @@ test('PTY session errors other than missing still reach the user', async (t) => 
          if (!attach) throw new Error('missing attach command');
          const slopq = new Proxy(ctx.slopq, {
            get(target, property) {
-             if (property === 'watch') return async function* () { throw new Error('watch failed'); };
+             if (property === 'transcript') return async function* () { throw new Error('transcript failed'); };
              return Reflect.get(target, property);
            },
          });
@@ -871,7 +873,7 @@ test('PTY session errors other than missing still reach the user', async (t) => 
   );
   const screen = tty(t, env, id, 10, ['fail-watch', id]);
   await screen.done(1);
-  assert.match(plain(screen.text()), /watch failed/);
+  assert.match(plain(screen.text()), /transcript failed/);
 });
 
 test('PTY a render error in the final frame exits 1 and restores the terminal', async (t) => {

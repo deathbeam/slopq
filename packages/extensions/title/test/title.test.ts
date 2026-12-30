@@ -74,7 +74,10 @@ test('titles a top-level session after its first answer with a capped input and 
   await agent.prompt(firstPrompt);
   assert.equal(contentText(agent.state.messages.at(-1)?.content ?? ''), longAnswer);
   assert.equal(loadSession(session.id).title, 'Fix failing tests');
-  assert.equal((await slopq.ls()).find((row) => row.id === session.id)?.title, 'Fix failing tests');
+  assert.equal(
+    (await Array.fromAsync(slopq.ls())).find((row) => row.id === session.id)?.title,
+    'Fix failing tests',
+  );
 
   assert.ok(titleCall);
   assert.equal(titleCall.model, 'faux-1');

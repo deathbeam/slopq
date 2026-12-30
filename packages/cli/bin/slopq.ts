@@ -25,9 +25,10 @@ import {
   getRuntime,
   type RegisteredCommand,
 } from '../src/extensions.ts';
-import { readBatches } from '../src/log.ts';
+import { readBatches, withoutImageData } from '../src/log.ts';
 import type { ProviderStatus } from '../src/models.ts';
 import {
+  compareSessions,
   type EditSessionOptions,
   loadSession,
   type NewSessionOptions,
@@ -46,7 +47,7 @@ type SessionFilterOptions = Omit<ListSessionsOptions, 'after' | 'before' | 'sign
   before?: string;
 };
 
-let stdoutBroken = false;
+const stdoutClosed = new AbortController();
 
 function isBrokenPipe(error: unknown) {
   return error instanceof Error && 'code' in error && error.code === 'EPIPE';
@@ -54,7 +55,7 @@ function isBrokenPipe(error: unknown) {
 
 function ignoreBrokenPipe(error: Error) {
   if (isBrokenPipe(error)) {
-    stdoutBroken = true;
+    stdoutClosed.abort();
     return;
   }
   process.stdout.off('error', ignoreBrokenPipe);
@@ -65,14 +66,29 @@ function display(text: string, stream: NodeJS.WriteStream = process.stdout) {
   return stream.isTTY ? sanitizeText(text) : text;
 }
 
-async function printLog(id: string, name: 'events' | 'messages', follow: boolean) {
+async function printLog(id: string, name: 'events' | 'messages', watch: boolean) {
   const session = loadSession(id);
   const path = join(sessionDir(session.id), `${name}.jsonl`);
   const tty = process.stdout.isTTY;
   try {
     await pipeline(async function* ({ signal }: { signal?: AbortSignal } = {}) {
-      for await (const { data } of readBatches(path, { follow, signal })) {
+      for await (const { data } of readBatches(path, { watch, signal })) {
         yield tty ? sanitizeText(data.toString()) : data;
+      }
+    }, process.stdout);
+  } catch (error) {
+    if (!isBrokenPipe(error)) throw error;
+  }
+}
+
+async function printTranscript(id: string, watch: boolean) {
+  const tty = process.stdout.isTTY;
+  try {
+    await pipeline(async function* ({ signal }: { signal?: AbortSignal } = {}) {
+      for await (const update of slopq.transcript(id, { watch, signal })) {
+        const line = JSON.stringify(withoutImageData(update));
+        yield tty ? sanitizeText(line) : line;
+        yield '\n';
       }
     }, process.stdout);
   } catch (error) {
@@ -96,6 +112,11 @@ function age(activity: number) {
 
 function sessionFields({ id, agent, state, activity, cwd, title, prompt }: SessionSummary) {
   return [id, agent, state, age(activity), displayPath(cwd), sessionSubject(title ?? prompt)];
+}
+
+function sessionRowKey(summary: SessionSummary) {
+  const [id, agent, state, , cwd, title] = sessionFields(summary);
+  return JSON.stringify([id, agent, state, cwd, title]);
 }
 
 function sessionRows(sessions: readonly SessionSummary[]) {
@@ -128,6 +149,70 @@ function sessionRows(sessions: readonly SessionSummary[]) {
   }
   for (const root of sort(children.get(undefined) ?? [])) walk(root, '', '');
   return table(sessionColumns, cells);
+}
+
+async function watchSessions(
+  context: CommandContext,
+  filters: ListSessionsOptions,
+  active: boolean,
+  signal: AbortSignal,
+) {
+  const watchSignal = AbortSignal.any([signal, stdoutClosed.signal]);
+  const sessions = new Map<string, SessionSummary>();
+  const compare = compareSessions(filters.parent);
+  let keys = new Map<string, string>();
+  let pending: NodeJS.Immediate | undefined;
+  let drawn = '';
+  function render() {
+    const sorted = [...sessions.values()].sort(compare);
+    const rows = active ? activeSessions(sorted) : sorted;
+    if (process.stdout.isTTY) {
+      const frame = sessionRows(rows)
+        .slice(0, Math.max(1, process.stdout.rows || 24))
+        .map((line) => `${line}\x1b[K`)
+        .join('\n');
+      if (frame === drawn) return;
+      process.stdout.write(`\x1b[H${frame}\x1b[J`);
+      drawn = frame;
+    } else {
+      const next = new Map(rows.map((row) => [row.id, sessionRowKey(row)]));
+      for (const row of rows) {
+        if (keys.get(row.id) === next.get(row.id)) continue;
+        const [line] = sessionRows([row]);
+        if (line !== undefined) context.print(line);
+      }
+      keys = next;
+    }
+  }
+  function resize() {
+    drawn = '';
+    render();
+  }
+  const terminal = process.stdout.isTTY;
+  if (terminal) {
+    process.stdout.write('\x1b[?1049h\x1b[?7l\x1b[?25l');
+    process.stdout.on('resize', resize);
+  }
+  const timer = terminal ? setInterval(render, 1000) : undefined;
+  try {
+    for await (const item of context.slopq.ls({ ...filters, watch: true, signal: watchSignal })) {
+      if (watchSignal.aborted) break;
+      if ('removed' in item) sessions.delete(item.id);
+      else sessions.set(item.id, item);
+      if (pending === undefined)
+        pending = setImmediate(() => {
+          pending = undefined;
+          render();
+        });
+    }
+  } finally {
+    if (pending !== undefined) clearImmediate(pending);
+    if (timer !== undefined) clearInterval(timer);
+    if (terminal) {
+      process.stdout.off('resize', resize);
+      process.stdout.write('\x1b[?7h\x1b[?25h\x1b[?1049l');
+    }
+  }
 }
 
 function activeSessions(sessions: readonly SessionSummary[]) {
@@ -342,15 +427,24 @@ async function main() {
     withExamples(command, [['slopq ls --active', 'See what is running']])
       .helpGroup('Sessions:')
       .description('List sessions');
-    sessionFilterOptions(command, context, { active: true }).action(
-      async ({ active, after, before, ...options }) => {
-        const sessions = await context.slopq.ls(
-          await sessionFilters(context, { after, before, ...options }),
-        );
+    sessionFilterOptions(command, context, { active: true });
+    if (context.session === undefined)
+      command.addOption(
+        new Option(
+          '--watch',
+          'watch for new or changed sessions; in a pipe print only new or changed rows',
+        ),
+      );
+    command.action(async ({ active, after, before, watch, ...options }) => {
+      const filters = await sessionFilters(context, { after, before, ...options });
+      if (!watch) {
+        const sessions = await Array.fromAsync(context.slopq.ls(filters));
         for (const row of sessionRows(active ? activeSessions(sessions) : sessions))
           context.print(row);
-      },
-    );
+        return;
+      }
+      await withSignal((signal) => watchSessions(context, filters, active, signal));
+    });
   });
 
   builtin('search', (command, context) => {
@@ -409,8 +503,15 @@ async function main() {
       .command(name)
       .description(`Print ${name} as NDJSON`)
       .argument('<id>', 'session ID')
-      .option('--follow', `keep reading new ${name}`)
-      .action((id, options) => printLog(id, name, options.follow));
+      .option('--watch', `watch for new ${name}`)
+      .action((id, options) => printLog(id, name, options.watch));
+
+  program
+    .command('transcript')
+    .description('Print the session transcript as NDJSON updates')
+    .argument('<id>', 'session ID')
+    .option('--watch', 'watch for new transcript updates')
+    .action((id, options) => printTranscript(id, options.watch));
 
   builtin('agents', (command, context) => {
     command
@@ -536,7 +637,7 @@ await main().catch((error: unknown) => {
     process.exitCode = error.exitCode;
     return;
   }
-  if (stdoutBroken && isBrokenPipe(error)) return;
+  if (stdoutClosed.signal.aborted && isBrokenPipe(error)) return;
   console.error(
     display(`slopq: ${error instanceof Error ? error.message : error}`, process.stderr),
   );

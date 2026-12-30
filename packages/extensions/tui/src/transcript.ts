@@ -8,7 +8,7 @@ import {
   visibleWidth,
   wrapTextWithAnsi,
 } from '@earendil-works/pi-tui';
-import { sanitizeText, type SessionUpdate } from '@slopq/cli';
+import { sanitizeText, type TranscriptUpdate } from '@slopq/cli';
 import {
   createTranscript,
   formatDuration,
@@ -457,7 +457,7 @@ export class Transcript implements Component {
     this.invalidate();
   }
 
-  apply(update: SessionUpdate): boolean {
+  apply(update: TranscriptUpdate): boolean {
     return this.state.apply(update);
   }
 

@@ -17,16 +17,16 @@ import {
   type Transcript,
 } from '@slopq/cli/transcript';
 
-import type { SessionUpdate } from '../packages/cli/src/session.ts';
+import type { TranscriptUpdate } from '../packages/cli/src/session.ts';
 import type { Sender, SessionEvent, SessionMessage } from '../packages/cli/src/session.ts';
 import { localHome, until, writeAgent } from './support/home.ts';
 import { usage } from './support/transcript-fixture.ts';
 
-function event(value: any): SessionUpdate {
+function event(value: any): TranscriptUpdate {
   return { type: 'event', event: value as SessionEvent };
 }
 
-function message(value: any): SessionUpdate {
+function message(value: any): TranscriptUpdate {
   return { type: 'message', message: value as SessionMessage };
 }
 
@@ -66,7 +66,7 @@ function toolResult(toolCallId: string, text: string, durationMs?: number) {
 
 let nextRequest = 1;
 
-function userEvent(requestId: string, time?: number): SessionUpdate {
+function userEvent(requestId: string, time?: number): TranscriptUpdate {
   return event({ type: 'user', requestId, ...(time === undefined ? {} : { time }) });
 }
 
@@ -74,7 +74,7 @@ function userMessage(
   requestId: string,
   content: unknown[] | string,
   sender?: Sender,
-): SessionUpdate {
+): TranscriptUpdate {
   return message({
     role: 'user',
     requestId,
@@ -84,7 +84,7 @@ function userMessage(
   });
 }
 
-function user(text: string, fields: { sender?: Sender; time?: number } = {}): SessionUpdate[] {
+function user(text: string, fields: { sender?: Sender; time?: number } = {}): TranscriptUpdate[] {
   const requestId = `request-${nextRequest++}`;
   return [
     userEvent(requestId, fields.time),
@@ -124,7 +124,7 @@ test('the public API follows a faux session and exposes rows for drawing', async
   let changes = 0;
   const controller = new AbortController();
   const watching = (async () => {
-    for await (const update of slopq.watch(id, { signal: controller.signal })) {
+    for await (const update of slopq.transcript(id, { watch: true, signal: controller.signal })) {
       if (transcript.apply(update)) changes++;
     }
   })().catch(() => {});

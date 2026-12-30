@@ -202,6 +202,16 @@ test('slash commands return readable output and fall back to prompts', async (t)
     const builtin = await postGui(gui, '/api/command', { id: first, command: '/ls' });
     assert.equal(builtin.status, 200);
     assert.ok(JSON.parse(builtin.body).output.includes(first));
+    const lsHelp = await postGui(gui, '/api/command', { id: first, command: '/ls --help' });
+    assert.equal(lsHelp.status, 200);
+    assert.doesNotMatch(JSON.parse(lsHelp.body).output ?? '', /--watch/);
+    const lsWatch = await postGui(gui, '/api/command', { id: first, command: '/ls --watch' });
+    assert.equal(lsWatch.status, 200);
+    const lsWatchBody = JSON.parse(lsWatch.body) as { output?: string; error?: string };
+    assert.match(
+      `${lsWatchBody.output ?? ''}${lsWatchBody.error ?? ''}`,
+      /unknown option '--watch'/,
+    );
 
     const edited = await postGui(gui, '/api/command', {
       id: first,

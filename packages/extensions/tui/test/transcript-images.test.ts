@@ -9,7 +9,7 @@ import {
   visibleWidth,
 } from '@earendil-works/pi-tui';
 
-import type { SessionUpdate } from '../../../cli/src/session.ts';
+import type { TranscriptUpdate } from '../../../cli/src/session.ts';
 import { renderAttachFrame } from '../src/attach.ts';
 import { Transcript } from '../src/transcript.ts';
 
@@ -24,12 +24,12 @@ function pngData(width: number, height: number) {
   return bytes.toString('base64');
 }
 
-function event(value: Record<string, unknown>): SessionUpdate {
-  return { type: 'event', event: value } as SessionUpdate;
+function event(value: Record<string, unknown>): TranscriptUpdate {
+  return { type: 'event', event: value } as TranscriptUpdate;
 }
 
-function message(value: Record<string, unknown>): SessionUpdate {
-  return { type: 'message', message: value } as SessionUpdate;
+function message(value: Record<string, unknown>): TranscriptUpdate {
+  return { type: 'message', message: value } as TranscriptUpdate;
 }
 
 function userImage(transcript: Transcript, data: string, mimeType = 'image/png') {
