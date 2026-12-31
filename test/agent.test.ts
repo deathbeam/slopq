@@ -19,7 +19,10 @@ test('run is stateless, accepts a signal and never installs process handlers', a
   const { faux } = await import('./support/faux.ts');
   const { fauxAssistantMessage } = await import('@earendil-works/pi-ai');
   const runtime = await createRuntime();
-  assert.equal(await run(await sessionConfig({ model: 'faux/faux-1' }), 'hello', runtime), 'hello');
+  assert.equal(
+    (await run(await sessionConfig({ model: 'faux/faux-1' }), 'hello', runtime)).text,
+    'hello',
+  );
   const controller = new AbortController();
   const listeners = process.listeners('SIGINT');
   let active: AbortSignal | undefined;

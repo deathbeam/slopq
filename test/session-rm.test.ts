@@ -361,6 +361,7 @@ test('rm fails without an ID and its help explains what is deleted', async (t) =
   const error = h.fail(['rm']);
   assert.match(error, /missing required argument/);
   const help = h.ok(['rm', '--help']);
+  assert.match(help, /<id\.\.\.>/);
   assert.match(help, /all their workers/);
   assert.match(help, /search and usage/);
 });

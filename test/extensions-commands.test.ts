@@ -545,7 +545,7 @@ test('models, extension login and run share one registration in a JS process', a
   const { h, log, interaction } = localProvider(t);
   assert.deepEqual(await slopq.models('local'), ['local/one']);
   await slopq.login('local', interaction, { apiKey: true });
-  assert.equal(await slopq.run('hello', { model: 'local/one' }), 'shared');
+  assert.equal((await slopq.run('hello', { model: 'local/one' })).text, 'shared');
   assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['register']);
   const auth = readAuth(h.env);
   assert.deepEqual(auth.local, { type: 'api_key', key: 'fake-key' });

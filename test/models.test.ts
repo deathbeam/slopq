@@ -479,7 +479,7 @@ test('parallel runs both find a model known only from the saved catalog', async 
   const { runtime } = await savedCatalog(t);
   const config = await sessionConfig({ model: 'saved/old' });
   const answers = await Promise.all([run(config, 'a', runtime), run(config, 'b', runtime)]);
-  assert.deepEqual(answers.sort(), ['one', 'two']);
+  assert.deepEqual(answers.map((answer) => answer.text).sort(), ['one', 'two']);
 });
 
 test('a run started during a forced refresh does not cancel it', async (t) => {
@@ -489,7 +489,7 @@ test('a run started during a forced refresh does not cancel it', async (t) => {
   const answer = run(await sessionConfig({ model: 'saved/old' }), 'a', runtime);
   release();
   assert.deepEqual(await refresh, ['saved/new', 'saved/old']);
-  assert.equal(await answer, 'one');
+  assert.equal((await answer).text, 'one');
   const saved = await new FileModelsStore().read('saved');
   assert.deepEqual(saved?.models.map(({ id }) => id).sort(), ['new', 'old']);
 });

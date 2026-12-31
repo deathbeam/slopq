@@ -352,11 +352,13 @@ test('client run passes images to the model without saving them', async (t) => {
     },
   ]);
   assert.equal(
-    await slopq.run('look', {
-      model: 'faux/faux-1',
-      cwd: h.env.HOME,
-      images: [Buffer.from(png, 'base64')],
-    }),
+    (
+      await slopq.run('look', {
+        model: 'faux/faux-1',
+        cwd: h.env.HOME,
+        images: [Buffer.from(png, 'base64')],
+      })
+    ).text,
     'look',
   );
   assert.deepEqual(content, [
@@ -575,7 +577,7 @@ test('slopq run with a tool image writes no image files', async (t) => {
     fauxAssistantMessage('done'),
   ]);
   assert.equal(
-    await slopq.run('inspect', { agent: 'imager', model: 'faux/faux-1', cwd: h.env.HOME }),
+    (await slopq.run('inspect', { agent: 'imager', model: 'faux/faux-1', cwd: h.env.HOME })).text,
     'done',
   );
   assert.equal(existsSync(imagesDir(h)), false);

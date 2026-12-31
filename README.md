@@ -132,7 +132,7 @@ import { slopq } from '@slopq/cli';
 const id = await slopq.new({ agent: 'worker' });
 await slopq.send(id, 'fix the failing tests');
 await slopq.wait(id);
-console.log(await slopq.result(id));
+console.log((await slopq.result(id)).text);
 ```
 
 ## packages

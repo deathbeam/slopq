@@ -24,6 +24,7 @@ function tokens(row: UsageRow) {
 async function collectUsage(ctx: CommandContext, after?: number, before?: number) {
   const start = after ?? (before === undefined ? new Date().setHours(0, 0, 0, 0) : undefined);
   const rows = new Map<string, UsageRow>();
+  const seen = new Set<string>();
   const sessions = await Array.fromAsync(
     ctx.slopq.ls({
       parent: ctx.session?.id,
@@ -44,6 +45,9 @@ async function collectUsage(ctx: CommandContext, after?: number, before?: number
           (before !== undefined && message.timestamp >= before)
         )
           continue;
+        const key = message.id ?? JSON.stringify(message);
+        if (seen.has(key)) continue;
+        seen.add(key);
         const model = `${message.provider}/${message.model}`;
         const row = rows.get(model) ?? {
           model,

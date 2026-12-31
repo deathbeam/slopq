@@ -274,6 +274,7 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
   assert.deepEqual(names(builtins.slice(sessionsAt + '\nSessions:\n'.length, agentsAt)), [
     'run',
     'new',
+    'fork',
     'send',
     'wait',
     'result',

@@ -500,11 +500,13 @@ test('Mistral refresh adds only new chat models and preserves known cards offlin
     };`,
   );
   assert.equal(
-    await run(
-      await sessionConfig({ model: 'mistral/override-model' }),
-      'hello',
-      await createRuntime(),
-    ),
+    (
+      await run(
+        await sessionConfig({ model: 'mistral/override-model' }),
+        'hello',
+        await createRuntime(),
+      )
+    ).text,
     'override',
   );
   assert.equal(fetchMock.calls, 1);

@@ -19,7 +19,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 
 import type { AgentEvent, AgentMessage, AgentToolResult } from '@earendil-works/pi-agent-core';
-import type { AssistantMessage, ImageContent } from '@earendil-works/pi-ai';
+import type { AssistantMessage, ImageContent, Usage } from '@earendil-works/pi-ai';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 
 import { isMissing, stateDir } from './config.ts';
@@ -29,11 +29,13 @@ import {
   createEventWriter,
   firstRecord,
   lastMessage,
+  lastRecord,
   logPollMs,
   parseRecords,
   readBatches,
 } from './log.ts';
 import {
+  cloneSession,
   compareSessions,
   cwdKey,
   type InboxRequest,
@@ -49,11 +51,13 @@ import {
   type SessionEvent,
   type SessionListUpdate,
   type SessionMessage,
+  type SessionResult,
   type SessionState,
   type SessionStatus,
   type SessionSummary,
   sessionDir,
   type StoredAssistantMessage,
+  sumUsage,
   type TranscriptUpdate,
   sessionsDir,
   blockId,
@@ -685,8 +689,28 @@ function readLive(dir: string, { runId, pid }: { runId: string; pid: number }) {
   }
 }
 
-function samePrompts(left: readonly { id: string }[], right: readonly { id: string }[]) {
-  return left.length === right.length && left.every((value, index) => value.id === right[index].id);
+async function lastRunUsage(dir: string, signal?: AbortSignal): Promise<Usage | undefined> {
+  let usages: Usage[] = [];
+  let missingUsage = false;
+  let usage: Usage | undefined;
+  for await (const { data } of readBatches(join(dir, 'events.jsonl'), { signal })) {
+    for (const event of parseRecords<SessionEvent>(data)) {
+      if (event.type === 'clear') {
+        usages = [];
+        missingUsage = false;
+        usage = undefined;
+      } else if (event.type === 'run_start') {
+        usages = [];
+        missingUsage = false;
+      } else if (event.type === 'assistant_end') {
+        if (event.usage === undefined) missingUsage = true;
+        else usages.push(event.usage);
+      } else if (event.type === 'run_end') {
+        usage = missingUsage || usages.length === 0 ? undefined : sumUsage(usages);
+      }
+    }
+  }
+  return usage;
 }
 
 export function removeLive(dir: string) {
@@ -801,6 +825,36 @@ export async function runAsOwner(
   }
   if (failure) throw failure;
   return published;
+}
+
+export async function fork(id: string, parentId?: string, signal?: AbortSignal): Promise<string> {
+  const session = loadSession(id, parentId);
+  let newId = '';
+  let failure: unknown;
+  await runAsOwner(
+    session,
+    async () => {
+      try {
+        const current = loadSession(session.id);
+        const dir = sessionDir(current.id);
+        if (readStatus(dir).state === 'running')
+          throw new Error(`Cannot fork session ${current.id}: previous run was killed`);
+        const { torn } = await lastMessage(join(dir, 'messages.jsonl'), signal);
+        if (torn) throw new Error(`Cannot fork session ${current.id}: log is incomplete`);
+        const eventsPath = join(dir, 'events.jsonl');
+        if (existsSync(eventsPath) && lastRecord<SessionEvent>(eventsPath).torn)
+          throw new Error(`Cannot fork session ${current.id}: log is incomplete`);
+        newId = cloneSession(current).id;
+      } catch (error) {
+        // Refusals must not mark the source failed through runAsOwner's error path.
+        failure = error;
+      }
+    },
+    undefined,
+    signal,
+  );
+  if (failure) throw failure;
+  return newId;
 }
 
 export async function send(id: string, text: string, sender?: Sender, images?: ImageContent[]) {
@@ -1007,13 +1061,25 @@ export async function wait(id: string, parentId?: string, signal?: AbortSignal) 
   }
 }
 
-export async function result(id: string, parentId?: string, signal?: AbortSignal) {
+export async function result(
+  id: string,
+  parentId?: string,
+  signal?: AbortSignal,
+): Promise<SessionResult> {
   const session = await readSession(id, parentId, signal);
-  const record = await observe(sessionDir(session.id), signal);
+  const dir = sessionDir(session.id);
+  const record = await observe(dir, signal);
   if (record === false) throw new Error('Session is busy');
-  const text = contentText(record?.content ?? []);
-  if (!text.trim()) throw new Error('No final answer');
-  return text;
+  const text = record ? contentText(record.content) : '';
+  if (!record || !text.trim()) throw new Error('No final answer');
+  const usage = await lastRunUsage(dir, signal);
+  return {
+    text,
+    stopReason: record.stopReason,
+    model: `${record.provider}/${record.model}`,
+    ...(usage === undefined ? {} : { usage }),
+    id: session.id,
+  };
 }
 
 export async function* readTranscript(
@@ -1191,7 +1257,7 @@ export async function* readTranscript(
       yield* drainEvents();
       yield* drainMessages();
       const prompts = await readPrompts();
-      if (!samePrompts(prompts, queued)) {
+      if (prompts.map(({ id }) => id).join() !== queued.map(({ id }) => id).join()) {
         queued = prompts;
         yield { type: 'queued', prompts };
       }

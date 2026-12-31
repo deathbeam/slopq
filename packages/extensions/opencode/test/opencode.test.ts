@@ -748,7 +748,7 @@ test('OpenCode free models work as combo members', async (t) => {
     'question',
     runtime,
   );
-  assert.equal(answer, 'Hello');
+  assert.equal(answer.text, 'Hello');
   assert.equal(requests.length, 1);
   const request = requests[0];
   assert.ok(request);

@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
+  copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -141,6 +143,22 @@ export type SessionMessage =
   | StoredAssistantMessage
   | ToolResultMessage;
 
+/** Answer of a one-off `run` or a session run. */
+export interface RunResult {
+  text: string;
+  stopReason: StopReason;
+  /** Answer model as `provider/model`. */
+  model: string;
+  /** Sums token counts and costs of the run's saved model calls; omits the optional breakdown fields of `Usage`.
+   * Missing when the last completed run cannot be determined or any of its `assistant_end` events has no usage. */
+  usage?: Usage;
+}
+
+/** Answer of the latest run of a session, which must have ended successfully. */
+export interface SessionResult extends RunResult {
+  id: string;
+}
+
 /** A notice block. A later notice with the same `id` updates the block, and a block still running is shown as
  * failed once an error, cancel, clear or new run is logged. Old logs have no `id`, so each notice stands alone. */
 export interface Notice {
@@ -246,6 +264,21 @@ function normalizeTitle(title: unknown) {
   return text;
 }
 
+function createSessionDir(id: string, config: SessionMeta, files: (tmp: string) => void): Session {
+  const index = join(stateDir(), 'by-cwd', cwdKey(config.cwd));
+  mkdirSync(index, { recursive: true, mode: 0o700 });
+  symlinkSync(`../../sessions/${id}`, join(index, id));
+
+  const tmp = join(sessionsDir(), `.${id}`);
+  mkdirSync(tmp, { recursive: true, mode: 0o700 });
+  writeFileSync(join(tmp, 'meta.json'), JSON.stringify(config), { mode: 0o600 });
+  mkdirSync(join(tmp, 'inbox'), { mode: 0o700 });
+  files(tmp);
+  writeJsonAtomic(tmp, 'status.json', { state: 'idle' });
+  renameSync(tmp, sessionDir(id));
+  return { ...config, id };
+}
+
 /** Sort sessions as `ls` does: parent filter first, activity descending, then id. */
 export function compareSessions(parent?: string) {
   return (a: SessionSummary, b: SessionSummary) =>
@@ -291,6 +324,30 @@ export function modelText(text: string, sender?: Sender) {
   if (sender?.reason === undefined) return text;
   const prefix = reportLabel(sender);
   return text ? `${prefix} ${text}` : prefix;
+}
+
+export function sumUsage(usages: Iterable<Usage>): Usage {
+  const total: Usage = {
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 0,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  };
+  for (const usage of usages) {
+    total.input += usage.input;
+    total.output += usage.output;
+    total.cacheRead += usage.cacheRead;
+    total.cacheWrite += usage.cacheWrite;
+    total.totalTokens += usage.totalTokens;
+    total.cost.input += usage.cost.input;
+    total.cost.output += usage.cost.output;
+    total.cost.cacheRead += usage.cost.cacheRead;
+    total.cost.cacheWrite += usage.cost.cacheWrite;
+    total.cost.total += usage.cost.total;
+  }
+  return total;
 }
 
 /** Pairs the start, end and live blocks of one assistant content block with its saved block. */
@@ -451,19 +508,22 @@ export async function createSession(
     }
     symlinkSync(`../../${id}`, join(workers, id));
   }
-  const index = join(stateDir(), 'by-cwd', cwdKey(config.cwd));
-  mkdirSync(index, { recursive: true, mode: 0o700 });
-  symlinkSync(`../../sessions/${id}`, join(index, id));
+  return createSessionDir(id, config, (tmp) => {
+    writeFileSync(join(tmp, 'messages.jsonl'), '', { mode: 0o600 });
+    writeFileSync(join(tmp, 'events.jsonl'), '', { mode: 0o600 });
+  });
+}
 
-  const tmp = join(sessionsDir(), `.${id}`);
-  mkdirSync(tmp, { recursive: true, mode: 0o700 });
-  writeFileSync(join(tmp, 'meta.json'), JSON.stringify(config), { mode: 0o600 });
-  mkdirSync(join(tmp, 'inbox'), { mode: 0o700 });
-  writeFileSync(join(tmp, 'messages.jsonl'), '', { mode: 0o600 });
-  writeFileSync(join(tmp, 'events.jsonl'), '', { mode: 0o600 });
-  writeJsonAtomic(tmp, 'status.json', { state: 'idle' });
-  renameSync(tmp, sessionDir(id));
-  return { ...config, id };
+/** Copies config and history into a new top-level session; the caller must hold the source owner lock. */
+export function cloneSession(source: Session): Session {
+  const { id: sourceId, parentId: _, ...config } = source;
+  const sourceDir = sessionDir(sourceId);
+  return createSessionDir(randomUUID(), config, (tmp) => {
+    copyFileSync(join(sourceDir, 'messages.jsonl'), join(tmp, 'messages.jsonl'));
+    copyFileSync(join(sourceDir, 'events.jsonl'), join(tmp, 'events.jsonl'));
+    const data = join(sourceDir, dataDir);
+    if (existsSync(data)) cpSync(data, join(tmp, dataDir), { recursive: true });
+  });
 }
 
 export async function rm(ids: string | readonly string[], parentId?: string): Promise<void> {

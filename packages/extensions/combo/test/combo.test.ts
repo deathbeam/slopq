@@ -245,7 +245,10 @@ test('1. parallel runs both use a first member known only from the saved catalog
   });
   const config = await sessionConfig({ model: 'combo/cheap', cwd: h.env.HOME });
   const answers = await Promise.all([run(config, 'a', runtime), run(config, 'b', runtime)]);
-  assert.deepEqual(answers, ['first', 'first']);
+  assert.deepEqual(
+    answers.map((answer) => answer.text),
+    ['first', 'first'],
+  );
 });
 
 test('1. edited and added combo models apply without a restart', async (t) => {
@@ -256,7 +259,7 @@ test('1. edited and added combo models apply without a restart', async (t) => {
   const h = streamHome(t, [a.provider, b.provider], settings('a/one'));
   const runtime = await createRuntime();
   async function ask(model: string) {
-    return run(await sessionConfig({ model, cwd: h.env.HOME }), 'question', runtime);
+    return (await run(await sessionConfig({ model, cwd: h.env.HOME }), 'question', runtime)).text;
   }
   assert.equal(await ask('combo/cheap'), 'from a');
   h.settings({ combo: { models: { cheap: ['b/two'], added: ['a/one'] } } });

@@ -237,6 +237,13 @@ export function useStore<T>(source: Store, select: (state: State) => T): T {
   return ref.current!.value;
 }
 
+export function applyStreamEnd(selectedId: string | null, message: string, permanent: boolean) {
+  store.set((prev) => {
+    if (prev.selectedId !== selectedId) return prev;
+    return { ...prev, streamError: { message, permanent } };
+  });
+}
+
 export function applySessionEvent(message: SessionsMessage) {
   store.set((prev) => {
     const rows = message.full ? new Map<string, SessionSummary>() : new Map(prev.sessions.rows);
@@ -250,6 +257,14 @@ export function applySessionEvent(message: SessionsMessage) {
       if (liveState?.id === id) liveState = null;
     }
     let selectedId = prev.selectedId;
+    let streamError = prev.streamError;
+    let chat = prev.chat;
+    if (selectedId !== null && prev.sessions.rows.has(selectedId) && !rows.has(selectedId)) {
+      selectedId = null;
+      liveState = null;
+      streamError = null;
+      chat = emptyChat;
+    }
     if (selectedId === null && !prev.sessions.loaded) {
       const initialId = prev.initialId;
       selectedId = initialId !== null && rows.has(initialId) ? initialId : firstRoot(rows);
@@ -258,6 +273,8 @@ export function applySessionEvent(message: SessionsMessage) {
       ...prev,
       liveState,
       selectedId,
+      streamError,
+      chat,
       sessions: { rows, loaded: true },
     };
   });
@@ -426,7 +443,7 @@ export function Connection() {
             : {};
         const message = typeof record.error === 'string' ? record.error : 'Session stream ended';
         const permanent = Boolean(record.missing);
-        store.set((prev) => ({ ...prev, streamError: { message, permanent } }));
+        applyStreamEnd(selectedId, message, permanent);
         if (!permanent) retryLater();
         openSource(false);
       });

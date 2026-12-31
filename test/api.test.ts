@@ -56,7 +56,7 @@ test('package and CLI share sessions, but only a scoped send requests a worker r
   assert.equal(message.role, 'user');
   assert.equal(message.requestId, request);
   assert.deepEqual(message.sender, { id });
-  assert.equal(await children.result(child), 'task');
+  assert.equal((await children.result(child)).text, 'task');
   assert.equal(ok(['result', id]), `[worker ${child} stop] task\n`);
   assert.deepEqual(await readEvents(children, child), events(child));
   assert.equal((await Array.fromAsync(children.ls()))[0].prompt, 'task');
@@ -230,7 +230,7 @@ test('shell and JS clients steer a worker and collect its report without attach'
     if (index === prompts.length - 1) await idle(parent);
     else await slopq.wait(parent);
   }
-  const worker = await slopq.result(parent);
+  const worker = (await slopq.result(parent)).text;
   const jsCorrection = 'Read task t1 before reporting.';
   const cliCorrection = `${call('plan_get', { plan, task: 't1' })}\n`;
   let pid: number;
@@ -286,5 +286,5 @@ test('shell and JS clients steer a worker and collect its report without attach'
   assert.deepEqual(inputs(parent), [...prompts, report, finish]);
   assert.deepEqual(inputs(worker), ['assigned task', jsCorrection, cliCorrection]);
   assert.deepEqual(inputs(other), ['Separate conversation']);
-  assert.equal(await slopq.result(other), 'ack');
+  assert.equal((await slopq.result(other)).text, 'ack');
 });

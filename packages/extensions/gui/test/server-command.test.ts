@@ -4,8 +4,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { request, startGui } from '../../../../test/support/gui.ts';
-import { localHome, until, writeAgent } from '../../../../test/support/home.ts';
+import { openStream, request, startGui } from '../../../../test/support/gui.ts';
+import { holdRunnerLock, localHome, until, writeAgent } from '../../../../test/support/home.ts';
 
 function postGui(gui: Awaited<ReturnType<typeof startGui>>, path: string, body: unknown) {
   return request(gui.port, path, {
@@ -136,9 +136,13 @@ test('slash commands use attached hints before any session exists', async (t) =>
     const config = await getGui(gui, '/api/config');
     assert.equal(config.status, 200);
     const commands = JSON.parse(config.body).commands as { name: string; usage: string }[];
-    assert.equal(commands.find((command) => command.name === 'result')?.usage, '/result [id]');
+    assert.equal(
+      commands.find((command) => command.name === 'result')?.usage,
+      '/result [options] [id]',
+    );
+    assert.equal(commands.find((command) => command.name === 'fork')?.usage, '/fork [id]');
     assert.equal(commands.find((command) => command.name === 'clear')?.usage, '/clear [id]');
-    assert.equal(commands.find((command) => command.name === 'rm')?.usage, '/rm <id...>');
+    assert.equal(commands.find((command) => command.name === 'rm')?.usage, '/rm [id...]');
     assert.equal(commands.find((command) => command.name === 'cancel')?.usage, '/cancel [id]');
     assert.equal(commands.find((command) => command.name === 'compact')?.usage, '/compact [id]');
     assert.equal(commands.find((command) => command.name === 'set')?.usage, '/set [options] [id]');
@@ -147,35 +151,74 @@ test('slash commands use attached hints before any session exists', async (t) =>
   }
 });
 
-test('slash rm requires an explicit ID and removes only the named session', async (t) => {
+test('slash rm defaults to the attached session and removes only named sessions', async (t) => {
   const h = localHome(t);
   h.fake();
   const attached = h.ok(['new', '--model', 'faux/faux-1']).trim();
   const target = h.ok(['new', '--model', 'faux/faux-1']).trim();
+  const second = h.ok(['new', '--model', 'faux/faux-1']).trim();
   h.markUsed(attached);
   h.markUsed(target);
+  h.markUsed(second);
   const gui = await startGui(t, h.env, [attached]);
+  const sessions = await openStream(gui.port, `/api/sessions/stream?token=${gui.token}`);
+  const stream = await openStream(gui.port, `/api/stream?id=${attached}&token=${gui.token}`);
   try {
-    const missing = await postGui(gui, '/api/command', { id: attached, command: '/rm' });
-    assert.equal(missing.status, 200);
-    const missingBody = JSON.parse(missing.body) as { output?: string; error?: string };
-    assert.match(
-      `${missingBody.output ?? ''}${missingBody.error ?? ''}`,
-      /missing required argument/,
-    );
-    assert.ok(existsSync(h.path(attached, 'meta.json')));
-    assert.ok(existsSync(h.path(target, 'meta.json')));
+    await until(() => sessions.messages.length >= 1);
+    await until(() => stream.messages.some((raw) => (raw as { type?: string }).type === 'state'));
 
-    const removed = await postGui(gui, '/api/command', {
+    const help = await postGui(gui, '/api/command', { id: attached, command: '/rm --help' });
+    const helpBody = JSON.parse(help.body) as { output?: string; error?: string };
+    assert.equal(helpBody.error, undefined);
+    assert.match(helpBody.output ?? '', /\[id\.\.\.\]/);
+    assert.match(helpBody.output ?? '', /session IDs \(default: attached session\)/);
+
+    const releaseLock = holdRunnerLock(t, h.path(attached, 'lock'));
+    try {
+      const busy = await postGui(gui, '/api/command', { id: attached, command: '/rm' });
+      const busyBody = JSON.parse(busy.body) as { output?: string; error?: string };
+      assert.match(`${busyBody.output ?? ''}${busyBody.error ?? ''}`, /session is busy/);
+      assert.ok(existsSync(h.path(attached, 'meta.json')));
+      assert.ok(existsSync(h.path(target, 'meta.json')));
+      assert.ok(existsSync(h.path(second, 'meta.json')));
+      assert.ok(!stream.events.some((event) => event.event === 'end'));
+    } finally {
+      releaseLock();
+    }
+
+    const named = await postGui(gui, '/api/command', {
       id: attached,
-      command: `/rm ${target}`,
+      command: `/rm ${target} ${second}`,
     });
+    assert.equal(named.status, 200);
+    assert.equal(JSON.parse(named.body).error, undefined);
+    assert.equal(existsSync(h.path(target)), false);
+    assert.equal(existsSync(h.path(second)), false);
+    assert.ok(existsSync(h.path(attached, 'meta.json')));
+
+    const removed = await postGui(gui, '/api/command', { id: attached, command: '/rm' });
     assert.equal(removed.status, 200);
     assert.equal(JSON.parse(removed.body).error, undefined);
+    await until(() => stream.events.some((event) => event.event === 'end'), 5000);
+    const end = stream.events.find((event) => event.event === 'end');
+    assert.ok(end);
+    assert.equal((JSON.parse(end.data) as { missing?: boolean }).missing, true);
+    await stream.closed;
+    await until(
+      () =>
+        sessions.messages.some((message) => {
+          const update = message as { type?: string; remove?: string[] };
+          return update.type === 'sessions' && update.remove?.includes(attached);
+        }),
+      5000,
+    );
+    await sleep(100);
+    assert.equal(existsSync(h.path(attached)), false);
     assert.equal(existsSync(h.path(target)), false);
-    assert.ok(existsSync(h.path(attached, 'meta.json')));
+    assert.equal(existsSync(h.path(second)), false);
   } finally {
-    await gui.stop();
+    stream.close();
+    sessions.close();
   }
 });
 
@@ -230,7 +273,10 @@ test('slash commands return readable output and fall back to prompts', async (t)
     assert.ok(commands.some((command) => command.name === 'attach'));
     assert.ok(!commands.some((command) => command.name === 'gui'));
     assert.equal(commands.find((command) => command.name === 'echo')?.usage, '/echo <value>');
-    assert.equal(commands.find((command) => command.name === 'result')?.usage, '/result [id]');
+    assert.equal(
+      commands.find((command) => command.name === 'result')?.usage,
+      '/result [options] [id]',
+    );
 
     const builtin = await postGui(gui, '/api/command', { id: first, command: '/ls' });
     assert.equal(builtin.status, 200);
@@ -364,6 +410,23 @@ test('slash commands return readable output and fall back to prompts', async (t)
     assert.ok(existsSync(h.path(createdBody.sessionId, 'meta.json')));
     assert.equal(createdBody.row?.id, createdBody.sessionId);
 
+    const forked = await postGui(gui, '/api/command', { id: second, command: '/fork' });
+    assert.equal(forked.status, 200);
+    const forkedBody = JSON.parse(forked.body) as {
+      error?: string;
+      sessionId?: string;
+      row?: { id: string };
+    };
+    assert.equal(forkedBody.error, undefined);
+    assert.ok(
+      forkedBody.sessionId &&
+        forkedBody.sessionId !== first &&
+        forkedBody.sessionId !== second &&
+        forkedBody.sessionId !== createdBody.sessionId,
+    );
+    assert.ok(existsSync(h.path(forkedBody.sessionId, 'meta.json')));
+    assert.equal(forkedBody.row?.id, forkedBody.sessionId);
+
     const results = await Promise.all([
       postGui(gui, '/api/command', { id: first, command: '/later one' }),
       postGui(gui, '/api/command', { id: second, command: '/later two' }),
@@ -383,6 +446,39 @@ test('slash commands return readable output and fall back to prompts', async (t)
     assert.equal(tooLong.status, 400);
     assert.match(JSON.parse(tooLong.body).error, /too long/i);
     assert.equal((await postGui(gui, '/api/command', { id: first })).status, 400);
+  } finally {
+    await gui.stop();
+  }
+});
+
+test('slash command result --json returns one JSON object with the run usage', async (t) => {
+  const h = localHome(t);
+  h.fake();
+  const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
+  h.markUsed(id);
+  h.ok(['send', id, 'hello']);
+  await h.idle(id);
+  const gui = await startGui(t, h.env, [id]);
+  try {
+    const response = await postGui(gui, '/api/command', { id, command: '/result --json' });
+    assert.equal(response.status, 200);
+    const body = JSON.parse(response.body) as { output?: string; error?: string };
+    assert.equal(body.error, undefined);
+    const result = JSON.parse(body.output ?? '') as {
+      id: string;
+      text: string;
+      stopReason: string;
+      model: string;
+      usage: { totalTokens: number; cost: { total: number } };
+    };
+    assert.equal(result.id, id);
+    assert.equal(result.text, 'hello');
+    assert.equal(result.stopReason, 'stop');
+    assert.equal(result.model, 'faux/faux-1');
+    assert.equal(typeof result.usage.totalTokens, 'number');
+    assert.equal(typeof result.usage.cost.total, 'number');
+    const plain = await postGui(gui, '/api/command', { id, command: '/result' });
+    assert.equal(JSON.parse(plain.body).output, 'hello');
   } finally {
     await gui.stop();
   }

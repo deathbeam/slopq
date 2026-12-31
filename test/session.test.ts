@@ -207,11 +207,13 @@ test('agent cache retention validates, persists and stays with its own agent', a
   await (await freshAgent(loadSession(parent.id))).prompt('saved');
   await (await freshAgent(loadSession(child.id))).prompt('child');
   assert.equal(
-    await run(
-      await sessionConfig({ agent: 'cached', cwd: env.HOME }),
-      'one-off',
-      await createRuntime(),
-    ),
+    (
+      await run(
+        await sessionConfig({ agent: 'cached', cwd: env.HOME }),
+        'one-off',
+        await createRuntime(),
+      )
+    ).text,
     'answer',
   );
   assert.deepEqual(

@@ -788,7 +788,7 @@ export default api => api.registerTool({
     return fauxAssistantMessage('done');
   });
 
-  assert.equal(await run(config, 'goal', await createRuntime()), 'done');
+  assert.equal((await run(config, 'goal', await createRuntime())).text, 'done');
   assert.equal(mainCalls(calls).length, 3);
   assert.equal(summaryCalls(calls).length, 1);
   assert.equal(summaryCalls(calls)[0].toolChoice, 'none');

@@ -35,6 +35,7 @@ A change is done when `npm run check` and `npm test` both pass. Do not format or
 
 ## Rules
 
+- The project is in heavy development: change APIs, flags and formats freely, without compatibility code or deprecations. Saved sessions must stay readable.
 - Node runs the TypeScript directly: use erasable syntax only and `.ts` in relative imports.
 - Browser code in `packages/extensions/gui/static/` is TypeScript served as `.ts` from source and compiled `.js` in packages; its tests live in `packages/extensions/gui/test/static/` and are `.test.ts`. `packages/extensions/gui/tsconfig.json` adds DOM types there only, so Node code never sees `document` or `window`.
 - Static imports stay acyclic, including type imports.

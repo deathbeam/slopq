@@ -33,6 +33,7 @@ import {
   clearSessionData,
   modelText,
   type Notice,
+  type RunResult,
   type Sender,
   type Session,
   type SessionConfig,
@@ -40,6 +41,7 @@ import {
   type StoredAssistantMessage,
   sessionData,
   sessionDir,
+  sumUsage,
 } from './session.ts';
 import { sanitizeText } from './text.ts';
 import { capToolResult } from './truncate.ts';
@@ -295,7 +297,7 @@ export async function run(
   runtime: Runtime,
   signal?: AbortSignal,
   images?: ImageContent[],
-): Promise<string> {
+): Promise<RunResult> {
   signal?.throwIfAborted();
   const sessionId = randomUUID();
   try {
@@ -313,7 +315,8 @@ export async function run(
       signal?.removeEventListener('abort', cancel);
     }
     signal?.throwIfAborted();
-    const last = agent.state.messages.at(-1);
+    const messages = agent.state.messages;
+    const last = messages.at(-1);
     if (
       last?.role !== 'assistant' ||
       last.stopReason === 'error' ||
@@ -321,7 +324,14 @@ export async function run(
     ) {
       throw new Error(agent.state.errorMessage || 'No final answer');
     }
-    return contentText(last.content);
+    return {
+      text: contentText(last.content),
+      stopReason: last.stopReason,
+      model: `${last.provider}/${last.model}`,
+      usage: sumUsage(
+        messages.filter((message) => message.role === 'assistant').map((message) => message.usage),
+      ),
+    };
   } finally {
     clearSessionData(sessionId);
   }

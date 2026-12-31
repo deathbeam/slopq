@@ -12,6 +12,7 @@ import type { ListModelsOptions, ProviderStatus } from './models.ts';
 import { installPackages, uninstallPackages } from './packages.ts';
 import {
   cancel,
+  fork,
   result,
   type ListSessionsOptions,
   listSessions,
@@ -38,12 +39,14 @@ import {
   rm,
   type Session,
   type SessionConfig,
+  type RunResult,
   type SessionDetails,
   type SessionEvent,
   type SessionMeta,
   type SessionMessage,
   type SessionListUpdate,
   type SessionOptions,
+  type SessionResult,
   type SessionSummary,
   type TranscriptUpdate,
   sessionConfig,
@@ -309,6 +312,9 @@ export function createSlopq(session?: SessionConfig | Session) {
     async new({ parent: requestedParent, ...options }: NewOptions = {}): Promise<string> {
       return (await createSession(options, resolveParent(requestedParent))).id;
     },
+    async fork(id: string, { signal }: { signal?: AbortSignal } = {}): Promise<string> {
+      return fork(id, persistentParent()?.id, signal);
+    },
     async search(
       text: string,
       { cwd, ...options }: ListSessionsOptions = {},
@@ -356,7 +362,7 @@ export function createSlopq(session?: SessionConfig | Session) {
     async wait(id: string, { signal }: { signal?: AbortSignal } = {}): Promise<void> {
       return wait(id, persistentParent()?.id, signal);
     },
-    async result(id: string, { signal }: { signal?: AbortSignal } = {}): Promise<string> {
+    async result(id: string, { signal }: { signal?: AbortSignal } = {}): Promise<SessionResult> {
       return result(id, persistentParent()?.id, signal);
     },
     cancel: (id: string): void => cancel(id, persistentParent()?.id),
@@ -420,7 +426,7 @@ export function createSlopq(session?: SessionConfig | Session) {
           yield update as Extract<TranscriptUpdate, { type: T }>;
       }
     },
-    async run(text: string, options: RunOptions = {}): Promise<string> {
+    async run(text: string, options: RunOptions = {}): Promise<RunResult> {
       const { signal } = options;
       const images = await loadPromptImages(text, options.images, signal);
       if (!text.trim()) throw new Error('Expected prompt text or piped stdin');

@@ -445,10 +445,12 @@ async function main() {
     .addOption(modelOption())
     .addOption(cwdOption(commandContext))
     .addOption(imageOption())
-    .action(async (text, { image, ...options }: { image?: string[] }) => {
+    .addOption(new Option('--json', 'print one JSON object'))
+    .action(async (text, { image, json, ...options }: { image?: string[]; json?: boolean }) => {
       const prompt = await promptText(text);
       await withSignal(async (signal) => {
-        console.log(display(await slopq.run(prompt, { ...options, images: image, signal })));
+        const answer = await slopq.run(prompt, { ...options, images: image, signal });
+        commandContext.print(json ? JSON.stringify(answer) : answer.text);
       });
     });
 
@@ -483,6 +485,17 @@ async function main() {
       });
       await context.open(id);
     });
+  });
+
+  builtin('fork', (command, context) => {
+    command
+      .helpGroup('Sessions:')
+      .summary('Fork a session')
+      .description('Create a new session with the same conversation')
+      .addArgument(sessionArgument(context))
+      .action(async (id: string) =>
+        context.open(await context.slopq.fork(id, { signal: context.signal })),
+      );
   });
 
   withExamples(program.command('send'), [
@@ -524,10 +537,13 @@ async function main() {
       .helpGroup('Sessions:')
       .summary('Print the latest answer')
       .description('Print the latest final answer without waiting')
+      .addOption(new Option('--json', 'print one JSON object'))
       .addArgument(sessionArgument(context))
-      .action(async (id: string) =>
-        context.print(await context.slopq.result(id, { signal: context.signal })),
-      );
+      .action(async (id: string, { json }: { json?: boolean }) => {
+        const { signal } = context;
+        const answer = await context.slopq.result(id, { signal });
+        context.print(json ? JSON.stringify(answer) : answer.text);
+      });
   });
 
   builtin('ls', (command, context) => {
@@ -608,9 +624,7 @@ async function main() {
       .description(
         'Delete sessions and all their workers; history disappears from search and usage',
       )
-      .addArgument(
-        withCompletion(command.createArgument('<id...>', 'session IDs'), 'related-session'),
-      )
+      .addArgument(sessionArgument(context, { variadic: true }))
       .addHelpText('after', 'Stored images and isolated worker worktrees stay on disk.')
       .action((ids: string[]) => context.slopq.rm(ids));
   });

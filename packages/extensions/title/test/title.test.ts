@@ -279,7 +279,7 @@ test('workers and one-off runs are skipped', async (t) => {
     'question',
     await createRuntime(),
   );
-  assert.equal(output, 'one-off answer');
+  assert.equal(output.text, 'one-off answer');
   assert.equal(faux.state.callCount, 2);
   assert.deepEqual(readdirSync(h.path('')).sort(), before);
 });

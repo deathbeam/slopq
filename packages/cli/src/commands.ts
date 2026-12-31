@@ -141,7 +141,8 @@ function completionQuery(value: Argument | Option | undefined, typed: string) {
 }
 
 function withDefault(value: Argument | Option | undefined, items: readonly CompletionSuggestion[]) {
-  const defaultValue = value?.defaultValue;
+  const raw = value?.defaultValue;
+  const defaultValue = Array.isArray(raw) ? raw[0] : raw;
   if (typeof defaultValue !== 'string' || !defaultValue) return items;
   const text = completionValue(cleanText(defaultValue));
   const match = items.find((item) => completionValue(item.value) === text);
@@ -210,12 +211,19 @@ export function getExamples(command: Command) {
 
 /**
  * Session ID argument: required, or optional and defaulting to the attached session,
- * with `related-session` completion.
+ * with `related-session` completion. `variadic` accepts one or more IDs and defaults to `[id]`.
  */
-export function sessionArgument(context: CommandContext) {
+export function sessionArgument(
+  context: CommandContext,
+  { variadic = false }: { variadic?: boolean } = {},
+) {
   const id = context.session?.id;
-  const argument = new Argument(id === undefined ? '<id>' : '[id]', 'session ID');
-  if (id !== undefined) argument.default(id, 'attached session');
+  const name = variadic ? 'id...' : 'id';
+  const argument = new Argument(
+    id === undefined ? `<${name}>` : `[${name}]`,
+    variadic ? 'session IDs' : 'session ID',
+  );
+  if (id !== undefined) argument.default(variadic ? [id] : id, 'attached session');
   return withCompletion(argument, 'related-session');
 }
 

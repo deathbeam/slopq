@@ -124,6 +124,12 @@ function menu(): Command {
       'default session',
     ),
   );
+  const many = new Command('many').addArgument(
+    withCompletion(new Argument('[target...]', 'sessions'), 'related-session').default(
+      ['parent'],
+      'default session',
+    ),
+  );
   const dirty = new Command('dirty').addArgument(
     withCompletion(
       new Argument('[value]', 'value'),
@@ -154,6 +160,7 @@ function menu(): Command {
     .addCommand(demo)
     .addCommand(pick)
     .addCommand(numbered)
+    .addCommand(many)
     .addCommand(dirty)
     .addCommand(boom)
     .addCommand(ext);
@@ -340,13 +347,15 @@ test('shared completion uses session, agent, directory and provider sources', as
     ],
     prefix: '',
   });
-  assert.deepEqual(await completeText('/numbered '), {
-    items: [
-      { value: 'parent', label: 'parent', description: 'parent prompt' },
-      { value: 'child-session', label: 'child-session', description: 'child title' },
-    ],
-    prefix: '',
-  });
+  for (const command of ['numbered', 'many']) {
+    assert.deepEqual(await completeText(`/${command} `), {
+      items: [
+        { value: 'parent', label: 'parent', description: 'parent prompt' },
+        { value: 'child-session', label: 'child-session', description: 'child title' },
+      ],
+      prefix: '',
+    });
+  }
   assert.deepEqual(await completeText('/pick --agent '), {
     items: [{ value: 'helper', label: 'helper', description: 'Helper agent' }],
     prefix: '',

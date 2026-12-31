@@ -26,7 +26,8 @@ import { call, directTools, runTool, toolHome } from './support/tool-helpers.ts'
 const pi = import.meta.resolve('@earendil-works/pi-ai');
 
 async function execute(runtime: Runtime, text: string, options: SessionOptions) {
-  return run(await sessionConfig(options, undefined, undefined, runtime), text, runtime);
+  return (await run(await sessionConfig(options, undefined, undefined, runtime), text, runtime))
+    .text;
 }
 
 test('registered command source decodes spaces in the extension path', async (t) => {

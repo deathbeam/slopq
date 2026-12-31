@@ -138,6 +138,12 @@ test('PTY commands reuse CLI operations and preserve literal slash prompts', asy
     /i \/result\b[^\n]*\d+(?:ms|\.\ds)[^\n]*▾[\s\S]*?final-answer/.test(text().slice(before)),
   );
   before = text().length;
+  screen.type('/result --json\r');
+  await until(() => {
+    const output = text().slice(before);
+    return output.includes('"text":"final-answer"') && output.includes('"stopReason":"stop"');
+  });
+  before = text().length;
   screen.type('/ls\r');
   await until(() => text().slice(before).includes(other));
   const listing = text().slice(before).replace(/│/g, '');
@@ -193,6 +199,7 @@ test('PTY commands reuse CLI operations and preserve literal slash prompts', asy
     '/result one two',
     '/set --title "Attached title"',
     '/ls',
+    '/result --json',
     '/result',
     '/models mistral --refresh',
   ]) {
@@ -204,22 +211,45 @@ test('PTY commands reuse CLI operations and preserve literal slash prompts', asy
   await screen.done();
 });
 
-test('PTY /rm requires an explicit ID and removes only the named session', async (t) => {
+test('PTY /rm refuses busy sessions and leaves the attached session alone when named IDs are removed', async (t) => {
   const h = localHome(t);
   h.fake();
   const attachedId = h.ok(['new', '--model', 'faux/faux-1']).trim();
   const other = h.ok(['new', '--model', 'faux/faux-1']).trim();
+  const second = h.ok(['new', '--model', 'faux/faux-1']).trim();
   h.markUsed(attachedId);
   h.markUsed(other);
+  h.markUsed(second);
   const screen = await attached(t, h.env, attachedId);
-  await screen.shows('/rm\r', "missing required argument 'id'");
+  const releaseLock = holdRunnerLock(t, h.path(attachedId, 'lock'));
+  try {
+    await screen.shows('/rm\r', 'session is busy');
+    assert.ok(existsSync(h.path(attachedId, 'meta.json')));
+    assert.ok(existsSync(h.path(other, 'meta.json')));
+    assert.ok(existsSync(h.path(second, 'meta.json')));
+    assert.ok(!plain(screen.text()).includes(`Session deleted: ${attachedId}`));
+  } finally {
+    releaseLock();
+  }
+  screen.type(`/rm ${other} ${second}\r`);
+  await until(() => !existsSync(h.path(other)) && !existsSync(h.path(second)));
   assert.ok(existsSync(h.path(attachedId, 'meta.json')));
-  assert.ok(existsSync(h.path(other, 'meta.json')));
-  screen.type(`/rm ${other}\r`);
-  await until(() => !existsSync(h.path(other)));
-  assert.ok(existsSync(h.path(attachedId, 'meta.json')));
+  assert.ok(!plain(screen.text()).includes(`Session deleted: ${attachedId}`));
   screen.type('\x03');
   await screen.done();
+});
+
+test('PTY /rm deletes the attached session and exits cleanly', async (t) => {
+  const h = localHome(t);
+  h.fake();
+  const attachedId = h.ok(['new', '--model', 'faux/faux-1']).trim();
+  h.markUsed(attachedId);
+  const screen = await attached(t, h.env, attachedId);
+  screen.type('/rm\r');
+  await screen.done();
+  assert.ok(plain(screen.text()).includes(`Session deleted: ${attachedId}`));
+  await sleep(100);
+  assert.equal(existsSync(h.path(attachedId)), false);
 });
 
 test('PTY plans command survives a broken extension', async (t) => {
@@ -1237,6 +1267,7 @@ test('PTY help lists the attach commands', async (t) => {
   }
   assert.deepEqual(commandNames(sessions), [
     '/new',
+    '/fork',
     '/result',
     '/ls',
     '/search',
@@ -1270,7 +1301,7 @@ test('PTY help lists the attach commands', async (t) => {
   assert.match(sessions, /\/clear \[id\] +Clear session history/);
   assert.match(
     sessions,
-    /\/rm <id\.\.\.> +Delete sessions and all their[\s│]+workers; history disappears from[\s│]+search and usage/,
+    /\/rm \[id\.\.\.\] +Delete sessions and all their[\s│]+workers; history disappears from[\s│]+search and usage/,
   );
   assert.match(sessions, /\/new \[options\] +Create a session/);
   assert.doesNotMatch(sessions, /\/login|\/agents/);
@@ -1320,6 +1351,8 @@ test('PTY help lists the attach commands', async (t) => {
   await screen.shows('/help help\r', 'Usage: slopq help');
   await erase(screen);
   await screen.shows('/help n', 'Create a session');
+  await erase(screen);
+  await screen.shows('/help rm\r', 'session IDs (default: attached session)');
   await erase(screen);
   await screen.shows('/help send\r', "Unknown command 'send'");
   await screen.shows('/help missing\r', "Unknown command 'missing'");
