@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {
+import fs, {
   existsSync,
   readFileSync,
   readdirSync,
@@ -9,6 +9,7 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
 
@@ -66,6 +67,25 @@ test('new creates independent private sessions, not keyed by cwd', async (t) => 
   assert.equal(session.model, 'faux/a/b');
   assert.equal(session.agent, 'default');
   assert.ok(!('role' in session));
+});
+
+test('worker directory creation tolerates a concurrent creator', async (t) => {
+  const h = localHome(t);
+  const parent = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
+  const workers = h.path(parent.id, 'workers');
+  const original = fs.mkdirSync;
+  t.mock.method(fs, 'mkdirSync', (path: fs.PathLike, options?: fs.MakeDirectoryOptions) => {
+    if (path === workers) original(path);
+    return original(path, options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  const child = await createSession({}, parent);
+  assert.equal(loadSession(child.id).parentId, parent.id);
+  assert.equal(readlinkSync(join(workers, child.id)), `../../${child.id}`);
 });
 
 test('worker and cwd links are relative and a missing parent leaves no temporary session', async (t) => {

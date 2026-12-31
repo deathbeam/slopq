@@ -158,7 +158,7 @@ test('ctx.data and providers share one store while one-off runs stay separate', 
   assert.equal(existsSync(join(dir, 'provider-data.json')), false);
 });
 
-test('clear removes session data before truncating history and keeps meta unchanged', async (t) => {
+test('clear removes session data before replacing history and keeps meta unchanged', async (t) => {
   const h = home(t);
   withEnv(t, h.env);
   const created = await createSession({ model: 'faux/faux-1', cwd: h.env.HOME });
@@ -170,12 +170,12 @@ test('clear removes session data before truncating history and keeps meta unchan
   writeFileSync(messagesPath, `${JSON.stringify(fauxAssistantMessage('old'))}\n`);
   const data = sessionData(created.id);
   data.set('mistral', 'old-affinity');
-  const truncate = fs.truncateSync;
-  let dataAtTruncate: boolean | undefined;
-  t.mock.method(fs, 'truncateSync', ((...args: unknown[]) => {
-    dataAtTruncate = existsSync(dataDir);
-    return (truncate as (...value: unknown[]) => void)(...args);
-  }) as typeof fs.truncateSync);
+  const rename = fs.renameSync;
+  let dataAtReplace: boolean | undefined;
+  t.mock.method(fs, 'renameSync', ((...args: unknown[]) => {
+    if (args[1] === messagesPath) dataAtReplace = existsSync(dataDir);
+    return (rename as (...value: unknown[]) => void)(...args);
+  }) as typeof fs.renameSync);
   syncBuiltinESMExports();
   try {
     await clear(created.id);
@@ -183,7 +183,7 @@ test('clear removes session data before truncating history and keeps meta unchan
     t.mock.restoreAll();
     syncBuiltinESMExports();
   }
-  assert.equal(dataAtTruncate, false);
+  assert.equal(dataAtReplace, false);
   assert.equal(readFileSync(messagesPath, 'utf8'), '');
   assert.deepEqual(JSON.parse(readFileSync(metaPath, 'utf8')), initialMeta);
   assert.equal(data.get('mistral'), undefined);

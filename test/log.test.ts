@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import fs, {
   appendFileSync,
   existsSync,
+  linkSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -157,8 +158,13 @@ test('message followers read across clear and end when their session is deleted'
     content: [{ type: 'text', text: 'old '.repeat(100) }],
     timestamp: 1,
   };
-  const last = { role: 'user', content: [{ type: 'text', text: 'new' }], timestamp: 2 };
+  const last = {
+    role: 'user',
+    content: [{ type: 'text', text: 'new '.repeat(200) }],
+    timestamp: 2,
+  };
   writeFileSync(history, `${JSON.stringify(first)}\n`);
+  linkSync(history, join(h.env.HOME, 'messages-link.jsonl'));
   const signal = AbortSignal.timeout(5000);
   const stream = slopq.messages(id, { watch: true, signal });
   assert.deepEqual((await stream.next()).value, first);
@@ -169,23 +175,6 @@ test('message followers read across clear and end when their session is deleted'
   const ending = await stream.next();
   assert.equal(signal.aborted, false, 'follower did not end after session deletion');
   assert.ok(ending.done);
-});
-
-test('readBatches restarts at zero when the file shrinks below the offset', async (t) => {
-  const h = localHome(t);
-  const id = (
-    await createSession({ model: 'faux/faux-1', cwd: h.env.HOME }, undefined, await freshRuntime())
-  ).id;
-  const history = h.path(id, 'messages.jsonl');
-  const first = `{"text":"${'old '.repeat(20)}"}\n`;
-  const second = '{"text":"new"}\n';
-  writeFileSync(history, first);
-  const [batch] = await Array.fromAsync(readBatches(history));
-  writeFileSync(history, second);
-  assert.ok(second.length < batch.offset);
-  const [restarted] = await Array.fromAsync(readBatches(history, { offset: batch.offset }));
-  assert.equal(restarted.data.toString(), second);
-  assert.equal(restarted.offset, Buffer.byteLength(second));
 });
 
 const image: ImageContent = {

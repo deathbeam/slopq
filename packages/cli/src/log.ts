@@ -13,7 +13,7 @@ import {
   truncateSync,
   writeFileSync,
 } from 'node:fs';
-import { open } from 'node:fs/promises';
+import { open, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -155,12 +155,18 @@ export async function* readBatches(
   }: { offset?: number; watch?: boolean; signal?: AbortSignal } = {},
 ) {
   if (signal?.aborted) return;
-  const file = await open(path, 'r');
+  let file = await open(path, 'r');
   try {
     while (!signal?.aborted) {
-      const { size, nlink } = await file.stat();
-      // shortcut: a truncate and regrow past the old offset within one poll is missed, and clear truncates the same file, so a watcher can resume mid-record; follow the clear event to reset the offset.
-      if (offset > size) offset = 0;
+      let current;
+      if (watch) {
+        try {
+          current = await stat(path);
+        } catch (error) {
+          if (!isMissing(error)) throw error;
+        }
+      }
+      const { size, dev, ino } = await file.stat();
       let length = blockSize;
       while (offset < size && !signal?.aborted) {
         const buffer = Buffer.allocUnsafe(Math.min(length, size - offset));
@@ -177,7 +183,19 @@ export async function* readBatches(
         yield { data: buffer.subarray(0, end), offset };
       }
       if (signal?.aborted || !watch) return;
-      if (nlink === 0) return;
+      if (!current) return;
+      if (current.dev !== dev || current.ino !== ino) {
+        const previous = file;
+        try {
+          file = await open(path, 'r');
+        } catch (error) {
+          if (isMissing(error)) return;
+          throw error;
+        }
+        offset = 0;
+        await previous.close();
+        continue;
+      }
       await sleep(logPollMs);
     }
   } finally {

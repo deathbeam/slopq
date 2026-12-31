@@ -364,6 +364,37 @@ async function sendReport(session: Session, text: string, reason: string) {
     await send(parentId, capText(text).trimEnd(), { id: session.id, reason });
 }
 
+function inboxSenders(dir: string) {
+  return inbox(dir).map(
+    (id) => parseInboxRequest(JSON.parse(readFileSync(join(dir, 'inbox', id), 'utf8'))).sender,
+  );
+}
+
+async function workerReportPending({ id }: Session, dir: string) {
+  // No early return: skipping the own inbox lets a malformed request there replace this session's answer with an error.
+  let pending = false;
+  try {
+    // Workers before the own inbox: a finishing worker writes its report before it turns idle.
+    const rows = existsSync(join(dir, 'workers')) ? await readSessionStates({ root: id }) : [];
+    for (const { session, state } of rows) {
+      if (session.parentId !== id) continue;
+      const worker = sessionDir(session.id);
+      // Inbox before status: a worker writes the debt before it removes a committed request.
+      const owes =
+        inboxSenders(worker).some((sender) => fromParent(id, sender)) ||
+        readStatus(worker).owesReport;
+      if (
+        owes &&
+        (state === 'waiting' || (await withDirLock(worker, (lock) => ownerHeld(worker, lock))))
+      )
+        pending = true;
+    }
+    return inboxSenders(dir).some((sender) => sender?.reason !== undefined) || pending;
+  } catch {
+    return false; // Send the answer now rather than risk a debt nobody wakes.
+  }
+}
+
 function writeStatus(dir: string, status: SessionStatus, owesReport: boolean) {
   writeJsonAtomic(dir, 'status.json', owesReport ? { ...status, owesReport: true } : status);
 }
@@ -593,6 +624,10 @@ async function drain(session: Session, dir: string) {
           : reason === 'error'
             ? errorMessage || 'Model failed'
             : '';
+      // Keep the debt while a worker still owes its report or its report is already queued.
+      // shortcut: a worker killed, cleared or stalled after this check, or waiting on one that owes nothing, delays this report until the next run; track report ids if that happens.
+      if ((reason === 'stop' || reason === 'length') && (await workerReportPending(session, dir)))
+        continue;
       await sendReport(session, text, reason);
       owesReport = false;
     }
@@ -735,7 +770,10 @@ export async function send(id: string, text: string, sender?: Sender, images?: I
   // A parent sender is also the scope check; a worker report has no scope.
   const session = loadSession(id, sender && sender.reason === undefined ? sender.id : undefined);
   if (typeof text !== 'string') throw new TypeError('Expected prompt text');
-  if (!text.trim() && sender?.reason === undefined) return;
+  if (!text.trim() && sender?.reason === undefined) {
+    if (sender) throw new Error('Expected prompt text');
+    return;
+  }
   if (!session.model) throw new Error('Session has no model');
   const saved = images?.length
     ? saveImages({ role: 'user', content: images, timestamp: Date.now() }).content

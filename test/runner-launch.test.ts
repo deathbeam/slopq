@@ -578,6 +578,60 @@ function fromWorker(s: ReturnType<typeof session>, parentId: string, workerId: s
     .filter((message) => message.role === 'user' && message.sender?.id === workerId);
 }
 
+function holdWorker(s: ReturnType<typeof session>) {
+  s.extension(
+    'zhold.mjs',
+    `import { existsSync, writeFileSync } from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
+export default api => api.on('beforeModelCall', async (_input, ctx) => {
+  const hold = process.env.HOME + '/hold-' + ctx.session.id;
+  if (!existsSync(hold)) return;
+  writeFileSync(process.env.HOME + '/held-' + ctx.session.id, '');
+  while (existsSync(hold)) await sleep(10);
+});`,
+  );
+}
+
+function hold(s: ReturnType<typeof session>, id: string) {
+  writeFileSync(s.file(`hold-${id}`), '');
+}
+
+function releaseHold(s: ReturnType<typeof session>, id: string) {
+  rmSync(s.file(`hold-${id}`), { force: true });
+}
+
+async function held(s: ReturnType<typeof session>, id: string) {
+  await until(() => existsSync(s.file(`held-${id}`)));
+}
+
+function pauseStartup(s: ReturnType<typeof session>, id: string) {
+  s.env.START_HOLD_ID = id;
+  s.preload(`import { existsSync, writeFileSync } from 'node:fs';
+if (process.argv[2] === process.env.START_HOLD_ID) {
+  writeFileSync(process.env.HOME + '/started-' + process.argv[2], String(process.pid));
+  const word = new Int32Array(new SharedArrayBuffer(4));
+  const deadline = Date.now() + 15000;
+  while (existsSync(process.env.HOME + '/start-hold') && Date.now() < deadline)
+    Atomics.wait(word, 0, 0, 10);
+}`);
+  writeFileSync(s.file('start-hold'), '');
+  return async () => {
+    await until(() => existsSync(s.file(`started-${id}`)));
+    return Number(readFileSync(s.file(`started-${id}`), 'utf8'));
+  };
+}
+
+function resumeStartup(s: ReturnType<typeof session>) {
+  rmSync(s.file('start-hold'), { force: true });
+}
+
+async function nested(t: TestContext, s: ReturnType<typeof session>) {
+  withEnv(t, s.env);
+  const middle = await createSession({}, loadSession(s.id));
+  const sub = await createSession({}, loadSession(middle.id));
+  return { middle, sub };
+}
+
 function failingExtension(action: string) {
   return `import { writeFileSync } from 'node:fs';
 export default api => {
@@ -1143,4 +1197,245 @@ test('clear drops an owed report', async (t) => {
   await s.idle();
   assert.equal(fromWorker(s, parent.id, s.id).length, 0);
   assert.deepEqual(s.status(), { state: 'idle' });
+});
+
+test('an error worker retry defers the middle report while the retry runner starts', async (t) => {
+  const s = session(t);
+  holdWorker(s);
+  const { middle, sub } = await nested(t, s);
+  writeFileSync(
+    join(sessionDir(sub.id), 'status.json'),
+    JSON.stringify({ state: 'error', message: 'old startup failure' }),
+  );
+  const started = pauseStartup(s, sub.id);
+  t.after(() => resumeStartup(s));
+  await send(sub.id, 'sub answer', { id: middle.id });
+  await started();
+  assert.equal(s.json(sub.id, 'status').state, 'error');
+  assert.equal(s.pending(sub.id).length, 1);
+
+  await send(middle.id, 'middle start', { id: s.id });
+  await idleOf(s, middle.id);
+  assert.deepEqual(s.pending(s.id), []);
+  assert.equal(fromWorker(s, s.id, middle.id).length, 0);
+  assert.deepEqual(s.json(middle.id, 'status'), { state: 'idle', owesReport: true });
+
+  resumeStartup(s);
+  await idleOf(s, sub.id);
+  await idleOf(s, middle.id);
+  await s.idle();
+  await idleOf(s, middle.id);
+
+  const reports = fromWorker(s, s.id, middle.id);
+  assert.equal(reports.length, 1);
+  assert.equal(firstText(reports[0]), `[worker ${sub.id} stop] sub answer`);
+  assert.deepEqual(s.json(middle.id, 'status'), { state: 'idle' });
+});
+
+test('a sub runner killed at startup does not defer the middle report forever', async (t) => {
+  const s = session(t);
+  const { middle, sub } = await nested(t, s);
+  const started = pauseStartup(s, sub.id);
+  t.after(() => resumeStartup(s));
+  await send(sub.id, 'sub task', { id: middle.id });
+  const pid = await started();
+  process.kill(pid, 'SIGKILL');
+  await until(() => !existsSync(`/proc/${pid}`) && s.unlocked(sub.id));
+  assert.deepEqual(s.json(sub.id, 'status'), { state: 'idle' });
+  assert.equal(s.pending(sub.id).length, 1);
+  assert.equal((await listSessions()).find((row) => row.id === sub.id)?.state, 'pending');
+  resumeStartup(s);
+
+  await send(middle.id, 'middle start', { id: s.id });
+  await idleOf(s, middle.id);
+  assert.deepEqual(s.json(middle.id, 'status'), { state: 'idle' });
+  await s.idle();
+  await idleOf(s, middle.id);
+
+  const reports = fromWorker(s, s.id, middle.id);
+  assert.equal(reports.length, 1);
+  assert.equal(firstText(reports[0]), 'middle start');
+});
+
+test('a corrupt worker metadata does not block the middle report', async (t) => {
+  const s = session(t);
+  const { middle, sub } = await nested(t, s);
+  const grandchild = await createSession({}, loadSession(sub.id));
+  writeFileSync(join(sessionDir(grandchild.id), 'meta.json'), '{');
+  await send(middle.id, 'middle start', { id: s.id });
+  await idleOf(s, middle.id);
+  await s.idle();
+  await idleOf(s, middle.id);
+
+  const reports = fromWorker(s, s.id, middle.id);
+  assert.equal(reports.length, 1);
+  assert.equal(firstText(reports[0]), 'middle start');
+  assert.deepEqual(s.json(middle.id, 'status'), { state: 'idle' });
+});
+
+test('a killed sub resumed with a plain send reports through the middle once', async (t) => {
+  const s = session(t);
+  holdWorker(s);
+  const { middle, sub } = await nested(t, s);
+  hold(s, sub.id);
+  await send(sub.id, 'sub task', { id: middle.id });
+  await held(s, sub.id);
+  await send(middle.id, 'middle start', { id: s.id });
+  await idleOf(s, middle.id);
+  assert.deepEqual(s.json(middle.id, 'status'), { state: 'idle', owesReport: true });
+  const { pid } = running(s.json(sub.id, 'status'));
+  process.kill(pid, 'SIGKILL');
+  await until(() => !existsSync(`/proc/${pid}`) && s.unlocked(sub.id));
+  releaseHold(s, sub.id);
+
+  await send(sub.id, 'continue');
+  await idleOf(s, sub.id);
+  await idleOf(s, middle.id);
+  await s.idle();
+  await idleOf(s, middle.id);
+
+  assert.equal(fromWorker(s, middle.id, sub.id).length, 1);
+  const reports = fromWorker(s, s.id, middle.id);
+  assert.equal(reports.length, 1);
+  assert.deepEqual(reports[0]?.role === 'user' && reports[0].sender, {
+    id: middle.id,
+    reason: 'stop',
+  });
+  assert.equal(firstText(reports[0]), `[worker ${sub.id} stop] continue`);
+  assert.deepEqual(s.json(sub.id, 'status'), { state: 'idle' });
+  assert.deepEqual(s.json(middle.id, 'status'), { state: 'idle' });
+});
+
+test('a middle worker waits for two subs that finish at different times', async (t) => {
+  const s = session(t);
+  holdWorker(s);
+  const { middle, sub } = await nested(t, s);
+  const second = await createSession({}, loadSession(middle.id));
+  hold(s, sub.id);
+  hold(s, second.id);
+  await send(sub.id, 'one', { id: middle.id });
+  await held(s, sub.id);
+  await send(second.id, 'two', { id: middle.id });
+  await held(s, second.id);
+  await send(middle.id, 'middle start', { id: s.id });
+  await idleOf(s, middle.id);
+  assert.deepEqual(s.pending(s.id), []);
+  assert.equal(fromWorker(s, s.id, middle.id).length, 0);
+  assert.deepEqual(s.json(middle.id, 'status'), { state: 'idle', owesReport: true });
+
+  releaseHold(s, sub.id);
+  await idleOf(s, sub.id);
+  await until(() =>
+    s
+      .messages(middle.id)
+      .some((message) => message.role === 'user' && message.sender?.id === sub.id),
+  );
+  await idleOf(s, middle.id);
+  assert.deepEqual(s.pending(s.id), []);
+  assert.equal(fromWorker(s, s.id, middle.id).length, 0);
+  assert.deepEqual(s.json(middle.id, 'status'), { state: 'idle', owesReport: true });
+
+  releaseHold(s, second.id);
+  await idleOf(s, second.id);
+  await idleOf(s, middle.id);
+  await s.idle();
+  await idleOf(s, middle.id);
+
+  const reports = fromWorker(s, s.id, middle.id);
+  assert.equal(reports.length, 1);
+  assert.equal(firstText(reports[0]), `[worker ${second.id} stop] two`);
+  assert.deepEqual(s.json(middle.id, 'status'), { state: 'idle' });
+  assert.deepEqual(s.json(sub.id, 'status'), { state: 'idle' });
+  assert.deepEqual(s.json(second.id, 'status'), { state: 'idle' });
+});
+
+test('a sub messaged directly by a person owes nothing and does not defer the report', async (t) => {
+  const s = session(t);
+  holdWorker(s);
+  const { middle, sub } = await nested(t, s);
+  hold(s, sub.id);
+  await send(sub.id, 'direct');
+  await held(s, sub.id);
+  assert.equal(s.json(sub.id, 'status').owesReport, undefined);
+
+  await send(middle.id, 'middle start', { id: s.id });
+  await idleOf(s, middle.id);
+  await s.idle();
+  const reports = fromWorker(s, s.id, middle.id);
+  assert.equal(reports.length, 1);
+  assert.equal(firstText(reports[0]), 'middle start');
+  assert.deepEqual(s.json(middle.id, 'status'), { state: 'idle' });
+
+  releaseHold(s, sub.id);
+  await idleOf(s, sub.id);
+  assert.equal(fromWorker(s, s.id, middle.id).length, 1);
+  assert.equal(
+    s
+      .messages(middle.id)
+      .filter((message) => message.role === 'user' && message.sender?.id === sub.id).length,
+    0,
+  );
+});
+
+test('a worker report queued after the last turn defers the middle report', async (t) => {
+  const { s, parent } = await parented(t);
+  s.env.SLOPQ_ID = s.id;
+  s.preload(`import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const { appendFileSync } = fs;
+let done = false;
+fs.appendFileSync = (path, data, ...rest) => {
+  appendFileSync(path, data, ...rest);
+  if (done || !String(path).includes(process.env.SLOPQ_ID + '/events.jsonl')) return;
+  if (!String(data).includes('"type":"run_end"')) return;
+  done = true;
+  const request = { text: 'late', sender: { id: 'sub', reason: 'stop' } };
+  fs.writeFileSync(path.replace('events.jsonl', 'inbox/0-report'), JSON.stringify(request));
+};
+syncBuiltinESMExports();`);
+  await send(s.id, 'task', { id: parent.id });
+  await s.idle();
+  await idleOf(s, parent.id);
+  assert.deepEqual(fromWorker(s, parent.id, s.id).map(firstText), ['[worker sub stop] late']);
+});
+
+test('a middle worker defers while its sub waits for its own worker', async (t) => {
+  const s = session(t);
+  holdWorker(s);
+  const { middle, sub } = await nested(t, s);
+  const leaf = await createSession({}, loadSession(sub.id));
+  hold(s, leaf.id);
+  await send(leaf.id, 'deep', { id: sub.id });
+  await held(s, leaf.id);
+  await send(sub.id, 'sub start', { id: middle.id });
+  await idleOf(s, sub.id);
+  await send(middle.id, 'middle start', { id: s.id });
+  await idleOf(s, middle.id);
+  assert.equal(fromWorker(s, s.id, middle.id).length, 0);
+
+  releaseHold(s, leaf.id);
+  for (const id of [leaf.id, sub.id, middle.id, s.id]) await idleOf(s, id);
+  assert.deepEqual(fromWorker(s, s.id, middle.id).map(firstText), [
+    `[worker ${sub.id} stop] [worker ${leaf.id} stop] deep`,
+  ]);
+});
+
+test('a malformed inbox request does not replace the worker error report', async (t) => {
+  const { s, parent } = await parented(t);
+  writeFileSync(s.path('inbox/0-bad'), JSON.stringify({ text: 42 }));
+  await send(s.id, 'task', { id: parent.id });
+  await until(() => s.unlocked(s.id));
+  assert.deepEqual(s.status(), { state: 'error', message: 'Expected prompt text' });
+  await errorOf(s, s.id);
+  await idleOf(s, parent.id);
+  const errors = s.events().filter((event) => event.type === 'error');
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0]?.type === 'error' && errors[0].message, 'Expected prompt text');
+  const reports = fromWorker(s, parent.id, s.id);
+  assert.equal(reports.length, 1);
+  assert.deepEqual(reports[0]?.role === 'user' && reports[0].sender, {
+    id: s.id,
+    reason: 'error',
+  });
+  assert.equal(firstText(reports[0]), 'Expected prompt text');
 });

@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import {
   closeSync,
   existsSync,
   mkdirSync,
   openSync,
+  readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -19,6 +21,8 @@ import { slopq } from '@slopq/cli';
 import { createSession, sessionConfig } from '../packages/cli/src/session.ts';
 import { attached } from './support/attach-helpers.ts';
 import { bin, home, localHome, scriptSync, until, writeAgent, writeSkill } from './support/home.ts';
+import { installExtensionPackages } from './support/packages.ts';
+import { call } from './support/tool-helpers.ts';
 
 const pi = import.meta.resolve('@earendil-works/pi-ai');
 
@@ -162,6 +166,99 @@ test('new prints only the session id in the shell', (t) => {
   const id = output.trim();
   assert.equal(output, `${id}\n`);
   assert.ok(existsSync(h.path(id, 'meta.json')));
+});
+
+test('new --parent uses the shell directory and parent model; bad parent flags write nothing', (t) => {
+  const h = home(t);
+  h.fake();
+  const parentCwd = join(h.env.HOME, 'parent');
+  const shellCwd = join(h.env.HOME, 'shell');
+  mkdirSync(parentCwd);
+  mkdirSync(shellCwd);
+  const parent = h
+    .ok(['new', '--agent', 'worker', '--model', 'faux/faux-2', '--cwd', parentCwd])
+    .trim();
+  const other = h.ok(['new', '--model', 'faux/faux-1', '--cwd', parentCwd]).trim();
+  function sessions() {
+    return readdirSync(join(h.env.XDG_STATE_HOME, 'slopq/sessions')).sort();
+  }
+  const before = sessions();
+  assert.equal(
+    h.fail(['new', '--parent', '00000000-0000-0000-0000-000000000000', '--cwd', shellCwd]),
+    'slopq: Unknown session: 00000000-0000-0000-0000-000000000000\n',
+  );
+  assert.deepEqual(sessions(), before);
+  const created = spawnSync(process.execPath, [bin, 'new', '--parent', parent], {
+    env: h.env,
+    cwd: shellCwd,
+    encoding: 'utf8',
+  });
+  assert.equal(created.status, 0, created.stderr);
+  const child = created.stdout.trim();
+  const meta = h.json(child, 'meta');
+  assert.equal(meta.parentId, parent);
+  assert.equal(meta.cwd, realpathSync(shellCwd));
+  assert.equal(meta.model, 'faux/faux-2');
+  assert.equal(
+    h.fail(['send', child, 'task', '--parent', '00000000-0000-0000-0000-000000000000']),
+    'slopq: Unknown session: 00000000-0000-0000-0000-000000000000\n',
+  );
+  assert.equal(
+    h.fail(['send', other, 'task', '--parent', parent]),
+    `slopq: Not a worker of this session: ${other}\n`,
+  );
+  assert.deepEqual(h.pending(child), []);
+  assert.deepEqual(h.pending(other), []);
+  assert.equal(existsSync(h.path(child, 'lock')), false);
+  assert.equal(existsSync(h.path(other, 'lock')), false);
+});
+
+test('a bash-only session delegates with new --parent and send --parent and wakes on one report', async (t) => {
+  const h = home(t, { packages: false });
+  installExtensionPackages(h.env, ['bash']);
+  h.env.NODE_OPTIONS = `--import=${new URL('./support/tools-fixture.ts', import.meta.url).href}`;
+  h.env.NODE = process.execPath;
+  h.env.BIN = bin;
+  writeAgent(h.env.HOME, 'bash-only', '---\ntools: [bash]\n---\nDelegate.');
+  const parent = h.ok(['new', '--agent', 'bash-only', '--model', 'faux/faux-1']).trim();
+  const cwd = h.json(parent, 'meta').cwd;
+  const command = [
+    'echo $$ > shell-pid',
+    '"$NODE" "$BIN" new --parent "$SLOPQ_SESSION" > worker-id',
+    '"$NODE" "$BIN" send "$(cat worker-id)" --parent "$SLOPQ_SESSION" "assigned task"',
+  ].join('\n');
+  h.ok(['send', parent, call('bash', { command })]);
+  await until(() => h.messages(parent).some((message) => message.role === 'toolResult'));
+  const worker = readFileSync(join(cwd, 'worker-id'), 'utf8').trim();
+  assert.equal(h.json(worker, 'meta').parentId, parent);
+  await until(() => existsSync(join(cwd, 'ready')));
+  const shellPid = Number(readFileSync(join(cwd, 'shell-pid'), 'utf8'));
+  await until(() => !existsSync(`/proc/${shellPid}`));
+  const status = h.json(worker, 'status');
+  assert.equal(status.state, 'running');
+  const pid = status.state === 'running' ? status.pid : 0;
+  try {
+    process.kill(-shellPid, 'SIGKILL');
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'ESRCH')) throw error;
+  }
+  assert.ok(pid > 0 && existsSync(`/proc/${pid}`));
+  writeFileSync(join(cwd, 'release'), '');
+  await until(() =>
+    h
+      .messages(parent)
+      .some((message) => message.role === 'user' && message.sender?.reason === 'stop'),
+  );
+  await h.idle(parent);
+  await h.idle(worker);
+  const reports = h
+    .messages(parent)
+    .filter((message) => message.role === 'user' && message.sender?.id === worker);
+  assert.equal(reports.length, 1);
+  assert.deepEqual(reports[0]?.role === 'user' && reports[0].sender, {
+    id: worker,
+    reason: 'stop',
+  });
 });
 
 test('prompt prints the composed prompt without a model or session', async (t) => {
@@ -358,7 +455,13 @@ test('commands exit quietly when the stdout reader closes the pipe', async (t) =
   const event = { seq: 1, type: 'run_start', runId: 'epipe-run' };
   writeFileSync(h.path(id, 'messages.jsonl'), `${JSON.stringify(message)}\n`);
   writeFileSync(h.path(id, 'events.jsonl'), `${JSON.stringify(event)}\n`);
-  for (const args of [['--help'], ['ls'], ['messages', id], ['events', id]]) {
+  for (const args of [
+    ['--help'],
+    ['ls'],
+    ['messages', id],
+    ['messages', id, '--text'],
+    ['events', id],
+  ]) {
     const result = await closedStdout(h, args);
     assert.equal(result.signal, null, args.join(' '));
     assert.equal(result.code, 0, `${args.join(' ')}: ${result.stderr}`);

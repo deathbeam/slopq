@@ -284,9 +284,13 @@ export function parseInboxRequest(value: unknown): InboxRequest {
   };
 }
 
+export function reportLabel(sender: Sender) {
+  return `[worker ${sender.id} ${sender.reason}]`;
+}
+
 export function modelText(text: string, sender?: Sender) {
   if (sender?.reason === undefined) return text;
-  const prefix = `[worker ${sender.id} ${sender.reason}]`;
+  const prefix = reportLabel(sender);
   return text ? `${prefix} ${text}` : prefix;
 }
 
@@ -355,12 +359,16 @@ export function sessionDir(id: string) {
   return join(sessionsDir(), id);
 }
 
-export function writeJsonAtomic(dir: string, name: string, value: unknown) {
-  const data = JSON.stringify(value);
-  if (data === undefined) throw new Error('Expected a JSON value');
+export function writeFileAtomic(dir: string, name: string, data: string | Uint8Array) {
   const tmp = join(dir, `.${randomUUID()}`);
   writeFileSync(tmp, data, { mode: 0o600 });
   renameSync(tmp, join(dir, name));
+}
+
+export function writeJsonAtomic(dir: string, name: string, value: unknown) {
+  const data = JSON.stringify(value);
+  if (data === undefined) throw new Error('Expected a JSON value');
+  writeFileAtomic(dir, name, data);
 }
 
 export function normalizeTitle(title: unknown) {
@@ -463,7 +471,11 @@ export async function createSession(
   const id = randomUUID();
   if (parent) {
     const workers = join(sessionDir(parent.id), 'workers');
-    if (!existsSync(workers)) mkdirSync(workers, { mode: 0o700 });
+    try {
+      mkdirSync(workers, { mode: 0o700 });
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error;
+    }
     symlinkSync(`../../${id}`, join(workers, id));
   }
   const index = join(stateDir(), 'by-cwd', cwdKey(config.cwd));

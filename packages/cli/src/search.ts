@@ -5,24 +5,31 @@ import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { isMissing } from './config.ts';
 import { readBatches } from './log.ts';
 import { type ListSessionsOptions, listSessions } from './runner.ts';
-import { type SessionMessage, type SessionSummary, sessionDir } from './session.ts';
+import { type Sender, type SessionMessage, type SessionSummary, sessionDir } from './session.ts';
 import { oneLine, sanitizeText } from './text.ts';
 
 const rank: Record<SearchMatch, number> = { folder: 0, title: 0, user: 1, answer: 2 };
 const toolResultPrefix = Buffer.from('{"role":"toolResult"');
 
-/** Where `slopq.search` matched a session, in ranking order: folder or title, then user messages, then answers. `title` is the session title, or the first prompt when untitled. */
+/** Why a session matched, best first; folder and title rank equally. `user` is a message from a person, `answer` an assistant message or one with a `sender`. `title` falls back to the first prompt. */
 export type SearchMatch = 'folder' | 'title' | 'user' | 'answer';
 
+/** One matching message shown under a `slopq.search` result. `role` and `sender` feed the speaker label. */
+export interface SearchMessageMatch {
+  role: 'user' | 'assistant';
+  sender?: Sender;
+  excerpt: string;
+}
+
 /**
- * One session matched by `slopq.search`, with the same fields as an `slopq ls` row. Results are ranked by
- * `match`: folder or title (the session title, or the first prompt when untitled), then user messages, then
- * answers (including messages with a `sender`); newer `activity` first within a group. `excerpt` is a
- * cleaned single-line snippet around the match in the highest-ranked matching group.
+ * An `slopq ls` row with its matches, sorted by `match`, then newest `activity`. `excerpt` is a one-line snippet of the best match.
+ * `matches` has up to three messages, user messages first, then newest. `total` counts all matching messages.
  */
 export interface SearchResult extends SessionSummary {
   match: SearchMatch;
   excerpt: string;
+  matches: SearchMessageMatch[];
+  total: number;
 }
 
 function escape(value: string) {
@@ -42,8 +49,9 @@ function excerpt(text: string, regex: RegExp) {
 }
 
 async function searchMessages(id: string, regex: RegExp, raw: RegExp, signal?: AbortSignal) {
-  let user: string | undefined;
-  let answer: string | undefined;
+  const user: SearchMessageMatch[] = [];
+  const answer: SearchMessageMatch[] = [];
+  let total = 0;
   try {
     for await (const { data } of readBatches(join(sessionDir(id), 'messages.jsonl'), { signal })) {
       for (let start = 0; start < data.length;) {
@@ -62,8 +70,16 @@ async function searchMessages(id: string, regex: RegExp, raw: RegExp, signal?: A
           if (message.role !== 'user' && message.role !== 'assistant') continue;
           const snippet = excerpt(contentText(message.content), regex);
           if (snippet === undefined) continue;
-          if (message.role === 'assistant' || message.sender !== undefined) answer = snippet;
-          else user = snippet;
+          const sender = message.role === 'user' ? message.sender : undefined;
+          const match: SearchMessageMatch = {
+            role: message.role,
+            ...(sender === undefined ? {} : { sender }),
+            excerpt: snippet,
+          };
+          const bucket = message.role === 'assistant' || sender !== undefined ? answer : user;
+          bucket.push(match);
+          if (bucket.length > 3) bucket.shift();
+          total += 1;
         } catch {
           continue;
         }
@@ -73,7 +89,11 @@ async function searchMessages(id: string, regex: RegExp, raw: RegExp, signal?: A
   } catch (error) {
     if (!isMissing(error)) throw error;
   }
-  return { user, answer };
+  return {
+    matches: [...user.toReversed(), ...answer.toReversed()].slice(0, 3),
+    total,
+    hasUser: user.length > 0,
+  };
 }
 
 export async function searchSessions(
@@ -93,14 +113,17 @@ export async function searchSessions(
     const folder = excerpt(summary.cwd, regex);
     const title =
       folder === undefined ? excerpt(summary.title ?? summary.prompt, regex) : undefined;
+    const found = await searchMessages(summary.id, regex, raw, options.signal);
+    const base = { ...summary, matches: found.matches, total: found.total };
     let result: SearchResult | undefined;
-    if (folder !== undefined) result = { ...summary, match: 'folder', excerpt: folder };
-    else if (title !== undefined) result = { ...summary, match: 'title', excerpt: title };
-    else {
-      const { user, answer } = await searchMessages(summary.id, regex, raw, options.signal);
-      if (user !== undefined) result = { ...summary, match: 'user', excerpt: user };
-      else if (answer !== undefined) result = { ...summary, match: 'answer', excerpt: answer };
-    }
+    if (folder !== undefined) result = { ...base, match: 'folder', excerpt: folder };
+    else if (title !== undefined) result = { ...base, match: 'title', excerpt: title };
+    else if (found.matches.length)
+      result = {
+        ...base,
+        match: found.hasUser ? 'user' : 'answer',
+        excerpt: found.matches[0].excerpt,
+      };
     if (result) results.push(result);
   }
   return results.sort(

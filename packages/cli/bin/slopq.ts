@@ -3,10 +3,11 @@ import { join } from 'node:path';
 import { text as readText } from 'node:stream/consumers';
 import { pipeline } from 'node:stream/promises';
 
+import { contentText } from '@earendil-works/pi-ai/utils/text';
 import { type LoginOptions, slopq } from '@slopq/cli';
 import { Argument, Command, CommanderError, Option } from 'commander';
 
-import type { ListSessionsOptions, PromptOptions } from '../src/api.ts';
+import type { ListSessionsOptions, NewOptions, PromptOptions, SearchResult } from '../src/api.ts';
 import {
   agentOption,
   cwdOption,
@@ -25,18 +26,21 @@ import {
   getRuntime,
   type RegisteredCommand,
 } from '../src/extensions.ts';
-import { readBatches, withoutImageData } from '../src/log.ts';
+import { parseRecords, readBatches, withoutImageData } from '../src/log.ts';
 import type { ProviderStatus } from '../src/models.ts';
 import {
   compareSessions,
   type EditSessionOptions,
   loadSession,
-  type NewSessionOptions,
+  reportLabel,
+  type Sender,
+  type SessionMessage,
   type SessionSummary,
   sessionDir,
   sessionStates,
 } from '../src/session.ts';
-import { displayPath, sanitizeText, sessionSubject, table } from '../src/text.ts';
+import { displayPath, oneLine, sanitizeText, sessionSubject, table } from '../src/text.ts';
+import { shortenText } from '../src/transcript.ts';
 
 const activeStates = new Set(['running', 'pending', 'waiting']);
 const sessionColumns = ['id', 'agent', 'state', 'age', 'cwd', 'title'];
@@ -66,14 +70,37 @@ function display(text: string, stream: NodeJS.WriteStream = process.stdout) {
   return stream.isTTY ? sanitizeText(text) : text;
 }
 
-async function printLog(id: string, name: 'events' | 'messages', watch: boolean) {
+function messageLabel(message: { role: 'user' | 'assistant'; sender?: Sender }) {
+  if (message.role === 'assistant') return '[assistant]';
+  if (!message.sender) return '[user]';
+  if (message.sender.reason === undefined) return '[parent]';
+  return reportLabel(message.sender);
+}
+
+function* messageText(data: Buffer) {
+  for (const message of parseRecords<SessionMessage>(data)) {
+    if (message.role !== 'user' && message.role !== 'assistant') continue;
+    const text = contentText(message.content);
+    // An interrupted worker reports without text.
+    if (!text && !(message.role === 'user' && message.sender?.reason)) continue;
+    yield `${messageLabel(message)}\n${text}\n\n`;
+  }
+}
+
+async function printLog(
+  id: string,
+  name: 'events' | 'messages',
+  watch: boolean,
+  format?: (data: Buffer) => Iterable<string>,
+) {
   const session = loadSession(id);
   const path = join(sessionDir(session.id), `${name}.jsonl`);
   const tty = process.stdout.isTTY;
   try {
     await pipeline(async function* ({ signal }: { signal?: AbortSignal } = {}) {
       for await (const { data } of readBatches(path, { watch, signal })) {
-        yield tty ? sanitizeText(data.toString()) : data;
+        if (format === undefined) yield tty ? sanitizeText(data.toString()) : data;
+        else for (const output of format(data)) yield tty ? sanitizeText(output) : output;
       }
     }, process.stdout);
   } catch (error) {
@@ -149,6 +176,34 @@ function sessionRows(sessions: readonly SessionSummary[]) {
   }
   for (const root of sort(children.get(undefined) ?? [])) walk(root, '', '');
   return table(sessionColumns, cells);
+}
+
+function searchGroups(results: readonly SearchResult[]) {
+  const lines: string[] = [];
+  for (const result of results) {
+    if (lines.length) lines.push('');
+    const [id, agent, state, age, cwd, title] = sessionFields(result);
+    const header = [id, agent, ...(state === 'idle' ? [] : [state]), age, cwd].join('  ');
+    lines.push(sanitizeText(oneLine(header)));
+    if (title) lines.push(title);
+    const rows = result.matches.length
+      ? result.matches.map(({ role, sender, excerpt }) => ({
+          label: sanitizeText(
+            messageLabel({
+              role,
+              sender: sender && { ...sender, id: sender.id.slice(0, 8) },
+            }),
+          ),
+          excerpt,
+        }))
+      : [{ label: `[${result.match}]`, excerpt: result.excerpt }];
+    const labelWidth = Math.max(...rows.map((row) => row.label.length));
+    for (const row of rows)
+      lines.push(`  ${row.label.padEnd(labelWidth + 2)}${shortenText(row.excerpt, 80)}`);
+    if (result.total > result.matches.length)
+      lines.push(`  +${result.total - result.matches.length} more`);
+  }
+  return lines;
 }
 
 async function watchSessions(
@@ -373,19 +428,29 @@ async function main() {
       .addOption(agentOption(session?.agent ?? 'default'))
       .addOption(modelOption())
       .addOption(cwdOption(context))
-      .addOption(new Option('--title <title>', 'name the session'))
-      .action(async (options: NewSessionOptions) => {
-        const inherited =
-          session && command.getOptionValueSource('agent') === 'default'
-            ? { model: session.model }
-            : {};
-        const id = await context.slopq.new({
-          ...inherited,
-          ...options,
-          ...(session ? { cwd: options.cwd ?? session.cwd } : {}),
-        });
-        context.open(id);
+      .addOption(new Option('--title <title>', 'name the session'));
+    if (session === undefined)
+      command.addOption(
+        withCompletion(
+          new Option(
+            '--parent <id>',
+            "create a worker of this parent; $SLOPQ_SESSION holds the current session ID in an agent's bash; inherits its model unless --model or the agent sets one",
+          ),
+          'any-session',
+        ),
+      );
+    command.action(async (options: NewOptions) => {
+      const inherited =
+        session && command.getOptionValueSource('agent') === 'default'
+          ? { model: session.model }
+          : {};
+      const id = await context.slopq.new({
+        ...inherited,
+        ...options,
+        cwd: options.cwd ?? session?.cwd ?? context.cwd,
       });
+      context.open(id);
+    });
   });
 
   withExamples(program.command('send'), [
@@ -398,9 +463,19 @@ async function main() {
     .argument('<id>', 'session ID')
     .argument('[text]', 'prompt text')
     .addOption(imageOption())
-    .action(async (id, text, options: { image?: string[] }) => {
+    .addOption(
+      withCompletion(
+        new Option(
+          '--parent <id>',
+          'send as this parent and request a report; the target must be its direct worker',
+        ),
+        'any-session',
+      ),
+    )
+    .action(async (id, text, options: { image?: string[]; parent?: string }) => {
       const requestId = await slopq.send(id, await promptText(text, true), {
         images: options.image,
+        parent: options.parent,
       });
       if (requestId) console.log(requestId);
     });
@@ -459,11 +534,13 @@ async function main() {
           text,
           await sessionFilters(context, { after, before, ...options }),
         );
-        for (const row of table(
-          searchColumns,
-          results.map((result) => [...sessionFields(result), result.excerpt]),
-        ))
-          context.print(row);
+        const rows = process.stdout.isTTY
+          ? searchGroups(results)
+          : table(
+              searchColumns,
+              results.map((result) => [...sessionFields(result), result.excerpt]),
+            );
+        for (const row of rows) context.print(row);
       },
     );
   });
@@ -498,13 +575,25 @@ async function main() {
       .action((id: string, options: EditSessionOptions) => context.slopq.edit(id, options));
   });
 
-  for (const name of ['messages', 'events'] as const)
-    program
-      .command(name)
-      .description(`Print ${name} as NDJSON`)
-      .argument('<id>', 'session ID')
-      .option('--watch', `watch for new ${name}`)
-      .action((id, options) => printLog(id, name, options.watch));
+  program
+    .command('messages')
+    .description('Print messages as NDJSON or plain text')
+    .argument('<id>', 'session ID')
+    .option('--watch', 'watch for new messages')
+    .option(
+      '--text',
+      'print only message text with speaker labels, without tool calls, tool results, thinking or images',
+    )
+    .action((id, options) =>
+      printLog(id, 'messages', options.watch, options.text ? messageText : undefined),
+    );
+
+  program
+    .command('events')
+    .description('Print events as NDJSON')
+    .argument('<id>', 'session ID')
+    .option('--watch', 'watch for new events')
+    .action((id, options) => printLog(id, 'events', options.watch));
 
   program
     .command('transcript')

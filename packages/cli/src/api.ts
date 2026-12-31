@@ -1,4 +1,4 @@
-import { type FSWatcher, statSync, truncateSync, watch } from 'node:fs';
+import { type FSWatcher, statSync, watch } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -52,6 +52,7 @@ import {
   type TranscriptUpdate,
   sessionConfig,
   sessionDir,
+  writeFileAtomic,
   writeJsonAtomic,
 } from './session.ts';
 
@@ -60,7 +61,7 @@ const statePollMs = 500;
 export type { ExtensionData };
 export type { ListSessionsOptions, SessionListUpdate };
 
-export interface RunOptions extends SessionOptions, SendOptions {
+export interface RunOptions extends SessionOptions, Pick<SendOptions, 'images'> {
   signal?: AbortSignal;
 }
 
@@ -72,11 +73,24 @@ export interface PromptOptions extends InventoryOptions {
   agent?: string;
 }
 
-export type { SearchMatch, SearchResult } from './search.ts';
+export type { SearchMatch, SearchMessageMatch, SearchResult } from './search.ts';
+
+export interface NewOptions extends NewSessionOptions {
+  /**
+   * Parent session ID; creates a direct worker of it and defaults `cwd` to the parent's directory.
+   * A scoped client rejects a different parent.
+   */
+  parent?: string;
+}
 
 export interface SendOptions {
   /** Image paths relative to the session cwd when scoped, else the process cwd, or image bytes. */
   images?: (string | Uint8Array)[];
+  /**
+   * Send as this parent session ID and request a report; the target must be its direct worker.
+   * A scoped client rejects a different parent.
+   */
+  parent?: string;
 }
 
 /** Options for `messages`, `events` and `transcript`. */
@@ -420,7 +434,7 @@ export async function clear(id: string, parentId?: string, signal?: AbortSignal)
       clearSessionData(session.id);
       await clearSessionTitle(session.id);
       const emit = createEventWriter(dir);
-      truncateSync(join(dir, 'messages.jsonl'));
+      writeFileAtomic(dir, 'messages.jsonl', '');
       removeLive(dir);
       emit({ type: 'clear' });
       writeJsonAtomic(dir, 'status.json', { state: 'idle' });
@@ -436,6 +450,14 @@ export function createSlopq(session?: SessionConfig | Session) {
     if (!parent) return;
     if (!('id' in parent) || !parent.id) throw new Error('Workers need a saved session');
     return parent;
+  }
+
+  function resolveParent(requested?: string): Session | undefined {
+    const scoped = persistentParent();
+    if (requested === undefined) return scoped;
+    if (scoped && requested !== scoped.id)
+      throw new Error(`Client is scoped to session ${scoped.id}`);
+    return scoped ?? loadSession(requested);
   }
 
   function resolveCwd({ cwd = parent?.cwd ?? process.cwd() }: InventoryOptions) {
@@ -527,8 +549,8 @@ export function createSlopq(session?: SessionConfig | Session) {
       const { registry } = await loadRuntime();
       return listProviders(registry, options);
     },
-    async new(options: NewSessionOptions = {}): Promise<string> {
-      return (await createSession(options, persistentParent())).id;
+    async new({ parent: requestedParent, ...options }: NewOptions = {}): Promise<string> {
+      return (await createSession(options, resolveParent(requestedParent))).id;
     },
     async search(
       text: string,
@@ -551,9 +573,9 @@ export function createSlopq(session?: SessionConfig | Session) {
     async send(
       id: string,
       text: string,
-      { images }: SendOptions = {},
+      { images, parent: requestedParent }: SendOptions = {},
     ): Promise<string | undefined> {
-      const parentId = persistentParent()?.id;
+      const parentId = resolveParent(requestedParent)?.id;
       requireDirectory(loadSession(id, parentId).cwd);
       return send(
         id,

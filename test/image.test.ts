@@ -30,7 +30,7 @@ function pngBytes(width: number, height: number) {
   return data;
 }
 
-function jpegBytes(width: number, height: number, metadata = 0) {
+function jpegBytes(width: number, height: number, metadata = 0, marker = 0xc0) {
   const app0 = Buffer.from([
     0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01,
     0x00, 0x00,
@@ -41,7 +41,7 @@ function jpegBytes(width: number, height: number, metadata = 0) {
     app1.writeUInt16BE(metadata, 2);
   }
   const sof = Buffer.alloc(13);
-  sof.set([0xff, 0xc0], 0);
+  sof.set([0xff, marker], 0);
   sof.writeUInt16BE(11, 2);
   sof[4] = 8;
   sof.writeUInt16BE(height, 5);
@@ -101,6 +101,12 @@ test('loadImage enforces the 2000 px limit for PNG, JPEG, GIF and all WebP varia
 test('loadImage reads JPEG dimensions after a long metadata segment', async () => {
   assert.equal((await loadImage(jpegBytes(2000, 2000, 60000))).type, 'image');
   await assert.rejects(loadImage(jpegBytes(2001, 2000, 60000)), /2001x2000px exceeds/);
+});
+
+test('loadImage enforces the 2000 px limit for progressive JPEG', async () => {
+  assert.equal((await loadImage(jpegBytes(2000, 2000, 0, 0xc2))).type, 'image');
+  await assert.rejects(loadImage(jpegBytes(2001, 1, 0, 0xc2)), /2001x1px exceeds/);
+  await assert.rejects(loadImage(jpegBytes(1, 2001, 0, 0xc2)), /1x2001px exceeds/);
 });
 
 test('loadImage accepts images with truncated or malformed headers', async () => {

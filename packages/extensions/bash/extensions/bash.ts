@@ -117,9 +117,16 @@ export default function register(api: ExtensionAPI) {
       const bash = readBashSettings();
       const [executable, args] = bashArgv(command, bash);
       const limit = resolveTimeout(bash, timeout);
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        ...nonInteractive,
+        SLOPQ_AGENT: ctx.session.agent,
+      };
+      if (ctx.session.id === undefined) delete env.SLOPQ_SESSION;
+      else env.SLOPQ_SESSION = ctx.session.id;
       const child = spawn(executable, args, {
         cwd: ctx.cwd,
-        env: { ...process.env, ...nonInteractive, SLOPQ_AGENT: ctx.session.agent },
+        env,
         detached: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });

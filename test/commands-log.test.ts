@@ -103,6 +103,106 @@ test('messages prints messages.jsonl byte for byte and keeps image data as a fil
   assert.ok(!output.includes(bytes.toString('base64')));
 });
 
+test('messages --text prints only user and assistant text, skipping tool results, images and empty messages', async (t) => {
+  const { ok, path } = home(t);
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const history = [
+    {
+      role: 'user',
+      content: [{ type: 'text', text: 'why did we drop the daemon?' }],
+      timestamp: 1,
+    },
+    {
+      role: 'assistant',
+      content: [
+        { type: 'thinking', thinking: 'hidden thought' },
+        { type: 'text', text: 'Because each session runs in its own process.' },
+        { type: 'toolCall', id: 'call-1', name: 'bash', arguments: { command: 'ls' } },
+      ],
+      timestamp: 2,
+    },
+    {
+      role: 'toolResult',
+      toolCallId: 'call-1',
+      toolName: 'bash',
+      content: [{ type: 'text', text: 'secret file list' }],
+      isError: false,
+      timestamp: 3,
+    },
+    {
+      role: 'user',
+      content: [{ type: 'image', data: 'aGVsbG8=', mimeType: 'image/png' }],
+      timestamp: 4,
+    },
+    {
+      role: 'assistant',
+      content: [{ type: 'thinking', thinking: 'only thinking' }],
+      timestamp: 5,
+    },
+    { role: 'user', content: 'plain string prompt', timestamp: 6 },
+    {
+      role: 'user',
+      content: [{ type: 'text', text: 'worker report' }],
+      sender: { id: 'worker-1', reason: 'stop' },
+      timestamp: 7,
+    },
+    {
+      role: 'user',
+      content: [{ type: 'text', text: 'parent task' }],
+      sender: { id: 'parent-1' },
+      timestamp: 8,
+    },
+    {
+      role: 'user',
+      content: [{ type: 'text', text: '' }],
+      sender: { id: 'worker-2', reason: 'aborted' },
+      timestamp: 9,
+    },
+  ];
+  writeFileSync(
+    path(id, 'messages.jsonl'),
+    history.map((message) => `${JSON.stringify(message)}\n`).join(''),
+  );
+  assert.equal(
+    ok(['messages', id, '--text']),
+    '[user]\nwhy did we drop the daemon?\n\n' +
+      '[assistant]\nBecause each session runs in its own process.\n\n' +
+      '[user]\nplain string prompt\n\n' +
+      '[worker worker-1 stop]\nworker report\n\n' +
+      '[parent]\nparent task\n\n' +
+      '[worker worker-2 aborted]\n\n\n',
+  );
+});
+
+test('messages --text --watch follows new message text and skips other messages', async (t) => {
+  const { env, ok, path } = home(t);
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const history = path(id, 'messages.jsonl');
+  const first = `${JSON.stringify({ role: 'user', content: [{ type: 'text', text: 'first' }], timestamp: 1 })}\n`;
+  writeFileSync(
+    history,
+    `${first}${JSON.stringify({
+      role: 'toolResult',
+      toolCallId: 'call-1',
+      toolName: 'bash',
+      content: [{ type: 'text', text: 'tool output' }],
+      isError: false,
+      timestamp: 2,
+    })}\n`,
+  );
+  const follower = viewer(t, env, 'messages', id, '--text', '--watch');
+  await until(() => follower.text() === '[user]\nfirst\n\n');
+  const next = `${JSON.stringify({
+    role: 'assistant',
+    content: [{ type: 'text', text: 'second' }],
+    timestamp: 3,
+  })}\n`;
+  appendFileSync(history, next);
+  await until(() => follower.text() === '[user]\nfirst\n\n[assistant]\nsecond\n\n');
+  assert.equal(ok(['messages', id, '--text']), '[user]\nfirst\n\n[assistant]\nsecond\n\n');
+  follower.child.kill();
+});
+
 test('transcript prints JSON updates, ends by default and watches with --watch', async (t) => {
   const { env, ok, path } = home(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
@@ -156,12 +256,12 @@ test('transcript prints JSON updates, ends by default and watches with --watch',
   watcher.child.kill();
 });
 
-test('messages --watch keeps reading after clear truncates the log', async (t) => {
+test('messages --watch keeps reading after clear replaces the log', async (t) => {
   const { env, ok, path } = home(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const history = path(id, 'messages.jsonl');
-  const old = `${JSON.stringify({ role: 'assistant', content: [{ type: 'text', text: 'old '.repeat(100) }], timestamp: 1 })}\n`;
-  const next = `${JSON.stringify({ role: 'user', content: [{ type: 'text', text: 'new' }], timestamp: 2 })}\n`;
+  const old = `${JSON.stringify({ role: 'assistant', content: [{ type: 'text', text: 'old' }], timestamp: 1 })}\n`;
+  const next = `${JSON.stringify({ role: 'user', content: [{ type: 'text', text: 'new '.repeat(200) }], timestamp: 2 })}\n`;
   writeFileSync(history, old);
   const follower = viewer(t, env, 'messages', id, '--watch');
   await until(() => follower.text() === old);
@@ -218,4 +318,21 @@ test('TTY log output strips control and bidi characters while pipes stay byte-fo
     const stdout = tty.stdout.replace(/\r/g, '');
     assert.equal(stdout, record.replace(raw, 'hello'));
   }
+  writeFileSync(
+    path(id, 'messages.jsonl'),
+    `${JSON.stringify({ role: 'user', content: [{ type: 'text', text: raw }], timestamp: 1 })}\n`,
+  );
+  assert.equal(ok(['messages', id, '--text']), `[user]\n${raw}\n\n`);
+  const textTty = scriptSync(
+    `exec "$NODE" "$BIN" messages ${id} --text`,
+    {
+      ...env,
+      NODE: process.execPath,
+      BIN: bin,
+    },
+    env.HOME,
+  );
+  if (textTty.error) throw textTty.error;
+  assert.equal(textTty.status, 0, textTty.stderr || textTty.stdout);
+  assert.equal(textTty.stdout.replace(/\r/g, ''), '[user]\nhello\n\n');
 });

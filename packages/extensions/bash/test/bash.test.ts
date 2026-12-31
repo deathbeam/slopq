@@ -765,6 +765,24 @@ function bash(command: string) {
   return call('bash', { command });
 }
 
+test('bash sets SLOPQ_SESSION to the saved session ID and removes an inherited value in one-off runs', async (t) => {
+  const { env, ok, idle } = toolHome(t);
+  env.SLOPQ_SESSION = 'inherited';
+  const id = ok(['new', '--agent', 'worker', '--model', 'faux/faux-1']).trim();
+  ok(['send', id, bash('printf %s "$SLOPQ_SESSION" > session-id.txt')]);
+  await idle(id);
+  assert.equal(readFileSync(join(env.HOME, 'session-id.txt'), 'utf8'), id);
+  ok([
+    'run',
+    '--agent',
+    'worker',
+    '--model',
+    'faux/faux-1',
+    bash('printf %s "$SLOPQ_SESSION" > oneoff-id.txt'),
+  ]);
+  assert.equal(readFileSync(join(env.HOME, 'oneoff-id.txt'), 'utf8'), '');
+});
+
 test('worker bash forwards the environment, disables prompts, caps output, respects cwd and surfaces errors', async (t) => {
   const { env, ok } = toolHome(t);
   env.CUSTOM = 'forwarded';

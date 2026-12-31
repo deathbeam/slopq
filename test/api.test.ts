@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
@@ -14,16 +21,22 @@ import { call, toolHome } from './support/tool-helpers.ts';
 import { assistantUsage, lines } from './support/transcript-fixture.ts';
 
 test('package and CLI share sessions, but only a scoped send requests a worker report', async (t) => {
-  const { env, fake, messages, ok, events } = localHome(t);
+  const { env, fake, messages, ok, events, pending } = localHome(t);
   fake();
   writeAgent(env.HOME, 'worker', '---\ntools: [bash, plan_get]\n---\nWork.');
   const id = ok(['new', '--model', 'faux/faux-1:high']).trim();
   const children = createSlopq(loadSession(id));
+  function sessions() {
+    return readdirSync(join(env.XDG_STATE_HOME, 'slopq/sessions')).sort();
+  }
+  const before = sessions();
+  await assert.rejects(children.new({ parent: 'spoof' }), /scoped/);
+  assert.deepEqual(sessions(), before);
   const child = await children.new({
     agent: 'worker',
+    parent: id,
     // @ts-expect-error JS callers cannot override the scoped parent.
     parentId: 'spoof',
-    parent: {},
     cwd: env.XDG_CONFIG_HOME,
   });
   const session = loadSession(child);
@@ -31,6 +44,8 @@ test('package and CLI share sessions, but only a scoped send requests a worker r
   assert.equal(session.cwd, env.XDG_CONFIG_HOME);
   assert.ok(!('dirs' in session));
   assert.equal(session.model, 'faux/faux-1:high');
+  await assert.rejects(children.send(child, 'task', { parent: 'spoof' }), /scoped/);
+  assert.deepEqual(pending(child), []);
   // @ts-expect-error Extra JS arguments cannot override the reporting destination.
   const request = await children.send(child, 'task', { parentId: 'spoof' });
   assert.ok(request);
@@ -55,11 +70,21 @@ test('package and CLI share sessions, but only a scoped send requests a worker r
   await assert.rejects(slopq.last(child), /No final answer/);
 });
 
+test('send with an explicit parent rejects blank text before writing', async (t) => {
+  const { env, path, pending } = localHome(t);
+  const parent = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
+  const child = await createSession({}, parent);
+  await assert.rejects(slopq.send(child.id, '   ', { parent: parent.id }), /Expected prompt text/);
+  await assert.rejects(createSlopq(parent).send(child.id, '   '), /Expected prompt text/);
+  assert.deepEqual(pending(child.id), []);
+  assert.equal(existsSync(path(child.id, 'lock')), false);
+});
+
 test('child scope checks every target before reading or writing; run has no persistent scope', async (t) => {
   const { env, path, pending, markUsed } = localHome(t);
   const id = await slopq.new({ cwd: env.HOME, model: 'faux/faux-2' });
   // @ts-expect-error JS callers cannot forge a child session.
-  const foreign = await slopq.new({ parentId: id, parent: loadSession(id), model: 'faux/faux-1' });
+  const foreign = await slopq.new({ parentId: id, model: 'faux/faux-1' });
   assert.equal(loadSession(foreign).parentId, undefined);
   assert.equal(loadSession(foreign).model, 'faux/faux-1');
   writeFileSync(path(foreign, 'messages.jsonl'), 'invalid prompt\n');

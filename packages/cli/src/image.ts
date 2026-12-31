@@ -3,7 +3,6 @@ import { open } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
 import type { ImageContent } from '@earendil-works/pi-ai';
-import { imageSize } from 'image-size';
 
 const maxBase64Size = 4.5 * 1024 * 1024;
 const maxImageSide = 2000;
@@ -48,16 +47,12 @@ function checkedHeader(data: Buffer, size: number, name: string): MimeType {
 
 async function checkedImage(data: Buffer, mimeType: MimeType, name: string): Promise<ImageContent> {
   const base64Data = data.toString('base64');
-  let dimensions: { width: number; height: number } | undefined;
-  try {
-    dimensions = imageSize(data);
-  } catch {
-    // Unreadable dimensions are accepted; see the shortcut below.
-  }
-  if (dimensions && (dimensions.width > maxImageSide || dimensions.height > maxImageSide))
+  const { getImageDimensions } = await import('@earendil-works/pi-tui');
+  const dimensions = getImageDimensions(base64Data, mimeType);
+  if (dimensions && (dimensions.widthPx > maxImageSide || dimensions.heightPx > maxImageSide))
     throw tooLarge(
       name,
-      `${dimensions.width}x${dimensions.height}px exceeds the ${maxImageSide}x${maxImageSide}px limit`,
+      `${dimensions.widthPx}x${dimensions.heightPx}px exceeds the ${maxImageSide}x${maxImageSide}px limit`,
     );
   return { type: 'image', data: base64Data, mimeType };
 }
