@@ -1,24 +1,42 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import fs, {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { contentText, fauxAssistantMessage } from '@earendil-works/pi-ai';
+import type { AgentEvent } from '@earendil-works/pi-agent-core';
+import {
+  contentText,
+  fauxAssistantMessage,
+  fauxToolCall,
+  type ImageContent,
+  type TranscriptContext,
+  type UserMessage,
+} from '@earendil-works/pi-ai';
 import { slopq } from '@slopq/cli';
 import { createTranscript } from '@slopq/cli/transcript';
 
 import { createSlopq } from '../packages/cli/src/api.ts';
-import { loadImage } from '../packages/cli/src/image.ts';
-import { loadSession, type SessionMessage } from '../packages/cli/src/session.ts';
+import { loadImage, loadImages, saveImages } from '../packages/cli/src/image.ts';
+import { createSession, loadSession, type SessionMessage } from '../packages/cli/src/session.ts';
+import { freshAgent } from './support/agent.ts';
 import { faux } from './support/faux.ts';
-import { holdRunnerLock, localHome, until } from './support/home.ts';
+import { freshRuntime, holdRunnerLock, localHome, until } from './support/home.ts';
 import { readMessages } from './support/logs.ts';
 
 const png =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEX/AAAZ4gk3AAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==';
-
-const imageName = `${createHash('sha256').update(Buffer.from(png, 'base64')).digest('hex')}.png`;
 
 function pngBytes(width: number, height: number) {
   const data = Buffer.alloc(33);
@@ -378,4 +396,323 @@ test('scoped send resolves image paths from the session cwd', async (t) => {
     { type: 'image', data: null, mimeType: 'image/png', file: imageName },
   ]);
   release();
+});
+
+const image: ImageContent = {
+  type: 'image',
+  data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEX/AAAZ4gk3AAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==',
+  mimeType: 'image/png',
+};
+
+const imageName = `${createHash('sha256').update(Buffer.from(image.data, 'base64')).digest('hex')}.png`;
+
+function imagesDir(h: ReturnType<typeof localHome>) {
+  return join(h.env.XDG_STATE_HOME, 'slopq/images');
+}
+
+async function attach(session: Parameters<typeof freshAgent>[0], attached: ImageContent) {
+  faux.setResponses([fauxAssistantMessage('done')]);
+  const agent = await freshAgent(session);
+  await agent.prompt('inspect', [attached]);
+  return agent;
+}
+
+function firstUser(context: TranscriptContext) {
+  const message = context.messages.find((message) => message.role === 'user');
+  assert.ok(message?.role === 'user');
+  return message;
+}
+
+test('saved images are deduplicated and restored byte-identically for models and clients', async (t) => {
+  const h = localHome(t);
+  const first = await createSession(
+    { model: 'faux/faux-1', cwd: h.env.HOME },
+    undefined,
+    await freshRuntime(),
+  );
+  const original = structuredClone(image);
+  const events: AgentEvent[] = [];
+  faux.setResponses([fauxAssistantMessage('done')]);
+  const agent = await freshAgent(first, (event) => {
+    events.push(structuredClone(event));
+  });
+  await agent.prompt('inspect', [image]);
+
+  assert.deepEqual(image, original);
+  const event = events.find(
+    (event) => event.type === 'message_end' && event.message.role === 'user',
+  );
+  assert.ok(event?.type === 'message_end' && event.message.role === 'user');
+  assert.deepEqual(event.message.content, [{ type: 'text', text: 'inspect' }, original]);
+  const originalUser = agent.state.messages.find((message) => message.role === 'user');
+  assert.ok(originalUser?.role === 'user');
+  assert.deepEqual(originalUser.content, event.message.content);
+
+  const raw = h.messages(first.id)[0];
+  assert.ok(raw.role === 'user');
+  assert.deepEqual(raw.content, [
+    { type: 'text', text: 'inspect' },
+    { type: 'image', data: null, mimeType: image.mimeType, file: imageName },
+  ]);
+  assert.ok(!readFileSync(h.path(first.id, 'messages.jsonl'), 'utf8').includes(image.data));
+  const dir = imagesDir(h);
+  const file = join(dir, imageName);
+  assert.deepEqual(readdirSync(dir), [imageName]);
+  assert.equal(readFileSync(file).toString('base64'), image.data);
+  assert.equal(statSync(dir).mode & 0o777, 0o700);
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+
+  const restored = await readMessages(slopq, first.id);
+  assert.deepEqual(restored[0].content, [{ type: 'text', text: 'inspect' }, original]);
+
+  const requests: TranscriptContext[] = [];
+  faux.setResponses([
+    (context) => {
+      requests.push(structuredClone(context));
+      return fauxAssistantMessage('next');
+    },
+  ]);
+  await (await freshAgent(loadSession(first.id))).prompt('again');
+  assert.deepEqual(firstUser(requests[0]).content, [{ type: 'text', text: 'inspect' }, original]);
+  assert.equal(JSON.stringify(firstUser(requests[0])), JSON.stringify(originalUser));
+
+  const inode = statSync(file).ino;
+  const old = new Date(Date.now() - 10000);
+  utimesSync(file, old, old);
+  const second = await createSession(
+    { model: 'faux/faux-1', cwd: h.env.HOME },
+    undefined,
+    await freshRuntime(),
+  );
+  await attach(second, image);
+  assert.deepEqual(readdirSync(dir), [imageName]);
+  assert.notEqual(statSync(file).ino, inode);
+  assert.ok(statSync(file).mtimeMs > old.getTime());
+});
+
+test('a deleted image leaves a note and the session still runs', async (t) => {
+  const h = localHome(t);
+  const session = await createSession(
+    { model: 'faux/faux-1', cwd: h.env.HOME },
+    undefined,
+    await freshRuntime(),
+  );
+  await attach(session, image);
+  rmSync(join(imagesDir(h), imageName));
+
+  const requests: TranscriptContext[] = [];
+  faux.setResponses([
+    (context) => {
+      requests.push(structuredClone(context));
+      return fauxAssistantMessage('after deletion');
+    },
+  ]);
+  const agent = await freshAgent(loadSession(session.id));
+  await agent.prompt('continue');
+  const note = { type: 'text', text: '[image no longer available]' };
+  assert.deepEqual(firstUser(requests[0]).content, [{ type: 'text', text: 'inspect' }, note]);
+  const restored = await readMessages(slopq, session.id);
+  assert.deepEqual(restored[0].content, [{ type: 'text', text: 'inspect' }, note]);
+});
+
+test('old inline images load unchanged without creating the image directory', async (t) => {
+  const h = localHome(t);
+  const session = await createSession(
+    { model: 'faux/faux-1', cwd: h.env.HOME },
+    undefined,
+    await freshRuntime(),
+  );
+  const message: UserMessage = {
+    role: 'user',
+    content: [{ type: 'text', text: 'old' }, image],
+    timestamp: 1,
+  };
+  appendFileSync(h.path(session.id, 'messages.jsonl'), `${JSON.stringify(message)}\n`);
+  const agent = await freshAgent(loadSession(session.id));
+  assert.deepEqual(
+    agent.state.messages.filter((message) => message.role !== 'system'),
+    [message],
+  );
+  assert.deepEqual(await readMessages(slopq, session.id), [message]);
+  assert.equal(existsSync(imagesDir(h)), false);
+});
+
+test('unsupported MIME types and non-canonical base64 stay inline', async (t) => {
+  const h = localHome(t);
+  const session = await createSession(
+    { model: 'faux/faux-1', cwd: h.env.HOME },
+    undefined,
+    await freshRuntime(),
+  );
+  const unsupported = { ...image, mimeType: 'image/avif' };
+  const nonCanonical = { ...image, data: image.data.slice(0, -1) };
+  faux.setResponses([fauxAssistantMessage('done')]);
+  const agent = await freshAgent(session);
+  await agent.prompt('inspect', [unsupported, nonCanonical]);
+  const expected = [{ type: 'text', text: 'inspect' }, unsupported, nonCanonical];
+  assert.deepEqual(
+    agent.state.messages.find((message) => message.role === 'user')?.content,
+    expected,
+  );
+  assert.deepEqual(h.messages(session.id)[0].content, expected);
+  assert.deepEqual((await readMessages(slopq, session.id))[0].content, expected);
+  assert.equal(existsSync(imagesDir(h)), false);
+});
+
+test('slopq run with a tool image writes no image files', async (t) => {
+  const h = localHome(t);
+  writeFileSync(join(h.agentDir, 'imager.md'), '---\ntools: [imager]\n---\nTest');
+  h.extension(
+    'imager.mjs',
+    `export default api => api.registerTool({
+      name: 'imager', description: 'Return an image',
+      parameters: { type: 'object', properties: {} },
+      execute: () => ({ content: [${JSON.stringify(image)}] }),
+    })`,
+  );
+  faux.setResponses([
+    fauxAssistantMessage(fauxToolCall('imager', {}), { stopReason: 'toolUse' }),
+    fauxAssistantMessage('done'),
+  ]);
+  assert.equal(
+    await slopq.run('inspect', { agent: 'imager', model: 'faux/faux-1', cwd: h.env.HOME }),
+    'done',
+  );
+  assert.equal(existsSync(imagesDir(h)), false);
+});
+
+test('client reads reject unsafe names and surface image read errors', async (t) => {
+  const h = localHome(t);
+  const session = await createSession(
+    { model: 'faux/faux-1', cwd: h.env.HOME },
+    undefined,
+    await freshRuntime(),
+  );
+  const history = h.path(session.id, 'messages.jsonl');
+  function reference(file: string) {
+    const message = {
+      role: 'user',
+      content: [{ type: 'image', data: null, mimeType: image.mimeType, file }],
+      timestamp: 1,
+    };
+    writeFileSync(history, `${JSON.stringify(message)}\n`);
+  }
+
+  reference('../outside.png');
+  await assert.rejects(readMessages(slopq, session.id), /Invalid image file name/);
+  reference(imageName);
+  mkdirSync(join(imagesDir(h), imageName), { recursive: true });
+  await assert.rejects(readMessages(slopq, session.id), { code: 'EISDIR' });
+});
+
+test('image storage failure keeps every message inline and resumable', async (t) => {
+  const h = localHome(t);
+  mkdirSync(join(h.env.XDG_STATE_HOME, 'slopq'), { recursive: true });
+  writeFileSync(imagesDir(h), 'regular file');
+  const session = await createSession(
+    { model: 'faux/faux-1', cwd: h.env.HOME },
+    undefined,
+    await freshRuntime(),
+  );
+  faux.setResponses([fauxAssistantMessage('first')]);
+  await (await freshAgent(session)).prompt('inspect', [image]);
+
+  const requests: TranscriptContext[] = [];
+  faux.setResponses([
+    (context) => {
+      requests.push(structuredClone(context));
+      return fauxAssistantMessage('second');
+    },
+  ]);
+  await (await freshAgent(loadSession(session.id))).prompt('again');
+
+  const saved = h.messages(session.id);
+  assert.deepEqual(
+    saved.map((message) => message.role),
+    ['user', 'assistant', 'user', 'assistant'],
+  );
+  assert.deepEqual(saved[0].content, [{ type: 'text', text: 'inspect' }, image]);
+  assert.deepEqual(firstUser(requests[0]).content, [{ type: 'text', text: 'inspect' }, image]);
+});
+
+for (const [name, block] of [
+  ['property order', { type: 'image', mimeType: image.mimeType, data: image.data }],
+  ['extra fields', { type: 'image', mimeType: image.mimeType, data: image.data, extra: 'keep' }],
+] as const) {
+  test(`image save and load preserve ${name}`, async (t) => {
+    localHome(t);
+    const message = { role: 'user', content: [block], timestamp: 1 } as UserMessage;
+    const before = JSON.stringify(message);
+    const saved = JSON.parse(JSON.stringify(saveImages(message)));
+    assert.equal(JSON.stringify(saveImages(saved)), JSON.stringify(saved));
+    assert.equal(JSON.stringify(loadImages(saved)), before);
+  });
+}
+
+for (const mimeType of ['constructor', '__proto__']) {
+  test(`MIME type ${mimeType} stays inline`, async (t) => {
+    const h = localHome(t);
+    const message: UserMessage = {
+      role: 'user',
+      content: [{ ...image, mimeType }],
+      timestamp: 1,
+    };
+    assert.equal(JSON.stringify(saveImages(message)), JSON.stringify(message));
+    assert.equal(existsSync(imagesDir(h)), false);
+  });
+}
+
+test('inline images with their own file field stay unchanged', async (t) => {
+  localHome(t);
+  const messages = [image.data, ''].map(
+    (data) =>
+      ({
+        role: 'user',
+        content: [{ type: 'image', mimeType: image.mimeType, data, file: imageName }],
+        timestamp: 1,
+      }) as unknown as UserMessage,
+  );
+  const before = messages.map((message) => JSON.stringify(message));
+  const after = messages.map((message) => {
+    const saved = saveImages(message);
+    assert.equal(JSON.stringify(saved), JSON.stringify(message));
+    return JSON.stringify(loadImages(JSON.parse(JSON.stringify(saved))));
+  });
+  assert.deepEqual(after, before);
+});
+
+test('empty image data stays inline without creating files', (t) => {
+  const h = localHome(t);
+  const message = {
+    role: 'user',
+    content: [{ type: 'image', mimeType: image.mimeType, data: '' }],
+    timestamp: 1,
+  } as UserMessage;
+  assert.equal(JSON.stringify(saveImages(message)), JSON.stringify(message));
+  assert.equal(existsSync(imagesDir(h)), false);
+});
+
+test('failed image writes remove the temp file and cleanup errors do not escape', (t) => {
+  const h = localHome(t);
+  const dir = join(imagesDir(h), imageName);
+  mkdirSync(dir, { recursive: true });
+  const message = {
+    role: 'user',
+    content: [{ ...image }],
+    timestamp: 1,
+  } as UserMessage;
+  assert.equal(JSON.stringify(saveImages(message)), JSON.stringify(message));
+  assert.deepEqual(readdirSync(imagesDir(h)), [imageName]);
+
+  const rm = t.mock.method(fs, 'rmSync', () => {
+    throw new Error('cleanup failed');
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.equal(JSON.stringify(saveImages(message)), JSON.stringify(message));
+    assert.equal(rm.mock.calls.length, 1);
+  } finally {
+    rm.mock.restore();
+    syncBuiltinESMExports();
+  }
 });

@@ -16,8 +16,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { createSlopq, rm } from '../packages/cli/src/api.ts';
-import { createSession, cwdKey, loadSession, sessionDir } from '../packages/cli/src/session.ts';
+import { createSlopq } from '../packages/cli/src/api.ts';
+import { createSession, cwdKey, loadSession, rm, sessionDir } from '../packages/cli/src/session.ts';
 import { bin, holdDirLock, holdRunnerLock, localHome, until, wrapFlock } from './support/home.ts';
 
 function newSession(h: ReturnType<typeof localHome>, parent?: string) {

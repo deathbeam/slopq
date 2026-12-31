@@ -31,7 +31,7 @@ import {
   getRuntime,
   type RegisteredCommand,
 } from '../src/extensions.ts';
-import { withoutImageData } from '../src/log.ts';
+import { withoutImageData } from '../src/image.ts';
 import type { ProviderStatus } from '../src/models.ts';
 import {
   compareSessions,

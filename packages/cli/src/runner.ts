@@ -4,13 +4,16 @@ import { once } from 'node:events';
 import {
   closeSync,
   existsSync,
+  type FSWatcher,
   openSync,
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   unlinkSync,
+  watch,
 } from 'node:fs';
-import { open, readdir, stat } from 'node:fs/promises';
+import { open, readdir, readFile, stat } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
@@ -20,8 +23,16 @@ import type { AssistantMessage, ImageContent } from '@earendil-works/pi-ai';
 import { contentText } from '@earendil-works/pi-ai/utils/text';
 
 import { isMissing, stateDir } from './config.ts';
+import { loadImages, saveImages } from './image.ts';
 import { type DirLockOptions, type Lock, withDirLock } from './lock.ts';
-import { createEventWriter, firstRecord, lastMessage, loadImages, saveImages } from './log.ts';
+import {
+  createEventWriter,
+  firstRecord,
+  lastMessage,
+  logPollMs,
+  parseRecords,
+  readBatches,
+} from './log.ts';
 import {
   compareSessions,
   cwdKey,
@@ -35,12 +46,15 @@ import {
   type Sender,
   type Session,
   type SessionDetails,
+  type SessionEvent,
   type SessionListUpdate,
+  type SessionMessage,
   type SessionState,
   type SessionStatus,
   type SessionSummary,
   sessionDir,
   type StoredAssistantMessage,
+  type TranscriptUpdate,
   sessionsDir,
   blockId,
   unknownSession,
@@ -52,6 +66,7 @@ const liveFile = 'live.json';
 const ownerGates = new Map<string, Promise<void>>();
 const watchPollMs = 1000;
 const cacheMtimeMarginMs = 2000;
+const statePollMs = 500;
 
 type StateReading = { state: SessionState; pending: boolean; owned: boolean };
 
@@ -666,7 +681,7 @@ async function sessionPrompt(dir: string, signal?: AbortSignal) {
   }
 }
 
-export function readLive(dir: string, { runId, pid }: { runId: string; pid: number }) {
+function readLive(dir: string, { runId, pid }: { runId: string; pid: number }) {
   try {
     const value = JSON.parse(readFileSync(join(dir, liveFile), 'utf8')) as {
       runId?: unknown;
@@ -681,6 +696,10 @@ export function readLive(dir: string, { runId, pid }: { runId: string; pid: numb
   } catch {
     return [];
   }
+}
+
+function samePrompts(left: readonly { id: string }[], right: readonly { id: string }[]) {
+  return left.length === right.length && left.every((value, index) => value.id === right[index].id);
 }
 
 export function removeLive(dir: string) {
@@ -1014,4 +1033,208 @@ export async function result(id: string, parentId?: string, signal?: AbortSignal
   const text = contentText(record?.content ?? []);
   if (!text.trim()) throw new Error('No final answer');
   return text;
+}
+
+export async function* readTranscript(
+  session: Session,
+  watching: boolean,
+  signal?: AbortSignal,
+): AsyncGenerator<TranscriptUpdate, void, void> {
+  const dir = sessionDir(session.id);
+  const controller = new AbortController();
+  const stopSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+  const eventsPath = join(dir, 'events.jsonl');
+  const messagesPath = join(dir, 'messages.jsonl');
+  let eventOffset = 0;
+  let messageOffset = 0;
+  let generation = 0;
+  let committed = new Set<string>();
+  let inbox = new Map<string, { text: string; sender?: Sender } | undefined>();
+  let state: SessionState | undefined;
+  let lastState: SessionState | undefined;
+  let queued: { id: string; text: string; sender?: Sender }[] = [];
+  let live: { id: string; text: string }[] = [];
+  let stateDue = 0;
+  let stateRead: Promise<void> | undefined;
+
+  function startStateRead() {
+    if (stopSignal.aborted || stateRead || Date.now() < stateDue) return;
+    stateDue = Date.now() + statePollMs;
+    const read = readSessionState(
+      session,
+      watching ? { nonblocking: true, signal: stopSignal } : { signal: stopSignal },
+    )
+      .then((next) => {
+        if (stateRead !== read) return;
+        if (next !== undefined) state = next;
+        else if (state === undefined) stateDue = Date.now() + logPollMs;
+      })
+      .catch(() => {
+        if (stateRead !== read || stopSignal.aborted || state !== undefined) return;
+        try {
+          state = readStatus(dir).state;
+        } catch {
+          state = 'error';
+        }
+      })
+      .finally(() => {
+        if (stateRead === read) stateRead = undefined;
+        wake?.();
+      });
+    stateRead = read;
+  }
+
+  async function* drainEvents(): AsyncGenerator<TranscriptUpdate, void, void> {
+    if (statSync(eventsPath).size === eventOffset) return;
+    for await (const { data, offset } of readBatches(eventsPath, {
+      offset: eventOffset,
+      signal: stopSignal,
+    })) {
+      for (const event of parseRecords<SessionEvent>(data)) {
+        if (event.type === 'clear' || event.type === 'run_start') {
+          state = stateRead = undefined;
+          stateDue = 0;
+          if (event.type === 'clear') {
+            generation++;
+            messageOffset = 0;
+            committed = new Set();
+          }
+        }
+        yield { type: 'event', event };
+      }
+      eventOffset = offset;
+    }
+  }
+
+  async function* drainMessages(): AsyncGenerator<TranscriptUpdate, void, void> {
+    if (statSync(messagesPath).size === messageOffset) return;
+    const current = generation;
+    for await (const { data, offset } of readBatches(messagesPath, {
+      offset: messageOffset,
+      signal: stopSignal,
+    })) {
+      yield* drainEvents();
+      // A clear during the event drain may have replaced the bytes under our cursor.
+      if (current !== generation) return;
+      for (const message of parseRecords<SessionMessage>(data)) {
+        if (stopSignal.aborted) return;
+        if (message.role === 'user' && typeof message.requestId === 'string')
+          committed.add(message.requestId);
+        yield { type: 'message', message: loadImages(message) };
+      }
+      messageOffset = offset;
+    }
+  }
+
+  async function readPrompts() {
+    const ids = (await readdir(join(dir, 'inbox'))).sort();
+    const cache = new Map<string, { text: string; sender?: Sender } | undefined>();
+    // Publications are immutable until unlink, so each ID needs only one read.
+    for (const id of ids) {
+      if (inbox.has(id)) {
+        cache.set(id, inbox.get(id));
+        continue;
+      }
+      try {
+        const path = join(dir, 'inbox', id);
+        const { text, sender } = parseInboxRequest(
+          JSON.parse(await readFile(path, { encoding: 'utf8', signal: stopSignal })),
+        );
+        cache.set(id, sender ? { text, sender } : { text });
+      } catch {
+        if (stopSignal.aborted) break;
+        // A handoff can unlink a request between readdir and readFile.
+      }
+    }
+    inbox = cache;
+    if (stopSignal.aborted) return [];
+    return ids.flatMap((id) => {
+      const prompt = inbox.get(id);
+      return committed.has(id) || prompt === undefined ? [] : [{ id, ...prompt }];
+    });
+  }
+
+  let changed = false;
+  let wake: (() => void) | undefined;
+  const watchers: FSWatcher[] = [];
+  function closeWatchers() {
+    for (const watcher of watchers.splice(0)) watcher.close();
+    wake?.();
+  }
+  function wakeLoop() {
+    if (changed) return;
+    changed = true;
+    wake?.();
+  }
+  stopSignal.addEventListener('abort', closeWatchers, { once: true });
+  async function waitWake(due?: number) {
+    await new Promise<void>((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      wake = () => {
+        if (timer !== undefined) clearTimeout(timer);
+        resolve();
+      };
+      if (due !== undefined) timer = setTimeout(wake, due);
+    });
+  }
+  async function pause() {
+    // File events only wake the loop; with none, still poll state when it is due, at least logPollMs apart.
+    const started = Date.now();
+    while (!stopSignal.aborted && watchers.length) {
+      if (state !== undefined && state !== lastState) return;
+      const waiting = !changed;
+      if (waiting && stateRead) {
+        await waitWake();
+        continue;
+      }
+      const due = Math.max(started + logPollMs, waiting ? stateDue : 0) - Date.now();
+      if (due <= 0) return;
+      await waitWake(due);
+    }
+    if (!watchers.length && !stopSignal.aborted)
+      await sleep(logPollMs, undefined, { signal: stopSignal }).catch(() => {});
+  }
+  if (watching && !stopSignal.aborted)
+    for (const path of [dir, join(dir, 'inbox')]) {
+      try {
+        watchers.push(watch(path, wakeLoop).on('error', closeWatchers));
+      } catch {
+        closeWatchers();
+        break;
+      }
+    }
+  try {
+    while (!stopSignal.aborted) {
+      const passGeneration = generation;
+      changed = false;
+      yield* drainEvents();
+      yield* drainMessages();
+      const prompts = await readPrompts();
+      if (!samePrompts(prompts, queued)) {
+        queued = prompts;
+        yield { type: 'queued', prompts };
+      }
+      const status = readStatus(dir);
+      const nextLive = status.state === 'running' ? readLive(dir, status) : [];
+      if (JSON.stringify(nextLive) !== JSON.stringify(live)) {
+        live = nextLive;
+        yield { type: 'live', blocks: live };
+      }
+      yield* drainEvents();
+      if (generation !== passGeneration) continue;
+      startStateRead();
+      if (!watching) await stateRead;
+      if (state !== undefined && state !== lastState) {
+        lastState = state;
+        yield { type: 'state', state };
+      }
+      if (!watching) return;
+      await pause();
+    }
+  } catch (error) {
+    if (!isMissing(error)) throw error;
+  } finally {
+    controller.abort();
+    await stateRead;
+  }
 }

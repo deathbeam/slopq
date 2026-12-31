@@ -1,16 +1,38 @@
-import { constants } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  constants,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { open } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 import type { ImageContent } from '@earendil-works/pi-ai';
+
+import { isMissing, stateDir } from './config.ts';
+import type { SessionMessage, TranscriptUpdate } from './session.ts';
 
 const maxBase64Size = 4.5 * 1024 * 1024;
 const maxImageSide = 2000;
 const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
+const imageExtensions: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+};
+
+const imageNamePattern = /^[0-9a-f]{64}\.(?:png|jpg|gif|webp)$/;
+
 type MimeType = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
 
 export type LoadImageOptions = { name?: string; signal?: AbortSignal; cwd?: string };
+type ImageBlock = { type: 'image'; data: string | null; mimeType: string; file?: string };
 
 function base64Size(size: number) {
   return 4 * Math.ceil(size / 3);
@@ -57,6 +79,24 @@ async function checkedImage(data: Buffer, mimeType: MimeType, name: string): Pro
   return { type: 'image', data: base64Data, mimeType };
 }
 
+function imagePath(name: unknown) {
+  if (typeof name !== 'string' || !imageNamePattern.test(name))
+    throw new Error('Invalid image file name');
+  return join(stateDir(), 'images', name);
+}
+
+function updateImages<T extends SessionMessage>(
+  message: T,
+  update: (block: ImageBlock) => unknown,
+): T {
+  if (!Array.isArray(message.content) || !message.content.some((block) => block.type === 'image'))
+    return message;
+  const content = message.content.map((block) =>
+    block.type === 'image' ? update(block as ImageBlock) : block,
+  );
+  return { ...message, content } as T;
+}
+
 // shortcut: file completeness is not checked and unreadable dimensions are accepted, upgrade when providers reject such images.
 export async function loadImage(
   source: string | Uint8Array,
@@ -80,4 +120,70 @@ export async function loadImage(
   } finally {
     await handle.close();
   }
+}
+
+export function readStoredImage(name: string) {
+  const path = imagePath(name);
+  const extension = name.slice(name.indexOf('.') + 1);
+  const type = Object.keys(imageExtensions).find(
+    (mimeType) => imageExtensions[mimeType] === extension,
+  )!;
+  return { body: readFileSync(path), type };
+}
+
+export function saveImages<T extends SessionMessage>(
+  message: T,
+  { refresh = true }: { refresh?: boolean } = {},
+): T {
+  return updateImages(message, (block) => {
+    if (block.file !== undefined || typeof block.data !== 'string' || !block.data) return block;
+    let temporary: string | undefined;
+    try {
+      const extension = imageExtensions[block.mimeType];
+      if (!extension) return block;
+      const bytes = Buffer.from(block.data, 'base64');
+      if (bytes.toString('base64') !== block.data) return block;
+      const name = `${createHash('sha256').update(bytes).digest('hex')}.${extension}`;
+      const path = imagePath(name);
+      if (!refresh && existsSync(path)) return { ...block, data: null, file: name };
+      const dir = dirname(path);
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      temporary = join(dir, `.${randomUUID()}`);
+      writeFileSync(temporary, bytes, { mode: 0o600 });
+      renameSync(temporary, path);
+      temporary = undefined;
+      return { ...block, data: null, file: name };
+    } catch {
+      try {
+        if (temporary) rmSync(temporary, { force: true });
+      } catch {}
+      return block;
+    }
+  });
+}
+
+export function withoutImageData(update: TranscriptUpdate): TranscriptUpdate {
+  if (update.type !== 'message') return update;
+  const { message } = update;
+  if (!Array.isArray(message.content) || !message.content.some((block) => block.type === 'image'))
+    return update;
+  const saved = saveImages(message, { refresh: false });
+  const content = (saved.content as typeof message.content).map((block) =>
+    block.type === 'image' ? { ...block, data: null } : block,
+  );
+  return { ...update, message: { ...saved, content } } as TranscriptUpdate;
+}
+
+export function loadImages<T extends SessionMessage>(message: T): T {
+  return updateImages(message, (block) => {
+    if (block.data !== null || block.file === undefined) return block;
+    try {
+      const data = readFileSync(imagePath(block.file)).toString('base64');
+      const { file: _file, ...rest } = block;
+      return { ...rest, data };
+    } catch (error) {
+      if (!isMissing(error)) throw error;
+      return { type: 'text', text: '[image no longer available]' };
+    }
+  });
 }

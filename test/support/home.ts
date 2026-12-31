@@ -22,9 +22,9 @@ import { promisify } from 'node:util';
 
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 
+import { readMarkdown } from '../../packages/cli/src/agents.ts';
 import { createRuntime } from '../../packages/cli/src/extensions.ts';
 import { createEventWriter } from '../../packages/cli/src/log.ts';
-import { readMarkdown } from '../../packages/cli/src/project.ts';
 import type {
   SessionEvent,
   SessionMessage,

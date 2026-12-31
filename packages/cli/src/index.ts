@@ -27,8 +27,8 @@ export {
   withSignal,
 } from './commands.ts';
 
-export type { CommandCompletion, CompletionSuggestion, Commands } from './completion.ts';
-export { createCommands } from './completion.ts';
+export type { CommandCompletion, CompletionSuggestion, Commands } from './commands.ts';
+export { createCommands } from './commands.ts';
 
 export { isMissing, parseModel, readSettings, requireDirectory, resolvePath } from './config.ts';
 
@@ -44,10 +44,9 @@ export type {
 } from './extensions.ts';
 
 export { withFileLock } from './lock.ts';
-export { loadImage } from './image.ts';
-export { readStoredImage, withoutImageData } from './log.ts';
+export { loadImage, readStoredImage, withoutImageData } from './image.ts';
 
-export { agentsDir, type AgentInfo, findAgentFiles, projectDirs, readMarkdown } from './project.ts';
+export { agentsDir, type AgentInfo, findAgentFiles, projectDirs, readMarkdown } from './agents.ts';
 
 export type { AttemptEnd } from './retry.ts';
 export { attemptStream, streamWithRetry } from './retry.ts';

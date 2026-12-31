@@ -3,12 +3,13 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { open, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import type {
@@ -22,9 +23,9 @@ import type {
   UserMessage,
 } from '@earendil-works/pi-ai';
 
+import { readAgent } from './agents.ts';
 import { isMissing, parseModel, readModelsSetting, requireDirectory, stateDir } from './config.ts';
 import { withDirLock } from './lock.ts';
-import { readAgent } from './project.ts';
 
 const memory = new Map<string | undefined, Map<string, unknown>>();
 const dataKey = /^[\w-]+$/;
@@ -490,6 +491,60 @@ export async function createSession(
   writeJsonAtomic(tmp, 'status.json', { state: 'idle' });
   renameSync(tmp, sessionDir(id));
   return { ...config, id };
+}
+
+export async function rm(ids: string | readonly string[], parentId?: string): Promise<void> {
+  const requested = typeof ids === 'string' ? [ids] : [...ids];
+  if (!requested.length) throw new Error('Expected at least one session ID');
+  const pending = [...requested].sort().map((id) => loadSession(id, parentId));
+  const locked: Session[] = [];
+  async function lockNext(): Promise<void> {
+    const session = pending.shift();
+    if (!session) {
+      for (const item of locked.toReversed()) {
+        rmSync(join(stateDir(), 'by-cwd', cwdKey(item.cwd), item.id), {
+          recursive: true,
+          force: true,
+        });
+        if (item.parentId)
+          rmSync(join(sessionDir(item.parentId), 'workers', item.id), {
+            recursive: true,
+            force: true,
+          });
+        rmSync(sessionDir(item.id), { recursive: true, force: true });
+      }
+      return;
+    }
+    if (locked.some((item) => item.id === session.id)) return lockNext();
+    const dir = sessionDir(session.id);
+    await withDirLock(
+      dir,
+      async (lock) => {
+        const owner = await open(join(dir, 'lock'), 'a', 0o600);
+        try {
+          if (!(await lock(owner.fd, '-n')))
+            throw new Error(`Cannot remove session ${session.id}: session is busy`);
+          if (readdirSync(join(dir, 'inbox')).length && readStatus(dir).state === 'idle')
+            throw new Error(`Cannot remove session ${session.id}: inbox has queued messages`);
+          locked.push(session);
+          if (existsSync(join(dir, 'workers')))
+            for (const name of readdirSync(join(dir, 'workers'))) {
+              if (existsSync(join(sessionDir(name), 'meta.json')))
+                pending.push(loadSession(name, session.id));
+            }
+          await lockNext();
+        } finally {
+          await owner.close();
+        }
+      },
+      { signal: AbortSignal.timeout(1000) },
+    ).catch((error: unknown) => {
+      if (error instanceof Error && error.name === 'TimeoutError')
+        throw new Error(`Cannot remove session ${session.id}: session is busy`);
+      throw error;
+    });
+  }
+  await lockNext();
 }
 
 export function loadSession(id: string, parentId?: string): Session {

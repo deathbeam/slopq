@@ -22,9 +22,9 @@ import {
   withEnvironment,
 } from '../../../../test/support/home.ts';
 import { directTools, runTool } from '../../../../test/support/tool-helpers.ts';
+import { readAgent } from '../../../cli/src/agents.ts';
 import { createSlopq } from '../../../cli/src/api.ts';
 import '../../../../test/support/faux.ts';
-import { readAgent } from '../../../cli/src/project.ts';
 import { createSession, loadSession, sessionConfig } from '../../../cli/src/session.ts';
 
 const gitBin = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();

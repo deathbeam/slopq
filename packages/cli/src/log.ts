@@ -1,45 +1,22 @@
-import { createHash, randomUUID } from 'node:crypto';
 import {
   appendFileSync,
   closeSync,
-  existsSync,
   fstatSync,
-  mkdirSync,
   openSync,
   readFileSync,
   readSync,
-  renameSync,
-  rmSync,
   truncateSync,
-  writeFileSync,
 } from 'node:fs';
 import { open, stat } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { isMissing, stateDir } from './config.ts';
-import type { EventInput, SessionEvent, SessionMessage, TranscriptUpdate } from './session.ts';
+import { isMissing } from './config.ts';
+import type { EventInput, SessionEvent, SessionMessage } from './session.ts';
 
 export const logPollMs = 50;
 const blockSize = 64 * 1024;
 const firstRecordBlockSize = 4096;
-
-const imageExtensions: Record<string, string> = {
-  'image/png': 'png',
-  'image/jpeg': 'jpg',
-  'image/gif': 'gif',
-  'image/webp': 'webp',
-};
-
-const imageNamePattern = /^[0-9a-f]{64}\.(?:png|jpg|gif|webp)$/;
-
-type ImageBlock = { type: 'image'; data: string | null; mimeType: string; file?: string };
-
-function imagePath(name: unknown) {
-  if (typeof name !== 'string' || !imageNamePattern.test(name))
-    throw new Error('Invalid image file name');
-  return join(stateDir(), 'images', name);
-}
 
 // Scan backward to the last two LFs. Only decode the complete record, never the torn suffix.
 function* scanTail<T>(path: string, size: number) {
@@ -65,84 +42,6 @@ function* scanTail<T>(path: string, size: number) {
     ? JSON.parse(Buffer.concat(chunks.reverse()).toString('utf8'))
     : undefined;
   return { record, end, torn: end !== size };
-}
-
-function updateImages<T extends SessionMessage>(
-  message: T,
-  update: (block: ImageBlock) => unknown,
-): T {
-  if (!Array.isArray(message.content) || !message.content.some((block) => block.type === 'image'))
-    return message;
-  const content = message.content.map((block) =>
-    block.type === 'image' ? update(block as ImageBlock) : block,
-  );
-  return { ...message, content } as T;
-}
-
-export function readStoredImage(name: string) {
-  const path = imagePath(name);
-  const extension = name.slice(name.indexOf('.') + 1);
-  const type = Object.keys(imageExtensions).find(
-    (mimeType) => imageExtensions[mimeType] === extension,
-  )!;
-  return { body: readFileSync(path), type };
-}
-
-export function saveImages<T extends SessionMessage>(
-  message: T,
-  { refresh = true }: { refresh?: boolean } = {},
-): T {
-  return updateImages(message, (block) => {
-    if (block.file !== undefined || typeof block.data !== 'string' || !block.data) return block;
-    let temporary: string | undefined;
-    try {
-      const extension = imageExtensions[block.mimeType];
-      if (!extension) return block;
-      const bytes = Buffer.from(block.data, 'base64');
-      if (bytes.toString('base64') !== block.data) return block;
-      const name = `${createHash('sha256').update(bytes).digest('hex')}.${extension}`;
-      const path = imagePath(name);
-      if (!refresh && existsSync(path)) return { ...block, data: null, file: name };
-      const dir = dirname(path);
-      mkdirSync(dir, { recursive: true, mode: 0o700 });
-      temporary = join(dir, `.${randomUUID()}`);
-      writeFileSync(temporary, bytes, { mode: 0o600 });
-      renameSync(temporary, path);
-      temporary = undefined;
-      return { ...block, data: null, file: name };
-    } catch {
-      try {
-        if (temporary) rmSync(temporary, { force: true });
-      } catch {}
-      return block;
-    }
-  });
-}
-
-export function withoutImageData(update: TranscriptUpdate): TranscriptUpdate {
-  if (update.type !== 'message') return update;
-  const { message } = update;
-  if (!Array.isArray(message.content) || !message.content.some((block) => block.type === 'image'))
-    return update;
-  const saved = saveImages(message, { refresh: false });
-  const content = (saved.content as typeof message.content).map((block) =>
-    block.type === 'image' ? { ...block, data: null } : block,
-  );
-  return { ...update, message: { ...saved, content } } as TranscriptUpdate;
-}
-
-export function loadImages<T extends SessionMessage>(message: T): T {
-  return updateImages(message, (block) => {
-    if (block.data !== null || block.file === undefined) return block;
-    try {
-      const data = readFileSync(imagePath(block.file)).toString('base64');
-      const { file: _file, ...rest } = block;
-      return { ...rest, data };
-    } catch (error) {
-      if (!isMissing(error)) throw error;
-      return { type: 'text', text: '[image no longer available]' };
-    }
-  });
 }
 
 // Resume at the last committed byte, never a torn tail the owner may replace.

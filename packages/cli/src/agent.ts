@@ -25,7 +25,8 @@ import {
   type BeforeModelCallContext,
   type Runtime,
 } from './extensions.ts';
-import { loadImages, repairAndReadLog, saveImages } from './log.ts';
+import { loadImages, saveImages } from './image.ts';
+import { repairAndReadLog } from './log.ts';
 import { loadCachedModels } from './models.ts';
 import { readRetrySettings, streamWithRetry } from './retry.ts';
 import {

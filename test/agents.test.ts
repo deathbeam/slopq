@@ -16,9 +16,9 @@ import { fileURLToPath } from 'node:url';
 import { fauxAssistantMessage, fauxToolCall, getCurrentSystemPrompt } from '@earendil-works/pi-ai';
 import { slopq } from '@slopq/cli';
 
+import { listAgents, readAgent, readMarkdown } from '../packages/cli/src/agents.ts';
 import { createSlopq } from '../packages/cli/src/api.ts';
 import { getRuntime } from '../packages/cli/src/extensions.ts';
-import { listAgents, readAgent, readMarkdown } from '../packages/cli/src/project.ts';
 import { createSession, loadSession, sessionConfig } from '../packages/cli/src/session.ts';
 import { oneLine, sanitizeText } from '../packages/cli/src/text.ts';
 import { freshAgent } from './support/agent.ts';
@@ -1345,7 +1345,7 @@ test('non-file agent entries fail directly, are omitted from listings and mask l
   symlinkSync(fifoTarget, join(localAgents, 'link-agent.md'));
   symlinkSync('/dev/null', join(localAgents, 'device-agent.md'));
   const source = new URL('../packages/cli/src/session.ts', import.meta.url).href;
-  const contextSource = new URL('../packages/cli/src/project.ts', import.meta.url).href;
+  const contextSource = new URL('../packages/cli/src/agents.ts', import.meta.url).href;
   const script = `
     import { listAgents } from ${JSON.stringify(contextSource)};
     import { sessionConfig } from ${JSON.stringify(source)};

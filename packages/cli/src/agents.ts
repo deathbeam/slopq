@@ -148,29 +148,12 @@ function readAgentLayers(agent: string, cwd: string, cache?: WalkCache) {
   return mergeAgentLayers(agent, layers);
 }
 
-/** Directories from the Git root down to `cwd`, or only `cwd` outside a Git worktree. */
-export function projectDirs(cwd: string): string[] {
-  const dirs: string[] = [];
-  for (let dir = cwd; ;) {
-    dirs.push(dir);
-    if (existsSync(join(dir, '.git'))) return dirs.reverse();
-    const parent = dirname(dir);
-    if (parent === dir) return [cwd];
-    dir = parent;
-  }
-}
-
-/** The per-user `~/.agents` directory. */
-export function agentsDir() {
-  return join(process.env.HOME || homedir(), '.agents');
-}
-
 /**
  * `.agents/<subdir>` directories that apply to `cwd`, nearest first: every directory from `cwd` up to the
  * Git root (or only `cwd` outside Git), then `~/.agents/<subdir>`, then every installed package's
  * `<subdir>` directory.
  */
-export function agentDirs(cwd: string, subdir: string): string[] {
+function agentDirs(cwd: string, subdir: string): string[] {
   return [...localAgentDirs(cwd, subdir), ...packageDirs(subdir).map(({ dir }) => dir)];
 }
 
@@ -179,7 +162,7 @@ export function agentDirs(cwd: string, subdir: string): string[] {
  * ancestor on the same path and skipping dot-directories and `node_modules`. Results sort by depth, then
  * path. With `stopBelowMatch`, a matching regular file below the root makes its directory a leaf.
  */
-export function walkFiles(
+function walkFiles(
   root: string,
   match: (name: string, depth: number) => boolean,
   { stopBelowMatch = false }: WalkOptions = {},
@@ -211,6 +194,23 @@ export function walkFiles(
   }
   found.sort((a, b) => a[0] - b[0] || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
   return found.map(([, path]) => path);
+}
+
+/** Directories from the Git root down to `cwd`, or only `cwd` outside a Git worktree. */
+export function projectDirs(cwd: string): string[] {
+  const dirs: string[] = [];
+  for (let dir = cwd; ;) {
+    dirs.push(dir);
+    if (existsSync(join(dir, '.git'))) return dirs.reverse();
+    const parent = dirname(dir);
+    if (parent === dir) return [cwd];
+    dir = parent;
+  }
+}
+
+/** The per-user `~/.agents` directory. */
+export function agentsDir() {
+  return join(process.env.HOME || homedir(), '.agents');
 }
 
 /**

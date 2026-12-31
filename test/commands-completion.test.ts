@@ -16,8 +16,7 @@ import {
 import { Argument, Command, Option } from 'commander';
 
 import type { Slopq } from '../packages/cli/src/api.ts';
-import { tokenize } from '../packages/cli/src/commands.ts';
-import { createCompleter } from '../packages/cli/src/completion.ts';
+import { createCompleter, tokenize } from '../packages/cli/src/commands.ts';
 import type { Session, SessionSummary } from '../packages/cli/src/session.ts';
 
 function nextTurn() {

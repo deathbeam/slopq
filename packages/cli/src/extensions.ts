@@ -28,12 +28,12 @@ import type {
 import { isRecord } from '@earendil-works/pi-ai/api/json-request';
 import type { Command } from 'commander';
 
+import type { AgentDefinition, AgentInfo } from './agents.ts';
 import type { ExtensionContext, SlopqContext } from './api.ts';
 import type { LoginOptions } from './auth.ts';
 import { isMissing } from './config.ts';
 import { createRegistry } from './models.ts';
 import { packageDirs } from './packages.ts';
-import type { AgentDefinition, AgentInfo } from './project.ts';
 import type { Session } from './session.ts';
 
 const registration = new AsyncLocalStorage<{ active: boolean }>();
