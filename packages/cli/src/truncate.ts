@@ -58,10 +58,6 @@ function save(text: string) {
   return savedNote(path);
 }
 
-export function appendTruncationNote(text: string) {
-  return finish(text, truncationMarker, 'start');
-}
-
 export function capText(text: string) {
   return Buffer.byteLength(text) <= limit
     ? text

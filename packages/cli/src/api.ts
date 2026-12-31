@@ -99,9 +99,9 @@ export interface SendOptions {
 }
 
 /** Options for `logs`. */
-export interface LogOptions {
+export interface LogOptions<T extends LogType = LogType> {
   /** Update types to yield; all types when omitted. */
-  type?: readonly LogType[];
+  type?: readonly T[];
   /** Keep reading new records or updates after the current pass. */
   watch?: boolean;
   signal?: AbortSignal;
@@ -110,9 +110,10 @@ export interface LogOptions {
 export type Slopq = ReturnType<typeof createSlopq>;
 
 export interface SlopqContext {
-  /** Use ctx.slopq in extensions. In tools and other hooks that receive ctx, its session methods reach
-   * only this session's direct workers and need a saved session.
-   * The imported slopq is for standalone scripts; using it in a tool creates unrelated sessions. */
+  /** In tools and hooks, reaches only the session's direct workers, needs a saved session (its methods
+   * fail in a one-off `run`), and `new` creates a worker; use the imported `slopq` to read or change the
+   * session itself. In a command, reaches every session and `new` creates a top-level session unless
+   * `parent` is set. */
   readonly slopq: Slopq;
   readonly cwd: string;
   readonly signal: AbortSignal | undefined;
@@ -658,8 +659,8 @@ export function createSlopq(session?: SessionConfig | Session) {
         await loadPromptImages(text, images),
       );
     },
-    async wait(id: string): Promise<void> {
-      return wait(id, persistentParent()?.id);
+    async wait(id: string, { signal }: { signal?: AbortSignal } = {}): Promise<void> {
+      return wait(id, persistentParent()?.id, signal);
     },
     async result(id: string, { signal }: { signal?: AbortSignal } = {}): Promise<string> {
       return result(id, persistentParent()?.id, signal);
@@ -695,10 +696,10 @@ export function createSlopq(session?: SessionConfig | Session) {
      * handling and end conditions. `type` selects update kinds; a non-watch read of only `message` reads
      * only messages.jsonl.
      */
-    async *logs(
+    async *logs<T extends LogType = LogType>(
       id: string,
-      { type, watch = false, signal }: LogOptions = {},
-    ): AsyncGenerator<TranscriptUpdate, void, void> {
+      { type, watch = false, signal }: LogOptions<T> = {},
+    ): AsyncGenerator<Extract<TranscriptUpdate, { type: T }>, void, void> {
       const session = loadSession(id, persistentParent()?.id);
       const dir = sessionDir(session.id);
       if (type?.length === 0) return;
@@ -706,7 +707,10 @@ export function createSlopq(session?: SessionConfig | Session) {
         for await (const message of readRecords<SessionMessage>(join(dir, 'messages.jsonl'), {
           signal,
         })) {
-          yield { type: 'message', message: loadImages(message) };
+          yield { type: 'message', message: loadImages(message) } as Extract<
+            TranscriptUpdate,
+            { type: T }
+          >;
         }
         return;
       }
@@ -715,14 +719,15 @@ export function createSlopq(session?: SessionConfig | Session) {
           watch,
           signal,
         })) {
-          yield { type: 'event', event };
+          yield { type: 'event', event } as Extract<TranscriptUpdate, { type: T }>;
         }
         return;
       }
-      const wanted = type === undefined ? undefined : new Set(type);
+      const wanted = type === undefined ? undefined : new Set<LogType>(type);
       for await (const update of readTranscript(session, watch, signal)) {
         if (signal?.aborted) return;
-        if (wanted === undefined || wanted.has(update.type)) yield update;
+        if (wanted === undefined || wanted.has(update.type))
+          yield update as Extract<TranscriptUpdate, { type: T }>;
       }
     },
     async run(text: string, options: RunOptions = {}): Promise<string> {

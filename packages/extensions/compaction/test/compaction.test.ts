@@ -413,12 +413,15 @@ for (const kind of ['system prompt', 'tools', 'transformed messages'] as const) 
     }
     if (kind === 'transformed messages') {
       h.extension(
-        'zz-compaction-test.mjs',
-        `export default api => api.on('transformContext', messages => [
-        ...messages.slice(0, -1),
-        { role: 'user', content: [{ type: 'text', text: ${JSON.stringify('x'.repeat(1000))} }], timestamp: 999 },
-        messages.at(-1),
-      ]);`,
+        'a-compaction-test.mjs',
+        `export default api => api.on('beforeModelCall', ({ context }) => ({
+        ...context,
+        messages: [
+          ...context.messages.slice(0, -1),
+          { role: 'user', content: [{ type: 'text', text: ${JSON.stringify('x'.repeat(1000))} }], timestamp: 999 },
+          context.messages.at(-1),
+        ],
+      }));`,
       );
     }
     const calls = script(faux, (call) =>
@@ -2958,11 +2961,16 @@ export default api => {
       tools: request.context.tools.map(tool => tool.name),
       system: JSON.stringify(system), image, signal: Boolean(ctx.signal),
     }));
-    return { model: ctx.registry.getModel('other', 'other') };
+    return {
+      model: ctx.registry.getModel('other', 'other'),
+      context: {
+        ...request.context,
+        messages: request.context.messages.map(message => message.role === 'assistant' ? {
+          ...message, content: [...message.content, { type: 'text', text: 'TRANSFORMED' }],
+        } : message),
+      },
+    };
   });
-  api.on('transformContext', messages => messages.map(message => message.role === 'assistant' ? {
-    ...message, content: [...message.content, { type: 'text', text: 'TRANSFORMED' }],
-  } : message));
 };`,
   );
   const fauxCalls = script(faux, () => fauxAssistantMessage('must not run'));

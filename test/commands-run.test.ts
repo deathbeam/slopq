@@ -144,8 +144,8 @@ test('run selects a local project agent with --agent and rejects unknown agents'
   writeAgent(project, 'local-agent', '---\nmodel: faux/faux-1\n---\nLocal.');
   extension(
     'who.mjs',
-    `export default api => api.on('transformContext', (messages, ctx) => messages.map((m) =>
-      m.role === 'user' ? { ...m, content: [{ type: 'text', text: ctx.session.agent + ':' + ctx.session.cwd }] } : m));`,
+    `export default api => api.on('beforeModelCall', ({ context }, ctx) => ({ ...context, messages: context.messages.map((m) =>
+      m.role === 'user' ? { ...m, content: [{ type: 'text', text: ctx.session.agent + ':' + ctx.session.cwd }] } : m) }));`,
   );
   assert.equal(
     ok(['run', 'question', '--agent', 'local-agent', '--cwd', project, '--model', 'faux/faux-1']),

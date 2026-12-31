@@ -491,6 +491,16 @@ test('wait rechecks the tree if the root changed after both snapshots', async (t
   }
 });
 
+test('wait rejects when its signal aborts, including while it sleeps', async (t) => {
+  localHome(t);
+  const { id } = await createSession({ model: 'faux/faux-1' });
+  holdRunnerLock(t, join(sessionDir(id), 'lock'));
+  const controller = new AbortController();
+  const waiter = createSlopq().wait(id, { signal: controller.signal });
+  setTimeout(() => controller.abort(), 20);
+  await assert.rejects(waiter, { name: 'AbortError' });
+});
+
 test('wait tolerates a worker deleted while it is active', async (t) => {
   const s = session(t);
   withEnv(t, s.env);

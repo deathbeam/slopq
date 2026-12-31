@@ -58,7 +58,7 @@ test('async global providers and hook-only files compose in extension name order
       if (model.id !== 'two' || thinkingLevel !== 'high' || context.tools.length) throw Error('wrong request');
       return { context: { ...context, messages: [...context.messages, {role:'user', content:'b'}] } };
     });
-    api.on('transformContext', messages => [...messages, { role:'user', content:'d' }]);
+    api.on('beforeModelCall', ({ context }) => ({ ...context, messages: [...context.messages, { role:'user', content:'d' }] }));
   }`,
   );
   extension(
@@ -75,7 +75,7 @@ test('async global providers and hook-only files compose in extension name order
         model: ctx.registry.getModel('local','two'), thinkingLevel:'high',
         context: {...context, messages: [...context.messages, {role:'user', content:'a'}]},
       }));
-      api.on('transformContext', async messages => [...messages, {role:'user', content:'c'}]);
+      api.on('beforeModelCall', async ({ context }) => ({ ...context, messages: [...context.messages, {role:'user', content:'c'}] }));
     }`,
   );
   assert.equal(ok(['run', 'prompt', '--model', 'local/one']), 'two:high:prompt:a:b:c:d\n');
@@ -536,8 +536,8 @@ test('extensions load in extension name order', async (t) => {
   const { extension, fake, ok } = home(t);
   fake();
   function append(name: string) {
-    return `export default api => api.on('transformContext', messages => messages.map(m =>
-      m.role === 'user' ? { ...m, content: [{ type: 'text', text: m.content[0].text + '-${name}' }] } : m));`;
+    return `export default api => api.on('beforeModelCall', ({ context }) => ({ ...context, messages: context.messages.map(m =>
+      m.role === 'user' ? { ...m, content: [{ type: 'text', text: m.content[0].text + '-${name}' }] } : m) }));`;
   }
   extension('mock-override.mjs', append('override'));
   extension('mock.a.mjs', append('mock.a'));

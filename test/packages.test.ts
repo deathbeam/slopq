@@ -347,8 +347,8 @@ test('installed packages load in extension-name order', (t) => {
   h.fake();
   const root = join(h.env.HOME, 'fixtures');
   function transform(marker: string) {
-    return `export default api => api.on('transformContext', messages => messages.map(m =>
-      m.role === 'user' ? { ...m, content: [{ type: 'text', text: m.content[0].text + '-${marker}' }] } : m));`;
+    return `export default api => api.on('beforeModelCall', ({ context }) => ({ ...context, messages: context.messages.map(m =>
+      m.role === 'user' ? { ...m, content: [{ type: 'text', text: m.content[0].text + '-${marker}' }] } : m) }));`;
   }
   const zed = fixture(root, 'zed', '@me/slopq-zed', transform('zed'));
   const alpha = fixture(root, 'alpha', 'slopq-alpha', transform('alpha'));

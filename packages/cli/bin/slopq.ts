@@ -3,10 +3,16 @@ import { text as readText } from 'node:stream/consumers';
 import { pipeline } from 'node:stream/promises';
 
 import { contentText } from '@earendil-works/pi-ai/utils/text';
-import { type LogOptions, type LoginOptions, slopq } from '@slopq/cli';
+import { type LoginOptions, slopq } from '@slopq/cli';
 import { Argument, Command, CommanderError, Option } from 'commander';
 
-import type { ListSessionsOptions, NewOptions, PromptOptions, SearchResult } from '../src/api.ts';
+import type {
+  ListSessionsOptions,
+  LogOptions,
+  NewOptions,
+  PromptOptions,
+  SearchResult,
+} from '../src/api.ts';
 import {
   agentOption,
   cwdOption,
@@ -86,7 +92,6 @@ async function* logOutputs(
       watch,
       signal,
     })) {
-      if (update.type !== 'message') continue;
       const { message } = update;
       if (message.role !== 'user' && message.role !== 'assistant') continue;
       const text = contentText(message.content);

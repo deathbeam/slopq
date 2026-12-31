@@ -37,7 +37,6 @@ async function collectUsage(ctx: CommandContext, after?: number, before?: number
         type: ['message'],
         signal: ctx.signal,
       })) {
-        if (update.type !== 'message') continue;
         const message = update.message;
         if (
           message.role !== 'assistant' ||

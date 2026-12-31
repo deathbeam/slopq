@@ -29,7 +29,7 @@ test('beforeModelCall composes handlers after request preparation and conversion
          ...context,
          messages: [...context.messages, { role: 'user', content: 'prepared' }],
        } }));
-       api.on('transformContext', messages => [...messages, { role: 'user', content: 'transformed' }]);
+       api.on('beforeModelCall', ({ context }) => ({ ...context, messages: [...context.messages, { role: 'user', content: 'transformed' }] }));
        api.on('beforeModelCall', ({ context, overflow }) => {
          if (overflow) throw Error('unexpected overflow');
          return { ...context, messages: [...context.messages,

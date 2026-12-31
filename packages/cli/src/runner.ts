@@ -268,9 +268,9 @@ async function readSessionStates(
   return rows;
 }
 
-async function snapshot(root: Session) {
+async function snapshot(root: Session, signal?: AbortSignal) {
   try {
-    const rows = await readSessionStates({ root: root.id });
+    const rows = await readSessionStates({ root: root.id }, { signal });
     const byId = new Map(rows.map((row) => [row.session.id, row]));
     const markers = [];
     workers: for (const row of rows) {
@@ -984,22 +984,22 @@ export async function* streamSessions(
   }
 }
 
-export async function wait(id: string, parentId?: string) {
-  const session = await readSession(id, parentId);
+export async function wait(id: string, parentId?: string, signal?: AbortSignal) {
+  const session = await readSession(id, parentId, signal);
   const dir = sessionDir(session.id);
   try {
     for (;;) {
-      while ((await observe(dir)) === false) await sleep(50);
-      const first = await snapshot(session);
-      const second = first.state === 'idle' ? await snapshot(session) : undefined;
+      while ((await observe(dir, signal)) === false) await sleep(50, undefined, { signal });
+      const first = await snapshot(session, signal);
+      const second = first.state === 'idle' ? await snapshot(session, signal) : undefined;
       const quiet =
         second?.state === 'idle' &&
         JSON.stringify(first.markers) === JSON.stringify(second.markers);
       if (quiet) {
         const expected = second.markers.find((entry) => entry.id === id)?.marker;
-        if ((await observe(dir, undefined, expected)) !== false) return;
+        if ((await observe(dir, signal, expected)) !== false) return;
       }
-      await sleep(quiet ? 50 : 500);
+      await sleep(quiet ? 50 : 500, undefined, { signal });
     }
   } catch (error) {
     if (isMissing(error)) throw unknownSession(id);

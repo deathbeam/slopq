@@ -8,7 +8,6 @@ import type {
   AfterToolCallContext,
   AfterToolCallResult,
   AgentEvent,
-  AgentMessage,
   AgentRequestUpdate,
   AgentTool,
   AgentToolResult,
@@ -82,8 +81,10 @@ export interface SystemPromptContext {
   readonly parentId?: string;
 }
 
+/** Section changes: a string sets a section and `null` removes it. */
 export type SystemPromptUpdate = Record<string, string | null>;
 
+/** A tool from `registerTool`. An agent gets it only if its `tools` list names it or it has no `tools` list. */
 export interface ExtensionTool<
   Args extends object = Record<string, unknown>,
   Details = unknown,
@@ -104,12 +105,21 @@ type Hook<Input, Output = void> = (
 ) => Output | void | Promise<Output | undefined> | Promise<void>;
 
 export interface ExtensionHooks {
+  /** Runs before each model call, and again with `overflow` if the context was too long. Returns the
+   * context for that call only. `/compact` does not run it. An error ends the turn. */
   beforeModelCall: Hook<BeforeModelCallContext, TranscriptContext>;
+  /** Runs before each model call and for `/compact`. What it returns stays for the rest of the run, so a
+   * message added on every call piles up. An error ends the turn. */
   prepareRequest: Hook<PrepareRequestContext, AgentRequestUpdate>;
-  transformContext: Hook<AgentMessage[], AgentMessage[]>;
+  /** Runs before a tool call; returning a block replaces it with an error result. An error becomes an
+   * error result for that call. */
   beforeToolCall: Hook<BeforeToolCallContext, BeforeToolCallResult>;
+  /** Runs after a tool call. Returns changes to the result. An error becomes an error result. */
   afterToolCall: Hook<AfterToolCallContext, AfterToolCallResult>;
+  /** Runs after each message ends; the return value is ignored and an error is logged. */
   messageEnd: Hook<Extract<AgentEvent, { type: 'message_end' }>>;
+  /** Runs when the system prompt is built for a new session, `prompt`, `run` or `set --agent`. Returns
+   * section changes; an error fails that operation without writes. */
   buildSystemPrompt: (
     input: SystemPromptContext,
   ) => SystemPromptUpdate | void | Promise<SystemPromptUpdate | undefined> | Promise<void>;
@@ -259,7 +269,6 @@ export async function createRuntime(
     beforeModelCall: [],
     beforeToolCall: [],
     afterToolCall: [],
-    transformContext: [],
     prepareRequest: [],
     messageEnd: [],
     buildSystemPrompt: [],

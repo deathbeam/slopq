@@ -187,11 +187,6 @@ async function buildAgent(
       }
       return request;
     },
-    async transformContext(messages) {
-      for (const handler of hooks.transformContext)
-        messages = (await handler(messages, ctx)) ?? messages;
-      return messages;
-    },
     async beforeToolCall(input) {
       for (const handler of hooks.beforeToolCall) {
         const decision = await handler(input, ctx);
@@ -271,11 +266,10 @@ async function nextRequest(agent: Agent, signal?: AbortSignal) {
       thinkingLevel: update.thinkingLevel ?? request.thinkingLevel,
     };
   }
-  const messages = agent.transformContext
-    ? await agent.transformContext(request.context.messages, signal)
-    : request.context.messages;
   // normalizeContext does not add tools; the system message in messages carries the prompt and tools.
-  const context = normalizeContext({ messages: await agent.convertToLlm(messages) });
+  const context = normalizeContext({
+    messages: await agent.convertToLlm(request.context.messages),
+  });
   return { context, model: request.model };
 }
 

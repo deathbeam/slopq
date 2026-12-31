@@ -1,4 +1,4 @@
-import { appendTruncationNote, type ExtensionAPI } from '@slopq/cli';
+import type { ExtensionAPI } from '@slopq/cli';
 
 const defaultMaxChars = 50_000;
 const dateDescription = 'Date (YYYY-MM-DD), ISO timestamp, or relative delta like 7d, 30min.';
@@ -250,7 +250,7 @@ export default function register(api: ExtensionAPI) {
       const omitted = page.truncated === true;
       const title = typeof pageTitle === 'string' ? pageTitle : params.url;
       let text = `# ${title}\n${url}\n\n${content}`;
-      if (omitted) text = appendTruncationNote(text);
+      if (omitted) text += `${text.endsWith('\n') ? '' : '\n'}[output truncated]`;
       return { content: [{ type: 'text', text }], details: { title, chars } };
     },
   });

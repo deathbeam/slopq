@@ -181,7 +181,7 @@ export function agentDirs(cwd: string, subdir: string): string[] {
  */
 export function walkFiles(
   root: string,
-  match: (name: string) => boolean,
+  match: (name: string, depth: number) => boolean,
   { stopBelowMatch = false }: WalkOptions = {},
 ): string[] {
   const queue: [string, number, Set<string>][] = [[root, 0, new Set()]];
@@ -197,7 +197,7 @@ export function walkFiles(
       let leaf = false;
       for (const entry of entries) {
         const path = join(dir, entry.name);
-        const matches = match(entry.name);
+        const matches = match(entry.name, depth);
         if (matches) found.push([depth, path]);
         const stat = statEntry(path);
         if (matches && stopBelowMatch && depth > 0 && stat?.isFile()) leaf = true;
@@ -211,6 +211,20 @@ export function walkFiles(
   }
   found.sort((a, b) => a[0] - b[0] || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
   return found.map(([, path]) => path);
+}
+
+/**
+ * Finds matching files under `.agents/<subdir>` for `cwd`, nearest directory first: every directory from
+ * `cwd` up to the Git root (or only `cwd` outside Git), then `~/.agents/<subdir>`, then every installed
+ * package's `<subdir>` directory. `match` receives the base name and depth (0 at the root).
+ */
+export function findAgentFiles(
+  cwd: string,
+  subdir: string,
+  match: (name: string, depth: number) => boolean,
+  options?: WalkOptions,
+): string[] {
+  return agentDirs(cwd, subdir).flatMap((dir) => walkFiles(dir, match, options));
 }
 
 /**

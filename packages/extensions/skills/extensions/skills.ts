@@ -2,14 +2,13 @@ import { statSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 
 import {
-  agentDirs,
   cwdOption,
   displayPath,
   type ExtensionAPI,
+  findAgentFiles,
   readMarkdown,
   requireDirectory,
   table,
-  walkFiles,
 } from '@slopq/cli';
 
 interface SkillInfo {
@@ -29,18 +28,20 @@ function parseSkill(id: string, path: string) {
 
 function listSkills(cwd: string): SkillInfo[] {
   const skills = new Map<string, SkillInfo>();
-  for (const dir of agentDirs(cwd, 'skills')) {
-    for (const path of walkFiles(dir, (name) => name === 'SKILL.md', { stopBelowMatch: true })) {
-      if (dirname(path) === dir) continue;
-      const id = basename(dirname(path));
-      if (skills.has(id)) continue;
-      try {
-        if (!statSync(path).isFile()) continue;
-        const skill = parseSkill(id, path);
-        if (skill) skills.set(id, { ...skill, path });
-      } catch {
-        // Try the next copy if this one is missing, unreadable or malformed.
-      }
+  for (const path of findAgentFiles(
+    cwd,
+    'skills',
+    (name, depth) => depth > 0 && name === 'SKILL.md',
+    { stopBelowMatch: true },
+  )) {
+    const id = basename(dirname(path));
+    if (skills.has(id)) continue;
+    try {
+      if (!statSync(path).isFile()) continue;
+      const skill = parseSkill(id, path);
+      if (skill) skills.set(id, { ...skill, path });
+    } catch {
+      // Try the next copy if this one is missing, unreadable or malformed.
     }
   }
   return [...skills.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));

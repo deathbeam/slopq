@@ -4,11 +4,11 @@ import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { fauxProvider } from '@earendil-works/pi-ai';
-import { slopq, type SetSessionOptions } from '@slopq/cli';
+import { slopq } from '@slopq/cli';
 
 import { createSlopq } from '../packages/cli/src/api.ts';
 import { getRuntime } from '../packages/cli/src/extensions.ts';
-import { createSession, loadSession } from '../packages/cli/src/session.ts';
+import { createSession, loadSession, type SetSessionOptions } from '../packages/cli/src/session.ts';
 import { localHome, writeAgent } from './support/home.ts';
 import { running, session } from './support/runner-helpers.ts';
 
