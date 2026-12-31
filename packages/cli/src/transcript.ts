@@ -3,6 +3,7 @@
 import type { ImageContent, TextContent, Usage } from '@earendil-works/pi-ai';
 
 import type {
+  LiveBlock,
   Sender,
   SessionEvent,
   SessionMessage,
@@ -92,12 +93,6 @@ interface TokenTotals {
   cacheWrite: number;
 }
 
-interface ToolGroup {
-  blocks: (RowItem | undefined)[];
-  starts: number;
-  calls: number;
-}
-
 /** What to draw, in order; queued prompts come last. */
 export interface Transcript {
   readonly items: readonly ChatItem[];
@@ -109,16 +104,16 @@ export interface Transcript {
 
 interface State {
   items: ChatItem[];
-  toolGroups: Map<string, ToolGroup>;
+  eventTools: Map<string, RowItem>;
+  savedTools: Map<string, RowItem>;
   openNotices: Map<string, RowItem>;
   userRequests: Map<string, UserItem>;
-  answerItem: AnswerItem | null;
   nextId: number;
   usage: { context?: ContextUsage; cache?: CacheUsage };
   totals: TokenTotals;
   queued: RowItem[];
   saved: Set<string>;
-  live: Map<string, string>;
+  live: Map<string, LiveBlock>;
   sessionState?: SessionState;
 }
 
@@ -170,6 +165,44 @@ function argText(value: unknown, indent?: number) {
   return typeof value === 'string' ? value : (JSON.stringify(value, null, indent) ?? String(value));
 }
 
+function formatToolArgs(input: unknown) {
+  const args = input == null ? undefined : isRecord(input) ? input : { value: input };
+  const parts: RowArg[] = [];
+  const preview: string[] = [];
+  if (isRecord(args)) {
+    const entries = Object.entries(args);
+    entries.sort(([a], [b]) => Number(b === 'description') - Number(a === 'description'));
+    for (const [key, value] of entries) {
+      if (emptyArg(value)) continue;
+      const items = Array.isArray(value) ? value : [value];
+      const text =
+        items.length === 1
+          ? argText(items[0], 2)
+          : items.map((item) => `- ${argText(item)}`).join('\n');
+      parts.push({
+        key,
+        text,
+        format: items.every((item) => typeof item === 'string') ? 'text' : 'pre',
+      });
+      const shown = items.map((item) => argText(item)).join(', ');
+      preview.push(key === 'description' && typeof value === 'string' ? shown.trim() : shown);
+    }
+  }
+  return {
+    args: parts,
+    preview: shortenText(preview.join(' · ').replace(/\s+/g, ' '), maxPreview),
+  };
+}
+
+function setToolCall(item: RowItem, name: string, args: unknown) {
+  const before = JSON.stringify([item.name, item.preview, item.body?.args]);
+  item.name = name || item.name || 'tool';
+  const formatted = formatToolArgs(args);
+  item.preview = formatted.preview;
+  bodyOf(item, { args: formatted.args });
+  return before !== JSON.stringify([item.name, item.preview, item.body?.args]);
+}
+
 function bodyOf(item: RowItem, patch: { args?: RowArg[]; output?: string; text?: string }) {
   const body = { ...item.body, ...patch };
   if (body.output) body.output = body.output.trimEnd();
@@ -196,12 +229,6 @@ function row(
   };
 }
 
-function toolGroup(state: State, id: string) {
-  const group = state.toolGroups.get(id) ?? { blocks: [], starts: 0, calls: 0 };
-  state.toolGroups.set(id, group);
-  return group;
-}
-
 function userItem(state: State, requestId: string) {
   let item = state.userRequests.get(requestId);
   if (!item) {
@@ -226,12 +253,13 @@ function messageText(content: string | readonly (TextContent | { type: string })
         .join('\n');
 }
 
-function toolBlock(state: State, group: ToolGroup, index: number) {
-  let item = group.blocks[index];
-  if (item) return item;
-  item = row(state, 'tool', { name: 'tool', status: 'done' });
-  pushItem(state, item);
-  group.blocks[index] = item;
+function eventTool(state: State, id: string, name: string) {
+  const item =
+    state.eventTools.get(id) ??
+    state.savedTools.get(id) ??
+    pushItem(state, row(state, 'tool', { name: name || 'tool', status: 'running' }));
+  state.eventTools.set(id, item);
+  item.name = name || item.name || 'tool';
   return item;
 }
 
@@ -309,42 +337,31 @@ function queuedRow(prompt: QueuedPrompt): RowItem {
 function applyAssistantMessage(state: State, message: StoredAssistantMessage) {
   const blocks = message.content;
   const aborted = message.stopReason === 'error' || message.stopReason === 'aborted';
-  for (const call of blocks) {
-    if (call.type !== 'toolCall' || aborted) continue;
-    const group = toolGroup(state, call.id);
-    const item = toolBlock(state, group, group.calls++);
-    item.name = call.name || item.name || 'tool';
-    const args =
-      call.arguments == null
-        ? undefined
-        : isRecord(call.arguments)
-          ? call.arguments
-          : { value: call.arguments };
-    const parts: RowArg[] = [];
-    const preview: string[] = [];
-    if (isRecord(args)) {
-      const entries = Object.entries(args);
-      entries.sort(([a], [b]) => Number(b === 'description') - Number(a === 'description'));
-      for (const [key, value] of entries) {
-        if (emptyArg(value)) continue;
-        const items = Array.isArray(value) ? value : [value];
-        const text =
-          items.length === 1
-            ? argText(items[0], 2)
-            : items.map((item) => `- ${argText(item)}`).join('\n');
-        parts.push({
-          key,
-          text,
-          format: items.every((item) => typeof item === 'string') ? 'text' : 'pre',
-        });
-        const shown = items.map((item) => argText(item)).join(', ');
-        preview.push(key === 'description' && typeof value === 'string' ? shown.trim() : shown);
-      }
-    }
-    item.preview = shortenText(preview.join(' · ').replace(/\s+/g, ' '), maxPreview);
-    bodyOf(item, { args: parts });
-  }
   const messageId = message.id;
+  for (const [index, call] of blocks.entries()) {
+    if (call.type !== 'toolCall') continue;
+    const id = messageId ? blockId(messageId, index) : '';
+    if (id) {
+      state.saved.add(id);
+      state.live.delete(id);
+    }
+    if (aborted) {
+      const item = id ? findRow(state, id) : undefined;
+      if (!item) continue;
+      setToolCall(item, call.name, call.arguments);
+      bodyOf(item, { output: 'Not run' });
+      settleRow(item, 'failed', undefined);
+      continue;
+    }
+    let item = id ? findRow(state, id) : undefined;
+    item ??= state.eventTools.get(call.id);
+    item ??= pushItem(state, {
+      ...row(state, 'tool', { name: 'tool', status: 'done' }),
+      ...(id ? { id } : {}),
+    });
+    state.savedTools.set(call.id, item);
+    setToolCall(item, call.name, call.arguments);
+  }
   if (!messageId) return;
   for (const [index, block] of blocks.entries()) {
     if (block.type !== 'thinking' && block.type !== 'text') continue;
@@ -359,26 +376,23 @@ function applyAssistantMessage(state: State, message: StoredAssistantMessage) {
 function applyEvent(state: State, event: SessionEvent) {
   const type = event.type;
   const time = event.time;
-  // Old logs only.
-  if (type === 'text_delta') {
-    const { delta } = event;
-    if (!delta) return;
-    const messageId = event.messageId || '';
-    if (!state.answerItem || (messageId && state.answerItem.id !== messageId)) {
-      state.answerItem = pushItem(state, {
-        kind: 'answer',
-        id: messageId || nextItemId(state, 'answer'),
-        text: '',
-      });
-    }
-    state.answerItem.text += delta;
-    return;
-  }
-  if (type !== 'notice') state.answerItem = null;
   switch (type) {
     case 'text_start': {
       if (!state.items.some((item) => item.kind === 'answer' && item.id === event.id))
         pushItem(state, { kind: 'answer', id: event.id, text: '' });
+      fillLive(state, event.id);
+      break;
+    }
+    case 'toolcall_start': {
+      const item =
+        findRow(state, event.id) ??
+        pushItem(state, {
+          ...row(state, 'tool', { name: event.toolName || 'tool', status: 'running' }),
+          id: event.id,
+        });
+      item.name = event.toolName || item.name || 'tool';
+      if (time !== undefined) item.startedAt ??= time;
+      state.eventTools.set(event.toolCallId, item);
       fillLive(state, event.id);
       break;
     }
@@ -405,21 +419,13 @@ function applyEvent(state: State, event: SessionEvent) {
       break;
     }
     case 'tool_execution_start': {
-      const group = toolGroup(state, event.toolCallId);
-      const item = toolBlock(state, group, group.starts++);
-      item.name = event.toolName || 'tool';
+      const item = eventTool(state, event.toolCallId, event.toolName);
       item.status = 'running';
       if (time !== undefined) item.startedAt = time;
       break;
     }
     case 'tool_execution_end': {
-      const group = toolGroup(state, event.toolCallId);
-      const name = event.toolName || 'tool';
-      let item = group.blocks.findLast(
-        (block) => block?.status === 'running' && block.name === name,
-      );
-      if (!item) item = toolBlock(state, group, group.starts++);
-      item.name = name;
+      const item = eventTool(state, event.toolCallId, event.toolName);
       if (event.isError) bodyOf(item, { output: event.error || 'Tool failed' });
       settleRow(item, event.isError ? 'failed' : 'done', time);
       break;
@@ -470,13 +476,13 @@ function applyEvent(state: State, event: SessionEvent) {
       break;
     case 'clear': {
       settleNotices(state, time);
-      state.answerItem = null;
       delete state.usage.context;
       delete state.usage.cache;
       state.totals = { input: 0, cacheRead: 0, cacheWrite: 0 };
       for (const item of state.items)
         if (item.kind === 'row' && item.status === 'running') settleRow(item, 'done', time);
-      state.toolGroups = new Map();
+      state.eventTools = new Map();
+      state.savedTools = new Map();
       state.saved = new Set();
       state.live = new Map();
       state.userRequests = new Map();
@@ -504,8 +510,10 @@ function applyUserMessage(state: State, message: SessionMessage & { role: 'user'
 function applyMessage(state: State, message: SessionMessage) {
   if (message.role === 'user') return applyUserMessage(state, message);
   if (message.role === 'assistant') return applyAssistantMessage(state, message);
-  const group = toolGroup(state, message.toolCallId);
-  const item = toolBlock(state, group, Math.max(0, group.calls - 1));
+  const item =
+    state.savedTools.get(message.toolCallId) ??
+    state.eventTools.get(message.toolCallId) ??
+    pushItem(state, row(state, 'tool', { name: 'tool', status: 'done' }));
   const text = messageText(message.content);
   if (text) bodyOf(item, { output: text });
   const images = imagesOf(message.content);
@@ -533,23 +541,37 @@ function setBlockText(state: State, id: string, text: string, done = false) {
 }
 
 function fillLive(state: State, id: string) {
-  const text = state.live.get(id);
-  if (text) setBlockText(state, id, text);
+  const block = state.live.get(id);
+  if (!block) return false;
+  if ('text' in block) return setBlockText(state, id, block.text);
+  const item = findRow(state, id);
+  return item?.type === 'tool' ? setToolCall(item, block.name, block.arguments) : false;
 }
 
 function applyLive(state: State, update: Extract<TranscriptUpdate, { type: 'live' }>) {
   let changed = false;
-  for (const { id, text } of update.blocks) {
-    if (!id || !text.trim() || state.saved.has(id)) continue;
-    state.live.set(id, text);
-    changed = setBlockText(state, id, text) || changed;
+  for (const block of update.blocks) {
+    if (!block.id || state.saved.has(block.id)) continue;
+    if ('text' in block ? !block.text.trim() : !block.name) continue;
+    state.live.set(block.id, block);
+    changed = fillLive(state, block.id) || changed;
   }
   return changed;
 }
 
 function dropLive(state: State) {
   let changed = false;
-  for (const id of state.live.keys()) changed = setBlockText(state, id, '') || changed;
+  for (const [id, block] of state.live) {
+    if ('text' in block) {
+      changed = setBlockText(state, id, '') || changed;
+      continue;
+    }
+    const item = findRow(state, id);
+    if (!item || item.type !== 'tool') continue;
+    if (item.preview || item.body?.args) changed = true;
+    item.preview = '';
+    bodyOf(item, { args: [] });
+  }
   state.live.clear();
   return changed;
 }
@@ -624,10 +646,10 @@ export function shortenText(text: string, max: number) {
 export function createTranscript(): Transcript {
   const state: State = {
     items: [],
-    toolGroups: new Map(),
+    eventTools: new Map(),
+    savedTools: new Map(),
     openNotices: new Map(),
     userRequests: new Map(),
-    answerItem: null,
     nextId: 1,
     usage: {},
     totals: { input: 0, cacheRead: 0, cacheWrite: 0 },

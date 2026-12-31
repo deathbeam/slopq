@@ -40,6 +40,7 @@ import {
   cwdKey,
   type InboxRequest,
   idPattern,
+  type LiveBlock,
   loadSession,
   parseInboxRequest,
   type RequestMessage,
@@ -350,8 +351,12 @@ function requestIdOf(message: AgentMessage) {
     return message.requestId;
 }
 
-function liveBlocks(messageId: string, content: AssistantMessage['content']) {
-  return content.flatMap((block, index) => {
+function liveBlocks(messageId: string, content: AssistantMessage['content']): LiveBlock[] {
+  return content.flatMap((block, index): LiveBlock[] => {
+    if (block.type === 'toolCall')
+      return block.id && block.name
+        ? [{ id: blockId(messageId, index), name: block.name, arguments: block.arguments }]
+        : [];
     const text =
       block.type === 'text'
         ? block.text
@@ -428,9 +433,9 @@ async function drain(session: Session, dir: string) {
   }
   const { createAgent } = await import('./agent.ts');
   let thinkingOpen: string | undefined;
-  let live: { id: string; text: string }[] = [];
+  let live: LiveBlock[] = [];
   let writtenLive = '';
-  let assistant = { id: '', textStarted: new Set<number>() };
+  let assistant = { id: '', started: new Set<number>() };
   function closeThinking() {
     if (!thinkingOpen) return;
     emit({ type: 'thinking_end', id: thinkingOpen });
@@ -490,7 +495,7 @@ async function drain(session: Session, dir: string) {
     if (type === 'message_start' && event.message.role === 'assistant') {
       assistant = {
         id: (event.message as StoredAssistantMessage).id ?? '',
-        textStarted: new Set(),
+        started: new Set(),
       };
     }
     if (type === 'message_update') {
@@ -510,9 +515,19 @@ async function drain(session: Session, dir: string) {
           if (update.type === 'thinking_end' && thinkingOpen === id) closeThinking();
         } else {
           closeThinking();
-          if (block?.type === 'text' && block.text.trim() && !assistant.textStarted.has(index)) {
-            assistant.textStarted.add(index);
-            emit({ type: 'text_start', id });
+          if (!assistant.started.has(index)) {
+            if (block?.type === 'text' && block.text.trim()) {
+              assistant.started.add(index);
+              emit({ type: 'text_start', id });
+            } else if (block?.type === 'toolCall' && block.id && block.name) {
+              assistant.started.add(index);
+              emit({
+                type: 'toolcall_start',
+                id,
+                toolCallId: block.id,
+                toolName: block.name,
+              });
+            }
           }
         }
         live = liveBlocks(assistant.id, update.partial.content);
@@ -672,7 +687,7 @@ async function sessionPrompt(dir: string, signal?: AbortSignal) {
   }
 }
 
-function readLive(dir: string, { runId, pid }: { runId: string; pid: number }) {
+function readLive(dir: string, { runId, pid }: { runId: string; pid: number }): LiveBlock[] {
   try {
     const value = JSON.parse(readFileSync(join(dir, liveFile), 'utf8')) as {
       runId?: unknown;
@@ -680,10 +695,7 @@ function readLive(dir: string, { runId, pid }: { runId: string; pid: number }) {
     };
     process.kill(pid, 0); // Throws when the runner is gone and left the file behind.
     if (!value || value.runId !== runId || !Array.isArray(value.blocks)) return [];
-    return value.blocks.flatMap((raw) => {
-      const { id, text } = (raw ?? {}) as { id?: unknown; text?: unknown };
-      return typeof id === 'string' && id && typeof text === 'string' && text ? [{ id, text }] : [];
-    });
+    return value.blocks as LiveBlock[];
   } catch {
     return [];
   }
@@ -1100,7 +1112,7 @@ export async function* readTranscript(
   let state: SessionState | undefined;
   let lastState: SessionState | undefined;
   let queued: { id: string; text: string; sender?: Sender }[] = [];
-  let live: { id: string; text: string }[] = [];
+  let live: LiveBlock[] = [];
   let stateDue = 0;
   let stateRead: Promise<void> | undefined;
 

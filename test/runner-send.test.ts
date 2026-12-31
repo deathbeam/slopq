@@ -239,7 +239,6 @@ test('concurrent sends batch each ID once, including identical text; staggered d
     events.map((e) => e.seq),
     events.map((_, i) => i + 1),
   );
-  assert.equal(events.filter((e) => e.type === 'text_delta').length, 0);
   assert.equal(events.filter((e) => e.type === 'text_start').length, 2);
   const answers = messages.filter((message) => message.role === 'assistant');
   const endings = events.filter((event) => event.type === 'assistant_end');
@@ -458,6 +457,134 @@ test('assistant_end does not reuse a window for an error created without a reque
   assert.equal('contextWindow' in endings[1], false);
 });
 
+test('live partial tool calls reach logs --watch before execution and hand over to two rows', async (t) => {
+  const s = session(t);
+  const firstNote = `first-call-${'a'.repeat(80)}`;
+  const secondNote = `second-call-${'b'.repeat(80)}`;
+  s.env.FAUX_TOKENS_PER_SECOND = '200';
+  s.hold('hold-toolcall_delta-0');
+  s.hold('hold-toolcall_delta-1');
+  s.hold('tool');
+  withEnv(t, s.env);
+  const state = createTranscript();
+  const updates: TranscriptUpdate[] = [];
+  const controller = new AbortController();
+  const watching = (async () => {
+    for await (const update of createSlopq().logs(s.id, {
+      watch: true,
+      signal: controller.signal,
+    })) {
+      updates.push(update);
+      state.apply(update);
+    }
+  })().catch(() => {});
+  t.after(async () => {
+    controller.abort();
+    await watching;
+  });
+  function toolRows() {
+    return state.items.filter(
+      (item): item is Extract<(typeof state.items)[number], { kind: 'row' }> =>
+        item.kind === 'row' && item.type === 'tool',
+    );
+  }
+  try {
+    s.send('live-tool-partial');
+    await s.wait('toolcall_delta-0-ready');
+    function liveTools() {
+      return updates.flatMap((update) =>
+        update.type === 'live'
+          ? update.blocks.filter((block) => !('text' in block) && block.name === 'gate')
+          : [],
+      );
+    }
+    await until(() => liveTools().length === 1);
+    const live = liveTools()[0]!;
+    assert.ok('name' in live);
+    assert.equal(live.name, 'gate');
+    assert.ok(live.id);
+    const partial = (live.arguments as { note?: string }).note ?? '';
+    assert.ok(partial.length > 0 && partial.length < firstNote.length, `partial: ${partial}`);
+    assert.equal(existsSync(s.file('tool-ready')), false);
+    assert.deepEqual(
+      s
+        .events()
+        .filter((event) => event.type === 'toolcall_start')
+        .map((event) => event.toolName),
+      ['gate'],
+    );
+    assert.equal(
+      s.events().some((event) => event.type === 'tool_execution_start'),
+      false,
+    );
+    assert.doesNotMatch(readFileSync(s.path('events.jsonl'), 'utf8'), /first-call-|second-call-/);
+
+    s.release('hold-toolcall_delta-0');
+    await s.wait('toolcall_delta-1-ready');
+    await until(() => {
+      const rows = toolRows();
+      return rows.length === 2 && rows.every((row) => row.preview.length > 0);
+    });
+    assert.equal(
+      s.events().some((event) => event.type === 'tool_execution_start'),
+      false,
+    );
+    assert.equal(existsSync(s.file('tool-ready')), false);
+    const before = toolRows();
+    assert.deepEqual(
+      before.map((row) => row.name),
+      ['gate', 'gate'],
+    );
+    assert.deepEqual(
+      before.map((row) => row.status),
+      ['running', 'running'],
+    );
+    assert.equal(before[0]!.preview, firstNote);
+    assert.ok(before[1]!.preview.length < secondNote.length, before[1]!.preview);
+    const rowIds = before.map((row) => row.id);
+    assert.equal(s.events().filter((event) => event.type === 'toolcall_start').length, 2);
+
+    s.release('hold-toolcall_delta-1');
+    await s.wait('tool-ready');
+    await until(
+      () =>
+        s.events().filter((event) => event.type === 'tool_execution_start').length === 2 &&
+        toolRows().every((row) => row.preview.length > 0),
+    );
+    await until(() =>
+      toolRows().every((row, index) =>
+        index === 0 ? row.preview === firstNote : row.preview === secondNote,
+      ),
+    );
+    const running = toolRows();
+    assert.deepEqual(
+      running.map((row) => row.id),
+      rowIds,
+    );
+    assert.deepEqual(
+      running.map((row) => row.status),
+      ['running', 'running'],
+    );
+
+    s.release('tool');
+    await s.idle();
+    await until(() => toolRows().length === 2 && toolRows().every((row) => row.status === 'done'));
+    const done = toolRows();
+    assert.deepEqual(
+      done.map((row) => row.id),
+      rowIds,
+    );
+    assert.deepEqual(
+      done.map((row) => row.preview),
+      [firstNote, secondNote],
+    );
+  } finally {
+    rmSync(s.file('hold-toolcall_delta-0'), { force: true });
+    rmSync(s.file('hold-toolcall_delta-1'), { force: true });
+    rmSync(s.file('tool'), { force: true });
+  }
+});
+
 test('live blocks hold thinking and text, stay temporary and leave facts in events', async (t) => {
   const s = session(t);
   for (const name of ['hold-thinking_delta-0', 'hold-thinking_delta-1', 'hold-text_delta-2'])
@@ -508,10 +635,6 @@ test('live blocks hold thinking and text, stay temporary and leave facts in even
   );
   const raw = readFileSync(s.path('events.jsonl'), 'utf8');
   assert.doesNotMatch(raw, /first|second|answer/);
-  assert.equal(
-    s.events().some((event) => event.type === 'text_delta'),
-    false,
-  );
   const thinkingEvents = s.events().filter((event) => event.type.startsWith('thinking_'));
   assert.deepEqual(
     thinkingEvents.map((event) => [event.type, 'id' in event ? event.id : undefined]),

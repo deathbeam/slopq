@@ -650,7 +650,7 @@ test('PTY footer finishes a slow check during continuous transcript appends', as
   let appending = true;
   const appender = (async () => {
     while (appending) {
-      appendFileSync(path(parent.id, 'events.jsonl'), lines({ type: 'text_delta', delta: 'x' }));
+      appendFileSync(path(parent.id, 'events.jsonl'), lines({ type: 'text_start', id: 'm:0' }));
       await sleep(10);
     }
   })();

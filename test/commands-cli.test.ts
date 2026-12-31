@@ -346,11 +346,22 @@ test('attach without an ID selects the newest top-level session in the current d
     [latest.id, 'latest\n'],
     [worker.id, 'worker\n'],
     [other.id, 'other\n'],
-  ])
+  ]) {
     writeFileSync(
       path(id, 'events.jsonl'),
-      `${JSON.stringify({ type: 'text_delta', delta: marker })}\n`,
+      `${JSON.stringify({ type: 'text_start', id: `${marker.trim()}:0` })}\n`,
     );
+    writeFileSync(
+      path(id, 'messages.jsonl'),
+      `${JSON.stringify({
+        role: 'assistant',
+        id: marker.trim(),
+        content: [{ type: 'text', text: marker }],
+        stopReason: 'stop',
+        timestamp: 0,
+      })}\n`,
+    );
+  }
   const now = Date.now() / 1000;
   function at(id: string, seconds: number) {
     const time = now - seconds;

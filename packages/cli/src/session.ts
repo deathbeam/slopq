@@ -18,6 +18,7 @@ import type {
   AssistantMessage,
   CacheRetention,
   ImageContent,
+  JsonObject,
   StopReason,
   TextContent,
   ToolResultMessage,
@@ -168,13 +169,13 @@ export interface Notice {
   state: 'running' | 'done' | 'failed';
 }
 
-/** Block event ids pair start, end and live blocks. `text_delta` is only in old logs, with `messageId` only on its first event. */
+/** Start and end events pair with live and saved blocks by content block id; execution events and tool results use the tool call id. */
 export type EventInput =
   | { type: 'user'; requestId: string }
   | { type: 'thinking_start'; id: string }
   | { type: 'thinking_end'; id: string }
   | { type: 'text_start'; id: string }
-  | { type: 'text_delta'; delta: string; messageId?: string }
+  | { type: 'toolcall_start'; id: string; toolCallId: string; toolName: string }
   | { type: 'assistant_end'; stopReason: StopReason; usage?: Usage; contextWindow?: number }
   | { type: 'tool_execution_start'; toolName: string; toolCallId: string }
   | {
@@ -198,6 +199,11 @@ export const logTypes = ['message', 'event', 'state', 'queued', 'live'] as const
 
 export type LogType = (typeof logTypes)[number];
 
+/** A live block keyed by content block id: text or thinking text, or a partial tool call with its name and arguments. */
+export type LiveBlock =
+  | { id: string; text: string }
+  | { id: string; name: string; arguments: JsonObject };
+
 /** `state`, `queued` and `live` are yielded only when they change. */
 export type TranscriptUpdate =
   /** In log file order; events that explain a message come before it. */
@@ -215,7 +221,7 @@ export type TranscriptUpdate =
    * The unfinished answer's blocks; empty when nothing is being written; ids match the start events and
    * saved message.
    */
-  | { type: 'live'; blocks: { id: string; text: string }[] };
+  | { type: 'live'; blocks: LiveBlock[] };
 
 function parseSession(data: string, id: string, parentId?: string): Session {
   const meta: SessionMeta = JSON.parse(data);

@@ -246,7 +246,7 @@ test('transcript without watch yields one complete idle pass then state and ends
   const answer = assistantUsage(2, { output: 3 });
   writeFileSync(
     events,
-    lines({ type: 'user', requestId: 'req-1', text: 'hello' }, { type: 'text_delta', delta: 'hi' }),
+    lines({ type: 'user', requestId: 'req-1', text: 'hello' }, { type: 'text_start', id: 'hi' }),
   );
   writeFileSync(history, lines(user, answer));
   const updates = await Array.fromAsync(createSlopq().logs(session.id));
@@ -257,7 +257,7 @@ test('transcript without watch yields one complete idle pass then state and ends
   assert.deepEqual(messagesOf(updates), [user, answer]);
   assert.deepEqual(
     updates.flatMap((update) => (update.type === 'event' ? [update.event.type] : [])),
-    ['user', 'text_delta'],
+    ['user', 'text_start'],
   );
   assert.deepEqual(
     updates.filter((update) => update.type === 'state'),
@@ -307,7 +307,7 @@ test('transcript without watch yields queued prompts and live text before one st
     JSON.stringify({ runId: 'held', blocks: [{ id: 'm1:0', text: 'answer so far' }] }),
   );
   writeFileSync(join(dir, 'inbox/1-queued'), JSON.stringify({ text: 'queued prompt' }));
-  writeFileSync(join(dir, 'events.jsonl'), lines({ type: 'text_delta', delta: 'hi' }));
+  writeFileSync(join(dir, 'events.jsonl'), lines({ type: 'text_start', id: 'hi' }));
   const updates = await Array.fromAsync(createSlopq().logs(session.id));
   assert.deepEqual(
     updates.map((update) => update.type),
@@ -378,7 +378,7 @@ test('watch replays events and messages then follows live, yielding state only o
     events,
     lines(
       { type: 'user', requestId: 'req-1', text: 'hello' },
-      { type: 'text_delta', delta: 'hi' },
+      { type: 'text_start', id: 'hi' },
       { type: 'assistant_end', stopReason: 'stop' },
     ),
   );
@@ -391,10 +391,10 @@ test('watch replays events and messages then follows live, yielding state only o
   assert.deepEqual(w.messages(), [user, answer]);
   assert.deepEqual(
     w.events().map((event) => event.type),
-    ['user', 'text_delta', 'assistant_end'],
+    ['user', 'text_start', 'assistant_end'],
   );
 
-  appendFileSync(events, lines({ type: 'text_delta', delta: ' more' }));
+  appendFileSync(events, lines({ type: 'text_start', id: ' more' }));
   appendFileSync(history, lines(assistantUsage(3)));
   await until(() => w.events().length === 4 && w.messages().length === 3);
 
@@ -416,7 +416,7 @@ test('watch retries a partly written last record instead of skipping it', async 
   const h = localHome(t);
   const session = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
   const events = h.path(session.id, 'events.jsonl');
-  const record = `${JSON.stringify({ type: 'text_delta', delta: 'later' })}\n`;
+  const record = `${JSON.stringify({ type: 'text_start', id: 'later' })}\n`;
   writeFileSync(events, record.slice(0, 12));
   const w = watcher(t, createSlopq(), session.id);
   await until(() => w.states().length === 1);
@@ -424,8 +424,8 @@ test('watch retries a partly written last record instead of skipping it', async 
   assert.deepEqual(w.events(), []);
   appendFileSync(events, record.slice(12));
   await until(() => w.events().length === 1);
-  assert.equal(w.events()[0]?.type, 'text_delta');
-  assert.equal((w.events()[0] as { delta?: string }).delta, 'later');
+  assert.equal(w.events()[0]?.type, 'text_start');
+  assert.equal((w.events()[0] as { id?: string }).id, 'later');
   await w.stop();
 });
 
@@ -473,9 +473,9 @@ test('watch inlines images like messages and keeps going when an image file is m
   assert.ok(second?.role === 'user');
   assert.deepEqual(second.content, [{ type: 'text', text: '[image no longer available]' }]);
 
-  appendFileSync(h.path(session.id, 'events.jsonl'), lines({ type: 'text_delta', delta: 'live' }));
+  appendFileSync(h.path(session.id, 'events.jsonl'), lines({ type: 'text_start', id: 'live' }));
   await until(() => w.events().length === 1);
-  assert.equal(w.events()[0]?.type, 'text_delta');
+  assert.equal(w.events()[0]?.type, 'text_start');
   await w.stop();
 });
 
@@ -847,7 +847,7 @@ test('watch ends normally on abort and on session deletion, like events({ watch:
   const h = localHome(t);
   const session = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
   const events = h.path(session.id, 'events.jsonl');
-  writeFileSync(events, lines({ type: 'text_delta', delta: 'first' }));
+  writeFileSync(events, lines({ type: 'text_start', id: 'first' }));
   const scope = createSlopq();
   const controller = new AbortController();
   const aborted = watcher(t, scope, session.id, controller.signal);
@@ -867,7 +867,7 @@ test('watch ends normally on abort and on session deletion, like events({ watch:
   // Aborting while a batch is paused stops before the next update.
   writeFileSync(
     events,
-    lines({ type: 'text_delta', delta: 'first' }, { type: 'text_delta', delta: 'second' }),
+    lines({ type: 'text_start', id: 'first' }, { type: 'text_start', id: 'second' }),
   );
   const manual = new AbortController();
   const iterator = openWatch(t, scope, session.id, manual);
@@ -882,16 +882,16 @@ test('watch ends normally on abort and on session deletion, like events({ watch:
     value: undefined,
   });
 
-  writeFileSync(events, lines({ type: 'text_delta', delta: 'first' }));
+  writeFileSync(events, lines({ type: 'text_start', id: 'first' }));
   const deleted = watcher(t, scope, session.id);
   await until(() => deleted.events().length === 1);
-  appendFileSync(events, lines({ type: 'text_delta', delta: 'second' }));
+  appendFileSync(events, lines({ type: 'text_start', id: 'second' }));
   await until(() => deleted.events().length === 2);
   rmSync(h.path(session.id), { recursive: true, force: true });
   await until(() => deleted.settled());
   await deleted.stop();
   assert.deepEqual(
-    deleted.events().map((event) => (event.type === 'text_delta' ? event.delta : event.type)),
+    deleted.events().map((event) => (event.type === 'text_start' ? event.id : event.type)),
     ['first', 'second'],
   );
   assert.ok(!existsSync(h.path(session.id)));
@@ -914,7 +914,7 @@ test('watch ends normally when a watched file is missing while the directory rem
 test('breaking out of watch early closes its readers', async (t) => {
   const h = localHome(t);
   const session = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
-  writeFileSync(h.path(session.id, 'events.jsonl'), lines({ type: 'text_delta', delta: 'x' }));
+  writeFileSync(h.path(session.id, 'events.jsonl'), lines({ type: 'text_start', id: 'x' }));
   writeFileSync(h.path(session.id, 'messages.jsonl'), lines(assistantUsage(1), assistantUsage(2)));
   const iterator = openWatch(t, createSlopq(), session.id);
   for (;;) {
@@ -1004,9 +1004,9 @@ test('a slow nonblocking state read does not delay events or spin polling', asyn
   const stats = countStatSync(t, events);
   const w = watcher(t, createSlopq(), session.id);
   await until(() => existsSync(started));
-  appendFileSync(events, lines({ type: 'text_delta', delta: 'prompt' }));
+  appendFileSync(events, lines({ type: 'text_start', id: 'prompt' }));
   await until(() => w.events().length === 1, 2000);
-  assert.equal(w.events()[0]?.type, 'text_delta');
+  assert.equal(w.events()[0]?.type, 'text_start');
   const passes = stats.count;
   await sleep(1100);
   assert.ok(stats.count - passes <= 1, `watch ran ${stats.count - passes} extra passes`);
@@ -1029,12 +1029,9 @@ test('watch falls back to polling when watchers cannot be created', async (t) =>
   const w = watcher(t, createSlopq(), session.id);
   await until(() => w.states().length === 1);
   assert.equal(attempts, 1);
-  appendFileSync(
-    h.path(session.id, 'events.jsonl'),
-    lines({ type: 'text_delta', delta: 'polled' }),
-  );
+  appendFileSync(h.path(session.id, 'events.jsonl'), lines({ type: 'text_start', id: 'polled' }));
   await until(() => w.events().length === 1, 2000);
-  assert.equal((w.events()[0] as { delta?: string }).delta, 'polled');
+  assert.equal((w.events()[0] as { id?: string }).id, 'polled');
   await w.stop();
 });
 
@@ -1062,10 +1059,10 @@ test('watch falls back to polling after a watcher errors', async (t) => {
   assert.equal(closed, 2);
   appendFileSync(
     h.path(session.id, 'events.jsonl'),
-    lines({ type: 'text_delta', delta: 'after error' }),
+    lines({ type: 'text_start', id: 'after error' }),
   );
   await until(() => w.events().length === 1, 2000);
-  assert.equal((w.events()[0] as { delta?: string }).delta, 'after error');
+  assert.equal((w.events()[0] as { id?: string }).id, 'after error');
   await w.stop();
 });
 
@@ -1091,12 +1088,12 @@ test('watch wakes on its timer and aborting while paused at a yield closes file 
   assert.equal(created, 2);
   assert.equal(closed, 0);
   const pending = bounded(iterator.next(), 'timer update');
-  appendFileSync(h.path(session.id, 'events.jsonl'), lines({ type: 'text_delta', delta: 'timer' }));
+  appendFileSync(h.path(session.id, 'events.jsonl'), lines({ type: 'text_start', id: 'timer' }));
   const next = await pending;
   assert.ok(!next.done);
   assert.equal(next.value.type, 'event');
-  assert.equal(next.value.event.type, 'text_delta');
-  assert.equal((next.value.event as { delta?: string }).delta, 'timer');
+  assert.equal(next.value.event.type, 'text_start');
+  assert.equal((next.value.event as { id?: string }).id, 'timer');
   assert.equal(closed, 0);
   controller.abort();
   assert.equal(closed, 2);
@@ -1115,8 +1112,8 @@ test('watch yields the first state only after replaying a long log', async (t) =
     );
     if (kind === 'events') {
       const events = Array.from({ length: 80 }, (_, i) => ({
-        type: 'text_delta',
-        delta: `${i === 79 ? 'last ' : `event ${i} `}${'e'.repeat(1000)}`,
+        type: 'text_start',
+        id: `${i === 79 ? 'last ' : `event ${i} `}${'e'.repeat(1000)}`,
       }));
       writeFileSync(
         join(dir, 'events.jsonl'),
@@ -1168,8 +1165,8 @@ test('watch yields the first state only after a queued prompt', async (t) => {
     JSON.stringify({ state: 'running', runId: 'held', pid: process.pid }),
   );
   const events = Array.from({ length: 80 }, (_, i) => ({
-    type: 'text_delta' as const,
-    delta: `${i === 79 ? 'last ' : `event ${i} `}${'e'.repeat(1000)}`,
+    type: 'text_start' as const,
+    id: `${i === 79 ? 'last ' : `event ${i} `}${'e'.repeat(1000)}`,
   }));
   writeFileSync(join(dir, 'events.jsonl'), lines(...events));
   writeFileSync(join(dir, 'inbox/1-queued'), JSON.stringify({ text: 'queued prompt' }));

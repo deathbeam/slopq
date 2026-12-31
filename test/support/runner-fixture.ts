@@ -64,7 +64,7 @@ const tool: AgentTool<object, undefined> = {
   name: 'gate',
   label: 'Gate',
   description: 'Wait',
-  parameters: { type: 'object', properties: {} },
+  parameters: { type: 'object', properties: { note: { type: 'string' } } },
   async execute(_, _args, signal) {
     assert.ok(signal);
     const fds = spawnSync('ls', ['-l', '/proc/self/fd'], { encoding: 'utf8' });
@@ -141,6 +141,14 @@ const respond: FauxResponseFactory = ({ messages }) => {
     return fauxAssistantMessage([fauxThinking('tool thought'), fauxToolCall('gate', {})], {
       stopReason: 'toolUse',
     });
+  if (text === 'live-tool-partial')
+    return fauxAssistantMessage(
+      [
+        fauxToolCall('gate', { note: `first-call-${'a'.repeat(80)}` }),
+        fauxToolCall('gate', { note: `second-call-${'b'.repeat(80)}` }),
+      ],
+      { stopReason: 'toolUse' },
+    );
   if (text === 'tool')
     return fauxAssistantMessage(fauxToolCall('gate', {}), { stopReason: 'toolUse' });
   if (text === 'history')

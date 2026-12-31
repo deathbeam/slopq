@@ -92,10 +92,10 @@ test('logs --type event prints filtered NDJSON and follows without rewriting the
   }
   const replayEvents = [
     { seq: 1, type: 'user', text: '\x1b[31mhello\x1b[0m' } as unknown as SessionEvent,
-    { seq: 2, type: 'text_delta', delta: 'one ' } as unknown as SessionEvent,
+    { seq: 2, type: 'text_start', id: 'one ' } as unknown as SessionEvent,
   ];
   const replay = replayEvents.map((event) => `${JSON.stringify(event)}\n`).join('');
-  const next = Buffer.from(line({ type: 'text_delta', delta: '👋 two\x1b' }));
+  const next = Buffer.from(line({ type: 'text_start', id: '👋 two\x1b' }));
   const split = next.indexOf('👋') + 2;
   appendFileSync(log, replay);
   appendFileSync(log, next.subarray(0, split));
@@ -109,7 +109,7 @@ test('logs --type event prints filtered NDJSON and follows without rewriting the
   appendFileSync(log, next.subarray(split));
   appendFileSync(
     log,
-    line({ type: 'text_delta', delta: '[2J\r\x07' }) +
+    line({ type: 'text_start', id: '[2J\r\x07' }) +
       line({ type: 'assistant_end', stopReason: 'stop', text: 'must not repeat' }) +
       line({ type: 'tool_execution_end', toolName: 'test\x9b', isError: true, error: 'oops\x08' }) +
       line({ type: 'error', message: 'bad\x1b]52;c;x\x07' }),
@@ -313,9 +313,9 @@ test('logs --json prints transcript updates, ends by default and watches with --
   const before = watcher.text().trim().split('\n').length;
   appendFileSync(
     path(id, 'events.jsonl'),
-    `${JSON.stringify({ seq: 2, type: 'text_delta', delta: 'live' })}\n`,
+    `${JSON.stringify({ seq: 2, type: 'text_start', id: 'live' })}\n`,
   );
-  await until(() => watcher.text().includes('"delta":"live"'));
+  await until(() => watcher.text().includes('"id":"live"'));
   assert.ok(watcher.text().trim().split('\n').length > before);
   assert.ok(!watcher.text().includes(bytes.toString('base64')));
   watcher.child.kill();

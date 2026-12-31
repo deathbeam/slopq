@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { fauxAssistantMessage, fauxThinking, fauxToolCall } from '@earendil-works/pi-ai';
+import {
+  fauxAssistantMessage,
+  fauxThinking,
+  fauxToolCall,
+  type JsonObject,
+} from '@earendil-works/pi-ai';
 import { slopq } from '@slopq/cli';
 import {
   addImage,
@@ -94,6 +99,10 @@ function user(text: string, fields: { sender?: Sender; time?: number } = {}): Tr
 
 function call(id: string, name: string, args: unknown = {}) {
   return { type: 'toolCall', id, name, arguments: args };
+}
+
+function liveTool(id: string, name: string, args: JsonObject) {
+  return { id, name, arguments: args };
 }
 
 function think(text: string) {
@@ -223,7 +232,8 @@ test('replays events, messages and tool results in order', () => {
       content: [{ type: 'text', text: 'all passing' }],
       durationMs: 25,
     }),
-    event({ type: 'text_delta', delta: 'Tests pass.' }),
+    event({ type: 'text_start', id: 'm2:0' }),
+    assistant('m2', [{ type: 'text', text: 'Tests pass.' }]),
     event({ type: 'assistant_end', stopReason: 'stop' }),
   );
   assert.equal(changed, true);
@@ -250,29 +260,6 @@ test('replays events, messages and tool results in order', () => {
   assert.equal(state.items[2]?.kind === 'answer' ? state.items[2].text : undefined, 'Tests pass.');
 });
 
-test('streaming deltas append to one answer and a turn end keeps it', () => {
-  const state = createTranscript();
-  apply(
-    state,
-    event({ type: 'text_delta', delta: 'Hello' }),
-    event({ type: 'text_delta', delta: ', ' }),
-    event({ type: 'text_delta', delta: 'world' }),
-  );
-  assert.equal(state.items.length, 1);
-  assert.equal(state.items[0]?.kind === 'answer' ? state.items[0].text : undefined, 'Hello, world');
-  apply(
-    state,
-    ...user('next'),
-    event({ type: 'text_delta', delta: 'first and only chunk' }),
-    event({ type: 'assistant_end', stopReason: 'stop' }),
-    ...user('again'),
-  );
-  assert.deepEqual(
-    state.items.filter((item) => item.kind === 'answer').map((item) => item.text),
-    ['Hello, world', 'first and only chunk'],
-  );
-});
-
 test('parallel tool calls keep their own arguments and results', () => {
   const state = createTranscript();
   apply(
@@ -285,10 +272,10 @@ test('parallel tool calls keep their own arguments and results', () => {
         { type: 'toolCall', id: 'b', name: 'grep', arguments: { pattern: 'todo' } },
       ],
     }),
-    event({ type: 'tool_execution_start', toolCallId: 'a', toolName: 'read' }),
-    event({ type: 'tool_execution_start', toolCallId: 'b', toolName: 'grep' }),
-    event({ type: 'tool_execution_end', toolCallId: 'b', toolName: 'grep' }),
-    event({ type: 'tool_execution_end', toolCallId: 'a', toolName: 'read' }),
+    event({ type: 'tool_execution_start', toolCallId: 'a', toolName: 'read', time: 1000 }),
+    event({ type: 'tool_execution_start', toolCallId: 'b', toolName: 'grep', time: 1050 }),
+    event({ type: 'tool_execution_end', toolCallId: 'b', toolName: 'grep', time: 1150 }),
+    event({ type: 'tool_execution_end', toolCallId: 'a', toolName: 'read', time: 1100 }),
     message({
       role: 'toolResult',
       toolCallId: 'b',
@@ -312,6 +299,10 @@ test('parallel tool calls keep their own arguments and results', () => {
   assert.deepEqual(tools[0]!.body?.args, [{ key: 'path', text: 'a.ts', format: 'text' }]);
   assert.deepEqual(tools[1]!.body?.args, [{ key: 'pattern', text: 'todo', format: 'text' }]);
   assert.ok(tools.every((tool) => tool.status === 'done'));
+  assert.deepEqual(
+    tools.map((tool) => tool.durationMs),
+    [100, 100],
+  );
 });
 
 test('a failed run marks running tools and open notices as failed', () => {
@@ -392,10 +383,12 @@ test('clear stops running tools, opens a fresh answer and keeps row identities d
   const state = createTranscript();
   apply(
     state,
-    event({ type: 'text_delta', delta: 'before clear' }),
+    event({ type: 'text_start', id: 'm1:0' }),
+    { type: 'live', blocks: [{ id: 'm1:0', text: 'before clear' }] },
     event({ type: 'tool_execution_start', toolCallId: 'call', toolName: 'bash' }),
     event({ type: 'clear' }),
-    event({ type: 'text_delta', delta: 'after clear' }),
+    event({ type: 'text_start', id: 'm2:0' }),
+    { type: 'live', blocks: [{ id: 'm2:0', text: 'after clear' }] },
     event({ type: 'tool_execution_start', toolCallId: 'call', toolName: 'bash' }),
   );
   const tools = rows(state.items).filter((item) => item.type === 'tool');
@@ -758,7 +751,7 @@ test('cancel and error in the middle of an answer keep the saved text once', () 
   }
 });
 
-test('very fast answers and old text_delta logs share the same answer rows', () => {
+test('fast answers fill saved text and old text_delta logs replay their other rows', () => {
   const state = createTranscript();
   apply(
     state,
@@ -791,8 +784,9 @@ test('very fast answers and old text_delta logs share the same answer rows', () 
   );
   assert.deepEqual(
     state.items.filter((item) => item.kind === 'answer').map((item) => item.text),
-    ['fast answer', 'old answer'],
+    ['fast answer'],
   );
+  assert.ok(state.items.some((item) => item.kind === 'user' && item.text === 'old'));
 });
 
 test('several thinking and text blocks in one message fill in start order', () => {
@@ -938,6 +932,157 @@ test('live text survives an empty live update and run end until saved', () => {
   assert.deepEqual(labels(state.items), [['answer', 'final answer']]);
 });
 
+test('live tool calls grow their arguments in a row created by toolcall_start', () => {
+  const state = createTranscript();
+  apply(state, ...user('go'));
+  assert.equal(
+    apply(state, { type: 'live', blocks: [liveTool('m1:0', 'bash', { command: 'echo' })] }),
+    false,
+  );
+  assert.equal(rows(state.items).length, 0);
+  apply(
+    state,
+    event({ type: 'toolcall_start', id: 'm1:0', toolCallId: 't1', toolName: 'bash', time: 1000 }),
+  );
+  const tool = rows(state.items)[0]!;
+  assert.equal(tool.id, 'm1:0');
+  assert.equal(tool.type, 'tool');
+  assert.equal(tool.name, 'bash');
+  assert.equal(tool.status, 'running');
+  assert.equal(tool.startedAt, 1000);
+  assert.equal(tool.preview, 'echo');
+  assert.deepEqual(tool.body, {
+    args: [{ key: 'command', text: 'echo', format: 'text' }],
+  });
+  assert.equal(rowDuration(tool, 1250), 250);
+  assert.equal(
+    apply(state, { type: 'live', blocks: [liveTool('m1:0', 'bash', { command: 'echo' })] }),
+    false,
+  );
+  assert.equal(
+    apply(state, {
+      type: 'live',
+      blocks: [liveTool('m1:0', 'bash', { command: 'echo hi', timeout: 5 })],
+    }),
+    true,
+  );
+  assert.equal(state.items.length, 2);
+  assert.equal(tool.preview, 'echo hi · 5');
+  assert.deepEqual(tool.body, {
+    args: [
+      { key: 'command', text: 'echo hi', format: 'text' },
+      { key: 'timeout', text: '5', format: 'pre' },
+    ],
+  });
+});
+
+test('reused tool call ids keep separate rows in live and replayed order', () => {
+  function second(): TranscriptUpdate[] {
+    return [
+      event({ type: 'toolcall_start', id: 'm2:0', toolCallId: 't1', toolName: 'edit', time: 2000 }),
+      { type: 'live', blocks: [liveTool('m2:0', 'edit', { path: 'a.ts' })] },
+      assistant('m2', [call('t1', 'edit', { path: 'a.ts' })], 'toolUse'),
+      event({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'edit', time: 2100 }),
+      event({
+        type: 'tool_execution_end',
+        toolCallId: 't1',
+        toolName: 'edit',
+        isError: false,
+        time: 2200,
+      }),
+      toolResult('t1', 'ok'),
+    ];
+  }
+  const start = event({
+    type: 'toolcall_start',
+    id: 'm1:0',
+    toolCallId: 't1',
+    toolName: 'bash',
+    time: 1000,
+  });
+  const partial = {
+    type: 'live' as const,
+    blocks: [liveTool('m1:0', 'bash', { command: 'echo one' })],
+  };
+  const savedCall = [call('t1', 'bash', { command: 'echo one' })];
+  const scenarios = [
+    {
+      name: 'aborted',
+      updates: [
+        start,
+        partial,
+        event({ type: 'assistant_end', stopReason: 'aborted', time: 1300 }),
+        event({ type: 'run_end', runId: 'r1', stopReason: 'aborted', time: 1400 }),
+        assistant('m1', savedCall, 'aborted'),
+      ],
+      first: ['bash', 'echo one', 'Not run', 'failed', 400, 'command=echo one'],
+    },
+    {
+      name: 'saved then cancelled before execution',
+      updates: [
+        start,
+        partial,
+        assistant('m1', savedCall, 'toolUse'),
+        event({ type: 'assistant_end', stopReason: 'toolUse', time: 1300 }),
+        event({ type: 'cancel', runId: 'r1' }),
+        event({ type: 'run_end', runId: 'r1', stopReason: 'aborted', time: 1400 }),
+      ],
+      first: ['bash', 'echo one', 'Run failed', 'failed', 400, 'command=echo one'],
+    },
+    {
+      name: 'killed while streaming',
+      updates: [start, partial, event({ type: 'error', runId: 'r1', time: 1300 })],
+      first: ['bash', '', 'Run failed', 'failed', 300, undefined],
+    },
+    {
+      name: 'finished normally',
+      updates: [
+        start,
+        partial,
+        assistant('m1', savedCall, 'toolUse'),
+        event({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'bash', time: 1100 }),
+        event({
+          type: 'tool_execution_end',
+          toolCallId: 't1',
+          toolName: 'bash',
+          isError: false,
+          time: 1200,
+        }),
+        toolResult('t1', 'one'),
+        { type: 'live', blocks: [liveTool('m1:0', 'bash', { command: 'stale' })] },
+      ],
+      first: ['bash', 'echo one', 'one', 'done', 100, 'command=echo one'],
+    },
+  ];
+  for (const { name, updates, first } of scenarios) {
+    const all = [...updates, ...second()];
+    for (const order of ['live', 'events then messages']) {
+      const list =
+        order === 'live'
+          ? all
+          : [
+              ...all.filter((update) => update.type === 'event'),
+              ...all.filter((update) => update.type === 'message'),
+            ];
+      const state = createTranscript();
+      apply(state, ...list);
+      const tools = rows(state.items).filter((item) => item.type === 'tool');
+      assert.deepEqual(
+        tools.map((tool) => [
+          tool.name,
+          tool.preview,
+          tool.body?.output,
+          tool.status,
+          tool.durationMs,
+          tool.body?.args?.map((arg) => `${arg.key}=${arg.text}`).join(','),
+        ]),
+        [first, ['edit', 'a.ts', 'ok', 'done', 100, 'path=a.ts']],
+        `${name} (${order})`,
+      );
+    }
+  }
+});
+
 test('replay order matches live order for thinking around tools and text', () => {
   const userEvent = event({ type: 'user', requestId: 'request-1' });
   const userMessage = message({
@@ -964,8 +1109,8 @@ test('replay order matches live order for thinking around tools and text', () =>
     event({ type: 'thinking_end', id: 'm2:0', time: 1500 }),
   ];
   const text = [
-    event({ type: 'text_delta', messageId: 'm2', delta: 'Done', time: 1600 }),
-    event({ type: 'assistant_end', messageId: 'm2', stopReason: 'stop' }),
+    event({ type: 'text_start', id: 'm2:1', time: 1600 }),
+    event({ type: 'assistant_end', stopReason: 'stop' }),
   ];
   const secondSaved = assistant('m2', [think('Second thought'), { type: 'text', text: 'Done' }]);
   const live = createTranscript();
@@ -1050,17 +1195,18 @@ test('aborted and error turns skip saved tool calls and show no thinking without
   }
 });
 
-test('text deltas keep answers separate by message id and saved messages add no thinking without a row', () => {
+test('live answers stay separate by block id and saved messages add no thinking without a row', () => {
   const state = createTranscript();
   apply(
     state,
     userEvent('r1'),
-    event({ type: 'text_delta', messageId: 'm1', delta: 'same' }),
-    event({ type: 'text_delta', delta: ' answer' }),
-    event({ type: 'assistant_end', messageId: 'm1', stopReason: 'stop' }),
+    event({ type: 'text_start', id: 'm1:1' }),
+    { type: 'live', blocks: [{ id: 'm1:1', text: 'same answer' }] },
+    event({ type: 'assistant_end', stopReason: 'stop' }),
     userEvent('r2'),
-    event({ type: 'text_delta', messageId: 'm2', delta: 'same answer' }),
-    event({ type: 'assistant_end', messageId: 'm2', stopReason: 'stop' }),
+    event({ type: 'text_start', id: 'm2:1' }),
+    { type: 'live', blocks: [{ id: 'm2:1', text: 'same answer' }] },
+    event({ type: 'assistant_end', stopReason: 'stop' }),
     message({ role: 'user', requestId: 'r1', content: [{ type: 'text', text: 'first' }] }),
     assistant('m1', [think('thought one'), { type: 'text', text: 'same answer' }]),
     message({ role: 'user', requestId: 'r2', content: [{ type: 'text', text: 'second' }] }),
@@ -1074,15 +1220,13 @@ test('text deltas keep answers separate by message id and saved messages add no 
   ]);
 });
 
-test('old sessions without message ids or thinking events keep messages, answers and tool rows', () => {
+test('old sessions without message ids or thinking events keep messages and tool rows', () => {
   const state = createTranscript();
   apply(
     state,
     userEvent('r1'),
-    event({ type: 'text_delta', delta: 'one' }),
     event({ type: 'assistant_end', stopReason: 'stop' }),
     userEvent('r2'),
-    event({ type: 'text_delta', delta: 'two' }),
     event({ type: 'assistant_end', stopReason: 'stop' }),
     event({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'bash' }),
     event({ type: 'tool_execution_end', toolCallId: 't1', toolName: 'bash' }),
@@ -1098,9 +1242,7 @@ test('old sessions without message ids or thinking events keep messages, answers
     ),
     [
       ['user', 'first'],
-      ['answer', 'one'],
       ['user', 'second'],
-      ['answer', 'two'],
       ['row', 'bash', 'echo hi'],
     ],
   );
@@ -1165,14 +1307,16 @@ test('legacy notices without ids each get their own row and never fail', () => {
 test('clear and reconnect keep answers paired by id', () => {
   const updates = [
     userEvent('r1'),
-    event({ type: 'text_delta', messageId: 'm1', delta: 'same' }),
-    event({ type: 'assistant_end', messageId: 'm1', stopReason: 'stop' }),
+    event({ type: 'text_start', id: 'm1:0' }),
+    { type: 'live', blocks: [{ id: 'm1:0', text: 'same' }] },
+    event({ type: 'assistant_end', stopReason: 'stop' }),
     event({ type: 'clear' }),
     userEvent('r2'),
     event({ type: 'thinking_start', id: 'm3:0', time: 1000 }),
     event({ type: 'thinking_end', id: 'm3:0', time: 1200 }),
-    event({ type: 'text_delta', messageId: 'm3', delta: 'same' }),
-    event({ type: 'assistant_end', messageId: 'm3', stopReason: 'stop' }),
+    event({ type: 'text_start', id: 'm3:1' }),
+    { type: 'live', blocks: [{ id: 'm3:1', text: 'same' }] },
+    event({ type: 'assistant_end', stopReason: 'stop' }),
     message({
       role: 'user',
       requestId: 'r2',
@@ -1329,8 +1473,8 @@ test('a tool between two thinking messages keeps each thinking with its own mess
     event({ type: 'thinking_start', id: 'm2:0', time: 1500 }),
     { type: 'live', blocks: [{ id: 'm2:0', text: 'After tool' }] },
     event({ type: 'thinking_end', id: 'm2:0', time: 1700 }),
-    event({ type: 'text_delta', messageId: 'm2', delta: 'Done' }),
-    event({ type: 'assistant_end', messageId: 'm2', stopReason: 'stop' }),
+    event({ type: 'text_start', id: 'm2:1' }),
+    event({ type: 'assistant_end', stopReason: 'stop' }),
     message({
       role: 'assistant',
       id: 'm2',
@@ -1416,8 +1560,8 @@ test('saved thinking fills its row and keeps its timing across orders and stop s
       ...user('go'),
       event({ type: 'thinking_start', id: 'm1:0', time: 1000 }),
       { type: 'live', blocks: [{ id: 'm1:0', text: 'Think' }] },
-      event({ type: 'text_delta', messageId: 'm1', delta: 'answer' }),
-      event({ type: 'assistant_end', messageId: 'm1', stopReason: 'stop' }),
+      event({ type: 'text_start', id: 'm1:1' }),
+      event({ type: 'assistant_end', stopReason: 'stop' }),
     );
     stop(state);
     const stopped = rows(state.items).filter((item) => item.type === 'thinking');
@@ -1697,8 +1841,8 @@ test('several thinking blocks keep their own order and duration', () => {
       ],
     },
     event({ type: 'thinking_end', id: 'm1:1', time: 1080 }),
-    event({ type: 'text_delta', messageId: 'm1', delta: 'answer' }),
-    event({ type: 'assistant_end', messageId: 'm1', stopReason: 'stop' }),
+    event({ type: 'text_start', id: 'm1:2' }),
+    event({ type: 'assistant_end', stopReason: 'stop' }),
     message({
       role: 'assistant',
       id: 'm1',

@@ -382,7 +382,17 @@ test('PTY output taller than the terminal stays pinned and Esc restores the edit
   assert.match(rows.at(-1) ?? '', /default · faux\/faux-1/);
 
   const before = screen.text().length;
-  appendFileSync(log, lines({ type: 'text_delta', delta: 'streamed-while-pinned' }));
+  appendFileSync(log, lines({ type: 'text_start', id: 'm1:0' }));
+  appendFileSync(
+    path(id, 'messages.jsonl'),
+    lines({
+      role: 'assistant',
+      id: 'm1',
+      content: [{ type: 'text', text: 'streamed-while-pinned' }],
+      stopReason: 'stop',
+      timestamp: 0,
+    }),
+  );
   await until(() => screen.text().slice(before).includes('streamed-while-pinned'));
   await screen.resize(10, 72);
   rows = screen.frame().trimEnd().split('\n');
@@ -535,7 +545,7 @@ for (const [scheme, background, foreground, high, low, reportInk] of [
         end('x'),
         { ...end('y'), isError: true },
         { type: 'error', message: 'oops' },
-        { type: 'text_delta', delta: '`inline`' },
+        { type: 'text_start', id: 'm2:0' },
       ),
     );
     appendFileSync(
@@ -553,6 +563,13 @@ for (const [scheme, background, foreground, high, low, reportInk] of [
           content: [{ type: 'text', text: 'report' }],
           timestamp: 0,
           sender: { id: '123', reason: 'stop' },
+        },
+        {
+          role: 'assistant',
+          id: 'm2',
+          content: [{ type: 'text', text: '`inline`' }],
+          stopReason: 'stop',
+          timestamp: 0,
         },
       ),
     );
@@ -659,9 +676,16 @@ test('PTY streams while editing, expands offscreen details, and detaches without
   screen.type('draft\x04\x0f');
   await until(() => screen.text().includes('hidden detail'));
   assert.ok(screen.text().slice(before).includes(fullRedraw));
+  appendFileSync(log, lines({ type: 'text_start', id: 'm2:0' }));
   appendFileSync(
-    log,
-    lines({ type: 'text_delta', delta: '**streaming** [link](file:///tmp/demo)' }),
+    path(id, 'messages.jsonl'),
+    lines({
+      role: 'assistant',
+      id: 'm2',
+      content: [{ type: 'text', text: '**streaming** [link](file:///tmp/demo)' }],
+      stopReason: 'stop',
+      timestamp: 0,
+    }),
   );
   await until(() => screen.text().includes('\x1b[1mstreaming'));
   screen.type('\nsecond line\r');
@@ -796,11 +820,30 @@ test('PTY restores terminal settings after log errors', async (t) => {
   const screen = tty(t, env, id);
   await until(() => screen.text().includes(' · '));
   const log = path(id, 'events.jsonl');
-  appendFileSync(log, lines({ type: 'text_delta', delta: '**first' }));
+  appendFileSync(log, lines({ type: 'text_start', id: 'm1:0' }));
+  appendFileSync(
+    path(id, 'messages.jsonl'),
+    lines({
+      role: 'assistant',
+      id: 'm1',
+      content: [{ type: 'text', text: '**first' }],
+      stopReason: 'stop',
+      timestamp: 0,
+    }),
+  );
   await until(() => screen.text().includes('first'));
   screen.type('no model\r');
   await until(() => screen.text().includes('Session has no model'));
-  appendFileSync(log, lines({ type: 'text_delta', delta: ' answer**' }));
+  appendFileSync(
+    path(id, 'messages.jsonl'),
+    lines({
+      role: 'assistant',
+      id: 'm1',
+      content: [{ type: 'text', text: '**first answer**' }],
+      stopReason: 'stop',
+      timestamp: 0,
+    }),
+  );
   await until(() => screen.text().includes('\x1b[1mfirst answer'));
   assert.deepEqual(pending(id), []);
   assert.ok(!existsSync(path(id, 'lock')));

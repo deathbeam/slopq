@@ -10,9 +10,9 @@ interface Update {
   type: string;
   event?: {
     type: string;
+    id?: string;
     requestId?: string;
     text?: string;
-    delta?: string;
     [key: string]: unknown;
   };
   message?: {
@@ -65,10 +65,7 @@ function buildLongSession(h: ReturnType<typeof localHome>, id: string) {
         isError,
         ...(isError ? { error: result } : {}),
       },
-      ...(assistant.match(/[\s\S]{1,240}/g) ?? [assistant]).map((delta) => ({
-        type: 'text_delta',
-        delta,
-      })),
+      { type: 'text_start', id: `answer-${turn}:0` },
       { type: 'assistant_end', stopReason: 'stop' },
       { type: 'run_end', runId: `run-${turn}`, stopReason: 'stop' },
     );
@@ -100,6 +97,7 @@ function buildLongSession(h: ReturnType<typeof localHome>, id: string) {
       },
       {
         role: 'assistant',
+        id: `answer-${turn}`,
         content: [{ type: 'text', text: assistant }],
         api: 'faux',
         provider: 'faux',
@@ -143,10 +141,7 @@ function buildLongSession(h: ReturnType<typeof localHome>, id: string) {
   }
   const finalText = `## Final\n\n${'all checks passed. '.repeat(12)}\nLONG-END-MARKER`;
   events.push(
-    ...(finalText.match(/[\s\S]{1,240}/g) ?? [finalText]).map((delta) => ({
-      type: 'text_delta',
-      delta,
-    })),
+    { type: 'text_start', id: 'final-answer:0' },
     { type: 'assistant_end', stopReason: 'stop' },
     { type: 'run_end', runId: 'final', stopReason: 'stop' },
   );
@@ -165,6 +160,7 @@ function buildLongSession(h: ReturnType<typeof localHome>, id: string) {
     },
     {
       role: 'assistant',
+      id: 'final-answer',
       content: [{ type: 'text', text: finalText }],
       api: 'faux',
       provider: 'faux',
@@ -219,13 +215,21 @@ test('long transcript replays every message, tool call and large result in order
         .filter((update) => update.message?.role === 'user')
         .map((update) => [update.message?.requestId ?? '', textOf(update.message?.content)]),
     );
+    const answers = new Map(
+      deliveredMessages
+        .filter((update) => update.message?.role === 'assistant')
+        .map((update) => [
+          `${(update.message as { id?: string }).id ?? ''}:0`,
+          textOf(update.message?.content),
+        ]),
+    );
     const rendered: { role: string; text: string }[] = [];
     let answer = '';
     for (const update of updates) {
       if (update.type !== 'event' || !update.event) continue;
       const event = update.event;
-      if (event.type === 'text_delta') {
-        answer += event.delta ?? '';
+      if (event.type === 'text_start') {
+        answer = answers.get(event.id ?? '') ?? '';
         continue;
       }
       if (event.type !== 'notice' && answer) {

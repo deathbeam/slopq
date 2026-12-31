@@ -73,6 +73,7 @@ test('tools finish before ordered steers batch into one next turn; idle runner e
       .filter((e) => 'toolName' in e)
       .map((e) => [e.type, e.toolName, 'isError' in e ? e.isError : undefined]),
     [
+      ['toolcall_start', 'gate', undefined],
       ['tool_execution_start', 'gate', undefined],
       ['tool_execution_end', 'gate', false],
     ],

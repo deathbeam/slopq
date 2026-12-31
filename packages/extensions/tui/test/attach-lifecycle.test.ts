@@ -825,9 +825,20 @@ test('PTY command opens the session it announces, whatever its name and output',
 test('PTY renders updates applied before watch ends', async (t) => {
   const { env, ok, path } = home(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  appendFileSync(path(id, 'events.jsonl'), lines({ type: 'text_delta', delta: 'LAST-FRAME' }));
-  rmSync(path(id, 'messages.jsonl'));
+  appendFileSync(path(id, 'events.jsonl'), lines({ type: 'text_start', id: 'm1:0' }));
+  appendFileSync(
+    path(id, 'messages.jsonl'),
+    lines({
+      role: 'assistant',
+      id: 'm1',
+      content: [{ type: 'text', text: 'LAST-FRAME' }],
+      stopReason: 'stop',
+      timestamp: 0,
+    }),
+  );
   const screen = tty(t, env, id);
+  await until(() => plain(screen.text()).includes('LAST-FRAME'));
+  rmSync(path(id), { recursive: true, force: true });
   await screen.done();
   const output = plain(screen.text());
   assert.ok(output.includes('LAST-FRAME'));

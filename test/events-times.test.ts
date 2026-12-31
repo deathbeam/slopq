@@ -252,8 +252,6 @@ test('watch opened mid-run gets event times and thinking events', async (t) => {
     (event): event is SessionEvent & { type: 'assistant_end' } => event.type === 'assistant_end',
   );
   assert.ok(endings.length >= 1);
-  assert.ok(endings.every((event) => !('messageId' in event)));
-  assert.equal(events.filter((event) => event.type === 'text_delta').length, 0);
   const textStarts = events.filter(
     (event): event is SessionEvent & { type: 'text_start' } => event.type === 'text_start',
   );
@@ -346,8 +344,6 @@ test('several thinking blocks in one message get their own events and times', as
     (event): event is SessionEvent & { type: 'assistant_end' } => event.type === 'assistant_end',
   );
   assert.ok(ending);
-  assert.ok(!('messageId' in ending));
-  assert.equal(events.filter((event) => event.type === 'text_delta').length, 0);
   const saved = h
     .messages(id)
     .find(
@@ -526,7 +522,6 @@ test('redacted and empty thinking blocks emit no thinking events', async (t) => 
       .map((event) => event.id),
     [`${message.id}:3`],
   );
-  assert.equal(events.filter((event) => event.type === 'text_delta').length, 0);
 });
 
 test('opening mid-answer shows the live text so far then the saved answer once', async (t) => {
@@ -578,7 +573,6 @@ test('opening mid-answer shows the live text so far then the saved answer once',
   assert.equal(state.items.indexOf(answers[0]), index);
   assert.equal(existsSync(h.path(id, 'live.json')), false);
   const events = h.events(id);
-  assert.equal(events.filter((event) => event.type === 'text_delta').length, 0);
   const saved = h.messages(id).find((message) => message.role === 'assistant');
   assert.ok(saved?.id);
   assert.deepEqual(
@@ -586,7 +580,7 @@ test('opening mid-answer shows the live text so far then the saved answer once',
     [`${saved.id}:0`],
   );
   const ending = events.find((event) => event.type === 'assistant_end');
-  assert.ok(ending && !('messageId' in ending));
+  assert.ok(ending);
 });
 
 test('cancel mid-answer clears live blocks and keeps the saved text', async (t) => {
@@ -687,7 +681,6 @@ test('error mid-answer clears live blocks and keeps the saved text', async (t) =
     events.filter((event) => event.type === 'text_start').map((event) => event.id),
     [`${saved.id}:0`],
   );
-  assert.equal(events.filter((event) => event.type === 'text_delta').length, 0);
 });
 
 test('a very fast answer appears once without a live file', async (t) => {
@@ -716,7 +709,6 @@ test('a very fast answer appears once without a live file', async (t) => {
   assert.equal(answers[0].text, 'instant');
   assert.equal(existsSync(h.path(id, 'live.json')), false);
   const events = h.events(id);
-  assert.equal(events.filter((event) => event.type === 'text_delta').length, 0);
   const saved = h.messages(id).find((message) => message.role === 'assistant');
   assert.ok(saved?.id);
   assert.deepEqual(

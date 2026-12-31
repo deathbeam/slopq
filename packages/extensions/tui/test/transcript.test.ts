@@ -26,6 +26,15 @@ function replay(transcript: Transcript, ...items: (EventFixture | Partial<Sessio
   }
 }
 
+function live(transcript: Transcript, id: string, text: string) {
+  transcript.apply({ type: 'live', blocks: [{ id, text }] });
+}
+
+function answer(transcript: Transcript, id: string, text: string) {
+  replay(transcript, { type: 'text_start', id });
+  live(transcript, id, text);
+}
+
 let nextUser = 1;
 
 function user(text: string, sender?: Sender): (EventFixture | Partial<SessionMessage>)[] {
@@ -136,14 +145,14 @@ test('senders show their session agent name while pasted prefixes stay user text
 test('streamed Markdown, ANSI labels and errors are safe at narrow widths', () => {
   const transcript = new Transcript();
   replay(transcript, ...user('⚡ question\x1b]52;c;secret\x07'), {
-    type: 'text_delta',
-    delta: '**first',
+    type: 'text_start',
+    id: 'm1:0',
   });
+  live(transcript, 'm1:0', '**first');
   assert.match(plain(output(transcript, 55)), /first/);
+  live(transcript, 'm1:0', '**first answer** [link](file:///tmp/demo)\x1b[3J\u202e');
   replay(
     transcript,
-    { type: 'text_delta', delta: ' answer** [link](file:///tmp/demo)\x1b' },
-    { type: 'text_delta', delta: '[3J\u202e' },
     { type: 'assistant_end', text: 'private' },
     ...user('1\n2\n3\n4\n5\nlast line', { id: '1234-5678', reason: 'stop' }),
   );
@@ -162,23 +171,16 @@ test('streamed Markdown, ANSI labels and errors are safe at narrow widths', () =
 
 test('spacing is one empty line between items and none between two closed rows', () => {
   const transcript = new Transcript();
-  replay(
-    transcript,
-    { type: 'text_delta', delta: 'first\n\n' },
-    { type: 'text_delta', delta: 'second\n\n' },
-    { type: 'tool_execution_end', toolCallId: 'x', toolName: 'sample' },
-  );
+  answer(transcript, 'm1:0', 'first\n\nsecond\n\n');
+  replay(transcript, { type: 'tool_execution_end', toolCallId: 'x', toolName: 'sample' });
   send(transcript, {
     role: 'toolResult',
     toolCallId: 'x',
     content: [{ type: 'text', text: 'ok' }],
     durationMs: 1,
   });
-  replay(
-    transcript,
-    { type: 'tool_execution_end', toolCallId: 'y', toolName: 'other' },
-    { type: 'text_delta', delta: 'last' },
-  );
+  replay(transcript, { type: 'tool_execution_end', toolCallId: 'y', toolName: 'other' });
+  answer(transcript, 'm2:0', 'last');
   const text = rows(transcript, 50);
   const trimmed = text.map((line) => line.trim());
   const first = trimmed.indexOf('first');
@@ -243,6 +245,31 @@ test('rows put the icon in column one, text in column three, the time before the
   assert.ok(text.some((line) => line.includes('later')));
   transcript.toggle();
   assert.match(plain(output(transcript, 80)), / │ hmm/);
+});
+
+test('a toolcall row renders arguments and an elapsed timer before execution starts', () => {
+  const transcript = new Transcript();
+  replay(transcript, ...user('go'));
+  transcript.apply({
+    type: 'event',
+    event: {
+      seq: 1,
+      type: 'toolcall_start',
+      id: 'm1:0',
+      toolCallId: 't1',
+      toolName: 'bash',
+      time: Date.now(),
+    },
+  });
+  transcript.apply({
+    type: 'live',
+    blocks: [{ id: 'm1:0', name: 'bash', arguments: { command: 'echo hi' } }],
+  });
+  const tool = lineWith(transcript, 'bash', 80);
+  assert.match(plain(tool), /[◐◓◑◒] bash echo hi/);
+  assert.match(plain(tool), /\d+(?:ms|\.\ds)/);
+  transcript.toggle();
+  assert.match(plain(output(transcript, 80)), / │ echo hi/);
 });
 
 test('tool arguments omit empty values and open without an arguments heading', () => {
@@ -379,14 +406,14 @@ test('row bodies handle none, one and several arguments, output headings and fai
 
 test('turn names start each agent turn without repeating, and skip commands and queued rows', () => {
   const transcript = new Transcript(undefined, 'Orchestrator');
-  replay(transcript, { type: 'text_delta', delta: 'start' });
+  answer(transcript, 'm1:0', 'start');
   replay(transcript, { type: 'tool_execution_end', toolCallId: 't', toolName: 'sample' });
   replay(transcript, ...user('question'));
-  replay(transcript, { type: 'text_delta', delta: 'answer two' });
+  answer(transcript, 'm2:0', 'answer two');
   replay(transcript, ...user('worker report', { id: 'w', reason: 'stop' }));
-  replay(transcript, { type: 'text_delta', delta: 'after worker' });
+  answer(transcript, 'm3:0', 'after worker');
   replay(transcript, { type: 'cancel' });
-  replay(transcript, { type: 'text_delta', delta: 'after divider' });
+  answer(transcript, 'm4:0', 'after divider');
   const text = rows(transcript, 60).map((line) => line.trimEnd());
   const names = text
     .map((line, index) => ({ line, index }))
@@ -415,7 +442,8 @@ test('messages, answers and dividers start in column one while rows keep columns
     palette: Array.from({ length: 6 }, () => ({ r: 0, g: 0, b: 0 })),
     background: { r: 0, g: 0, b: 0 },
   });
-  replay(transcript, ...user('hello'), { type: 'text_delta', delta: 'answer text' });
+  replay(transcript, ...user('hello'), { type: 'text_start', id: 'm1:0' });
+  live(transcript, 'm1:0', 'answer text');
   const raw = transcript.render(60);
   const text = raw.map(plain);
   const you = text.find((line) => line.trim() === 'you')!;
@@ -425,7 +453,7 @@ test('messages, answers and dividers start in column one while rows keep columns
   const answer = text.find((line) => line.includes('answer text'))!;
   assert.equal(answer.indexOf('answer text'), 1);
   assert.ok(!raw.find((line) => plain(line).includes('answer text'))!.includes('\x1b[48;'));
-  replay(transcript, { type: 'text_delta', delta: ' more' });
+  live(transcript, 'm1:0', 'answer text more');
   const streamed = rows(transcript, 60);
   assert.equal(streamed[0], text[0]);
   assert.ok(streamed.some((line) => line.includes('answer text more')));
@@ -460,7 +488,7 @@ test('messages, answers and dividers start in column one while rows keep columns
 test('theme mixes one quiet shade from terminal colors and invalidates cached views', () => {
   const transcript = new Transcript();
   assert.equal(transcript.theme.quiet('x'), '\x1b[2mx\x1b[22m');
-  replay(transcript, { type: 'text_delta', delta: 'answer' });
+  answer(transcript, 'm1:0', 'answer');
   replay(transcript, ...user('hello'));
   replay(transcript, { type: 'cancel' });
   assert.ok(output(transcript, 40).includes('\x1b[2m'));
@@ -740,11 +768,8 @@ test('old session events without times or ids render without times', () => {
     { type: 'tool_execution_end', toolCallId: 'old', toolName: 'bash' },
   );
   send(transcript, toolResult('old', 'old output'));
-  replay(
-    transcript,
-    { type: 'text_delta', delta: 'old answer' },
-    { type: 'assistant_end', stopReason: 'stop' },
-  );
+  answer(transcript, 'm1:0', 'old answer');
+  replay(transcript, { type: 'assistant_end', stopReason: 'stop' });
   const text = plain(output(transcript));
   assert.match(text, /old question/);
   assert.match(text, /bash/);
@@ -868,8 +893,9 @@ test('narrow terminals keep rows within width, keep the time readable and cut wi
     transcript,
     ...user(wide),
     { type: 'tool_execution_end', toolCallId: 'w', toolName: 'bash' },
-    { type: 'text_delta', delta: wide },
+    { type: 'text_start', id: 'm1:0' },
   );
+  live(transcript, 'm1:0', wide);
   send(transcript, {
     role: 'assistant',
     content: [{ type: 'toolCall', id: 'w', name: 'bash', arguments: { text: wide } }],
@@ -1080,8 +1106,9 @@ test('all session text is sanitized before it reaches the terminal', () => {
       text: unsafe,
       state: 'running',
     },
-    { type: 'text_delta', delta: `**${unsafe}**` },
+    { type: 'text_start', id: 'm2:0' },
   );
+  live(transcript, 'm2:0', `**${unsafe}**`);
   transcript.apply({
     type: 'event',
     event: { seq: 99, type: 'thinking_start', id: 'm1:0', time: 1 },

@@ -10,6 +10,7 @@ import {
 import { builtins } from '../../packages/cli/src/models.ts';
 
 export const faux = fauxProvider({
+  tokensPerSecond: Number(process.env.FAUX_TOKENS_PER_SECOND) || undefined,
   models: [
     { id: 'faux-1', reasoning: true },
     { id: 'faux-2', reasoning: true },

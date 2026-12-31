@@ -210,7 +210,6 @@ test('background retry diagnostics sanitize non-TTY runner.log output', async (t
   );
   assert.equal(await s.start('result', s.id), 'recovered');
   const events = s.events();
-  assert.equal(events.filter((event) => event.type === 'text_delta').length, 0);
   const saved = s.messages().at(-1);
   assert.ok(saved?.role === 'assistant' && saved.id);
   assert.deepEqual(
