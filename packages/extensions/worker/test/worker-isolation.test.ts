@@ -352,6 +352,37 @@ test('isolated creation rejects bad inputs, deletes failed session creates and k
   assert.equal(loadSession(orphanId).cwd, orphanCopy);
 });
 
+test('aborting while the clone is created rejects, starts no worker and removes the clone', async (t) => {
+  const s = await setup(t);
+  const ready = join(s.h.env.HOME, 'clone-ready');
+  const release = join(s.h.env.HOME, 'clone-release');
+  s.h.env.SLOPQ_READY = ready;
+  s.h.env.SLOPQ_RELEASE = release;
+  const path = s.h.env.PATH;
+  gitShim(s.h, '*" clone --quiet "*', 'pause');
+  const controller = new AbortController();
+  const pending = runTool(
+    s.tools,
+    'worker',
+    { task: 'work', isolated: true, model: 'faux/faux-1' },
+    controller.signal,
+  );
+  const sessionsBefore = readdirSync(s.h.path('')).sort();
+  try {
+    await until(() => existsSync(ready));
+    controller.abort();
+    writeFileSync(release, '');
+    await assert.rejects(pending, /aborted/i);
+  } finally {
+    writeFileSync(release, '');
+    await pending.catch(() => {});
+    s.h.env.PATH = path;
+  }
+  assert.equal(s.sends.length, 0);
+  assert.deepEqual(readdirSync(s.h.path('')).sort(), sessionsBefore);
+  assert.deepEqual(worktrees(s.project), []);
+});
+
 test('isolated creation works from a linked git worktree and maps symlinked cwd', async (t) => {
   const s = await setup(t);
   const linked = join(s.h.env.HOME, 'linked');

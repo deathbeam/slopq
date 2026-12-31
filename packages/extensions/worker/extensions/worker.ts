@@ -362,9 +362,10 @@ export default function register(api: ExtensionAPI) {
         throw new Error(
           `${sharedTreeText(shared)}\n\nPass isolated: true for a separate clone or isolated: false to share the tree.`,
         );
-      const copy = isolated ? await createCopy(cwd) : undefined;
+      const copy = isolated ? await createCopy(cwd, signal) : undefined;
       let id: string;
       try {
+        signal?.throwIfAborted();
         id = await ctx.slopq.new({
           agent: target,
           model: model || undefined,
