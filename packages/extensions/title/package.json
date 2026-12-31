@@ -1,6 +1,6 @@
 {
   "name": "@slopq/title",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "@slopq/cli extension that adds automatic titles to untitled top-level sessions after the first answer",
   "keywords": [
     "slopq-package"
