@@ -165,7 +165,7 @@ test('PTY completes arguments without changing what Enter runs', async (t) => {
   await screen.shows('\r', `Nothing to compact in ${id}`);
   assert.equal(existsSync(path(other, 'extension-data/compaction.json')), false);
 
-  for (const name of ['attach', 'last', 'clear', 'compact']) {
+  for (const name of ['attach', 'result', 'clear', 'compact']) {
     const before = screen.text().length;
     seq = editor.lastSeq();
     screen.type(`/${name} ${unrelated.slice(0, 8)}`);
@@ -181,7 +181,7 @@ test('PTY completes arguments without changing what Enter runs', async (t) => {
   await screen.shows('\t', '/attach ');
   await screen.shows('\t', 'other subject');
   await erase(screen);
-  for (const name of ['clear', 'compact', 'interrupt', 'last', 'attach']) {
+  for (const name of ['clear', 'compact', 'cancel', 'result', 'attach']) {
     await screen.shows(`/${name} ${other.slice(0, 8)}`, 'other subject');
     await screen.shows('\t', `/${name} ${other}`);
     if (name !== 'attach') await erase(screen);
@@ -194,7 +194,7 @@ test('PTY completes arguments without changing what Enter runs', async (t) => {
   assert.deepEqual(messages(id), []);
 
   // From the parent, both commands offer the parent first and then its worker.
-  for (const name of ['attach', 'last']) {
+  for (const name of ['attach', 'result']) {
     const prefix = name === 'attach' ? `/${name} ` : `/${name} ${other.slice(0, 8)}`;
     // The transcript has the subject too, but only the menu puts two spaces before it.
     await screen.shows(prefix, '  other subject');

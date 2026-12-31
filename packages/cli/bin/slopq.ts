@@ -1,10 +1,9 @@
 #!/usr/bin/env node
-import { join } from 'node:path';
 import { text as readText } from 'node:stream/consumers';
 import { pipeline } from 'node:stream/promises';
 
 import { contentText } from '@earendil-works/pi-ai/utils/text';
-import { type LoginOptions, slopq } from '@slopq/cli';
+import { type LogOptions, type LoginOptions, slopq } from '@slopq/cli';
 import { Argument, Command, CommanderError, Option } from 'commander';
 
 import type { ListSessionsOptions, NewOptions, PromptOptions, SearchResult } from '../src/api.ts';
@@ -26,18 +25,17 @@ import {
   getRuntime,
   type RegisteredCommand,
 } from '../src/extensions.ts';
-import { parseRecords, readBatches, withoutImageData } from '../src/log.ts';
+import { withoutImageData } from '../src/log.ts';
 import type { ProviderStatus } from '../src/models.ts';
 import {
   compareSessions,
-  type EditSessionOptions,
-  loadSession,
+  type LogType,
+  logTypes,
   reportLabel,
   type Sender,
-  type SessionMessage,
   type SessionSummary,
-  sessionDir,
   sessionStates,
+  type SetSessionOptions,
 } from '../src/session.ts';
 import { displayPath, oneLine, sanitizeText, sessionSubject, table } from '../src/text.ts';
 import { shortenText } from '../src/transcript.ts';
@@ -77,47 +75,52 @@ function messageLabel(message: { role: 'user' | 'assistant'; sender?: Sender }) 
   return reportLabel(message.sender);
 }
 
-function* messageText(data: Buffer) {
-  for (const message of parseRecords<SessionMessage>(data)) {
-    if (message.role !== 'user' && message.role !== 'assistant') continue;
-    const text = contentText(message.content);
-    // An interrupted worker reports without text.
-    if (!text && !(message.role === 'user' && message.sender?.reason)) continue;
-    yield `${messageLabel(message)}\n${text}\n\n`;
-  }
-}
-
-async function printLog(
+async function* logOutputs(
   id: string,
-  name: 'events' | 'messages',
-  watch: boolean,
-  format?: (data: Buffer) => Iterable<string>,
+  { json, type, watch, signal }: LogOptions & { json?: boolean },
+  context: CommandContext,
 ) {
-  const session = loadSession(id);
-  const path = join(sessionDir(session.id), `${name}.jsonl`);
-  const tty = process.stdout.isTTY;
-  try {
-    await pipeline(async function* ({ signal }: { signal?: AbortSignal } = {}) {
-      for await (const { data } of readBatches(path, { watch, signal })) {
-        if (format === undefined) yield tty ? sanitizeText(data.toString()) : data;
-        else for (const output of format(data)) yield tty ? sanitizeText(output) : output;
-      }
-    }, process.stdout);
-  } catch (error) {
-    if (!isBrokenPipe(error)) throw error;
+  if (!json) {
+    for await (const update of context.slopq.logs(id, {
+      type: ['message'],
+      watch,
+      signal,
+    })) {
+      if (update.type !== 'message') continue;
+      const { message } = update;
+      if (message.role !== 'user' && message.role !== 'assistant') continue;
+      const text = contentText(message.content);
+      // A cancelled worker reports without text.
+      if (!text && !(message.role === 'user' && message.sender?.reason)) continue;
+      yield display(`${messageLabel(message)}\n${text}\n`);
+    }
+    return;
+  }
+  for await (const update of context.slopq.logs(id, { type, watch, signal })) {
+    yield display(JSON.stringify(withoutImageData(update)));
   }
 }
 
-async function printTranscript(id: string, watch: boolean) {
-  const tty = process.stdout.isTTY;
+async function printLogs(
+  id: string,
+  options: LogOptions & { json?: boolean },
+  context: CommandContext,
+  shell: boolean,
+) {
+  if (!shell) {
+    for await (const output of logOutputs(id, { ...options, signal: context.signal }, context))
+      context.print(output);
+    return;
+  }
   try {
-    await pipeline(async function* ({ signal }: { signal?: AbortSignal } = {}) {
-      for await (const update of slopq.transcript(id, { watch, signal })) {
-        const line = JSON.stringify(withoutImageData(update));
-        yield tty ? sanitizeText(line) : line;
-        yield '\n';
-      }
-    }, process.stdout);
+    await pipeline(
+      async function* ({ signal }: { signal?: AbortSignal } = {}) {
+        for await (const output of logOutputs(id, { ...options, signal }, context))
+          yield `${output}\n`;
+      },
+      process.stdout,
+      { end: false },
+    );
   } catch (error) {
     if (!isBrokenPipe(error)) throw error;
   }
@@ -211,6 +214,7 @@ async function watchSessions(
   filters: ListSessionsOptions,
   active: boolean,
   signal: AbortSignal,
+  json: boolean,
 ) {
   const watchSignal = AbortSignal.any([signal, stdoutClosed.signal]);
   const sessions = new Map<string, SessionSummary>();
@@ -221,6 +225,21 @@ async function watchSessions(
   function render() {
     const sorted = [...sessions.values()].sort(compare);
     const rows = active ? activeSessions(sorted) : sorted;
+    if (json) {
+      const next = new Map(rows.map((row) => [row.id, JSON.stringify(row)]));
+      for (const row of rows) {
+        const value = next.get(row.id)!;
+        if (keys.get(row.id) === value) continue;
+        context.print(value);
+        keys.set(row.id, value);
+      }
+      for (const id of keys.keys())
+        if (!next.has(id)) {
+          context.print(JSON.stringify({ id, removed: true }));
+          keys.delete(id);
+        }
+      return;
+    }
     if (process.stdout.isTTY) {
       const frame = sessionRows(rows)
         .slice(0, Math.max(1, process.stdout.rows || 24))
@@ -243,7 +262,7 @@ async function watchSessions(
     drawn = '';
     render();
   }
-  const terminal = process.stdout.isTTY;
+  const terminal = process.stdout.isTTY && !json;
   if (terminal) {
     process.stdout.write('\x1b[?1049h\x1b[?7l\x1b[?25l');
     process.stdout.on('resize', resize);
@@ -457,7 +476,7 @@ async function main() {
         ...options,
         cwd: options.cwd ?? session?.cwd ?? context.cwd,
       });
-      context.open(id);
+      await context.open(id);
     });
   });
 
@@ -489,20 +508,20 @@ async function main() {
     });
 
   withExamples(program.command('wait'), [
-    ['slopq wait <id> && slopq last <id>', 'Wait and print the answer'],
+    ['slopq wait <id> && slopq result <id>', 'Wait and print the answer'],
   ])
     .description('Wait for a session and its workers to finish')
     .argument('<id>', 'session ID')
     .action((id) => slopq.wait(id));
 
-  builtin('last', (command, context) => {
+  builtin('result', (command, context) => {
     command
       .helpGroup('Sessions:')
       .summary('Print the latest answer')
       .description('Print the latest final answer without waiting')
       .addArgument(sessionArgument(context))
       .action(async (id: string) =>
-        context.print(await context.slopq.last(id, { signal: context.signal })),
+        context.print(await context.slopq.result(id, { signal: context.signal })),
       );
   });
 
@@ -511,6 +530,7 @@ async function main() {
       .helpGroup('Sessions:')
       .description('List sessions');
     sessionFilterOptions(command, context, { active: true });
+    command.addOption(new Option('--json', 'print one JSON object per line'));
     if (context.session === undefined)
       command.addOption(
         new Option(
@@ -518,15 +538,19 @@ async function main() {
           'watch for new or changed sessions; in a pipe print only new or changed rows',
         ),
       );
-    command.action(async ({ active, after, before, watch, ...options }) => {
+    command.action(async ({ active, after, before, json, watch, ...options }) => {
       const filters = await sessionFilters(context, { after, before, ...options });
       if (!watch) {
         const sessions = await Array.fromAsync(context.slopq.ls(filters));
-        for (const row of sessionRows(active ? activeSessions(sessions) : sessions))
-          context.print(row);
+        const rows = active ? activeSessions(sessions) : sessions;
+        if (json) {
+          for (const row of rows) context.print(JSON.stringify(row));
+          return;
+        }
+        for (const row of sessionRows(rows)) context.print(row);
         return;
       }
-      await withSignal((signal) => watchSessions(context, filters, active, signal));
+      await withSignal((signal) => watchSessions(context, filters, active, signal, json));
     });
   });
 
@@ -536,12 +560,17 @@ async function main() {
       .summary('Search sessions')
       .description('Search sessions by folder, title or first prompt, and message text')
       .argument('<text>', 'text to find, case-insensitive');
-    sessionFilterOptions(command, context).action(
-      async (text: string, { after, before, ...options }) => {
+    sessionFilterOptions(command, context)
+      .addOption(new Option('--json', 'print one JSON object per line'))
+      .action(async (text: string, { after, before, json, ...options }) => {
         const results = await context.slopq.search(
           text,
           await sessionFilters(context, { after, before, ...options }),
         );
+        if (json) {
+          for (const result of results) context.print(JSON.stringify(result));
+          return;
+        }
         const rows = process.stdout.isTTY
           ? searchGroups(results)
           : table(
@@ -549,16 +578,15 @@ async function main() {
               results.map((result) => [...sessionFields(result), result.excerpt]),
             );
         for (const row of rows) context.print(row);
-      },
-    );
+      });
   });
 
-  builtin('interrupt', (command, context) => {
+  builtin('cancel', (command, context) => {
     command
       .helpGroup('Sessions:')
-      .description('Interrupt the active run')
+      .description('Cancel the active run; queued messages stay and the session remains usable')
       .addArgument(sessionArgument(context))
-      .action((id: string) => context.slopq.interrupt(id));
+      .action((id: string) => context.slopq.cancel(id));
   });
 
   builtin('clear', (command, context) => {
@@ -569,44 +597,83 @@ async function main() {
       .action((id: string) => context.slopq.clear(id, { signal: context.signal }));
   });
 
-  builtin('edit', (command, context) => {
+  builtin('rm', (command, context) => {
     command
       .helpGroup('Sessions:')
-      .summary('Edit a session')
-      .description('Edit the title, model or agent of a session')
+      .description(
+        'Delete sessions and all their workers; history disappears from search and usage',
+      )
+      .addArgument(
+        withCompletion(command.createArgument('<id...>', 'session IDs'), 'related-session'),
+      )
+      .addHelpText('after', 'Stored images and isolated worker worktrees stay on disk.')
+      .action((ids: string[]) => context.slopq.rm(ids));
+  });
+
+  builtin('get', (command, context) => {
+    command
+      .helpGroup('Sessions:')
+      .summary('Show one session')
+      .description('Show the state, metadata and last activity of a session')
+      .addOption(new Option('--json', 'print one JSON object'))
+      .addArgument(sessionArgument(context))
+      .action(async (id: string, options: { json?: boolean }) => {
+        const details = await context.slopq.get(id);
+        if (options.json) return context.print(JSON.stringify(details));
+        const rows = [
+          ['id', details.id],
+          ['state', details.state],
+          ['agent', details.agent],
+          ['model', details.model],
+          ['cwd', displayPath(details.cwd)],
+          ['parent', details.parentId ?? ''],
+          ['title', details.title ?? ''],
+          ['tools', details.tools.join(', ')],
+          ['last activity', new Date(details.activity).toISOString()],
+          ...(details.error === undefined ? [] : [['error', details.error]]),
+        ];
+        for (const row of table(['field', 'value'], rows)) context.print(row);
+      });
+  });
+
+  builtin('set', (command, context) => {
+    command
+      .helpGroup('Sessions:')
+      .summary('Set session fields')
+      .description('Set the title, model or agent of a session')
       .addOption(new Option('--title <title>', 'set the session title'))
       .addOption(modelOption())
       .addOption(agentOption())
       .addArgument(sessionArgument(context))
-      .action((id: string, options: EditSessionOptions) => context.slopq.edit(id, options));
+      .action((id: string, options: SetSessionOptions) => context.slopq.set(id, options));
   });
 
-  program
-    .command('messages')
-    .description('Print messages as NDJSON or plain text')
-    .argument('<id>', 'session ID')
-    .option('--watch', 'watch for new messages')
-    .option(
-      '--text',
-      'print only message text with speaker labels, without tool calls, tool results, thinking or images',
-    )
-    .action((id, options) =>
-      printLog(id, 'messages', options.watch, options.text ? messageText : undefined),
-    );
-
-  program
-    .command('events')
-    .description('Print events as NDJSON')
-    .argument('<id>', 'session ID')
-    .option('--watch', 'watch for new events')
-    .action((id, options) => printLog(id, 'events', options.watch));
-
-  program
-    .command('transcript')
-    .description('Print the session transcript as NDJSON updates')
-    .argument('<id>', 'session ID')
-    .option('--watch', 'watch for new transcript updates')
-    .action((id, options) => printTranscript(id, options.watch));
+  builtin('logs', (command, context) => {
+    const typeOption = new Option(
+      '--type <type>',
+      'print only this update type (repeatable); implies --json',
+    ).choices([...logTypes]);
+    const validateType = typeOption.parseArg!;
+    typeOption.argParser((value: string, previous: LogType[] = []) => [
+      ...previous,
+      validateType(value, value) as unknown as LogType,
+    ]);
+    withExamples(command, [['slopq logs "$id" --type message', 'Print only messages as NDJSON']])
+      .helpGroup('Sessions:')
+      .summary('Print a conversation')
+      .description(
+        `Print message text, or session updates as NDJSON with --json or --type${context.session === undefined ? '; --watch follows new output' : ''}`,
+      )
+      .addOption(new Option('--json', 'print session updates as NDJSON'))
+      .addOption(typeOption)
+      .addArgument(sessionArgument(context));
+    if (context.session === undefined)
+      command.addOption(new Option('--watch', 'follow new output'));
+    command.action(async (id: string, options: LogOptions & { json?: boolean }) => {
+      if (options.type?.length) options.json = true;
+      await printLogs(id, options, context, context === commandContext);
+    });
+  });
 
   builtin('agents', (command, context) => {
     command

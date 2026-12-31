@@ -348,12 +348,12 @@ test('PTY Enter submits input that is newer than the open menu', async (t) => {
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   markUsed(id);
   const screen = await attached(t, env, id);
-  await screen.shows('/l', '→ last');
+  await screen.shows('/l', '→ ls');
   await screen.shows('s\r', id);
   await screen.shows('/ext ', 'List things');
   await screen.shows('l\r', "unknown command 'l'");
-  await screen.shows('/i', 'interrupt');
-  screen.type('nterrupt\r');
+  await screen.shows('/ca', 'cancel');
+  screen.type('ncel\r');
   await screen.shows('/c', 'clear');
   screen.type('x\r');
   await until(() => userTexts(messages(id)).length === 1);
@@ -986,7 +986,7 @@ test('PTY session completion shows a title and follows the terminal width', asyn
   h.markUsed(other.id);
   const title =
     'A session title long enough to be shortened at seventy columns and then shown at a hundred and twenty columns';
-  h.ok(['edit', other.id, '--title', title]);
+  h.ok(['set', other.id, '--title', title]);
   const screen = await attached(t, env, parent.id);
   const start = title.slice(0, 20);
   await screen.shows('/attach ', start);

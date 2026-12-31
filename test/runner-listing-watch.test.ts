@@ -65,7 +65,7 @@ test('ls yields sessions individually, watches changes and removals, and ends on
 
   const third = ok(['new', '--model', 'faux/faux-1', '--cwd', dir]).trim();
   markUsed(third);
-  await slopq.edit(first, { title: 'Renamed' });
+  await slopq.set(first, { title: 'Renamed' });
   replaceJson(path(second, 'status.json'), { state: 'error', message: 'failed' });
   const changed = await Promise.all([iterator.next(), iterator.next(), iterator.next()]);
   const rows = changed.map(({ value }) => {
@@ -220,7 +220,7 @@ test('listSessions cache sees title, message, clear, kill and worker changes', a
   assert.equal(rows.find((row) => row.id === parent)?.state, 'idle');
   assert.equal(rows.find((row) => row.id === worker)?.state, 'idle');
 
-  await slopq.edit(parent, { title: 'Renamed' });
+  await slopq.set(parent, { title: 'Renamed' });
   age(parent);
   rows = await listSessions(undefined, {}, cache);
   assert.equal(rows.find((row) => row.id === parent)?.title, 'Renamed');
@@ -272,7 +272,7 @@ test('listSessions cache drops a folder whose mtime was just touched', async (t)
     (await listSessions(undefined, {}, cache)).find((row) => row.id === id)?.title,
     undefined,
   );
-  await slopq.edit(id, { title: 'Fresh' });
+  await slopq.set(id, { title: 'Fresh' });
   utimesSync(dir, mtime / 1000, mtime / 1000);
   assert.equal(
     (await listSessions(undefined, {}, cache)).find((row) => row.id === id)?.title,
@@ -385,7 +385,7 @@ test('ls --watch in a pipe prints the initial rows, then only new or changed row
 
   const third = h.ok(['new', '--model', 'faux/faux-1']).trim();
   h.markUsed(third);
-  await slopq.edit(first, { title: 'Renamed' });
+  await slopq.set(first, { title: 'Renamed' });
   replaceJson(h.path(second, 'status.json'), { state: 'error', message: 'failed' });
   replaceJson(h.path(fourth, 'status.json'), { state: 'idle' });
   await until(() => lines().length === 5, 6000);
@@ -403,6 +403,57 @@ test('ls --watch in a pipe prints the initial rows, then only new or changed row
       .slice(3)
       .some((line) => line.startsWith(`${first}\t`) && line.endsWith('\tRenamed')),
   );
+
+  child.kill('SIGINT');
+  const [code, signal] = await closed;
+  assert.equal(signal, null);
+  assert.equal(code, 0);
+  assert.equal(stderr, '');
+});
+
+test('ls --watch --json prints changed rows and removed records', async (t) => {
+  const h = localHome(t);
+  const first = h.ok(['new', '--model', 'faux/faux-1']).trim();
+  const second = h.ok(['new', '--model', 'faux/faux-1']).trim();
+  for (const id of [first, second]) h.markUsed(id);
+  const child = spawn(process.execPath, [bin, 'ls', '--watch', '--json'], {
+    env: h.env,
+    cwd: h.env.HOME,
+  });
+  t.after(() => child.kill());
+  let stdout = '';
+  let stderr = '';
+  child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+    stdout += chunk;
+  });
+  child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+    stderr += chunk;
+  });
+  const closed = once(child, 'close', { signal: AbortSignal.timeout(15000) });
+  function lines() {
+    return stdout
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { id: string; removed?: boolean; title?: string });
+  }
+  await until(() => lines().length === 2);
+  assert.deepEqual(
+    lines()
+      .map((row) => row.id)
+      .sort(),
+    [first, second].sort(),
+  );
+  assert.ok(lines().every((row) => !row.removed));
+
+  await slopq.set(first, { title: 'Renamed' });
+  await until(() => lines().length === 3, 6000);
+  const changed = lines()[2];
+  assert.equal(changed?.id, first);
+  assert.equal(changed?.title, 'Renamed');
+
+  rmSync(sessionDir(first), { recursive: true, force: true });
+  await until(() => lines().length === 4, 6000);
+  assert.deepEqual(lines()[3], { id: first, removed: true });
 
   child.kill('SIGINT');
   const [code, signal] = await closed;
@@ -511,9 +562,9 @@ test('ls --watch on a terminal moves a newly active session to the top', async (
   await until(() => shownIds().includes(second), 5000);
   assert.ok(!shownIds().includes(first));
   const longTitle = `long-${'x'.repeat(60)}-tail-marker`;
-  await slopq.edit(second, { title: longTitle });
+  await slopq.set(second, { title: longTitle });
   await until(() => screen().some((line) => line.includes(longTitle)), 5000);
-  await slopq.edit(second, { title: 'short-title' });
+  await slopq.set(second, { title: 'short-title' });
   await until(
     () =>
       screen().some((line) => line.includes('short-title')) &&

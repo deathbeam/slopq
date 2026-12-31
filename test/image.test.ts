@@ -13,6 +13,7 @@ import { loadImage } from '../packages/cli/src/image.ts';
 import { loadSession, type SessionMessage } from '../packages/cli/src/session.ts';
 import { faux } from './support/faux.ts';
 import { holdRunnerLock, localHome, until } from './support/home.ts';
+import { readMessages } from './support/logs.ts';
 
 const png =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEX/AAAZ4gk3AAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==';
@@ -176,7 +177,7 @@ test('client send with an image watches it back and events.jsonl hides the text 
   const transcript = createTranscript();
   const controller = new AbortController();
   const watching = (async () => {
-    for await (const update of createSlopq().transcript(id, {
+    for await (const update of createSlopq().logs(id, {
       watch: true,
       signal: controller.signal,
     }))
@@ -246,7 +247,7 @@ test('client send queues image file references and rejects bad input before queu
   await slopq.send(id, 'wake');
   await h.idle(id);
   assert.equal(contentText(userContent(h.messages(id))), 'look');
-  const restored = await Array.fromAsync(slopq.messages(id));
+  const restored = await readMessages(slopq, id);
   assert.deepEqual(userContent(restored), [
     { type: 'text', text: 'look' },
     { type: 'image', data: png, mimeType: 'image/png' },

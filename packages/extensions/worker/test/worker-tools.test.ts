@@ -450,7 +450,7 @@ test('a worker whose agent lists missing tools runs with the available tools', a
   const worker = toolText(h.messages(parent), 'worker');
   assert.match(worker, /^[0-9a-f-]{36}$/);
   assert.deepEqual(h.json(worker, 'meta').tools, ['present', 'missing_one', 'missing_two']);
-  assert.equal(h.ok(['last', worker]), 'present\n');
+  assert.equal(h.ok(['result', worker]), 'present\n');
 });
 
 test('worker_list is child-scoped and worker_cancel preserves queued input', async (t) => {
@@ -488,7 +488,7 @@ test('worker_list is child-scoped and worker_cancel preserves queued input', asy
   ok(['send', parent, call('worker_cancel', { id: worker })]);
   await idle(parent);
   assert.ok(pending(worker).includes(queued));
-  await until(() => events(worker).some((event) => event.type === 'interrupt'));
+  await until(() => events(worker).some((event) => event.type === 'cancel'));
   writeFileSync(join(env.HOME, 'release'), '');
   await idle(worker);
   await idle(parent);
@@ -498,7 +498,7 @@ test('worker_list is child-scoped and worker_cancel preserves queued input', asy
       .map(text),
     ['assigned task', 'queued after cancel'],
   );
-  assert.equal(events(worker).filter((event) => event.type === 'interrupt').length, 1);
+  assert.equal(events(worker).filter((event) => event.type === 'cancel').length, 1);
   assert.deepEqual(reports(messages(parent), worker), ['']);
   const report = messages(parent).find(
     (message) => message.role === 'user' && message.sender?.id === worker,

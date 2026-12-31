@@ -21,6 +21,7 @@ import { createSlopq, type Slopq } from '../packages/cli/src/api.ts';
 import type { TranscriptUpdate } from '../packages/cli/src/session.ts';
 import { createSession, loadSession, type SessionMessage } from '../packages/cli/src/session.ts';
 import { holdDirLock, holdRunnerLock, localHome, until, wrapFlock } from './support/home.ts';
+import { readMessages } from './support/logs.ts';
 import {
   assistant,
   assistantUsage,
@@ -34,7 +35,7 @@ import {
 function watcher(t: TestContext, scope: Slopq, id: string, signal?: AbortSignal) {
   const updates: TranscriptUpdate[] = [];
   const controller = new AbortController();
-  const iterator = scope.transcript(id, {
+  const iterator = scope.logs(id, {
     watch: true,
     signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
   });
@@ -72,7 +73,7 @@ function watcher(t: TestContext, scope: Slopq, id: string, signal?: AbortSignal)
 }
 
 function openWatch(t: TestContext, scope: Slopq, id: string, controller = new AbortController()) {
-  const iterator = scope.transcript(id, { watch: true, signal: controller.signal });
+  const iterator = scope.logs(id, { watch: true, signal: controller.signal });
   t.after(async () => {
     controller.abort();
     await bounded(iterator.return(), 'close watch').catch(() => {});
@@ -248,7 +249,7 @@ test('transcript without watch yields one complete idle pass then state and ends
     lines({ type: 'user', requestId: 'req-1', text: 'hello' }, { type: 'text_delta', delta: 'hi' }),
   );
   writeFileSync(history, lines(user, answer));
-  const updates = await Array.fromAsync(createSlopq().transcript(session.id));
+  const updates = await Array.fromAsync(createSlopq().logs(session.id));
   assert.deepEqual(
     updates.map((update) => update.type),
     ['event', 'event', 'message', 'message', 'state'],
@@ -272,7 +273,7 @@ test('transcript without watch waits for a held session lock before yielding sta
     h.path(session.id, 'status.json'),
     JSON.stringify({ state: 'running', runId: 'held', pid: process.pid }),
   );
-  const updatesPromise = Array.fromAsync(createSlopq().transcript(session.id));
+  const updatesPromise = Array.fromAsync(createSlopq().logs(session.id));
   let settled = false;
   void updatesPromise.then(
     () => {
@@ -307,7 +308,7 @@ test('transcript without watch yields queued prompts and live text before one st
   );
   writeFileSync(join(dir, 'inbox/1-queued'), JSON.stringify({ text: 'queued prompt' }));
   writeFileSync(join(dir, 'events.jsonl'), lines({ type: 'text_delta', delta: 'hi' }));
-  const updates = await Array.fromAsync(createSlopq().transcript(session.id));
+  const updates = await Array.fromAsync(createSlopq().logs(session.id));
   assert.deepEqual(
     updates.map((update) => update.type),
     ['event', 'queued', 'live', 'state'],
@@ -341,7 +342,7 @@ test('transcript without watch restarts a pass interrupted by clear and yields o
   };
   writeFileSync(events, lines({ type: 'user', requestId: 'old', text: 'old' }));
   writeFileSync(history, lines(old));
-  const iterator = createSlopq().transcript(session.id);
+  const iterator = createSlopq().logs(session.id);
   const first = await iterator.next();
   assert.ok(!first.done);
   assert.equal(first.value.type, 'event');
@@ -462,7 +463,7 @@ test('watch inlines images like messages and keeps going when an image file is m
   const scope = createSlopq();
   const w = watcher(t, scope, session.id);
   await until(() => w.messages().length === 2);
-  assert.deepEqual(w.messages(), await Array.fromAsync(scope.messages(session.id)));
+  assert.deepEqual(w.messages(), await readMessages(scope, session.id));
   const [first, second] = w.messages();
   assert.ok(first?.role === 'user');
   assert.deepEqual(first.content, [
@@ -856,7 +857,7 @@ test('watch ends normally on abort and on session deletion, like events({ watch:
   await aborted.stop();
 
   assert.deepEqual(
-    await scope.transcript(session.id, { watch: true, signal: AbortSignal.abort() }).next(),
+    await scope.logs(session.id, { watch: true, signal: AbortSignal.abort() }).next(),
     {
       done: true,
       value: undefined,
@@ -975,7 +976,7 @@ test('watch follows a direct worker and rejects other sessions', async (t) => {
   await bounded(allowed.return(), 'scoped child return');
 
   await assert.rejects(
-    bounded(bound.transcript(parent.id, { watch: true }).next(), 'parent scope'),
+    bounded(bound.logs(parent.id, { watch: true }).next(), 'parent scope'),
     /Not a worker of this session/,
   );
 });

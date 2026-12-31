@@ -45,14 +45,14 @@ export interface CommandContext extends SlopqContext {
   readonly session?: Session;
   /**
    * Built-in commands that can run from an action and the extension commands whose installation succeeded.
-   * Complete when an action runs. Shell-only built-ins (`run`, `send`, `wait`, `events`, `messages`, `transcript`)
+   * Complete when an action runs. Shell-only built-ins (`run`, `send`, `wait`)
    * are not listed.
    */
   readonly commands: readonly RegisteredCommand[];
   print(text: string): void;
   /** Asks the host to open a session: the shell prints the id through `print`, and a UI switches to that session.
-   * Call it last, because a UI may leave the command at once. */
-  open(id: string): void;
+   * Return or await it, and call it last, because a UI may leave the command at once. */
+  open(id: string): void | Promise<void>;
   /** Aborting options.signal cancels the login prompt. */
   login(provider: string, options: LoginOptions & { signal?: AbortSignal }): Promise<void>;
 }

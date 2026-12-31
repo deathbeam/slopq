@@ -19,7 +19,7 @@ async function inspect(t: TestContext, label: string, s: ReturnType<typeof sessi
   const state = createTranscript();
   const tui = new Transcript();
   let stopped = false;
-  for await (const update of slopq.transcript(s.id, {
+  for await (const update of slopq.logs(s.id, {
     watch: true,
     signal: AbortSignal.timeout(1500),
   })) {
@@ -66,7 +66,7 @@ function viewer(t: TestContext, s: ReturnType<typeof session>) {
   const state = createTranscript();
   const controller = new AbortController();
   const done = (async () => {
-    for await (const update of slopq.transcript(s.id, { watch: true, signal: controller.signal }))
+    for await (const update of slopq.logs(s.id, { watch: true, signal: controller.signal }))
       state.apply(update);
   })().catch(() => {});
   async function stop() {
@@ -188,7 +188,7 @@ test('kill -9 during an answer loses the unfinished answer on reopen', async (t)
   await until(() => s.unlocked(s.id));
   withEnv(t, s.env);
   const state = createTranscript();
-  for await (const update of slopq.transcript(s.id, {
+  for await (const update of slopq.logs(s.id, {
     watch: true,
     signal: AbortSignal.timeout(1500),
   })) {

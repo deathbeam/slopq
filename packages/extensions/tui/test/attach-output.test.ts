@@ -44,7 +44,7 @@ test('PTY EOF detaches without cancelling an active tool or its runner', async (
   }
   await idle(id);
   assert.ok(!existsSync(join(env.HOME, 'aborted')));
-  assert.equal(ok(['last', id]), 'result\n');
+  assert.equal(ok(['result', id]), 'result\n');
 });
 
 test('PTY command output is replaced, survives model output, and clears when empty', async (t) => {

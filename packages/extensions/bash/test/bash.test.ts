@@ -23,6 +23,7 @@ import { slopq } from '@slopq/cli';
 
 import { freshAgent } from '../../../../test/support/agent.ts';
 import { localHome, until } from '../../../../test/support/home.ts';
+import { readMessages } from '../../../../test/support/logs.ts';
 import {
   call,
   cap,
@@ -754,7 +755,7 @@ test('the next faux request retains a bash image while messages.jsonl stores a f
     { type: 'image', data: null, mimeType: 'image/png', file: name },
   ]);
   assert.ok(!readFileSync(h.path(session.id, 'messages.jsonl'), 'utf8').includes(png));
-  const restored = (await Array.fromAsync(slopq.messages(session.id))).find(
+  const restored = (await readMessages(slopq, session.id)).find(
     (message) => message.role === 'toolResult' && message.toolName === 'bash',
   );
   assert.ok(restored?.role === 'toolResult');
@@ -813,7 +814,7 @@ test('worker bash forwards the environment, disables prompts, caps output, respe
   assert.ok(Buffer.byteLength(failed) <= 50 * 1024 + 2048 + 1);
 });
 
-test('interrupt kills the bash group even after the shell exits with a child holding pipes', async (t) => {
+test('cancel kills the bash group even after the shell exits with a child holding pipes', async (t) => {
   const { env, ok, idle, events, messages } = toolHome(t);
   const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
   const pidFile = join(env.HOME, 'pids');
@@ -825,7 +826,7 @@ test('interrupt kills the bash group even after the shell exits with a child hol
   const [shell, child] = readFileSync(pidFile, 'utf8').trim().split(' ');
   await until(() => !existsSync(`/proc/${shell}`));
   assert.ok(existsSync(`/proc/${child}`));
-  ok(['interrupt', id]);
+  ok(['cancel', id]);
   await idle(id);
   await until(() => !existsSync(`/proc/${child}`));
   const end = events(id).find((event) => event.type === 'tool_execution_end');

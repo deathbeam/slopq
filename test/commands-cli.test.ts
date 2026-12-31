@@ -99,7 +99,7 @@ test('missing tools are skipped while providers fail early', (t) => {
   assert.deepEqual(h.json(id, 'meta').tools, ['present', 'missing']);
   h.ok(['send', id, 'hello']);
   h.ok(['wait', id]);
-  assert.equal(h.ok(['last', id]), 'hello:present\n');
+  assert.equal(h.ok(['result', id]), 'hello:present\n');
 });
 
 test('a session with an unregistered provider fails through send and wait', async (t) => {
@@ -120,12 +120,12 @@ test('sessions with missing tools remain readable and work after installing the 
   h.markUsed(id);
   h.ok(['uninstall', '@slopq/bash']);
   assert.match(h.ok(['ls']), new RegExp(`^${id}\ttester\tidle`, 'm'));
-  assert.equal(h.ok(['messages', id]), '');
-  assert.ok(h.ok(['events', id]).includes('text_start'));
+  assert.equal(h.ok(['logs', id, '--type', 'message']), '');
+  assert.ok(h.ok(['logs', id, '--type', 'event']).includes('text_start'));
   assert.deepEqual(h.json(id, 'meta').tools, ['bash', 'plan_get']);
   h.ok(['send', id, 'hello']);
   h.ok(['wait', id]);
-  assert.equal(h.ok(['last', id]), 'hello:plan_get\n');
+  assert.equal(h.ok(['result', id]), 'hello:plan_get\n');
   h.extension(
     'bash.mjs',
     `export default api => api.registerTool({
@@ -135,7 +135,7 @@ test('sessions with missing tools remain readable and work after installing the 
   );
   h.ok(['send', id, 'again']);
   h.ok(['wait', id]);
-  assert.equal(h.ok(['last', id]), 'again:bash,plan_get\n');
+  assert.equal(h.ok(['result', id]), 'again:bash,plan_get\n');
   rmSync(h.path(id), { recursive: true, force: true });
   assert.equal(h.ok(['ls']), '');
 });
@@ -324,7 +324,7 @@ test('invalid paths, agents and unknown sessions fail without creating sessions'
     ['new', '--agent', 'missing', '--model', 'faux/faux-1'],
     ['new', '--cwd', 'missing', '--model', 'faux/faux-1'],
     ['wait', '00000000-0000-0000-0000-000000000000'],
-    ['last', '00000000-0000-0000-0000-000000000000'],
+    ['result', '00000000-0000-0000-0000-000000000000'],
     ['compact', '00000000-0000-0000-0000-000000000000'],
     ['run', 'no model'],
   ]) {
@@ -420,7 +420,7 @@ test('attach without an ID fails when the current directory has no top-level ses
 test('attach requires a terminal on stdin and stdout and points to raw log commands', async (t) => {
   const { env, ok, fail } = home(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  const hint = /attach requires an interactive terminal; use slopq transcript/;
+  const hint = /attach requires an interactive terminal; use slopq logs/;
   assert.match(fail(['attach', id], 'piped\n'), hint);
   for (const command of [
     `exec "$NODE" "$BIN" attach ${id} >/dev/null`,
@@ -458,16 +458,19 @@ test('commands exit quietly when the stdout reader closes the pipe', async (t) =
   for (const args of [
     ['--help'],
     ['ls'],
-    ['messages', id],
-    ['messages', id, '--text'],
-    ['events', id],
+    ['logs', id],
+    ['logs', id, '--type', 'message'],
+    ['logs', id, '--type', 'event'],
   ]) {
     const result = await closedStdout(h, args);
     assert.equal(result.signal, null, args.join(' '));
     assert.equal(result.code, 0, `${args.join(' ')}: ${result.stderr}`);
     assert.equal(result.stderr, '', args.join(' '));
   }
-  assert.equal(h.ok(['messages', id]), `${JSON.stringify(message)}\n`);
+  assert.equal(
+    h.ok(['logs', id, '--type', 'message']),
+    `${JSON.stringify({ type: 'message', message })}\n`,
+  );
 
   const sessions = join(h.env.XDG_STATE_HOME, 'slopq/sessions');
   const before = readdirSync(sessions).length;
@@ -479,7 +482,7 @@ test('commands exit quietly when the stdout reader closes the pipe', async (t) =
   const sent = await closedStdout(h, ['send', target, 'from closed pipe']);
   assert.equal(sent.code, 0, sent.stderr);
   h.ok(['wait', target]);
-  assert.equal(h.ok(['last', target]), 'from closed pipe\n');
+  assert.equal(h.ok(['result', target]), 'from closed pipe\n');
 
   const ran = await closedStdout(h, ['run', '--model', 'faux/faux-1', 'hello']);
   assert.equal(ran.code, 0, ran.stderr);

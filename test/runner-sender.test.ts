@@ -8,6 +8,7 @@ import { send } from '../packages/cli/src/runner.ts';
 import type { TranscriptUpdate } from '../packages/cli/src/session.ts';
 import { createSession, loadSession } from '../packages/cli/src/session.ts';
 import { firstText, localHome, until } from './support/home.ts';
+import { readEvents, readMessages } from './support/logs.ts';
 
 const pi = import.meta.resolve('@earendil-works/pi-ai');
 
@@ -86,14 +87,17 @@ test('worker reports store sender and text separately while the model sees the p
     'the model and beforeModelCall hooks see the report prefix',
   );
   assert.match(
-    h.ok(['messages', parent.id]),
+    h.ok(['logs', parent.id, '--type', 'message']),
     new RegExp(`"sender":\\{"id":"${worker.id}","reason":"stop"\\}`),
   );
-  assert.doesNotMatch(h.ok(['events', parent.id]), /"sender":|"text":/);
-  assert.match(h.ok(['messages', worker.id]), new RegExp(`"sender":\\{"id":"${parent.id}"\\}`));
-  assert.doesNotMatch(h.ok(['events', worker.id]), /"sender":|"text":/);
-  assert.equal(h.ok(['last', worker.id]), 'task\n');
-  assert.equal(h.ok(['last', parent.id]), `[worker ${worker.id} stop] task\n`);
+  assert.doesNotMatch(h.ok(['logs', parent.id, '--type', 'event']), /"sender":|"text":/);
+  assert.match(
+    h.ok(['logs', worker.id, '--type', 'message']),
+    new RegExp(`"sender":\\{"id":"${parent.id}"\\}`),
+  );
+  assert.doesNotMatch(h.ok(['logs', worker.id, '--type', 'event']), /"sender":|"text":/);
+  assert.equal(h.ok(['result', worker.id]), 'task\n');
+  assert.equal(h.ok(['result', parent.id]), `[worker ${worker.id} stop] task\n`);
 });
 
 test('queued prompts carry the sender and callers cannot set or fake it', async (t) => {
@@ -104,7 +108,7 @@ test('queued prompts carry the sender and callers cannot set or fake it', async 
   const controller = new AbortController();
   const updates: TranscriptUpdate[] = [];
   const running = (async () => {
-    for await (const update of createSlopq().transcript(worker.id, {
+    for await (const update of createSlopq().logs(worker.id, {
       watch: true,
       signal: controller.signal,
     })) {
@@ -201,8 +205,8 @@ test('old messages and events without sender open unchanged and keep one prefix'
   writeFileSync(h.path(session.id, 'messages.jsonl'), `${JSON.stringify(oldUser)}\n`);
   writeFileSync(h.path(session.id, 'events.jsonl'), `${JSON.stringify(oldEvent)}\n`);
 
-  assert.deepEqual(await Array.fromAsync(createSlopq().messages(session.id)), [oldUser]);
-  assert.deepEqual(await Array.fromAsync(createSlopq().events(session.id)), [oldEvent]);
+  assert.deepEqual(await readMessages(createSlopq(), session.id), [oldUser]);
+  assert.deepEqual(await readEvents(createSlopq(), session.id), [oldEvent]);
 
   await send(session.id, 'new goal');
   await h.idle(session.id);

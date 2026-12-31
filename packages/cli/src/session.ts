@@ -42,7 +42,8 @@ export interface NewSessionOptions extends SessionOptions {
   title?: string;
 }
 
-export interface EditSessionOptions {
+/** Options for `slopq.set` / `slopq set`. */
+export interface SetSessionOptions {
   title?: string;
   model?: string;
   agent?: string;
@@ -100,6 +101,15 @@ export interface SessionSummary {
   title?: string;
 }
 
+/** One session as returned by `slopq.get` / `slopq get`: saved metadata plus current state and activity. */
+export interface SessionDetails extends Session {
+  activity: number;
+  state: SessionState;
+  prompt: string;
+  /** Current status error message when `state` is `error`. */
+  error?: string;
+}
+
 /** A session that left the list from `slopq.ls({ watch: true })`. */
 export interface RemovedSession {
   id: string;
@@ -137,7 +147,7 @@ export type SessionMessage =
   | ToolResultMessage;
 
 /** A notice block. A later notice with the same `id` updates the block, and a block still running is shown as
- * failed once an error, interrupt, clear or new run is logged. Old logs have no `id`, so each notice stands alone. */
+ * failed once an error, cancel, clear or new run is logged. Old logs have no `id`, so each notice stands alone. */
 export interface Notice {
   id?: string;
   title: string;
@@ -163,7 +173,7 @@ export type EventInput =
     }
   | { type: 'run_start'; runId: string }
   | { type: 'run_end'; runId: string; stopReason?: StopReason }
-  | { type: 'interrupt'; runId: string }
+  | { type: 'cancel'; runId: string }
   | { type: 'error'; message?: string; runId?: string }
   | ({ type: 'notice' } & Notice)
   | { type: 'clear' };
@@ -171,14 +181,19 @@ export type EventInput =
 /** An event saved in events.jsonl. `time` is Unix time in milliseconds when it was written; old logs omit it. */
 export type SessionEvent = { seq: number; time?: number } & EventInput;
 
+export const logTypes = ['message', 'event', 'state', 'queued', 'live'] as const;
+
+export type LogType = (typeof logTypes)[number];
+
 /**
- * One update from `slopq.transcript`, which replays the session log from the start. With `watch: true` it
- * follows the session live; without it, it yields one complete pass and ends.
+ * One update from `slopq.logs`, which replays the session log from the start. With `watch: true` it
+ * follows the session live; without it, it yields one complete pass and ends. `type` filters which update
+ * kinds are yielded; a non-watch read of only `message` reads only messages.jsonl.
  *
  * - `event` and `message` are yielded in their log's file order. Before a batch of messages, events
  *   already written to the event log are yielded first, so events that explain a message precede it.
  *   After a `clear` event, no message from before the clear is yielded, and messages restart from the new log.
- * - Messages inline image data like `messages()` does; a stored image whose file is missing becomes an
+ * - Messages include stored image data inline; a stored image whose file is missing becomes an
  *   `[image no longer available]` text block.
  * - `state`, `queued` and `live` are yielded only when they change, not from every poll. `state` is
  *   yielded only at the end of a complete pass over events, messages, queued prompts and live blocks; a
@@ -193,8 +208,8 @@ export type SessionEvent = { seq: number; time?: number } & EventInput;
  * - Without `watch`, it yields one complete pass over messages and events, then queued prompts and live
  *   text when present, then the state exactly once, and ends. With `watch: true`, it keeps going and ends
  *   normally when the session is deleted, when a watched session file (event log, message log, inbox or
- *   status) is missing (`ENOENT`), or when `signal` aborts, matching `events({ watch: true })`. It rejects
- *   for an unknown session or one outside the client's parent scope. Breaking out of the loop closes its
+ *   status) is missing (`ENOENT`), or when `signal` aborts. A watch still reads events to detect a clear
+ *   but yields them only when selected. It rejects for an unknown session or one outside the client's parent scope. Breaking out of the loop closes its
  *   file watchers and cancels its reads and timers. A caller iterating by hand must cancel a pending
  *   `next()` with `signal`; `return()` cannot settle it while it waits (normal async generator behavior),
  *   and `for await` does not wait that way.
@@ -362,10 +377,10 @@ export function normalizeTitle(title: unknown) {
   return text;
 }
 
-export async function editSession(id: string, options: EditSessionOptions = {}) {
+export async function setSession(id: string, options: SetSessionOptions = {}) {
   if (options.title === undefined && options.model === undefined && options.agent === undefined)
     throw new Error(
-      'No edit options given; available: --title <title>, --model <provider/model[:thinking]>, --agent <name>',
+      'Nothing to set; available: --title <title>, --model <provider/model[:thinking]>, --agent <name>',
     );
   const title = options.title === undefined ? undefined : normalizeTitle(options.title);
   if (options.model !== undefined) await validateModel(options.model);

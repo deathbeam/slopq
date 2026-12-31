@@ -34,6 +34,7 @@ import {
   readStatus,
   type Sender,
   type Session,
+  type SessionDetails,
   type SessionListUpdate,
   type SessionState,
   type SessionStatus,
@@ -127,7 +128,7 @@ function observe(dir: string, signal?: AbortSignal, expected?: string) {
         throw new Error('Last run did not finish');
       if (!record) return;
       if (record.stopReason === 'error') throw new Error(record.errorMessage || 'Model failed');
-      if (record.stopReason === 'aborted') throw new Error('Run interrupted');
+      if (record.stopReason === 'aborted') throw new Error('Run cancelled');
       if (record.stopReason !== 'stop' && record.stopReason !== 'length')
         throw new Error('Last answer is incomplete');
       return record;
@@ -557,18 +558,18 @@ async function drain(session: Session, dir: string) {
       loaded = latest;
     }
     const runId = randomUUID();
-    const cancel = join(dir, `interrupt-${runId}`);
+    const cancelFile = join(dir, `cancel-${runId}`);
     const queued = new Set(pending);
     let failure: unknown;
     function poll() {
       if (agent.signal?.aborted) return;
       try {
-        if (existsSync(cancel)) {
+        if (existsSync(cancelFile)) {
           thinkingOpen = undefined;
           live = [];
           agent.clearAllQueues();
           agent.abort();
-          emit({ type: 'interrupt', runId });
+          emit({ type: 'cancel', runId });
           return;
         }
         for (const id of inbox(dir)) {
@@ -586,7 +587,7 @@ async function drain(session: Session, dir: string) {
     }
     writeStatus(dir, { state: 'running', runId, pid: process.pid }, owesReport);
     for (const name of readdirSync(dir)) {
-      if (name.startsWith('interrupt-') && name !== `interrupt-${runId}`)
+      if (name.startsWith('cancel-') && name !== `cancel-${runId}`)
         rmSync(join(dir, name), { force: true });
     }
     emit({ type: 'run_start', runId });
@@ -604,7 +605,7 @@ async function drain(session: Session, dir: string) {
       unsubscribe();
       // Pi may have finished its last queue poll, or aborted without draining.
       agent.clearAllQueues();
-      rmSync(cancel, { force: true });
+      rmSync(cancelFile, { force: true });
       thinkingOpen = undefined;
       live = [];
       flushLive(runId);
@@ -633,6 +634,36 @@ async function drain(session: Session, dir: string) {
     }
   }
   writeStatus(dir, { state: 'idle' }, owesReport);
+}
+
+async function sessionActivity(dir: string, pending: boolean, signal?: AbortSignal) {
+  try {
+    signal?.throwIfAborted();
+    const [statusStat, events, inboxStat] = await Promise.all([
+      stat(join(dir, 'status.json')),
+      stat(join(dir, 'events.jsonl')),
+      pending ? stat(join(dir, 'inbox')) : Promise.resolve(undefined),
+    ]);
+    return {
+      activity: Math.max(statusStat.mtimeMs, events.mtimeMs, inboxStat?.mtimeMs ?? 0),
+      hasEvents: events.size !== 0,
+    };
+  } catch (error) {
+    if (isMissing(error)) return undefined;
+    throw error;
+  }
+}
+
+async function sessionPrompt(dir: string, signal?: AbortSignal) {
+  try {
+    signal?.throwIfAborted();
+    // The agent omits system messages, so each conversation starts with the user.
+    const first = await firstRecord(join(dir, 'messages.jsonl'), signal);
+    return first?.role === 'user' ? contentText(first.content) : '';
+  } catch (error) {
+    if (isMissing(error)) return undefined;
+    throw error;
+  }
 }
 
 export function readLive(dir: string, { runId, pid }: { runId: string; pid: number }) {
@@ -795,10 +826,31 @@ export async function readSessionState(
   return rows.find((row) => row.session.id === session.id)?.state ?? state;
 }
 
-export function interrupt(id: string, parentId?: string) {
+/** Reads one session's metadata, state, activity and first prompt. */
+export async function readSessionDetails(session: Session): Promise<SessionDetails> {
+  const dir = sessionDir(session.id);
+  const rows = await readSessionStates({ root: session.id });
+  const row = rows.find((item) => item.session.id === session.id);
+  if (!row) throw unknownSession(session.id);
+  const [stats, promptValue] = await Promise.all([
+    sessionActivity(dir, row.pending),
+    sessionPrompt(dir),
+  ]);
+  const status = row.state === 'error' ? readStatus(dir) : undefined;
+  const error = status?.state === 'error' ? status.message : undefined;
+  return {
+    ...session,
+    activity: stats?.activity ?? 0,
+    state: row.state,
+    prompt: promptValue ?? '',
+    ...(error === undefined ? {} : { error }),
+  };
+}
+
+export function cancel(id: string, parentId?: string) {
   const dir = sessionDir(loadSession(id, parentId).id);
   const current = readStatus(dir);
-  if (current.state === 'running') writeJsonAtomic(dir, `interrupt-${current.runId}`, true);
+  if (current.state === 'running') writeJsonAtomic(dir, `cancel-${current.runId}`, true);
 }
 
 export async function listSessions(
@@ -844,19 +896,10 @@ export async function listSessions(
     let activity = entry?.activity;
     let hasEvents = entry?.hasEvents;
     if (activity === undefined || hasEvents === undefined) {
-      try {
-        signal?.throwIfAborted();
-        const [statusStat, events, inboxStat] = await Promise.all([
-          stat(join(dir, 'status.json')),
-          stat(join(dir, 'events.jsonl')),
-          pending ? stat(join(dir, 'inbox')) : Promise.resolve(undefined),
-        ]);
-        activity = Math.max(statusStat.mtimeMs, events.mtimeMs, inboxStat?.mtimeMs ?? 0);
-        hasEvents = events.size !== 0;
-      } catch (error) {
-        if (!isMissing(error)) throw error;
-        continue;
-      }
+      const current = await sessionActivity(dir, pending, signal);
+      if (!current) continue;
+      activity = current.activity;
+      hasEvents = current.hasEvents;
       if (entry) {
         entry.activity = activity;
         entry.hasEvents = hasEvents;
@@ -892,17 +935,9 @@ export async function listSessions(
     const entry = cache?.get(id);
     let prompt = entry?.prompt;
     if (prompt === undefined) {
-      const dir = sessionDir(id);
-      try {
-        signal?.throwIfAborted();
-        // The agent omits system messages, so each conversation starts with the user.
-        const first = await firstRecord(join(dir, 'messages.jsonl'), signal);
-        prompt = first?.role === 'user' ? contentText(first.content) : '';
-        if (entry) entry.prompt = prompt;
-      } catch (error) {
-        if (!isMissing(error)) throw error;
-        continue;
-      }
+      prompt = await sessionPrompt(sessionDir(id), signal);
+      if (prompt === undefined) continue;
+      if (entry) entry.prompt = prompt;
     }
     summaries.push({
       id,
@@ -972,7 +1007,7 @@ export async function wait(id: string, parentId?: string) {
   }
 }
 
-export async function last(id: string, parentId?: string, signal?: AbortSignal) {
+export async function result(id: string, parentId?: string, signal?: AbortSignal) {
   const session = await readSession(id, parentId, signal);
   const record = await observe(sessionDir(session.id), signal);
   if (record === false) throw new Error('Session is busy');

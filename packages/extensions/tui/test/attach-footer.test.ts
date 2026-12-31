@@ -170,7 +170,7 @@ test('queued previews follow IDs through handoff, kill recovery and clear', asyn
     transcript = new Transcript();
     const current = controller;
     finished = (async () => {
-      for await (const update of slopq.transcript(session.id, {
+      for await (const update of slopq.logs(session.id, {
         watch: true,
         signal: current.signal,
       }))
@@ -243,7 +243,7 @@ test('queued previews follow IDs through handoff, kill recovery and clear', asyn
   assert.deepEqual(queuedIds(), []);
 
   request('d', 'after clear');
-  appendFileSync(h.path(session.id, 'events.jsonl'), lines({ type: 'interrupt', runId: 'held' }));
+  appendFileSync(h.path(session.id, 'events.jsonl'), lines({ type: 'cancel', runId: 'held' }));
   writeFileSync(h.path(session.id, 'inbox/invalid'), JSON.stringify({ text: 42 }));
   writeFileSync(h.path(session.id, 'inbox/malformed'), '{');
   writeFileSync(h.path(session.id, 'inbox/null'), 'null');
@@ -673,9 +673,9 @@ test('PTY footer follows model and agent edits', async (t) => {
   const id = ok(['new', '--model', 'faux/faux-1', '--title', 'Editable']).trim();
   const screen = tty(t, env, id);
   await until(() => plain(screen.text()).includes('default · faux/faux-1'));
-  screen.type('/edit --model faux/faux-2:high\r');
+  screen.type('/set --model faux/faux-2:high\r');
   await until(() => plain(screen.text()).includes('default · faux/faux-2:high'));
-  screen.type('/edit --agent two\r');
+  screen.type('/set --agent two\r');
   await until(() => plain(screen.text()).includes('two · faux/faux-2:high'));
   assert.equal(JSON.parse(readFileSync(h.path(id, 'meta.json'), 'utf8')).agent, 'two');
   screen.type('\x03');

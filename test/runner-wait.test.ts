@@ -132,7 +132,7 @@ test('an idle parent waiter stays for a future worker report', async (t) => {
     id: worker,
     reason: 'stop',
   });
-  assert.equal(await s.start('last', s.id), 'ack');
+  assert.equal(await s.start('result', s.id), 'ack');
   assert.equal(await s.start('wait', worker), '');
   await s.idle();
 });
@@ -213,7 +213,7 @@ test('wait includes active workers for CLI and client until the parent handles t
   await Promise.all([cliWaiter, clientWaiter]);
 
   assert.deepEqual(returnedWhileWorkerRan, [false, false]);
-  assert.equal(await s.start('last', s.id), 'ack');
+  assert.equal(await s.start('result', s.id), 'ack');
   assert.equal(s.json(worker, 'status').state, 'idle');
 });
 
@@ -255,7 +255,7 @@ test('wait and ls include a running grandchild below an idle worker', async (t) 
   assert.deepEqual(returnedWhileGrandchildRan, [false, false]);
   assert.equal(s.json(grandchild.id, 'status').state, 'idle');
   assert.equal(s.json(worker.id, 'status').state, 'idle');
-  assert.equal(await s.start('last', worker.id), 'ack');
+  assert.equal(await s.start('result', worker.id), 'ack');
   const workerMessages = readFileSync(join(sessionDir(worker.id), 'messages.jsonl'), 'utf8')
     .trim()
     .split('\n')

@@ -1,5 +1,5 @@
-import { type FSWatcher, statSync, watch } from 'node:fs';
-import { readdir, readFile } from 'node:fs/promises';
+import { existsSync, type FSWatcher, readdirSync, rmSync, statSync, watch } from 'node:fs';
+import { open, readdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -7,18 +7,20 @@ import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { Api, AuthInteraction, Model, Models, TranscriptContext } from '@earendil-works/pi-ai';
 
 import { type LoginOptions, login, logout } from './auth.ts';
-import { isMissing, requireDirectory } from './config.ts';
+import { isMissing, requireDirectory, stateDir } from './config.ts';
 import { loadImage } from './image.ts';
+import { withDirLock } from './lock.ts';
 import { createEventWriter, loadImages, logPollMs, parseRecords, readBatches } from './log.ts';
 import type { ListModelsOptions, ProviderStatus } from './models.ts';
 import { installPackages, uninstallPackages } from './packages.ts';
 import { type AgentInfo, listAgents, readAgent } from './project.ts';
 import {
-  interrupt,
-  last,
+  cancel,
+  result,
   type ListSessionsOptions,
   listSessions,
   readLive,
+  readSessionDetails,
   readSessionState,
   removeLive,
   runAsOwner,
@@ -31,10 +33,12 @@ import {
   clearSessionData,
   clearSessionTitle,
   createSession,
-  type EditSessionOptions,
-  editSession,
+  cwdKey,
+  type SetSessionOptions,
+  setSession,
   type ExtensionData,
   loadSession,
+  type LogType,
   type NewSessionOptions,
   parseInboxRequest,
   type Notice,
@@ -42,6 +46,7 @@ import {
   type Sender,
   type Session,
   type SessionConfig,
+  type SessionDetails,
   type SessionEvent,
   type SessionMeta,
   type SessionMessage,
@@ -93,8 +98,10 @@ export interface SendOptions {
   parent?: string;
 }
 
-/** Options for `messages`, `events` and `transcript`. */
+/** Options for `logs`. */
 export interface LogOptions {
+  /** Update types to yield; all types when omitted. */
+  type?: readonly LogType[];
   /** Keep reading new records or updates after the current pass. */
   watch?: boolean;
   signal?: AbortSignal;
@@ -122,9 +129,9 @@ export interface ExtensionContext extends SlopqContext {
    */
   readonly data: ExtensionData;
   /**
-   * Appends a `notice` event to the running session's event log, which a frontend shows and `slopq events`
-   * prints. Returns the notice `id`; pass it as `id` in a later notice to update the same block. Without an
-   * `id`, a new one is assigned. Does nothing outside a runner, i.e. for one-off `run` and in `withSession`.
+   * Appends a `notice` event to the running session's event log, which a frontend shows. Returns the notice
+   * `id`; pass it as `id` in a later notice to update the same block. Without an `id`, a new one is assigned.
+   * Does nothing outside a runner, i.e. for one-off `run` and in `withSession`.
    */
   notify(notice: Notice): string;
 }
@@ -444,6 +451,54 @@ export async function clear(id: string, parentId?: string, signal?: AbortSignal)
   );
 }
 
+export async function rm(ids: string | readonly string[], parentId?: string): Promise<void> {
+  const requested = typeof ids === 'string' ? [ids] : [...ids];
+  if (!requested.length) throw new Error('Expected at least one session ID');
+  const pending = [...requested].sort().map((id) => loadSession(id, parentId));
+  const locked: Session[] = [];
+  async function lockNext(): Promise<void> {
+    const session = pending.shift();
+    if (!session) {
+      for (const item of locked.toReversed()) {
+        rmSync(join(stateDir(), 'by-cwd', cwdKey(item.cwd), item.id), { force: true });
+        if (item.parentId)
+          rmSync(join(sessionDir(item.parentId), 'workers', item.id), { force: true });
+        rmSync(sessionDir(item.id), { recursive: true, force: true });
+      }
+      return;
+    }
+    if (locked.some((item) => item.id === session.id)) return lockNext();
+    const dir = sessionDir(session.id);
+    await withDirLock(
+      dir,
+      async (lock) => {
+        const owner = await open(join(dir, 'lock'), 'a', 0o600);
+        try {
+          if (!(await lock(owner.fd, '-n')))
+            throw new Error(`Cannot remove session ${session.id}: session is busy`);
+          if (readdirSync(join(dir, 'inbox')).length && readStatus(dir).state === 'idle')
+            throw new Error(`Cannot remove session ${session.id}: inbox has queued messages`);
+          locked.push(session);
+          if (existsSync(join(dir, 'workers')))
+            for (const name of readdirSync(join(dir, 'workers'))) {
+              if (existsSync(join(sessionDir(name), 'meta.json')))
+                pending.push(loadSession(name, session.id));
+            }
+          await lockNext();
+        } finally {
+          await owner.close();
+        }
+      },
+      { signal: AbortSignal.timeout(1000) },
+    ).catch((error: unknown) => {
+      if (error instanceof Error && error.name === 'TimeoutError')
+        throw new Error(`Cannot remove session ${session.id}: session is busy`);
+      throw error;
+    });
+  }
+  await lockNext();
+}
+
 export function createSlopq(session?: SessionConfig | Session) {
   const parent = session && { ...session };
   function persistentParent(): Session | undefined {
@@ -561,8 +616,10 @@ export function createSlopq(session?: SessionConfig | Session) {
         cwd: cwd === undefined ? undefined : resolveDirectory(cwd),
       });
     },
-    /** Reads a session's metadata, enforcing the client's parent scope. */
-    session: (id: string): Session => loadSession(id, persistentParent()?.id),
+    /** Reads a session's metadata, state and activity, enforcing the client's parent scope. */
+    async get(id: string): Promise<SessionDetails> {
+      return readSessionDetails(loadSession(id, persistentParent()?.id));
+    },
     async agents(options: InventoryOptions = {}): Promise<AgentInfo[]> {
       const { resolveAgent } = await import('./extensions.ts');
       const runtime = await loadRuntime();
@@ -598,16 +655,19 @@ export function createSlopq(session?: SessionConfig | Session) {
     async wait(id: string): Promise<void> {
       return wait(id, persistentParent()?.id);
     },
-    async last(id: string, { signal }: { signal?: AbortSignal } = {}): Promise<string> {
-      return last(id, persistentParent()?.id, signal);
+    async result(id: string, { signal }: { signal?: AbortSignal } = {}): Promise<string> {
+      return result(id, persistentParent()?.id, signal);
     },
-    interrupt: (id: string): void => interrupt(id, persistentParent()?.id),
+    cancel: (id: string): void => cancel(id, persistentParent()?.id),
     async clear(id: string, { signal }: { signal?: AbortSignal } = {}): Promise<void> {
       return clear(id, persistentParent()?.id, signal);
     },
-    async edit(id: string, options: EditSessionOptions = {}): Promise<void> {
+    async rm(ids: string | readonly string[]): Promise<void> {
+      return rm(ids, persistentParent()?.id);
+    },
+    async set(id: string, options: SetSessionOptions = {}): Promise<void> {
       const session = loadSession(id, persistentParent()?.id);
-      await editSession(session.id, options);
+      await setSession(session.id, options);
     },
     /**
      * Runs `fn` while owning the session, with the same parent scope, busy check and cancellation as other
@@ -624,33 +684,39 @@ export function createSlopq(session?: SessionConfig | Session) {
       signal?.throwIfAborted();
       return withSession(id, persistentParent()?.id, fn, signal);
     },
-    async *messages(
-      id: string,
-      options: LogOptions = {},
-    ): AsyncGenerator<SessionMessage, void, void> {
-      const dir = sessionDir(loadSession(id, persistentParent()?.id).id);
-      for await (const message of readRecords<SessionMessage>(join(dir, 'messages.jsonl'), options))
-        yield loadImages(message);
-    },
-    async *events(id: string, options: LogOptions = {}): AsyncGenerator<SessionEvent, void, void> {
-      const dir = sessionDir(loadSession(id, persistentParent()?.id).id);
-      yield* readRecords<SessionEvent>(join(dir, 'events.jsonl'), options);
-    },
     /**
      * Replays a session, or follows it with `watch: true`. See `TranscriptUpdate` for ordering, clear
-     * handling and end conditions.
+     * handling and end conditions. `type` selects update kinds; a non-watch read of only `message` reads
+     * only messages.jsonl.
      */
-    async *transcript(
+    async *logs(
       id: string,
-      { watch = false, signal }: LogOptions = {},
+      { type, watch = false, signal }: LogOptions = {},
     ): AsyncGenerator<TranscriptUpdate, void, void> {
-      for await (const update of readTranscript(
-        loadSession(id, persistentParent()?.id),
-        watch,
-        signal,
-      )) {
+      const session = loadSession(id, persistentParent()?.id);
+      const dir = sessionDir(session.id);
+      if (type?.length === 0) return;
+      if (type?.length === 1 && type[0] === 'message' && !watch) {
+        for await (const message of readRecords<SessionMessage>(join(dir, 'messages.jsonl'), {
+          signal,
+        })) {
+          yield { type: 'message', message: loadImages(message) };
+        }
+        return;
+      }
+      if (type?.length === 1 && type[0] === 'event') {
+        for await (const event of readRecords<SessionEvent>(join(dir, 'events.jsonl'), {
+          watch,
+          signal,
+        })) {
+          yield { type: 'event', event };
+        }
+        return;
+      }
+      const wanted = type === undefined ? undefined : new Set(type);
+      for await (const update of readTranscript(session, watch, signal)) {
         if (signal?.aborted) return;
-        yield update;
+        if (wanted === undefined || wanted.has(update.type)) yield update;
       }
     },
     async run(text: string, options: RunOptions = {}): Promise<string> {

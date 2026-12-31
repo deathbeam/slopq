@@ -33,7 +33,12 @@ async function collectUsage(ctx: CommandContext, after?: number, before?: number
   );
   for (const { id } of sessions) {
     try {
-      for await (const message of ctx.slopq.messages(id, { signal: ctx.signal })) {
+      for await (const update of ctx.slopq.logs(id, {
+        type: ['message'],
+        signal: ctx.signal,
+      })) {
+        if (update.type !== 'message') continue;
+        const message = update.message;
         if (
           message.role !== 'assistant' ||
           (start !== undefined && message.timestamp < start) ||

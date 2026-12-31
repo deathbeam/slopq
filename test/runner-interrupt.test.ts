@@ -39,7 +39,7 @@ test('tools finish before ordered steers batch into one next turn; idle runner e
   const { pid } = running(s.status());
   const waiter = s.start('wait', s.id);
   await s.wait('wait-busy');
-  rejects(s, /busy/, s.id, ['last']);
+  rejects(s, /busy/, s.id, ['result']);
   assert.match(s.cli(['clear', s.id]).stderr, /busy/);
   const steer = s.send('steer');
   const later = s.send('later');
@@ -49,7 +49,7 @@ test('tools finish before ordered steers batch into one next turn; idle runner e
   assert.equal(s.ok(['ls']).split('\t')[2], 'running');
   s.release('tool');
   assert.equal(await waiter, '');
-  assert.equal(await s.start('last', s.id), 'later');
+  assert.equal(await s.start('result', s.id), 'later');
   await until(() => !existsSync(`/proc/${pid}`));
   assert.doesNotMatch(readFileSync(s.file('effects'), 'utf8'), /\/lock/);
   assert.deepEqual(
@@ -107,19 +107,19 @@ test('steers remain durable after the final poll until user message_end', async 
   );
 });
 
-test('a new run removes stale interrupt files from earlier runs', async (t) => {
+test('a new run removes stale cancel files from earlier runs', async (t) => {
   const s = session(t);
-  writeFileSync(s.path('interrupt-stale'), 'true');
+  writeFileSync(s.path('cancel-stale'), 'true');
   s.send('next');
   await s.idle();
-  assert.equal(existsSync(s.path('interrupt-stale')), false);
+  assert.equal(existsSync(s.path('cancel-stale')), false);
   assert.deepEqual(
     s.messages().map((message) => message.role),
     ['user', 'assistant'],
   );
 });
 
-test('a new run keeps an interrupt written for its own run during startup', async (t) => {
+test('a new run keeps a cancel written for its own run during startup', async (t) => {
   const s = session(t);
   s.preload(`import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
@@ -130,26 +130,26 @@ fs.renameSync = (from, to) => {
   if (typeof to !== 'string' || !to.endsWith('/status.json')) return;
   const status = JSON.parse(fs.readFileSync(to, 'utf8'));
   if (status.state === 'running')
-    fs.writeFileSync(join(dirname(to), 'interrupt-' + status.runId), 'true');
+    fs.writeFileSync(join(dirname(to), 'cancel-' + status.runId), 'true');
 };
 syncBuiltinESMExports();`);
   s.hold('tool');
   s.send('tool');
-  await until(() => s.events().some((event) => event.type === 'interrupt'));
+  await until(() => s.events().some((event) => event.type === 'cancel'));
   s.release('tool');
   await s.idle();
 });
 
-test('interrupt with no later work leaves no usable answer', async (t) => {
+test('cancel with no later work leaves no usable answer', async (t) => {
   const s = session(t);
   s.hold('tool');
   s.send('tool');
   await s.wait('tool-ready');
-  s.ok(['interrupt', s.id]);
+  s.ok(['cancel', s.id]);
   await s.wait('aborted');
   s.release('tool');
   delete s.env.NODE_OPTIONS;
-  rejects(s, /interrupted/);
+  rejects(s, /cancelled/);
 });
 
 test('abort clears only the current Pi run; queued and mid-abort requests survive', async (t) => {
@@ -160,14 +160,14 @@ test('abort clears only the current Pi run; queued and mid-abort requests surviv
   const { runId } = running(s.status());
   const queued = s.send('queued');
   await s.wait(`steer-${queued}`);
-  s.ok(['interrupt', s.id]);
+  s.ok(['cancel', s.id]);
   await s.wait('aborted');
   const during = s.send('during');
   assert.deepEqual(s.pending(), [queued, during]);
   s.release('tool');
   await s.idle();
-  s.ok(['interrupt', s.id]);
-  writeFileSync(s.path(`interrupt-${runId}`), 'true');
+  s.ok(['cancel', s.id]);
+  writeFileSync(s.path(`cancel-${runId}`), 'true');
   const next = s.send('next');
   await s.idle();
   assert.deepEqual(
@@ -224,7 +224,7 @@ test('later inbox unlink failures recover without repeating committed inputs', a
   assert.match(failure.message ?? '', /EIO|Input was not committed/);
 });
 
-test('interrupt at the start of a batch does not report uncommitted input', async (t) => {
+test('cancel at the start of a batch does not report uncommitted input', async (t) => {
   const s = session(t);
   const release = holdRunnerLock(t, s.path('lock'));
   const first = s.send('first');
@@ -234,8 +234,8 @@ test('interrupt at the start of a batch does not report uncommitted input', asyn
   const wake = s.send('wake');
   await s.wait('text_start-0-ready');
   const { runId } = running(s.status());
-  writeFileSync(s.path(`interrupt-${runId}`), 'true');
-  await until(() => s.events().some((event) => event.type === 'interrupt'));
+  writeFileSync(s.path(`cancel-${runId}`), 'true');
+  await until(() => s.events().some((event) => event.type === 'cancel'));
   s.release('hold-text_start-0');
   await s.idle();
   assert.deepEqual(

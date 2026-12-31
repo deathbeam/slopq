@@ -8,7 +8,7 @@ after [install](#install) and [configure](#configure):
 id=$(slopq new --agent worker)
 slopq send "$id" 'fix the failing tests'
 slopq wait "$id"     # until the session and its workers finish
-slopq last "$id"     # print the latest answer
+slopq result "$id"   # print the latest answer
 slopq attach "$id"   # open it as a chat in shell
 slopq gui "$id"      # open it as a chat in browser
 ```
@@ -23,7 +23,7 @@ a session is a directory of plain files. messages and events are NDJSON logs you
 
 - **everything is an extension.** bash, the terminal UI, the browser UI, compaction, `AGENTS.md`, skills and workers are packages you can install, remove or replace.
 - **closing a UI does not stop the agent.** you can open the session again with `attach` or `gui` at any time.
-- **every session operation is a command.** from any shell, you can `send` to a running session, `wait` for it, read its `last` answer or `interrupt` it.
+- **every session operation is a command.** from any shell, you can `send` to a running session, `wait` for it, read its `result` or `cancel` it.
 - **there is no daemon.** each session runs in its own background process, which exits when the work is done.
 - **workers are ordinary sessions.** you can open, inspect and steer a worker like any other session.
 
@@ -107,10 +107,14 @@ work with a session without opening it:
 ```sh
 slopq send "$id" 'also update the docs'
 slopq send "$id" --image shot.png 'what is wrong here?'
-slopq interrupt "$id"
-slopq edit "$id" --title 'release check' --model combo/strong:high
-slopq transcript "$id"          # print its events, messages and live state as NDJSON
-slopq transcript "$id" --watch  # follow new updates
+slopq cancel "$id"
+slopq set "$id" --title 'release check' --model combo/strong:high
+slopq get "$id"                 # show its state, metadata and last activity
+slopq logs "$id"                # print the conversation text
+slopq logs "$id" --type message # print only messages as NDJSON
+slopq logs "$id" --json         # print events, messages and live state as NDJSON
+slopq logs "$id" --watch        # follow new output
+slopq rm "$id"                  # delete it and its workers; images and worktrees stay
 ```
 
 ask once, without a session:
@@ -128,7 +132,7 @@ import { slopq } from '@slopq/cli';
 const id = await slopq.new({ agent: 'worker' });
 await slopq.send(id, 'fix the failing tests');
 await slopq.wait(id);
-console.log(await slopq.last(id));
+console.log(await slopq.result(id));
 ```
 
 ## packages
@@ -191,7 +195,7 @@ start work from a script and get told when it is done:
 ```sh
 id=$(slopq new --agent worker) || exit 1
 slopq send "$id" 'fix the failing tests' >/dev/null || exit 1
-if slopq wait "$id" && answer=$(slopq last "$id"); then
+if slopq wait "$id" && answer=$(slopq result "$id"); then
   notify-send 'slopq finished' "$answer"
 else
   notify-send 'slopq failed' "see slopq attach $id"

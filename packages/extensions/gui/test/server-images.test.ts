@@ -8,6 +8,7 @@ import { slopq } from '@slopq/cli';
 
 import { openStream, request, startGui } from '../../../../test/support/gui.ts';
 import { localHome, until } from '../../../../test/support/home.ts';
+import { readMessages } from '../../../../test/support/logs.ts';
 
 const png =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEX/AAAZ4gk3AAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==';
@@ -64,7 +65,7 @@ test('sends pasted images to the model and leaves image data out of the stream',
       { type: 'image', data: null, mimeType: 'image/png', file: imageName },
     ]);
 
-    const restored = await Array.fromAsync(slopq.messages(id));
+    const restored = await readMessages(slopq, id);
     assert.deepEqual(restored.find((message) => message.role === 'user')?.content, [
       { type: 'text', text: 'look [image 1]' },
       { type: 'image', data: png, mimeType: 'image/png' },

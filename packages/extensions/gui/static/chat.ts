@@ -1044,7 +1044,7 @@ function Composer() {
     if (blocked || selectedId === null) return;
     setError((current) => (current?.id === selectedId ? null : current));
     try {
-      await api('POST', '/api/interrupt', { id: selectedId });
+      await api('POST', '/api/cancel', { id: selectedId });
     } catch (caught) {
       if (!store.get().disconnected) setError({ id: selectedId, text: messageOf(caught) });
     }

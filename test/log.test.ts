@@ -40,6 +40,7 @@ import { createSession, loadSession } from '../packages/cli/src/session.ts';
 import { freshAgent } from './support/agent.ts';
 import { faux } from './support/faux.ts';
 import { freshRuntime, localHome } from './support/home.ts';
+import { readEvents, readMessages } from './support/logs.ts';
 
 test('listing, tail lookup and event recovery read only edge blocks, including oversized and torn records', async (t) => {
   const { ok, path } = localHome(t);
@@ -113,13 +114,16 @@ test('readers resume at LF byte offsets, preserve raw JSON and stop following on
   const [second] = await Array.fromAsync(readBatches(history, { offset: first.offset }));
   assert.deepEqual(parseRecords(second.data), [{ text }]);
   writeFileSync(log, `${line}{"text":"`);
-  assert.equal(ok(['events', id]), line);
-  assert.deepEqual(await Array.fromAsync(slopq.events(id)), [{ text: '👋' }]);
+  assert.equal(
+    ok(['logs', id, '--type', 'event']),
+    `${JSON.stringify({ type: 'event', event: { text: '👋' } })}\n`,
+  );
+  assert.deepEqual(await readEvents(slopq, id), [{ text: '👋' }]);
   const controller = new AbortController();
-  const stream = slopq.events(id, { watch: true, signal: controller.signal });
-  assert.deepEqual((await stream.next()).value, { text: '👋' });
+  const stream = slopq.logs(id, { type: ['event'], watch: true, signal: controller.signal });
+  assert.deepEqual((await stream.next()).value, { type: 'event', event: { text: '👋' } });
   appendFileSync(log, 'next"}\n');
-  assert.deepEqual((await stream.next()).value, { text: 'next' });
+  assert.deepEqual((await stream.next()).value, { type: 'event', event: { text: 'next' } });
   const pending = stream.next();
   controller.abort();
   assert.ok((await pending).done);
@@ -136,11 +140,11 @@ test('event followers drain committed events and end when their session is delet
   const last = { seq: 2, type: 'user', text: 'last' } as const;
   writeFileSync(log, `${JSON.stringify(first)}\n`);
   const signal = AbortSignal.timeout(5000);
-  const stream = slopq.events(id, { watch: true, signal });
-  assert.deepEqual((await stream.next()).value, first);
+  const stream = slopq.logs(id, { type: ['event'], watch: true, signal });
+  assert.deepEqual((await stream.next()).value, { type: 'event', event: first });
   appendFileSync(log, `${JSON.stringify(last)}\n`);
   fs.rmSync(path(id), { recursive: true, force: true });
-  assert.deepEqual((await stream.next()).value, last);
+  assert.deepEqual((await stream.next()).value, { type: 'event', event: last });
   const ending = await stream.next();
   assert.equal(signal.aborted, false, 'follower did not end after session deletion');
   assert.ok(ending.done);
@@ -166,11 +170,11 @@ test('message followers read across clear and end when their session is deleted'
   writeFileSync(history, `${JSON.stringify(first)}\n`);
   linkSync(history, join(h.env.HOME, 'messages-link.jsonl'));
   const signal = AbortSignal.timeout(5000);
-  const stream = slopq.messages(id, { watch: true, signal });
-  assert.deepEqual((await stream.next()).value, first);
+  const stream = slopq.logs(id, { type: ['message'], watch: true, signal });
+  assert.deepEqual((await stream.next()).value, { type: 'message', message: first });
   await slopq.clear(id);
   writeFileSync(history, `${JSON.stringify(last)}\n`);
-  assert.deepEqual((await stream.next()).value, last);
+  assert.deepEqual((await stream.next()).value, { type: 'message', message: last });
   fs.rmSync(path(id), { recursive: true, force: true });
   const ending = await stream.next();
   assert.equal(signal.aborted, false, 'follower did not end after session deletion');
@@ -241,7 +245,7 @@ test('saved images are deduplicated and restored byte-identically for models and
   assert.equal(statSync(dir).mode & 0o777, 0o700);
   assert.equal(statSync(file).mode & 0o777, 0o600);
 
-  const restored = await Array.fromAsync(slopq.messages(first.id));
+  const restored = await readMessages(slopq, first.id);
   assert.deepEqual(restored[0].content, [{ type: 'text', text: 'inspect' }, original]);
 
   const requests: TranscriptContext[] = [];
@@ -290,7 +294,7 @@ test('a deleted image leaves a note and the session still runs', async (t) => {
   await agent.prompt('continue');
   const note = { type: 'text', text: '[image no longer available]' };
   assert.deepEqual(firstUser(requests[0]).content, [{ type: 'text', text: 'inspect' }, note]);
-  const restored = await Array.fromAsync(slopq.messages(session.id));
+  const restored = await readMessages(slopq, session.id);
   assert.deepEqual(restored[0].content, [{ type: 'text', text: 'inspect' }, note]);
 });
 
@@ -312,7 +316,7 @@ test('old inline images load unchanged without creating the image directory', as
     agent.state.messages.filter((message) => message.role !== 'system'),
     [message],
   );
-  assert.deepEqual(await Array.fromAsync(slopq.messages(session.id)), [message]);
+  assert.deepEqual(await readMessages(slopq, session.id), [message]);
   assert.equal(existsSync(imagesDir(h)), false);
 });
 
@@ -334,7 +338,7 @@ test('unsupported MIME types and non-canonical base64 stay inline', async (t) =>
     expected,
   );
   assert.deepEqual(h.messages(session.id)[0].content, expected);
-  assert.deepEqual((await Array.fromAsync(slopq.messages(session.id)))[0].content, expected);
+  assert.deepEqual((await readMessages(slopq, session.id))[0].content, expected);
   assert.equal(existsSync(imagesDir(h)), false);
 });
 
@@ -378,10 +382,10 @@ test('client reads reject unsafe names and surface image read errors', async (t)
   }
 
   reference('../outside.png');
-  await assert.rejects(Array.fromAsync(slopq.messages(session.id)), /Invalid image file name/);
+  await assert.rejects(readMessages(slopq, session.id), /Invalid image file name/);
   reference(imageName);
   mkdirSync(join(imagesDir(h), imageName), { recursive: true });
-  await assert.rejects(Array.fromAsync(slopq.messages(session.id)), { code: 'EISDIR' });
+  await assert.rejects(readMessages(slopq, session.id), { code: 'EISDIR' });
 });
 
 test('image storage failure keeps every message inline and resumable', async (t) => {
@@ -494,4 +498,68 @@ test('failed image writes remove the temp file and cleanup errors do not escape'
     rm.mock.restore();
     syncBuiltinESMExports();
   }
+});
+
+test('a non-watch message-only logs read touches only messages.jsonl', async (t) => {
+  const h = localHome(t);
+  const session = await createSession(
+    {
+      model: 'faux/faux-1',
+      cwd: h.env.HOME,
+    },
+    undefined,
+    await freshRuntime(),
+  );
+  const message = {
+    role: 'user',
+    content: [{ type: 'text', text: 'only message' }],
+    timestamp: 1,
+  };
+  writeFileSync(h.path(session.id, 'messages.jsonl'), `${JSON.stringify(message)}\n`);
+  rmSync(h.path(session.id, 'events.jsonl'));
+  rmSync(h.path(session.id, 'status.json'));
+  assert.deepEqual(await Array.fromAsync(slopq.logs(session.id, { type: ['message'] })), [
+    { type: 'message', message },
+  ]);
+});
+
+test('a filtered message watch detects a clear from events without yielding them', async (t) => {
+  const h = localHome(t);
+  const session = await createSession(
+    {
+      model: 'faux/faux-1',
+      cwd: h.env.HOME,
+    },
+    undefined,
+    await freshRuntime(),
+  );
+  const events = h.path(session.id, 'events.jsonl');
+  const history = h.path(session.id, 'messages.jsonl');
+  const old = {
+    role: 'assistant',
+    content: [{ type: 'text', text: 'old '.repeat(200) }],
+    timestamp: 1,
+  };
+  const fresh = {
+    role: 'user',
+    content: [{ type: 'text', text: 'new' }],
+    timestamp: 2,
+  };
+  writeFileSync(history, `${JSON.stringify(old)}\n`);
+  const controller = new AbortController();
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
+  const stream = slopq.logs(session.id, { type: ['message'], watch: true, signal });
+  t.after(() => controller.abort());
+  const first = await stream.next();
+  assert.ok(!first.done);
+  assert.equal(first.value.type, 'message');
+  assert.deepEqual(first.value.type === 'message' ? first.value.message : undefined, old);
+
+  appendFileSync(events, `${JSON.stringify({ seq: 1, type: 'clear' })}\n`);
+  writeFileSync(history, `${JSON.stringify(fresh)}\n`);
+  const second = await stream.next();
+  assert.ok(!second.done);
+  assert.equal(second.value.type, 'message');
+  assert.deepEqual(second.value.type === 'message' ? second.value.message : undefined, fresh);
+  await stream.return();
 });

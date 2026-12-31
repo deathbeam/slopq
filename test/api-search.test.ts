@@ -236,6 +236,12 @@ test('search ranks and renders grouped matches in terminals', async (t) => {
   );
   assert.ok(rows.every((row) => row.length === 7));
   for (const row of rows) assert.ok(!row[6].includes('\x1b'));
+  const jsonRows = h
+    .ok(['search', 'needle', '--json'])
+    .trimEnd()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  assert.deepEqual(jsonRows, JSON.parse(JSON.stringify(results)));
   assert.equal(h.ok(['search', 'absent']), '');
   assert.deepEqual(await slopq.search('absent'), []);
 

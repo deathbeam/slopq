@@ -136,17 +136,44 @@ test('slash commands use attached hints before any session exists', async (t) =>
     const config = await getGui(gui, '/api/config');
     assert.equal(config.status, 200);
     const commands = JSON.parse(config.body).commands as { name: string; usage: string }[];
-    assert.equal(commands.find((command) => command.name === 'last')?.usage, '/last [id]');
+    assert.equal(commands.find((command) => command.name === 'result')?.usage, '/result [id]');
     assert.equal(commands.find((command) => command.name === 'clear')?.usage, '/clear [id]');
-    assert.equal(
-      commands.find((command) => command.name === 'interrupt')?.usage,
-      '/interrupt [id]',
-    );
+    assert.equal(commands.find((command) => command.name === 'rm')?.usage, '/rm <id...>');
+    assert.equal(commands.find((command) => command.name === 'cancel')?.usage, '/cancel [id]');
     assert.equal(commands.find((command) => command.name === 'compact')?.usage, '/compact [id]');
-    assert.equal(
-      commands.find((command) => command.name === 'edit')?.usage,
-      '/edit [options] [id]',
+    assert.equal(commands.find((command) => command.name === 'set')?.usage, '/set [options] [id]');
+  } finally {
+    await gui.stop();
+  }
+});
+
+test('slash rm requires an explicit ID and removes only the named session', async (t) => {
+  const h = localHome(t);
+  h.fake();
+  const attached = h.ok(['new', '--model', 'faux/faux-1']).trim();
+  const target = h.ok(['new', '--model', 'faux/faux-1']).trim();
+  h.markUsed(attached);
+  h.markUsed(target);
+  const gui = await startGui(t, h.env, [attached]);
+  try {
+    const missing = await postGui(gui, '/api/command', { id: attached, command: '/rm' });
+    assert.equal(missing.status, 200);
+    const missingBody = JSON.parse(missing.body) as { output?: string; error?: string };
+    assert.match(
+      `${missingBody.output ?? ''}${missingBody.error ?? ''}`,
+      /missing required argument/,
     );
+    assert.ok(existsSync(h.path(attached, 'meta.json')));
+    assert.ok(existsSync(h.path(target, 'meta.json')));
+
+    const removed = await postGui(gui, '/api/command', {
+      id: attached,
+      command: `/rm ${target}`,
+    });
+    assert.equal(removed.status, 200);
+    assert.equal(JSON.parse(removed.body).error, undefined);
+    assert.equal(existsSync(h.path(target)), false);
+    assert.ok(existsSync(h.path(attached, 'meta.json')));
   } finally {
     await gui.stop();
   }
@@ -165,6 +192,12 @@ test('slash commands return readable output and fall back to prompts', async (t)
        });
        api.registerCommand('explode', command => {
          command.description('Always fail').action(() => { throw new Error('boom'); });
+       });
+       api.registerCommand('fail-open', (command, ctx) => {
+         command.description('Print then fail to open').action(async () => {
+           ctx.print('before open');
+           await ctx.open('00000000-0000-0000-0000-000000000000');
+         });
        });
        api.registerCommand('later', (command, ctx) => {
          command.description('Wait, then print')
@@ -197,7 +230,7 @@ test('slash commands return readable output and fall back to prompts', async (t)
     assert.ok(commands.some((command) => command.name === 'attach'));
     assert.ok(!commands.some((command) => command.name === 'gui'));
     assert.equal(commands.find((command) => command.name === 'echo')?.usage, '/echo <value>');
-    assert.equal(commands.find((command) => command.name === 'last')?.usage, '/last [id]');
+    assert.equal(commands.find((command) => command.name === 'result')?.usage, '/result [id]');
 
     const builtin = await postGui(gui, '/api/command', { id: first, command: '/ls' });
     assert.equal(builtin.status, 200);
@@ -216,9 +249,23 @@ test('slash commands return readable output and fall back to prompts', async (t)
       /unknown option '--watch'/,
     );
 
+    writeFileSync(
+      h.path(first, 'messages.jsonl'),
+      `${JSON.stringify({
+        role: 'user',
+        content: [{ type: 'text', text: 'GUI log output' }],
+        timestamp: 1,
+      })}\n`,
+    );
+    const logs = await postGui(gui, '/api/command', { id: first, command: '/logs' });
+    assert.equal(logs.status, 200);
+    const logsBody = JSON.parse(logs.body) as { output?: string; error?: string };
+    assert.equal(logsBody.error, undefined);
+    assert.match(logsBody.output ?? '', /\[user\][\s\S]*GUI log output/);
+
     const edited = await postGui(gui, '/api/command', {
       id: first,
-      command: '/edit --title "GUI title"',
+      command: '/set --title "GUI title"',
     });
     assert.equal(edited.status, 200);
     assert.equal(JSON.parse(readFileSync(h.path(first, 'meta.json'), 'utf8')).title, 'GUI title');
@@ -288,6 +335,26 @@ test('slash commands return readable output and fall back to prompts', async (t)
     assert.equal(JSON.parse(attach.body).sessionId, second);
     assert.equal(JSON.parse(attach.body).row.id, second);
 
+    const badAttach = await postGui(gui, '/api/command', {
+      id: first,
+      command: '/attach 00000000-0000-0000-0000-000000000000',
+    });
+    assert.equal(badAttach.status, 200);
+    const badAttachBody = JSON.parse(badAttach.body) as {
+      output?: string;
+      error?: string;
+      sessionId?: string;
+    };
+    assert.equal(badAttachBody.output ?? '', '');
+    assert.match(badAttachBody.error ?? '', /Unknown session/);
+    assert.equal(badAttachBody.sessionId, undefined);
+
+    const failedOpen = await postGui(gui, '/api/command', { id: first, command: '/fail-open' });
+    assert.equal(failedOpen.status, 200);
+    const failedOpenBody = JSON.parse(failedOpen.body) as { output?: string; error?: string };
+    assert.equal(failedOpenBody.output, 'before open');
+    assert.match(failedOpenBody.error ?? '', /Unknown session/);
+
     const created = await postGui(gui, '/api/command', { id: first, command: '/new' });
     assert.equal(created.status, 200);
     const createdBody = JSON.parse(created.body) as { sessionId?: string; row?: { id: string } };
@@ -332,7 +399,7 @@ test('a command opens the session it announces, whatever its name and output', a
          const id = await ctx.slopq.new({ cwd: ctx.cwd, model: 'faux/faux-1' });
          ctx.print('Created ' + id);
          ctx.print('Done');
-         ctx.open(id);
+         await ctx.open(id);
        });
      });`,
   );
@@ -380,7 +447,7 @@ test('overlapping commands on one session keep their own opened session', async 
        api.registerCommand('spawn', (command, ctx) => {
          command.description('Create and open').action(async () => {
            const id = await ctx.slopq.new({ cwd: ctx.cwd, model: 'faux/faux-1' });
-           ctx.open(id);
+           await ctx.open(id);
          });
        });
      };`,
@@ -535,23 +602,23 @@ test('edit in an open chat defaults to it, takes a related id and rejects unquot
       return JSON.parse(readFileSync(h.path(id, 'meta.json'), 'utf8')).title;
     }
 
-    let response = await run('/edit --title "Open chat title"');
+    let response = await run('/set --title "Open chat title"');
     assert.equal(response.status, 200);
     assert.equal(titleOf(first), 'Open chat title');
     assert.equal(titleOf(child), undefined);
 
-    response = await run(`/edit --title "Related title" ${child}`);
+    response = await run(`/set --title "Related title" ${child}`);
     assert.equal(response.status, 200);
     assert.equal(titleOf(first), 'Open chat title');
     assert.equal(titleOf(child), 'Related title');
 
-    response = await run('/edit');
+    response = await run('/set');
     assert.equal(response.status, 200);
     assert.match(JSON.parse(response.body).error ?? '', /--title <title>/);
     assert.equal(titleOf(first), 'Open chat title');
     assert.equal(titleOf(child), 'Related title');
 
-    response = await run('/edit --title New name');
+    response = await run('/set --title New name');
     assert.equal(response.status, 200);
     assert.match(JSON.parse(response.body).error ?? '', /Invalid session ID/);
     assert.equal(titleOf(first), 'Open chat title');

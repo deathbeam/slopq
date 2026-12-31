@@ -28,7 +28,7 @@ export function pause(name: string) {
 }
 
 const command = process.argv[2];
-const observer = command === 'wait' || command === 'last';
+const observer = command === 'wait' || command === 'result';
 
 if (observer) {
   registerHooks({

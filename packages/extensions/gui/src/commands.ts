@@ -21,7 +21,7 @@ export function createGuiCommands(
   cwd: string,
   signal: AbortSignal | undefined,
   session: CommandContext['session'],
-  open: (target: string) => void = () => {},
+  open: (target: string) => void | Promise<void> = () => {},
 ): Commands {
   return createCommands(
     {
@@ -60,10 +60,10 @@ export async function executeCommand(options: {
     session.cwd,
     signal,
     session,
-    (target) => {
-      slopq.session(target);
-      selectedId = target;
-    },
+    (target) =>
+      slopq.get(target).then(() => {
+        selectedId = target;
+      }),
   );
   const [name] = text.slice(1).trimStart().split(/\s/);
   if (text.length > maxCommandChars && runner.list.some((command) => command.name === name)) {

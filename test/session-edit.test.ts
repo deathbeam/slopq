@@ -54,7 +54,7 @@ test('edit model stores the given reference, keeps the prompt and history, and c
   const originalPrompt = loadSession(session.id).systemPrompt;
   const calls = script(faux, () => fauxAssistantMessage('answer'));
 
-  await slopq.edit(session.id, { model: 'faux/faux-2:low' });
+  await slopq.set(session.id, { model: 'faux/faux-2:low' });
   const edited = loadSession(session.id);
   assert.equal(edited.model, 'faux/faux-2:low');
   assert.equal(edited.agent, 'one');
@@ -81,22 +81,22 @@ test('edit model keeps a colon in the model id and validates before writing', as
   const metaPath = h.path(session.id, 'meta.json');
   const before = readFileSync(metaPath, 'utf8');
 
-  await assert.rejects(slopq.edit(session.id, { model: 'missing-provider' }), /Invalid model/);
-  await assert.rejects(slopq.edit(session.id, { model: 'faux/missing' }), /Unknown model/);
+  await assert.rejects(slopq.set(session.id, { model: 'missing-provider' }), /Invalid model/);
+  await assert.rejects(slopq.set(session.id, { model: 'faux/missing' }), /Unknown model/);
   await assert.rejects(
-    slopq.edit(session.id, { model: 'typo/model' }),
+    slopq.set(session.id, { model: 'typo/model' }),
     /Unknown model: typo\/model/,
   );
   await assert.rejects(
-    slopq.edit(session.id, { title: 'Changed', model: 'typo/model' }),
+    slopq.set(session.id, { title: 'Changed', model: 'typo/model' }),
     /Unknown model: typo\/model/,
   );
   await assert.rejects(
-    slopq.edit(session.id, { title: 'Changed', agent: 'missing' }),
+    slopq.set(session.id, { title: 'Changed', agent: 'missing' }),
     /Unknown agent/,
   );
-  await assert.rejects(slopq.edit(session.id, { title: 'Changed', model: 'bad' }), /Invalid model/);
-  await assert.rejects(slopq.edit(session.id, {}), /--title <title>.*--model .*--agent <name>/);
+  await assert.rejects(slopq.set(session.id, { title: 'Changed', model: 'bad' }), /Invalid model/);
+  await assert.rejects(slopq.set(session.id, {}), /--title <title>.*--model .*--agent <name>/);
   assert.equal(readFileSync(metaPath, 'utf8'), before);
 });
 
@@ -114,7 +114,7 @@ test('edit agent rebuilds stored tools, prompt and cache retention and keeps the
   writeAgent(h.env.HOME, 'two', '---\ntools: []\ncacheRetention: short\n---\nTwo prompt');
   const session = await createSession({ agent: 'one', cwd: h.env.HOME, title: 'Edit test' });
 
-  await slopq.edit(session.id, { agent: 'two' });
+  await slopq.set(session.id, { agent: 'two' });
   let meta = loadSession(session.id);
   assert.equal(meta.agent, 'two');
   assert.equal(meta.model, 'faux/faux-1:high');
@@ -122,14 +122,14 @@ test('edit agent rebuilds stored tools, prompt and cache retention and keeps the
   assert.deepEqual(meta.tools, []);
   assert.equal(meta.cacheRetention, 'short');
 
-  await slopq.edit(session.id, { agent: 'two', model: 'faux/faux-2:max' });
+  await slopq.set(session.id, { agent: 'two', model: 'faux/faux-2:max' });
   meta = loadSession(session.id);
   assert.equal(meta.agent, 'two');
   assert.equal(meta.model, 'faux/faux-2:max');
 
   writeAgent(h.env.HOME, 'two', '---\ntools: [bash]\ncacheRetention: long\n---\nChanged prompt');
   const beforePrompt = meta.systemPrompt;
-  await slopq.edit(session.id, { agent: 'two' });
+  await slopq.set(session.id, { agent: 'two' });
   meta = loadSession(session.id);
   assert.equal(meta.agent, 'two');
   assert.equal(meta.model, 'faux/faux-2:max');
@@ -148,7 +148,7 @@ test('edit agent changes the next request system prompt, tools and bash SLOPQ_AG
     undefined,
     await createRuntime(),
   );
-  await slopq.edit(session.id, { agent: 'two' });
+  await slopq.set(session.id, { agent: 'two' });
 
   let seen:
     | { model: string; reasoning: string | undefined; prompt: string; tools: string[] }
@@ -281,7 +281,7 @@ test('switching provider transforms history from another model in the next provi
   const registry = (await getRuntime()).registry;
   registry.setProvider(oldProvider);
   registry.setProvider(newProvider);
-  await slopq.edit(session.id, { model: 'new/two:high' });
+  await slopq.set(session.id, { model: 'new/two:high' });
   const runtime = await createRuntime();
   const { nextRequest } = await createAgentContext(loadSession(session.id), runtime);
   const request = await nextRequest();
@@ -332,13 +332,13 @@ test('an edit between queued runs rebuilds the agent only for the next run', asy
        });`,
   );
   writeAgent(s.env.HOME, 'two', '---\ntools: []\n---\nSecond agent prompt');
-  s.ok(['edit', s.id, '--title', 'Edit test']);
+  s.ok(['set', s.id, '--title', 'Edit test']);
   s.hold('final');
   s.send('first');
   await s.wait('final-ready');
   assert.equal(running(s.status()).state, 'running');
 
-  s.ok(['edit', s.id, '--agent', 'two', '--model', 'faux/faux-2:high']);
+  s.ok(['set', s.id, '--agent', 'two', '--model', 'faux/faux-2:high']);
   assert.equal(s.json(s.id, 'meta').agent, 'two');
   assert.equal(s.json(s.id, 'meta').model, 'faux/faux-2:high');
   const next = s.send('next');

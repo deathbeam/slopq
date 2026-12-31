@@ -20,7 +20,7 @@ export default function register(api: ExtensionAPI) {
       .addArgument(withCompletion(command.createArgument('[id]', 'session ID'), 'related-session'))
       .option('--no-open', 'print the URL without opening a browser')
       .action(async (id: string | undefined, options: { open?: boolean }) => {
-        if (id !== undefined) context.slopq.session(id);
+        if (id !== undefined) await context.slopq.get(id);
         await withSignal(async (signal) => {
           const { runGui } = await import('../src/server.ts');
           const stop = context.signal ? AbortSignal.any([signal, context.signal]) : signal;

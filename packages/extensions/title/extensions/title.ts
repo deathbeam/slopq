@@ -118,9 +118,9 @@ export default function register(api: ExtensionAPI) {
       if (reply.stopReason !== 'stop') return;
       const title = cleanTitle(sanitizeText(contentText(reply.content)));
       if (!title) return;
-      if (slopq.session(id).title !== undefined) return;
-      // shortcut: a person can set a title between this check and edit; we accept that instead of compare-and-set.
-      await slopq.edit(id, { title });
+      if ((await slopq.get(id)).title !== undefined) return;
+      // shortcut: a person can set a title between this check and set; we accept that instead of compare-and-set.
+      await slopq.set(id, { title });
     } catch {
       // A failed title call leaves the session untitled and must not fail the run.
     }

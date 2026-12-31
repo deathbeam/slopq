@@ -563,7 +563,7 @@ test('broken package extensions warn while management commands still work', asyn
   const queued = path(id, 'inbox/queued');
   writeFileSync(queued, JSON.stringify({ text: 'queued' }));
   assert.match(managed(['ls']), new RegExp(id));
-  assert.equal(managed(['events', id]), '');
+  assert.equal(managed(['logs', id, '--type', 'event']), '');
   rmSync(queued);
   const request = managed(['send', id, 'test']).trim();
   assert.match(cli(['wait', id]).stderr, /bad.mjs.*typo/);

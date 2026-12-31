@@ -7,6 +7,7 @@ import { getCapabilities, setCapabilities, visibleWidth } from '@earendil-works/
 import { slopq } from '@slopq/cli';
 
 import { localHome, until } from '../../../../test/support/home.ts';
+import { readEvents } from '../../../../test/support/logs.ts';
 import { lines, type EventFixture, usage } from '../../../../test/support/transcript-fixture.ts';
 import { parseRecords } from '../../../cli/src/log.ts';
 import type { Sender, SessionEvent, SessionMessage } from '../../../cli/src/session.ts';
@@ -384,7 +385,7 @@ test('turn names start each agent turn without repeating, and skip commands and 
   replay(transcript, { type: 'text_delta', delta: 'answer two' });
   replay(transcript, ...user('worker report', { id: 'w', reason: 'stop' }));
   replay(transcript, { type: 'text_delta', delta: 'after worker' });
-  replay(transcript, { type: 'interrupt' });
+  replay(transcript, { type: 'cancel' });
   replay(transcript, { type: 'text_delta', delta: 'after divider' });
   const text = rows(transcript, 60).map((line) => line.trimEnd());
   const names = text
@@ -395,7 +396,7 @@ test('turn names start each agent turn without repeating, and skip commands and 
   assert.equal(text[1], ' start');
   for (const { index } of names.slice(1)) {
     assert.equal(text[index - 1], '');
-    assert.match(text[index + 1]!, /^ (answer two|after worker|after divider|\[interrupted\])/);
+    assert.match(text[index + 1]!, /^ (answer two|after worker|after divider|\[cancelled\])/);
   }
   assert.equal(text.filter((line) => line.trim() === 'orchestrator').length, 4);
   const queued = new Transcript(undefined, 'Orchestrator');
@@ -431,7 +432,7 @@ test('messages, answers and dividers start in column one while rows keep columns
   replay(
     transcript,
     { type: 'tool_execution_end', toolCallId: 'a', toolName: 'sample' },
-    { type: 'interrupt' },
+    { type: 'cancel' },
   );
   send(transcript, {
     role: 'assistant',
@@ -443,8 +444,8 @@ test('messages, answers and dividers start in column one while rows keep columns
     content: [{ type: 'text', text: 'ok' }],
   });
   const after = rows(transcript, 60);
-  const divider = after.find((line) => line.includes('[interrupted]'))!;
-  assert.equal(divider.indexOf('[interrupted]'), 1);
+  const divider = after.find((line) => line.includes('[cancelled]'))!;
+  assert.equal(divider.indexOf('[cancelled]'), 1);
   const tool = after.find((line) => line.includes('✓ sample'))!;
   assert.equal(tool.indexOf('✓'), 1);
   assert.equal(tool.indexOf('sample'), 3);
@@ -461,7 +462,7 @@ test('theme mixes one quiet shade from terminal colors and invalidates cached vi
   assert.equal(transcript.theme.quiet('x'), '\x1b[2mx\x1b[22m');
   replay(transcript, { type: 'text_delta', delta: 'answer' });
   replay(transcript, ...user('hello'));
-  replay(transcript, { type: 'interrupt' });
+  replay(transcript, { type: 'cancel' });
   assert.ok(output(transcript, 40).includes('\x1b[2m'));
   transcript.theme.apply({
     palette: Array.from({ length: 6 }, () => ({ r: 128, g: 128, b: 128 })),
@@ -471,7 +472,7 @@ test('theme mixes one quiet shade from terminal colors and invalidates cached vi
   transcript.invalidate();
   const raw = output(transcript, 40);
   assert.doesNotMatch(raw, /\x1b\[2m/);
-  assert.ok(raw.includes(transcript.theme.quiet('[interrupted]')));
+  assert.ok(raw.includes(transcript.theme.quiet('[cancelled]')));
   assert.ok(transcript.theme.quiet('x').startsWith('\x1b[38;'));
 });
 
@@ -485,7 +486,7 @@ test('parallel tools, late results and reused IDs across clear keep separate row
   function watchInto(target: Transcript) {
     const controller = new AbortController();
     const done = (async () => {
-      for await (const update of slopq.transcript(id, { watch: true, signal: controller.signal }))
+      for await (const update of slopq.logs(id, { watch: true, signal: controller.signal }))
         target.apply(update);
     })();
     return async () => {
@@ -615,7 +616,7 @@ function toolResult(toolCallId: string, text: string, durationMs?: number) {
   };
 }
 
-test('row tones and icons distinguish running, finished, failed, interrupted and cleared calls', () => {
+test('row tones and icons distinguish running, finished, failed, cancelled and cleared calls', () => {
   const transcript = new Transcript();
   function namedStart(id: string, toolName: string) {
     return { ...startEvent(id), toolName };
@@ -630,9 +631,9 @@ test('row tones and icons distinguish running, finished, failed, interrupted and
     namedEnd('finished', 'finished'),
     namedStart('failed', 'failed'),
     { ...namedEnd('failed', 'failed'), isError: true, error: 'boom' },
-    namedStart('interrupted', 'interrupted'),
-    { type: 'interrupt', runId: 'held' },
-    { ...namedEnd('interrupted', 'interrupted'), isError: true, error: 'cancelled' },
+    namedStart('cancelled', 'cancelled'),
+    { type: 'cancel', runId: 'held' },
+    { ...namedEnd('cancelled', 'cancelled'), isError: true, error: 'cancelled' },
   );
   assert.equal(tone(lineWith(transcript, 'running')), '3');
   assert.match(plain(lineWith(transcript, 'running')), /[◐◓◑◒]/);
@@ -640,7 +641,7 @@ test('row tones and icons distinguish running, finished, failed, interrupted and
   assert.match(plain(lineWith(transcript, 'finished')), /✓/);
   assert.equal(tone(lineWith(transcript, 'failed')), '1');
   assert.match(plain(lineWith(transcript, 'failed')), /✗/);
-  assert.match(plain(output(transcript)).replace(/\s+/g, ' '), /\[interrupted\]/);
+  assert.match(plain(output(transcript)).replace(/\s+/g, ' '), /\[cancelled\]/);
 
   replay(transcript, { type: 'clear' });
   assert.equal(tone(lineWith(transcript, 'running')), '2');
@@ -686,7 +687,7 @@ test('killed-run errors fail running calls and show an error row with the name e
 
   writeFileSync(path(id, 'events.jsonl'), lines(...beforeKill, killed, ...nextRun));
   const replayed = new Transcript();
-  for await (const event of slopq.events(id)) replayed.apply({ type: 'event', event });
+  for (const event of await readEvents(slopq, id)) replayed.apply({ type: 'event', event });
   assert.deepEqual(replayed.render(100), transcript.render(100));
 });
 
@@ -845,7 +846,7 @@ test('queued messages use their sender as the name with a static marker and no t
   assert.match(open, / │ from worker/);
 });
 
-test('clear and interrupt keep ordering and missing tool names use the plain attach defaults', () => {
+test('clear and cancel keep ordering and missing tool names use the plain attach defaults', () => {
   const transcript = new Transcript();
   replay(
     transcript,

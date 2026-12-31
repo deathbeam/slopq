@@ -124,7 +124,7 @@ test('the public API follows a faux session and exposes rows for drawing', async
   let changes = 0;
   const controller = new AbortController();
   const watching = (async () => {
-    for await (const update of slopq.transcript(id, { watch: true, signal: controller.signal })) {
+    for await (const update of slopq.logs(id, { watch: true, signal: controller.signal })) {
       if (transcript.apply(update)) changes++;
     }
   })().catch(() => {});
@@ -359,18 +359,18 @@ test('an error with a run id settles running rows and drops unsaved live text', 
   assert.deepEqual(thinking?.body, { text: 'saved thought' });
 });
 
-test('interrupt settles notices and adds an interrupt divider', () => {
+test('cancel settles notices and adds a cancel divider', () => {
   const state = createTranscript();
   apply(
     state,
     event({ type: 'notice', id: 'n3', title: 'retry', text: 'waiting', state: 'running' }),
-    event({ type: 'interrupt' }),
+    event({ type: 'cancel' }),
   );
   const notice = rows(state.items).find((item) => item.name === 'retry');
   const divider = state.items.at(-1);
   assert.equal(notice?.status, 'failed');
   assert.equal(divider?.kind, 'divider');
-  assert.equal(divider?.text, '[interrupted]');
+  assert.equal(divider?.text, '[cancelled]');
 });
 
 test('run start and aborted assistant end settle open notices as failed', () => {
@@ -734,9 +734,9 @@ test('live text received before its start event fills the item once it starts', 
   ]);
 });
 
-test('interrupt and error in the middle of an answer keep the saved text once', () => {
+test('cancel and error in the middle of an answer keep the saved text once', () => {
   for (const [stopReason, fact] of [
-    ['aborted', event({ type: 'interrupt', time: 2000 })],
+    ['aborted', event({ type: 'cancel', time: 2000 })],
     ['error', event({ type: 'error', message: 'model failed', time: 2000 })],
   ] as const) {
     const state = createTranscript();
@@ -1483,7 +1483,7 @@ test('empty and redacted thinking stays hidden in every order', () => {
     [
       start,
       end,
-      event({ type: 'interrupt', time: 1800 }),
+      event({ type: 'cancel', time: 1800 }),
       event({ type: 'run_end', runId: 'r1', stopReason: 'aborted', time: 1900 }),
     ],
   ];
@@ -1939,7 +1939,7 @@ test('turn boundaries are messages and dividers, not rows or answers', () => {
     isTurnBoundary({ kind: 'user', id: 'w', text: 'report', sender: { id: 'w', reason: 'stop' } }),
     true,
   );
-  assert.equal(isTurnBoundary({ kind: 'divider', id: 'd', text: '[interrupted]' }), true);
+  assert.equal(isTurnBoundary({ kind: 'divider', id: 'd', text: '[cancelled]' }), true);
   assert.equal(
     isTurnBoundary({
       kind: 'row',

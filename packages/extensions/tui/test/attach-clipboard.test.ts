@@ -7,6 +7,7 @@ import { slopq } from '@slopq/cli';
 
 import { attached, erase, userTexts } from '../../../../test/support/attach-helpers.ts';
 import { home, localHome, until } from '../../../../test/support/home.ts';
+import { readMessages } from '../../../../test/support/logs.ts';
 
 const png =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEX/AAAZ4gk3AAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==';
@@ -69,7 +70,7 @@ test('PTY Ctrl+V pastes clipboard images, sends markers and drops deleted ones',
   await until(() => messages(id).some((message) => message.role === 'user'));
   await idle(id);
   assert.deepEqual(
-    (await Array.fromAsync(slopq.messages(id))).find((message) => message.role === 'user')?.content,
+    (await readMessages(slopq, id)).find((message) => message.role === 'user')?.content,
     [
       { type: 'text', text: 'look [image 1]' },
       { type: 'image', data: png, mimeType: 'image/png' },
@@ -91,9 +92,7 @@ test('PTY Ctrl+V pastes clipboard images, sends markers and drops deleted ones',
   screen.type('plain\r');
   await until(() => messages(id).filter((message) => message.role === 'user').length === 2);
   await idle(id);
-  const users = (await Array.fromAsync(slopq.messages(id))).filter(
-    (message) => message.role === 'user',
-  );
+  const users = (await readMessages(slopq, id)).filter((message) => message.role === 'user');
   assert.deepEqual(users[1]?.content, [{ type: 'text', text: 'plain' }]);
 
   rmSync(image);
@@ -134,9 +133,7 @@ test('PTY history recall sends a pasted image again', async (t) => {
   screen.type('\r');
   await until(() => messages(id).filter((message) => message.role === 'user').length === 2);
   await idle(id);
-  const users = (await Array.fromAsync(slopq.messages(id))).filter(
-    (message) => message.role === 'user',
-  );
+  const users = (await readMessages(slopq, id)).filter((message) => message.role === 'user');
   for (const user of users) {
     assert.deepEqual(user.content, [
       { type: 'text', text: 'again [image 1]' },
@@ -350,7 +347,7 @@ test('PTY Enter during a clipboard paste waits for the paste and ignores repeat 
   await until(() => messages(id).filter((message) => message.role === 'user').length === 1);
   await idle(id);
   assert.deepEqual(
-    (await Array.fromAsync(slopq.messages(id))).find((message) => message.role === 'user')?.content,
+    (await readMessages(slopq, id)).find((message) => message.role === 'user')?.content,
     [
       { type: 'text', text: 'look [image 1]' },
       { type: 'image', data: png, mimeType: 'image/png' },

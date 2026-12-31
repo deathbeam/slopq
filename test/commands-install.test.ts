@@ -85,7 +85,7 @@ test('an extension command lists and runs built-in and extension commands with i
      export default api => {
        api.registerCommand('capture', (command, ctx) => {
          command.argument('<id>', 'session ID').action(async id => {
-           const session = ctx.slopq.session(id);
+           const session = await ctx.slopq.get(id);
            ctx.print(JSON.stringify({
              names: ctx.commands.map(item => item.name),
              ls: await run(api, ctx, 'ls', [], session),
@@ -113,10 +113,10 @@ test('an extension command lists and runs built-in and extension commands with i
   assert.ok(payload.names.includes('ls'));
   assert.ok(payload.names.includes('capture'));
   assert.ok(payload.names.includes('where'));
+  assert.ok(payload.names.includes('logs'));
   assert.ok(payload.names.includes('choose'));
   assert.ok(!payload.names.includes('broken'));
-  for (const name of ['run', 'send', 'wait', 'events', 'messages'])
-    assert.ok(!payload.names.includes(name), name);
+  for (const name of ['run', 'send', 'wait']) assert.ok(!payload.names.includes(name), name);
   assert.deepEqual([...payload.ls.rows].sort(), [parent.id, worker.id].sort());
   assert.equal(payload.ls.lines.length, payload.ls.rows.length);
   assert.deepEqual(payload.where.lines, [`inner hi ${parent.id}`]);

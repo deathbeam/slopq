@@ -109,7 +109,7 @@ test('sends a prompt, streams updates over SSE and replays on reconnect', async 
       JSON.stringify({ state: 'running', runId: 'held', pid: process.pid }),
     );
     try {
-      const interrupted = await request(gui.port, '/api/interrupt', {
+      const interrupted = await request(gui.port, '/api/cancel', {
         method: 'POST',
         headers: {
           'x-slopq-token': gui.token,
@@ -119,7 +119,7 @@ test('sends a prompt, streams updates over SSE and replays on reconnect', async 
         body: JSON.stringify({ id }),
       });
       assert.equal(interrupted.status, 200);
-      assert.ok(existsSync(h.path(id, 'interrupt-held')));
+      assert.ok(existsSync(h.path(id, 'cancel-held')));
     } finally {
       writeFileSync(statusPath, JSON.stringify({ state: 'idle' }));
     }

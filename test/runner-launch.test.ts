@@ -44,7 +44,7 @@ test('kill -9 during tool: repair torn logs, skip committed IDs, preserve uncons
   await waiter;
   await until(() => s.unlocked(s.id));
   s.release('tool');
-  rejects(s, /Previous run was killed/, s.id, ['last']);
+  rejects(s, /Previous run was killed/, s.id, ['result']);
   assert.deepEqual(s.pending(), [queued]);
   // Also simulate a kill between the history append and inbox unlink.
   writeFileSync(s.path(`inbox/${first}`), JSON.stringify({ text: 'tool' }));
@@ -108,8 +108,7 @@ test('failed launch after a kill marks dead calls and clears reasoning', async (
   await s.wait('tool-ready');
   withEnv(t, s.env);
   const transcript = new Transcript();
-  for await (const event of slopq.events(s.id)) transcript.apply({ type: 'event', event });
-  for await (const message of slopq.messages(s.id)) transcript.apply({ type: 'message', message });
+  for await (const update of slopq.logs(s.id)) transcript.apply(update);
   const rows = transcript.render(120);
   function tones(name: string) {
     return rows
@@ -140,7 +139,7 @@ test('missing cwd, model and runner startup failures are visible and release own
   const s = session(t);
   s.send('success');
   await s.idle();
-  assert.equal(await s.start('last', s.id), 'success');
+  assert.equal(await s.start('result', s.id), 'success');
   s.fake([fauxAssistantMessage('partial', { stopReason: 'error', errorMessage: 'model failed' })]);
   s.send('fail');
   delete s.env.NODE_OPTIONS;
@@ -209,7 +208,7 @@ test('background retry diagnostics sanitize non-TTY runner.log output', async (t
     s.events().some((event) => JSON.stringify(event).includes('slopq: retry')),
     false,
   );
-  assert.equal(await s.start('last', s.id), 'recovered');
+  assert.equal(await s.start('result', s.id), 'recovered');
   const events = s.events();
   assert.equal(events.filter((event) => event.type === 'text_delta').length, 0);
   const saved = s.messages().at(-1);
@@ -815,7 +814,7 @@ test('SIGTERM during a model call exits with code 1 and leaves the run killed un
   assert.equal(s.status().state, 'running');
   assert.equal(s.status().owesReport, true);
   assert.equal((await listSessions()).find((row) => row.id === s.id)?.state, 'killed');
-  rejects(s, /Previous run was killed/, s.id, ['last']);
+  rejects(s, /Previous run was killed/, s.id, ['result']);
   assert.equal(fromWorker(s, parent.id, s.id).length, 0);
   delete s.env.SLOPQ_FAIL_ID;
   await send(s.id, 'continue');
@@ -950,7 +949,7 @@ test('a torn last line in messages.jsonl does not lose the owed report', async (
   assert.deepEqual(s.status(), { state: 'idle' });
 });
 
-test('normal, interrupted and model-error worker reports are unchanged', async (t) => {
+test('normal, cancelled and model-error worker reports are unchanged', async (t) => {
   const { s, parent } = await parented(t);
   await send(s.id, 'normal', { id: parent.id });
   await s.idle();
@@ -977,7 +976,7 @@ test('normal, interrupted and model-error worker reports are unchanged', async (
   s.hold('tool');
   await send(s.id, 'tool', { id: parent.id });
   await s.wait('tool-ready');
-  s.ok(['interrupt', s.id]);
+  s.ok(['cancel', s.id]);
   await s.wait('aborted');
   s.release('tool');
   await s.idle();

@@ -163,7 +163,7 @@ test('ctx.data persists JSON, treats corrupt data as missing and clears with the
   async function send(text: string) {
     h.ok(['send', id, text]);
     await h.idle(id);
-    return h.ok(['last', id]);
+    return h.ok(['result', id]);
   }
   assert.equal(await send('first'), 'count-1\n');
   assert.equal(await send('second'), 'count-2\n');

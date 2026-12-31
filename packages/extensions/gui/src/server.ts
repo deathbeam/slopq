@@ -19,6 +19,7 @@ import {
   type RegisteredCommand,
   type SearchResult,
   type Session,
+  type SessionDetails,
   type SessionState,
   type SessionListUpdate,
   type SessionSummary,
@@ -361,7 +362,6 @@ export async function runGui(options: GuiOptions): Promise<void> {
   const extras = new Map<string, SessionRow>();
   const sessionClients = new Set<ServerResponse>();
   let sessionRows = new Map<string, SessionRow>();
-  // shortcut: sessions deleted by hand or with no client connected stay until a non-empty round; slopq has no delete command.
   function sendSession(res: ServerResponse, update: unknown) {
     if (res.destroyed || res.writableEnded) return;
     try {
@@ -371,8 +371,10 @@ export async function runGui(options: GuiOptions): Promise<void> {
   function sendRows(upsert: SessionRow[], remove: string[] = []) {
     for (const res of sessionClients) sendSession(res, { type: 'sessions', upsert, remove });
   }
-  function addExtra(id: string) {
-    const session = slopq.session(id);
+  async function addExtra(id: string) {
+    const session = await slopq.get(id);
+    const existing = sessionRows.get(id) ?? extras.get(id);
+    if (existing) return existing;
     const row = sessionRow({ ...session, activity: Date.now(), state: 'idle', prompt: '' });
     extras.set(id, row);
     sessionRows.set(id, row);
@@ -382,7 +384,7 @@ export async function runGui(options: GuiOptions): Promise<void> {
   const initialSessions = await Array.fromAsync(slopq.ls({ signal }));
   for (const summary of initialSessions) sessionRows.set(summary.id, sessionRow(summary));
   let start = initialId ?? initialSessions.find(({ parentId }) => parentId === undefined)?.id;
-  if (start !== undefined && !initialSessions.some(({ id }) => id === start)) addExtra(start);
+  if (start !== undefined && !initialSessions.some(({ id }) => id === start)) await addExtra(start);
   const assets = loadAssets();
   const csp = buildCsp();
   const commandList = createGuiCommands(slopq, registry, commands, cwd, signal, {
@@ -400,11 +402,18 @@ export async function runGui(options: GuiOptions): Promise<void> {
         commands: ReturnType<typeof createGuiCommands>;
       }
     | undefined;
-  function completionFor(session: Session) {
-    if (!completionState || !isDeepStrictEqual(completionState.session, session)) {
+  function completionFor(session: SessionDetails) {
+    const {
+      activity: _activity,
+      state: _state,
+      prompt: _prompt,
+      error: _error,
+      ...metadata
+    } = session;
+    if (!completionState || !isDeepStrictEqual(completionState.session, metadata)) {
       completionState = {
-        session,
-        commands: createGuiCommands(slopq, registry, commands, session.cwd, signal, session),
+        session: metadata,
+        commands: createGuiCommands(slopq, registry, commands, session.cwd, signal, metadata),
       };
     }
     return completionState;
@@ -436,18 +445,16 @@ export async function runGui(options: GuiOptions): Promise<void> {
   let watchController: AbortController | undefined;
   let watchTask: Promise<void> | undefined;
   let searchQueue: Promise<unknown> = Promise.resolve();
-  function addExtras(rows: Map<string, SessionRow>) {
-    for (const [id, row] of extras) {
+  async function applyRound(items: readonly SessionListUpdate[], replace: boolean) {
+    const updated = new Set(items.flatMap((item) => ('removed' in item ? [] : [item.id])));
+    for (const id of Array.from(extras.keys())) {
+      if (updated.has(id)) continue;
       try {
-        slopq.session(id);
-        rows.set(id, row);
+        await slopq.get(id);
       } catch {
         extras.delete(id);
-        rows.delete(id);
       }
     }
-  }
-  function applyRound(items: readonly SessionListUpdate[], replace: boolean) {
     const next = replace ? new Map<string, SessionRow>() : new Map(sessionRows);
     for (const item of items) {
       if ('removed' in item) next.delete(item.id);
@@ -456,7 +463,7 @@ export async function runGui(options: GuiOptions): Promise<void> {
         extras.delete(item.id);
       }
     }
-    addExtras(next);
+    for (const [id, row] of extras) next.set(id, row);
     const upsert = [...next].flatMap(([id, row]) =>
       isDeepStrictEqual(sessionRows.get(id), row) ? [] : [row],
     );
@@ -487,13 +494,16 @@ export async function runGui(options: GuiOptions): Promise<void> {
     const watchSignal = AbortSignal.any([signal, controller.signal]);
     watchTask = (async () => {
       while (!watchSignal.aborted) {
+        try {
+          await applyRound(await Array.fromAsync(slopq.ls({ signal: watchSignal })), true);
+        } catch {}
         let round: SessionListUpdate[] = [];
-        let replace = true;
+        let flushing = Promise.resolve();
         function flush() {
           if (watchSignal.aborted || !round.length) return;
-          applyRound(round, replace);
+          const items = round;
           round = [];
-          replace = false;
+          flushing = flushing.then(() => applyRound(items, false)).catch(() => {});
         }
         try {
           for await (const item of slopq.ls({ watch: true, signal: watchSignal })) {
@@ -502,6 +512,7 @@ export async function runGui(options: GuiOptions): Promise<void> {
           }
         } catch {}
         flush();
+        await flushing;
         if (watchSignal.aborted) break;
         await sleep(watchRetryMs, undefined, { signal: watchSignal }).catch(() => {});
       }
@@ -547,9 +558,9 @@ export async function runGui(options: GuiOptions): Promise<void> {
       writing = writing.then(flush).catch(() => controller.abort());
       return writing;
     }
-    function watchEnd(error?: unknown): { error: string; missing?: boolean } {
+    async function watchEnd(error?: unknown): Promise<{ error: string; missing?: boolean }> {
       try {
-        slopq.session(id);
+        await slopq.get(id);
       } catch {
         return { error: 'Session was deleted', missing: true };
       }
@@ -571,7 +582,7 @@ export async function runGui(options: GuiOptions): Promise<void> {
       res.on('close', () => controller.abort());
       let end: { error: string; missing?: boolean } | undefined;
       try {
-        for await (const update of slopq.transcript(id, {
+        for await (const update of slopq.logs(id, {
           watch: true,
           signal: controller.signal,
         })) {
@@ -580,9 +591,9 @@ export async function runGui(options: GuiOptions): Promise<void> {
           if (batch.length >= 16 * 1024) await queueFlush();
           else scheduleFlush();
         }
-        if (!controller.signal.aborted) end = watchEnd();
+        if (!controller.signal.aborted) end = await watchEnd();
       } catch (error) {
-        end = watchEnd(error);
+        end = await watchEnd(error);
       } finally {
         await queueFlush();
         if (end && !controller.signal.aborted && !res.destroyed && !res.writableEnded) {
@@ -675,9 +686,9 @@ export async function runGui(options: GuiOptions): Promise<void> {
       const id = stringField(body.id, 'id');
       const text = stringField(body.text, 'text');
       if (text.length > maxCommandChars) throw statusError(400, 'text is too long');
-      let session: ReturnType<Slopq['session']>;
+      let session: SessionDetails;
       try {
-        session = slopq.session(id);
+        session = await slopq.get(id);
       } catch (error) {
         operationError(error);
       }
@@ -692,9 +703,9 @@ export async function runGui(options: GuiOptions): Promise<void> {
       const text = stringField(body.command, 'command');
       if (!text.startsWith('/')) throw statusError(400, 'command must start with /');
       const images = decodeImages(body);
-      let session: ReturnType<Slopq['session']>;
+      let session: Session;
       try {
-        session = slopq.session(id);
+        session = await slopq.get(id);
       } catch (error) {
         operationError(error);
       }
@@ -723,7 +734,7 @@ export async function runGui(options: GuiOptions): Promise<void> {
         if (result.sessionId) {
           if (!extras.has(result.sessionId) && !sessionRows.has(result.sessionId)) {
             try {
-              addExtra(result.sessionId);
+              await addExtra(result.sessionId);
             } catch {}
           }
           row = sessionRows.get(result.sessionId) ?? extras.get(result.sessionId);
@@ -758,10 +769,10 @@ export async function runGui(options: GuiOptions): Promise<void> {
         operationError(error);
       }
     }),
-    '/api/interrupt': post((_url, _res, body) => {
+    '/api/cancel': post((_url, _res, body) => {
       const id = stringField(body.id, 'id');
       try {
-        slopq.interrupt(id);
+        slopq.cancel(id);
       } catch (error) {
         operationError(error);
       }
@@ -781,7 +792,7 @@ export async function runGui(options: GuiOptions): Promise<void> {
           agent,
           ...(model ? { model } : {}),
         });
-        const row = addExtra(id);
+        const row = await addExtra(id);
         return { id, row };
       } catch (error) {
         operationError(error);

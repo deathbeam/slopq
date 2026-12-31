@@ -197,7 +197,7 @@ test('a title set during the call wins over the generated title', async (t) => {
     fauxAssistantMessage('answer'),
     async () => {
       titleAsked = true;
-      await slopq.edit(session.id, { title: 'Person title' });
+      await slopq.set(session.id, { title: 'Person title' });
       return fauxAssistantMessage('Model title');
     },
   ]);

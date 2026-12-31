@@ -16,7 +16,7 @@ import test from 'node:test';
 import { fauxAssistantMessage, fauxText, fauxThinking } from '@earendil-works/pi-ai';
 
 import { clear, createSlopq } from '../packages/cli/src/api.ts';
-import { last, listSessions, readSessionState, send } from '../packages/cli/src/runner.ts';
+import { listSessions, readSessionState, result, send } from '../packages/cli/src/runner.ts';
 import type { TranscriptUpdate } from '../packages/cli/src/session.ts';
 import { createSession, loadSession, sessionDir } from '../packages/cli/src/session.ts';
 import { createTranscript } from '../packages/cli/src/transcript.ts';
@@ -38,7 +38,7 @@ test('a held gate lets timers run and cancellation reaps each blocked flock', as
     const controller = new AbortController();
     const { signal } = controller;
     const pending = [
-      last(id, undefined, signal),
+      result(id, undefined, signal),
       listSessions(undefined, { signal }),
       clear(id, undefined, signal),
     ];
@@ -96,7 +96,7 @@ test('send → wait → last works in pipes without a provider; clear removes th
   const s = session(t);
   delete s.env.NODE_OPTIONS;
   assert.equal(s.ok(['wait', s.id]), '');
-  rejects(s, /No final answer/, s.id, ['last']);
+  rejects(s, /No final answer/, s.id, ['result']);
   assert.ok(!existsSync(s.path('lock')));
   s.fake([
     fauxAssistantMessage([fauxThinking('private'), fauxText('one'), fauxText('two 👋')], {
@@ -106,13 +106,13 @@ test('send → wait → last works in pipes without a provider; clear removes th
   const request = s.ok(['send', s.id], 'question\n').trim();
   delete s.env.NODE_OPTIONS;
   assert.equal(s.ok(['wait', s.id]), '');
-  assert.equal(s.ok(['last', s.id]), 'one\ntwo 👋\n');
+  assert.equal(s.ok(['result', s.id]), 'one\ntwo 👋\n');
   const [first] = s.messages();
   assert.equal(first.role, 'user');
   assert.equal(first.requestId, request);
   s.ok(['clear', s.id]);
   assert.equal(s.ok(['wait', s.id]), '');
-  rejects(s, /No final answer/, s.id, ['last']);
+  rejects(s, /No final answer/, s.id, ['result']);
 });
 
 test('a newer incomplete, thinking-only or torn record hides a previous answer without repair', async (t) => {
@@ -130,7 +130,9 @@ test('a newer incomplete, thinking-only or torn record hides a previous answer w
     fauxAssistantMessage([fauxThinking('hidden')]),
   ]) {
     append(newer);
-    rejects(s, /Last run did not finish|Last answer is incomplete|No final answer/, s.id, ['last']);
+    rejects(s, /Last run did not finish|Last answer is incomplete|No final answer/, s.id, [
+      'result',
+    ]);
   }
   append(fauxAssistantMessage('old'));
   appendFileSync(history, '{"newer":');
@@ -397,7 +399,7 @@ test('live blocks wait for a block start event when the partial is ahead', async
   const updates: TranscriptUpdate[] = [];
   const controller = new AbortController();
   const watching = (async () => {
-    for await (const update of createSlopq().transcript(id, {
+    for await (const update of createSlopq().logs(id, {
       watch: true,
       signal: controller.signal,
     })) {
@@ -546,7 +548,7 @@ test('live blocks are cleared when a message is saved, on clear and at runner st
   await s.wait('tool-ready');
   await until(() => liveText(s) === '');
   assert.equal(existsSync(s.path('live.json')), false);
-  s.ok(['interrupt', s.id]);
+  s.ok(['cancel', s.id]);
   await s.wait('aborted');
   s.release('tool');
   await s.idle();
@@ -684,7 +686,7 @@ test('last excludes clear; clear hands late work to a runner before wait can see
   const meta = readFileSync(s.path('meta.json'));
   const before = s.events();
   for (const name of ['observe', 'settled', 'unlock']) s.hold(name);
-  const reader = s.start('last', s.id);
+  const reader = s.start('result', s.id);
   await s.wait('observe-ready');
   s.hold('contend');
   const clear = s.start('clear', s.id);

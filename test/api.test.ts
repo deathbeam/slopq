@@ -17,6 +17,7 @@ import { slopq } from '@slopq/cli';
 import { createSlopq } from '../packages/cli/src/api.ts';
 import { createSession, loadSession, sessionConfig } from '../packages/cli/src/session.ts';
 import { bin, localHome, until, withEnv, writeAgent } from './support/home.ts';
+import { readEvents, readMessages } from './support/logs.ts';
 import { call, toolHome } from './support/tool-helpers.ts';
 import { assistantUsage, lines } from './support/transcript-fixture.ts';
 
@@ -55,9 +56,9 @@ test('package and CLI share sessions, but only a scoped send requests a worker r
   assert.equal(message.role, 'user');
   assert.equal(message.requestId, request);
   assert.deepEqual(message.sender, { id });
-  assert.equal(await children.last(child), 'task');
-  assert.equal(ok(['last', id]), `[worker ${child} stop] task\n`);
-  assert.deepEqual(await Array.fromAsync(children.events(child)), events(child));
+  assert.equal(await children.result(child), 'task');
+  assert.equal(ok(['result', id]), `[worker ${child} stop] task\n`);
+  assert.deepEqual(await readEvents(children, child), events(child));
   assert.equal((await Array.fromAsync(children.ls()))[0].prompt, 'task');
   assert.equal(await slopq.send(child, '   '), undefined);
   // @ts-expect-error Extra JS arguments cannot request an unscoped report.
@@ -65,9 +66,9 @@ test('package and CLI share sessions, but only a scoped send requests a worker r
   ok(['wait', child]);
   await slopq.wait(id);
   assert.equal(messages(id).length, 2);
-  children.interrupt(child);
+  children.cancel(child);
   await children.clear(child);
-  await assert.rejects(slopq.last(child), /No final answer/);
+  await assert.rejects(slopq.result(child), /No final answer/);
 });
 
 test('send with an explicit parent rejects blank text before writing', async (t) => {
@@ -107,8 +108,8 @@ test('child scope checks every target before reading or writing; run has no pers
     [children, /Not a worker of this session/],
     [stateless, missing],
   ] as const) {
-    await assert.rejects(scope.last(foreign), error);
-    assert.throws(() => scope.interrupt(foreign), error);
+    await assert.rejects(scope.result(foreign), error);
+    assert.throws(() => scope.cancel(foreign), error);
     await assert.rejects(scope.wait(foreign), error);
     await assert.rejects(scope.send(foreign, ' '), error);
     await assert.rejects(scope.clear(foreign), error);
@@ -116,8 +117,8 @@ test('child scope checks every target before reading or writing; run has no pers
       scope.withSession(foreign, async () => {}),
       error,
     );
-    await assert.rejects(scope.events(foreign).next(), error);
-    await assert.rejects(scope.transcript(foreign, { watch: true }).next(), error);
+    await assert.rejects(scope.logs(foreign, { type: ['event'] }).next(), error);
+    await assert.rejects(scope.logs(foreign, { watch: true }).next(), error);
   }
   assert.ok(existsSync(path(foreign)));
   assert.deepEqual(pending(foreign), []);
@@ -136,22 +137,23 @@ test('messages and session reads enforce the client parent scope', async (t) => 
   writeFileSync(path(grandchild.id, 'messages.jsonl'), lines(assistantUsage(3000)));
   writeFileSync(path(other.id, 'messages.jsonl'), lines(assistantUsage(4000)));
 
-  assert.deepEqual(await Array.fromAsync(slopq.messages(child.id)), [first, second]);
+  assert.deepEqual(await readMessages(slopq, child.id), [first, second]);
   const bound = createSlopq(loadSession(parent.id));
-  assert.deepEqual(await Array.fromAsync(bound.messages(child.id)), [first, second]);
-  await assert.rejects(Array.fromAsync(bound.messages(parent.id)), /Not a worker of this session/);
-  await assert.rejects(
-    Array.fromAsync(bound.messages(grandchild.id)),
-    /Not a worker of this session/,
-  );
-  assert.equal((await Array.fromAsync(slopq.messages(other.id))).length, 1);
+  assert.deepEqual(await readMessages(bound, child.id), [first, second]);
+  await assert.rejects(readMessages(bound, parent.id), /Not a worker of this session/);
+  await assert.rejects(readMessages(bound, grandchild.id), /Not a worker of this session/);
+  assert.equal((await readMessages(slopq, other.id)).length, 1);
 
-  assert.deepEqual(bound.session(child.id), child);
-  assert.equal(slopq.session(other.id).model, 'faux/faux-2');
-  assert.throws(() => bound.session(parent.id), /Not a worker of this session/);
-  assert.throws(() => bound.session(grandchild.id), /Not a worker of this session/);
-  assert.throws(() => bound.session(other.id), /Not a worker of this session/);
-  assert.throws(() => slopq.session('00000000-0000-0000-0000-000000000000'), /Unknown session/);
+  const got = await bound.get(child.id);
+  assert.equal(typeof got.activity, 'number');
+  assert.equal(got.state, 'idle');
+  assert.equal(got.prompt, '');
+  assert.deepEqual(got, { ...child, activity: got.activity, state: 'idle', prompt: '' });
+  assert.equal((await slopq.get(other.id)).model, 'faux/faux-2');
+  await assert.rejects(bound.get(parent.id), /Not a worker of this session/);
+  await assert.rejects(bound.get(grandchild.id), /Not a worker of this session/);
+  await assert.rejects(bound.get(other.id), /Not a worker of this session/);
+  await assert.rejects(slopq.get('00000000-0000-0000-0000-000000000000'), /Unknown session/);
 });
 
 test('invalid models, prompts and IDs fail', async (t) => {
@@ -166,7 +168,7 @@ test('invalid models, prompts and IDs fail', async (t) => {
   assert.ok(!existsSync(env.XDG_STATE_HOME));
   const id = await slopq.new({ model: 'faux/faux-1' });
   // @ts-expect-error Session IDs must not be coerced from arrays.
-  await assert.rejects(slopq.last([id]), /Invalid session ID/);
+  await assert.rejects(slopq.result([id]), /Invalid session ID/);
   // @ts-expect-error A trim method is not sufficient to make a message text.
   await assert.rejects(slopq.send(id, { trim: () => 'x' }), /prompt text/);
   assert.deepEqual(pending(id), []);
@@ -194,7 +196,7 @@ test('persisted errors allow no message', async (t) => {
   writeFileSync(path(id, 'status.json'), JSON.stringify({ state: 'error' }));
   appendFileSync(path(id, 'events.jsonl'), `${JSON.stringify({ seq: 1, type: 'error' })}\n`);
   assert.equal((await Array.fromAsync(slopq.ls()))[0].state, 'error');
-  assert.deepEqual(await Array.fromAsync(slopq.events(id)), [{ seq: 1, type: 'error' }]);
+  assert.deepEqual(await readEvents(slopq, id), [{ seq: 1, type: 'error' }]);
 });
 
 test('shell and JS clients steer a worker and collect its report without attach', async (t) => {
@@ -228,7 +230,7 @@ test('shell and JS clients steer a worker and collect its report without attach'
     if (index === prompts.length - 1) await idle(parent);
     else await slopq.wait(parent);
   }
-  const worker = await slopq.last(parent);
+  const worker = await slopq.result(parent);
   const jsCorrection = 'Read task t1 before reporting.';
   const cliCorrection = `${call('plan_get', { plan, task: 't1' })}\n`;
   let pid: number;
@@ -240,7 +242,7 @@ test('shell and JS clients steer a worker and collect its report without attach'
     assert.ok(existsSync(`/proc/${pid}`));
     const [running] = await Array.fromAsync(slopq.ls({ parent, cwd, state: ['running'] }));
     assert.equal(running?.id, worker);
-    assert.match(ok(['messages', worker]), /"text":"assigned task"/);
+    assert.match(ok(['logs', worker, '--type', 'message']), /"text":"assigned task"/);
     const steer = await slopq.send(worker, jsCorrection);
     assert.ok(steer);
     await until(() => existsSync(join(cwd, `steer-${steer}`)));
@@ -262,7 +264,7 @@ test('shell and JS clients steer a worker and collect its report without attach'
 
   const task = ok(['plans', plan, 't1']);
   assert.match(task, /Check tags/);
-  assert.equal(ok(['last', worker]), task);
+  assert.equal(ok(['result', worker]), task);
   const report = task.trimEnd();
   function inputs(id: string) {
     return messages(id)
@@ -280,9 +282,9 @@ test('shell and JS clients steer a worker and collect its report without attach'
   const finish = call('plan_update', { plan, task: 't1', status: 'completed' });
   await slopq.send(parent, finish);
   ok(['wait', parent]);
-  assert.equal(ok(['last', parent]), 't1 [completed] Read checklist\nrelease 1/1\n');
+  assert.equal(ok(['result', parent]), 't1 [completed] Read checklist\nrelease 1/1\n');
   assert.deepEqual(inputs(parent), [...prompts, report, finish]);
   assert.deepEqual(inputs(worker), ['assigned task', jsCorrection, cliCorrection]);
   assert.deepEqual(inputs(other), ['Separate conversation']);
-  assert.equal(await slopq.last(other), 'ack');
+  assert.equal(await slopq.result(other), 'ack');
 });

@@ -19,7 +19,7 @@ export function session(t: TestContext, agent = 'default') {
     return join(env.HOME, name);
   }
   async function start(...args: string[]) {
-    const options = ['wait', 'last'].includes(args[0]) ? { ...env, NODE_OPTIONS: gate } : env;
+    const options = ['wait', 'result'].includes(args[0]) ? { ...env, NODE_OPTIONS: gate } : env;
     const child = promisify(execFile)(process.execPath, [bin, ...args], {
       env: options,
       cwd: env.HOME,
@@ -80,7 +80,7 @@ export function rejects(
   s: ReturnType<typeof session>,
   pattern: RegExp,
   id = s.id,
-  commands = ['wait', 'last'],
+  commands = ['wait', 'result'],
 ) {
   for (const command of commands) {
     const child = s.cli([command, id]);

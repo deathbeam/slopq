@@ -455,10 +455,10 @@ ${outcome.conflict}`,
   api.registerTool<{ id: string }>({
     name: 'worker_cancel',
     label: 'Cancel worker',
-    description: "Interrupt a direct worker's active run without dropping its queued messages.",
+    description: "Cancel a direct worker's active run without dropping its queued messages.",
     parameters: idParameters,
     async execute(_toolCallId, { id }, _signal, _onUpdate, ctx) {
-      ctx.slopq.interrupt(id);
+      ctx.slopq.cancel(id);
       return { content: [{ type: 'text', text: id }] };
     },
   });

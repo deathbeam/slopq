@@ -103,7 +103,7 @@ export interface Transcript {
   readonly items: readonly ChatItem[];
   readonly usage: { context?: ContextUsage; cache?: CacheUsage };
   readonly state?: SessionState;
-  /** Applies one update from `slopq.transcript`. Returns whether something to draw changed. */
+  /** Applies one update from `slopq.logs`. Returns whether something to draw changed. */
   apply(update: TranscriptUpdate): boolean;
 }
 
@@ -436,9 +436,9 @@ function applyEvent(state: State, event: SessionEvent) {
       updateUsage(state, event.usage, event.contextWindow);
       break;
     }
-    case 'interrupt': {
+    case 'cancel': {
       settleNotices(state, time);
-      pushItem(state, { kind: 'divider', id: nextItemId(state, 'divider'), text: '[interrupted]' });
+      pushItem(state, { kind: 'divider', id: nextItemId(state, 'divider'), text: '[cancelled]' });
       break;
     }
     case 'notice': {

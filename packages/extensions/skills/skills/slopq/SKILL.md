@@ -17,19 +17,19 @@ Recall when the user refers to earlier work, when you need the reason behind a p
    slopq search 'flock' --cwd "$PWD" | head
    ```
 
-2. Extract the conversation text. Raw `slopq messages` output is mostly tool results and images and can reach many megabytes, so keep only the message text. Use `$SLOPQ_SESSION` as the ID for this session, so a detail lost to compaction needs no search; for an earlier session, fill in the ID from step 1.
+2. Extract the conversation text. Raw `slopq logs --json` output includes tool results and images and can reach many megabytes, so use the default text mode. Use `$SLOPQ_SESSION` as the ID for this session, so a detail lost to compaction needs no search; for an earlier session, fill in the ID from step 1.
 
    ```sh
    id='<ID from step 1>'
-   slopq messages "$id" --text > "/tmp/$id.txt"
+   slopq logs "$id" > "/tmp/$id.txt"
    wc -c "/tmp/$id.txt"
    ```
 
-   `--text` leaves out commands and their output. When the answer is there, search the plain NDJSON and print only the text around each match:
+   Default output leaves out commands and their output. When the answer is there, search the NDJSON message updates and print only the text around each match:
 
    ```sh
    id='<ID from step 1>'
-   slopq messages "$id" | grep -o '.\{0,150\}flock.\{0,150\}' | head
+   slopq logs "$id" --type message | grep -o '.\{0,150\}flock.\{0,150\}' | head
    ```
 
 3. Under about 30 KB, read the file. Above that, let a cheaper model read it so that only the answer enters your context. Above about 1 MB, first narrow the file with `grep`, because it may not fit that model either:
@@ -45,7 +45,7 @@ Recall is done when a quoted message supports the answer. A transcript shows wha
 
 ## Sessions from a shell
 
-Apart from delegation, start, send to, edit, interrupt or clear sessions from the shell only when the user asks.
+Apart from delegation, start, send to, change, cancel, clear or delete sessions from the shell only when the user asks. `slopq rm <id...>` deletes each session and all its workers; stored images and isolated worker worktrees stay on disk.
 
 ## Delegate
 
@@ -61,7 +61,7 @@ echo "$id"
 `new --parent` creates a worker of this session and prints its ID. `send --parent` hands the worker a task and requests a report. The report arrives in this session as a message and starts the next turn. A plain `send` is a direct message and never returns a report. A worker can start its own workers the same way, and reports to its parent only after those workers finish.
 
 - Make the brief self-contained, because the worker does not see this conversation.
-- In a separate command after sending, run `slopq ls --parent "$SLOPQ_SESSION"` and check that the worker is listed and its state. `running`, `waiting` or `idle` is fine, because a quick worker may already be done; end the turn without polling or sleeping, because the report starts the next turn. For `error`, read the cause with `slopq last`.
+- In a separate command after sending, run `slopq ls --parent "$SLOPQ_SESSION"` and check that the worker is listed and its state. `running`, `waiting` or `idle` is fine, because a quick worker may already be done; end the turn without polling or sleeping, because the report starts the next turn. For `error`, read the cause with `slopq result`.
 - If the worker is missing, `killed`, or still `pending` after a few seconds, bash runs in a sandbox that discards sessions or stops their processes, and no report will come: do the work yourself and tell the user.
 - Send follow-ups to the same ID with `--parent` again.
 - Give workers that edit files in parallel separate directories with `--cwd`.
@@ -88,7 +88,7 @@ slopq prompt --agent worker
 
 Sessions, saved credentials and `.agents` files stay shared.
 
-The system prompt is built once, when a session is created, and changes only when someone switches the agent with `slopq edit --agent`. Changes to prompts, agents or skills otherwise need a new session.
+The system prompt is built once, when a session is created, and changes only when someone switches the agent with `slopq set --agent`. Changes to prompts, agents or skills otherwise need a new session.
 
 ## Docs
 

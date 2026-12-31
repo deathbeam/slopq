@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
@@ -67,7 +67,7 @@ test('completion returns options, values, sources and no items for missing answe
   h.markUsed(worker);
   const gui = await startGui(t, h.env, [first]);
   try {
-    const options = await complete(gui, first, '/edit --');
+    const options = await complete(gui, first, '/set --');
     assert.equal(options.status, 200);
     const optionValues = (JSON.parse(options.body) as CompletionResponse).items?.map(
       (item) => item.value,
@@ -169,7 +169,7 @@ test('completion returns options, values, sources and no items for missing answe
     assert.equal(throwing.status, 200);
     assert.deepEqual(JSON.parse(throwing.body), {});
 
-    const unknownSession = await complete(gui, 'missing', '/edit --');
+    const unknownSession = await complete(gui, 'missing', '/set --');
     assert.equal(unknownSession.status, 400);
     assert.ok(JSON.parse(unknownSession.body).error);
 
@@ -182,7 +182,7 @@ test('completion returns options, values, sources and no items for missing answe
     const unauthorized = await request(gui.port, '/api/complete', {
       method: 'POST',
       headers: { origin: gui.origin, 'content-type': 'application/json' },
-      body: JSON.stringify({ id: first, text: '/edit --' }),
+      body: JSON.stringify({ id: first, text: '/set --' }),
     });
     assert.equal(unauthorized.status, 401);
   } finally {
@@ -216,7 +216,7 @@ test('completion rebuilds its context when the session changes', async (t) => {
     assert.equal((JSON.parse(before.body) as CompletionResponse).items?.[0]?.value, 'default');
     const edited = await postGui(gui, '/api/command', {
       id,
-      command: '/edit --agent other',
+      command: '/set --agent other',
     });
     assert.equal(edited.status, 200);
     assert.equal(JSON.parse(edited.body).error, undefined);
@@ -263,8 +263,9 @@ test('completion caches custom functions until a command settles', async (t) => 
       assert.deepEqual((JSON.parse(response.body) as CompletionResponse).items, expected);
     }
     await completion();
+    utimesSync(h.path(id, 'events.jsonl'), new Date(), new Date(Date.now() + 60_000));
     await completion();
-    assert.ok(calls().includes('called'));
+    assert.equal(calls().length, 1);
     const beforeCommand = calls().length;
     const command = await postGui(gui, '/api/command', { id, command: '/cached alpha' });
     assert.equal(command.status, 200);

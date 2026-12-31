@@ -836,3 +836,48 @@ test('ls date filters keep orphans with a shared missing parent separate', async
     [oldRoot.id, oldChild.id].sort(),
   );
 });
+
+test('ls --json prints full session objects and applies --active', async (t) => {
+  const h = localHome(t);
+  const first = await createUsedSession({
+    cwd: h.env.HOME,
+    model: 'faux/faux-1',
+    title: 'One',
+  });
+  const longPrompt = 'long prompt '.repeat(20).trim();
+  writeFileSync(
+    h.path(first.id, 'messages.jsonl'),
+    `${JSON.stringify({ role: 'user', content: [{ type: 'text', text: longPrompt }], timestamp: 1 })}\n`,
+  );
+  const second = await createUsedSession({ cwd: h.env.HOME, model: 'faux/faux-2' });
+  const old = Date.now() / 1000 - 60;
+  for (const name of ['status.json', 'events.jsonl']) utimesSync(h.path(first.id, name), old, old);
+  writeFileSync(h.path(second.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
+
+  const rows = h
+    .ok(['ls', '--json'])
+    .trimEnd()
+    .split('\n')
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+  assert.deepEqual(rows.map((row) => row.id).sort(), [first.id, second.id].sort());
+  const row = rows.find((entry) => entry.id === first.id);
+  assert.ok(row);
+  assert.equal(row.agent, 'default');
+  assert.equal(row.model, 'faux/faux-1');
+  assert.equal(row.cwd, h.env.HOME);
+  assert.equal(row.state, 'idle');
+  assert.equal(row.prompt, longPrompt);
+  assert.equal(row.title, 'One');
+  assert.equal(typeof row.activity, 'number');
+  assert.equal('parentId' in row, false);
+
+  const active = h
+    .ok(['ls', '--active', '--json'])
+    .trimEnd()
+    .split('\n')
+    .map((line) => JSON.parse(line) as { id: string });
+  assert.deepEqual(
+    active.map((entry) => entry.id),
+    [second.id],
+  );
+});

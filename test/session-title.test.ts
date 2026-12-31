@@ -4,7 +4,7 @@ import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { fauxProvider } from '@earendil-works/pi-ai';
-import { type EditSessionOptions, slopq } from '@slopq/cli';
+import { slopq, type SetSessionOptions } from '@slopq/cli';
 
 import { createSlopq } from '../packages/cli/src/api.ts';
 import { getRuntime } from '../packages/cli/src/extensions.ts';
@@ -20,7 +20,7 @@ function user(text: string) {
   });
 }
 
-test('the CLI creates, edits, lists, searches and clears titles in meta.json', async (t) => {
+test('the CLI creates, sets, lists, searches and clears titles in meta.json', async (t) => {
   const h = localHome(t);
   h.fake();
   const id = h.ok(['new', '--model', 'faux/faux-1', '--title', '  First\n  title  ']).trim();
@@ -28,7 +28,7 @@ test('the CLI creates, edits, lists, searches and clears titles in meta.json', a
   assert.equal(JSON.parse(readFileSync(h.path(id, 'meta.json'), 'utf8')).title, 'First title');
   assert.ok(h.ok(['ls']).includes('First title'));
 
-  assert.equal(h.ok(['edit', id, '--title', 'Second\t title']).trim(), '');
+  assert.equal(h.ok(['set', id, '--title', 'Second\t title']).trim(), '');
   assert.equal(loadSession(id).title, 'Second title');
   assert.equal(JSON.parse(readFileSync(h.path(id, 'meta.json'), 'utf8')).title, 'Second title');
   assert.ok(h.ok(['ls']).includes('Second title'));
@@ -36,7 +36,7 @@ test('the CLI creates, edits, lists, searches and clears titles in meta.json', a
     (await Array.fromAsync(slopq.ls())).find((row) => row.id === id)?.title,
     'Second title',
   );
-  assert.equal(slopq.session(id).title, 'Second title');
+  assert.equal((await slopq.get(id)).title, 'Second title');
   const searched = await slopq.search('Second');
   assert.equal(searched.find((row) => row.id === id)?.match, 'title');
   assert.ok(h.ok(['search', 'Second']).includes('Second title'));
@@ -47,7 +47,7 @@ test('the CLI creates, edits, lists, searches and clears titles in meta.json', a
   assert.equal((await Array.fromAsync(slopq.ls())).find((row) => row.id === id)?.title, undefined);
 });
 
-test('new takes a title while workers do not inherit it and scoped edit checks parents', async (t) => {
+test('new takes a title while workers do not inherit it and scoped set checks parents', async (t) => {
   const h = localHome(t);
   const parent = await slopq.new({ cwd: h.env.HOME, model: 'faux/faux-1', title: 'Parent title' });
   assert.equal(loadSession(parent).title, 'Parent title');
@@ -61,53 +61,53 @@ test('new takes a title while workers do not inherit it and scoped edit checks p
   const worker = await scoped.new({ model: 'faux/faux-1', title: 'Worker title' });
   assert.equal(loadSession(worker).title, 'Worker title');
   const before = JSON.parse(readFileSync(h.path(worker, 'meta.json'), 'utf8'));
-  await scoped.edit(worker, { title: 'Worker edited' });
+  await scoped.set(worker, { title: 'Worker edited' });
   assert.equal(loadSession(worker).title, 'Worker edited');
   const after = JSON.parse(readFileSync(h.path(worker, 'meta.json'), 'utf8'));
   assert.equal(after.parentId, before.parentId);
   assert.equal(after.cwd, before.cwd);
 
   const foreign = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
-  await assert.rejects(scoped.edit(foreign.id, { title: 'Nope' }), /Not a worker of this session/);
+  await assert.rejects(scoped.set(foreign.id, { title: 'Nope' }), /Not a worker of this session/);
   assert.equal(loadSession(foreign.id).title, undefined);
-  await assert.rejects(scoped.edit(parent, { title: 'Nope' }), /Not a worker of this session/);
+  await assert.rejects(scoped.set(parent, { title: 'Nope' }), /Not a worker of this session/);
   assert.equal(loadSession(parent).title, 'Parent title');
   const grandchild = await createSession({ model: 'faux/faux-1' }, loadSession(child.id));
   await assert.rejects(
-    scoped.edit(grandchild.id, { title: 'Nope' }),
+    scoped.set(grandchild.id, { title: 'Nope' }),
     /Not a worker of this session/,
   );
 });
 
-test('edit rejects unknown ids, blank titles and no options, and ownership and cwd cannot change', async (t) => {
+test('set rejects unknown ids, blank titles and no options, and ownership and cwd cannot change', async (t) => {
   const h = localHome(t);
   const id = await slopq.new({ cwd: h.env.HOME, model: 'faux/faux-1' });
   h.markUsed(id);
   const withoutTitle = JSON.parse(readFileSync(h.path(id, 'meta.json'), 'utf8'));
   await assert.rejects(
-    slopq.edit('00000000-0000-0000-0000-000000000000', { title: 'Title' }),
+    slopq.set('00000000-0000-0000-0000-000000000000', { title: 'Title' }),
     /Unknown session/,
   );
-  await assert.rejects(slopq.edit(id, {}), /--title <title>/);
-  await assert.rejects(slopq.edit(id, { title: ' \n\t ' }), /Title must not be blank/);
+  await assert.rejects(slopq.set(id, {}), /--title <title>/);
+  await assert.rejects(slopq.set(id, { title: ' \n\t ' }), /Title must not be blank/);
   // @ts-expect-error Title must be text.
-  await assert.rejects(slopq.edit(id, { title: 42 }), /Expected title text/);
+  await assert.rejects(slopq.set(id, { title: 42 }), /Expected title text/);
   assert.equal(loadSession(id).title, undefined);
 
-  await slopq.edit(id, {
+  await slopq.set(id, {
     title: 'Named',
     cwd: '/elsewhere',
     parentId: '00000000-0000-0000-0000-000000000000',
-  } as EditSessionOptions);
+  } as SetSessionOptions);
   const edited = JSON.parse(readFileSync(h.path(id, 'meta.json'), 'utf8'));
   assert.equal(edited.title, 'Named');
   assert.equal(edited.cwd, withoutTitle.cwd);
   assert.equal(edited.parentId, undefined);
 
-  assert.match(h.fail(['edit', id]), /--title <title>/);
-  assert.match(h.fail(['edit', id, '--title', '   ']), /Title must not be blank/);
+  assert.match(h.fail(['set', id]), /--title <title>/);
+  assert.match(h.fail(['set', id, '--title', '   ']), /Title must not be blank/);
   assert.match(
-    h.fail(['edit', '00000000-0000-0000-0000-000000000000', '--title', 'Title']),
+    h.fail(['set', '00000000-0000-0000-0000-000000000000', '--title', 'Title']),
     /Unknown session/,
   );
   assert.match(
@@ -161,9 +161,9 @@ test('concurrent title, model and agent edits all survive', async (t) => {
     if (index !== -1) runtime.hooks.buildSystemPrompt.splice(index, 1);
   });
   await Promise.all([
-    slopq.edit(id, { title: 'Edited title' }),
-    slopq.edit(id, { model: 'faux/faux-2:high' }),
-    slopq.edit(id, { agent: 'two' }),
+    slopq.set(id, { title: 'Edited title' }),
+    slopq.set(id, { model: 'faux/faux-2:high' }),
+    slopq.set(id, { agent: 'two' }),
   ]);
   const meta = JSON.parse(readFileSync(h.path(id, 'meta.json'), 'utf8'));
   assert.equal(meta.title, 'Edited title');
@@ -186,7 +186,7 @@ test('edit works during a run and the runner does not overwrite it', async (t) =
   await s.wait('tool-ready');
   assert.equal(running(s.status()).state, 'running');
 
-  s.ok(['edit', s.id, '--title', 'During run']);
+  s.ok(['set', s.id, '--title', 'During run']);
   assert.equal(s.json(s.id, 'meta').title, 'During run');
   assert.equal(s.status().state, 'running');
 

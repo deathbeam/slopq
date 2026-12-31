@@ -195,7 +195,7 @@ test('watch opened mid-run gets event times and thinking events', async (t) => {
   const updates: TranscriptUpdate[] = [];
   const controller = new AbortController();
   const watching = (async () => {
-    for await (const update of createSlopq().transcript(id, {
+    for await (const update of createSlopq().logs(id, {
       watch: true,
       signal: controller.signal,
     })) {
@@ -306,7 +306,7 @@ test('several thinking blocks in one message get their own events and times', as
   const state = createTranscript();
   const controller = new AbortController();
   const watching = (async () => {
-    for await (const update of createSlopq().transcript(id, {
+    for await (const update of createSlopq().logs(id, {
       watch: true,
       signal: controller.signal,
     })) {
@@ -430,7 +430,7 @@ syncBuiltinESMExports();`);
   assert.ok(h.events(id).some((event) => event.type === 'assistant_end'));
 });
 
-test('interrupt during thinking clears live text and settles the row', async (t) => {
+test('cancel during thinking clears live text and settles the row', async (t) => {
   const h = localHome(t);
   h.env.NODE_OPTIONS = `--import=${runnerFixture}`;
   writeFileSync(join(h.env.HOME, 'hold-thinking_delta-0'), '');
@@ -438,7 +438,7 @@ test('interrupt during thinking clears live text and settles the row', async (t)
   const state = createTranscript();
   const controller = new AbortController();
   const watching = (async () => {
-    for await (const update of createSlopq().transcript(id, {
+    for await (const update of createSlopq().logs(id, {
       watch: true,
       signal: controller.signal,
     })) {
@@ -464,7 +464,7 @@ test('interrupt during thinking clears live text and settles the row', async (t)
   };
   assert.ok(live.blocks.length > 0);
   assert.ok(live.blocks.every((block) => typeof block.id === 'string' && block.text.length > 0));
-  h.ok(['interrupt', id]);
+  h.ok(['cancel', id]);
   await until(() => state.items.some((item) => item.kind === 'divider'));
   rmSync(join(h.env.HOME, 'hold-thinking_delta-0'));
   await h.idle(id);
@@ -480,7 +480,7 @@ test('interrupt during thinking clears live text and settles the row', async (t)
   assert.ok(rows.length >= 1);
   assert.ok(rows.every((item) => item.status !== 'running'));
   assert.ok(!existsSync(h.path(id, 'live.json')));
-  assert.ok(h.events(id).some((event) => event.type === 'interrupt'));
+  assert.ok(h.events(id).some((event) => event.type === 'cancel'));
 });
 
 test('redacted and empty thinking blocks emit no thinking events', async (t) => {
@@ -545,7 +545,7 @@ test('opening mid-answer shows the live text so far then the saved answer once',
   const state = createTranscript();
   const controller = new AbortController();
   const watching = (async () => {
-    for await (const update of createSlopq().transcript(id, {
+    for await (const update of createSlopq().logs(id, {
       watch: true,
       signal: controller.signal,
     })) {
@@ -589,9 +589,9 @@ test('opening mid-answer shows the live text so far then the saved answer once',
   assert.ok(ending && !('messageId' in ending));
 });
 
-test('interrupt mid-answer clears live blocks and keeps the saved text', async (t) => {
+test('cancel mid-answer clears live blocks and keeps the saved text', async (t) => {
   const h = localHome(t);
-  const gate = join(h.env.HOME, 'interrupt-gate');
+  const gate = join(h.env.HOME, 'cancel-gate');
   writeFileSync(gate, '');
   h.extension(
     'slowtext.mjs',
@@ -605,7 +605,7 @@ test('interrupt mid-answer clears live blocks and keeps the saved text', async (
   const state = createTranscript();
   const controller = new AbortController();
   const watching = (async () => {
-    for await (const update of createSlopq().transcript(id, {
+    for await (const update of createSlopq().logs(id, {
       watch: true,
       signal: controller.signal,
     })) {
@@ -621,8 +621,8 @@ test('interrupt mid-answer clears live blocks and keeps the saved text', async (
   await until(() =>
     state.items.some((item) => item.kind === 'answer' && item.text === 'the quick brown fox '),
   );
-  h.ok(['interrupt', id]);
-  await until(() => h.events(id).some((event) => event.type === 'interrupt'));
+  h.ok(['cancel', id]);
+  await until(() => h.events(id).some((event) => event.type === 'cancel'));
   await until(() => !existsSync(h.path(id, 'live.json')));
   await h.idle(id);
   await until(() => state.items.some((item) => item.kind === 'divider'));
@@ -656,7 +656,7 @@ test('error mid-answer clears live blocks and keeps the saved text', async (t) =
   const state = createTranscript();
   const controller = new AbortController();
   const watching = (async () => {
-    for await (const update of createSlopq().transcript(id, {
+    for await (const update of createSlopq().logs(id, {
       watch: true,
       signal: controller.signal,
     })) {
@@ -697,7 +697,7 @@ test('a very fast answer appears once without a live file', async (t) => {
   const state = createTranscript();
   const controller = new AbortController();
   const watching = (async () => {
-    for await (const update of createSlopq().transcript(id, {
+    for await (const update of createSlopq().logs(id, {
       watch: true,
       signal: controller.signal,
     })) {

@@ -173,9 +173,17 @@ export async function attach(
   const { signal } = controller;
   let next: Session | undefined;
   let deleted = false;
-  function switchTo(target: string) {
+  async function switchTo(target: string) {
     signal.throwIfAborted();
-    next = base.slopq.session(target);
+    let targetSession: Session;
+    try {
+      targetSession = await base.slopq.get(target);
+    } catch (error) {
+      if (signal.aborted) return;
+      throw error;
+    }
+    if (signal.aborted) return;
+    next = targetSession;
     controller.abort();
   }
   function detach() {
@@ -204,12 +212,22 @@ export async function attach(
   }
   const tui = new Screen(new ProcessTerminal());
   const blankFrame = tui.captureRenderState();
+  const senderAgents = new Map<string, string | undefined>();
   const transcript = new Transcript((senderId) => {
-    try {
-      return base.slopq.session(senderId).agent;
-    } catch {
-      return undefined;
-    }
+    if (senderAgents.has(senderId)) return senderAgents.get(senderId);
+    senderAgents.set(senderId, undefined);
+    void base.slopq.get(senderId).then(
+      ({ agent }) => {
+        if (signal.aborted) return;
+        senderAgents.set(senderId, agent);
+        if (running) {
+          transcript.invalidate();
+          tui.requestRender(true);
+        }
+      },
+      () => {},
+    );
+    return undefined;
   }, session.agent);
   const theme = transcript.theme;
   transcript.onChange = () => tui.requestRender();
@@ -291,13 +309,17 @@ export async function attach(
     }
   }
 
-  function refreshSession() {
+  async function refreshSession() {
+    if (signal.aborted) return;
+    let latest: Session;
     try {
-      session = base.slopq.session(id);
+      latest = await base.slopq.get(id);
     } catch {
       return;
     }
-    transcript.setAgent(session.agent);
+    if (signal.aborted) return;
+    session = latest;
+    transcript.setAgent(latest.agent);
   }
   const context: CommandContext = {
     ...base,
@@ -307,7 +329,7 @@ export async function attach(
     },
     signal,
     print() {},
-    open: (target) => switchTo(target),
+    open: switchTo,
     login,
   };
   function getOutHelpWidth() {
@@ -328,8 +350,8 @@ export async function attach(
     if (!task) return;
     // Let a command that settles at once replace the pending panel before it renders.
     queueMicrotask(() => showPending(text));
-    return task.then(({ output, error }) => {
-      if (error === undefined) refreshSession();
+    return task.then(async ({ output, error }) => {
+      if (error === undefined) await refreshSession();
       showOutput(text, output, error);
     });
   }
@@ -427,7 +449,7 @@ export async function attach(
     }
     tui.queryTerminalColors({ timeoutMs: 0, onLateReply: apply }).then(apply, () => {});
     try {
-      for await (const update of base.slopq.transcript(id, { watch: true, signal })) {
+      for await (const update of base.slopq.logs(id, { watch: true, signal })) {
         if (applyUpdate(update) && ready) tui.requestRender();
       }
     } catch (error) {

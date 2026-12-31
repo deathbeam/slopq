@@ -189,13 +189,14 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
     'run',
     'send',
     'wait',
-    'last',
-    'events',
-    'messages',
+    'result',
+    'logs',
     'attach',
-    'interrupt',
+    'cancel',
     'clear',
-    'edit',
+    'rm',
+    'get',
+    'set',
     'compact',
     'login',
     'logout',
@@ -275,15 +276,15 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
     'new',
     'send',
     'wait',
-    'last',
+    'result',
     'ls',
     'search',
-    'interrupt',
+    'cancel',
     'clear',
-    'edit',
-    'messages',
-    'events',
-    'transcript',
+    'rm',
+    'get',
+    'set',
+    'logs',
   ]);
   assert.deepEqual(names(builtins.slice(agentsAt + '\nAgents and models:\n'.length, packagesAt)), [
     'agents',
@@ -314,7 +315,7 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
   assert.match(commandsHelp, /^\s+help \[command\]\s+display help for command$/m);
   assert.equal(
     help.slice(examplesAt),
-    '\n\nExamples:\n  slopq run "Explain this project"           Ask once\n  git diff | slopq run "Review this change"  Ask about piped input\n  slopq send <id> "Fix the failing tests"    Send work to a session\n  slopq wait <id> && slopq last <id>         Wait and print the answer\n  slopq ls --active                          See what is running\n  slopq gui                                  Open the GUI on the newest session\n  slopq gui "$id"                            Open the GUI on a session\n  slopq attach "$(slopq new)"                Start a chat\n  slopq attach                               Continue the last chat here\n',
+    '\n\nExamples:\n  slopq run "Explain this project"           Ask once\n  git diff | slopq run "Review this change"  Ask about piped input\n  slopq send <id> "Fix the failing tests"    Send work to a session\n  slopq wait <id> && slopq result <id>       Wait and print the answer\n  slopq ls --active                          See what is running\n  slopq logs "$id" --type message            Print only messages as NDJSON\n  slopq gui                                  Open the GUI on the newest session\n  slopq gui "$id"                            Open the GUI on a session\n  slopq attach "$(slopq new)"                Start a chat\n  slopq attach                               Continue the last chat here\n',
   );
   assert.doesNotMatch(helpText(['run', '--help']), /Examples:|slopq ls --active/);
   const flat = help.replace(/\s+/g, ' ');
@@ -376,15 +377,21 @@ test('only human-facing terminal output strips control characters', async (t) =>
     tty('ls').replace(/ {2}\d+s {2}/, '  AGE  '),
     new RegExp(`^id +agent +state +age +cwd +title\r\n${id} +default +idle +AGE +~/hello\r\n$`),
   );
-  const event = JSON.stringify({ seq: 1, type: 'user', text: raw });
-  writeFileSync(path(id, 'events.jsonl'), `${event}\n`);
-  assert.equal(tty(`events ${id}`), `${event.replace('\u202e', '')}\r\n`);
+  const event = { seq: 1, type: 'user', text: raw };
+  writeFileSync(path(id, 'events.jsonl'), `${JSON.stringify(event)}\n`);
+  assert.equal(
+    tty(`logs ${id} --type event`),
+    `${JSON.stringify({ type: 'event', event }).replace('\u202e', '')}\r\n`,
+  );
   const history = path(id, 'messages.jsonl');
-  const message = JSON.stringify(fauxAssistantMessage(raw));
-  writeFileSync(history, `${message}\n`);
-  assert.equal(tty(`messages ${id}`), `${message.replace('\u202e', '')}\r\n`);
-  assert.equal(ok(['last', id]), `${raw}\n`);
-  assert.equal(tty(`last ${id}`), 'hello\r\n');
+  const message = fauxAssistantMessage(raw);
+  writeFileSync(history, `${JSON.stringify(message)}\n`);
+  assert.equal(
+    tty(`logs ${id} --json --type message`),
+    `${JSON.stringify({ type: 'message', message }).replace('\u202e', '')}\r\n`,
+  );
+  assert.equal(ok(['result', id]), `${raw}\n`);
+  assert.equal(tty(`result ${id}`), 'hello\r\n');
   writeFileSync(
     history,
     JSON.stringify(fauxAssistantMessage('partial', { stopReason: 'error', errorMessage: raw })) +

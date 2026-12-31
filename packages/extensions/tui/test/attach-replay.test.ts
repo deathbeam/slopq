@@ -44,7 +44,7 @@ test('PTY attach replays a session into one drawing after the first state', asyn
          if (!attach) throw new Error('missing attach command');
          const slopq = new Proxy(ctx.slopq, {
            get(target, property) {
-             if (property === 'transcript') return async function* (_id, options) {
+             if (property === 'logs') return async function* (_id, options) {
                const signal = options?.signal;
                for (let i = 0; i < 5; i++) {
                  if (signal?.aborted) return;

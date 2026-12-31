@@ -78,11 +78,13 @@ export type { AttemptEnd } from './retry.ts';
 export { attemptStream, streamWithRetry } from './retry.ts';
 
 export type {
+  LogType,
   Notice,
   RemovedSession,
   Sender,
   Session,
-  EditSessionOptions,
+  SessionDetails,
+  SetSessionOptions,
   SessionConfig,
   SessionEvent,
   SessionMessage,

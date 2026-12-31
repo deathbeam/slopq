@@ -136,12 +136,12 @@ test('static files are a fixed set and request bodies are capped', async (t) => 
   };
   const huge = JSON.stringify({ id: 'missing', pad: 'a'.repeat(1024 * 1024) });
   assert.equal(
-    (await request(gui.port, '/api/interrupt', { method: 'POST', headers, body: huge })).status,
+    (await request(gui.port, '/api/cancel', { method: 'POST', headers, body: huge })).status,
     413,
   );
   assert.equal(
     (
-      await request(gui.port, '/api/interrupt', {
+      await request(gui.port, '/api/cancel', {
         method: 'POST',
         headers: { ...headers, 'transfer-encoding': 'chunked' },
         body: huge,

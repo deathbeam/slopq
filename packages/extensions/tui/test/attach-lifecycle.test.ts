@@ -55,7 +55,7 @@ test('attached ls lists the session and its direct workers by default', async (t
     `import { createCommands } from '@slopq/cli';
      export default api => api.registerCommand('ls-context', (command, ctx) => {
        command.argument('<id>').argument('[args...]').action(async (id, args) => {
-         const session = ctx.slopq.session(id);
+         const session = await ctx.slopq.get(id);
          let rows = [];
          const commands = createCommands({
            ...ctx,
@@ -132,10 +132,10 @@ test('PTY commands reuse CLI operations and preserve literal slash prompts', asy
   assert.equal(readFileSync(fetchLog, 'utf8').trim().split('\n').length, 2);
 
   before = text().length;
-  screen.type('/last\r');
+  screen.type('/result\r');
   // The transcript has the same text, so wait for the finished row and not a redraw.
   await until(() =>
-    /i \/last\b[^\n]*\d+(?:ms|\.\ds)[^\n]*▾[\s\S]*?final-answer/.test(text().slice(before)),
+    /i \/result\b[^\n]*\d+(?:ms|\.\ds)[^\n]*▾[\s\S]*?final-answer/.test(text().slice(before)),
   );
   before = text().length;
   screen.type('/ls\r');
@@ -146,18 +146,18 @@ test('PTY commands reuse CLI operations and preserve literal slash prompts', asy
   assert.match(listing, new RegExp(id));
   assert.match(listing, /└─/);
   before = text().length;
-  screen.type('/edit --title "Attached title"\r');
+  screen.type('/set --title "Attached title"\r');
   await until(
     () => JSON.parse(readFileSync(h.path(id, 'meta.json'), 'utf8')).title === 'Attached title',
   );
-  // `/edit` prints nothing, so wait for its running row to clear before typing on.
+  // `/set` prints nothing, so wait for its running row to clear before typing on.
   let columns = 70;
   do {
     columns = columns === 70 ? 71 : 70;
     await screen.resize(10, columns);
-  } while (screen.frame().includes('/edit'));
+  } while (screen.frame().includes('/set'));
   before = text().length;
-  screen.type('/last one two\r');
+  screen.type('/result one two\r');
   await until(() => text().slice(before).includes('too many arguments'));
 
   screen.type('/unknown literal\r/constructor\r/toString\rafter\r');
@@ -181,7 +181,7 @@ test('PTY commands reuse CLI operations and preserve literal slash prompts', asy
     readFileSync(h.path(id, 'messages.jsonl'), 'utf8');
   assert.doesNotMatch(
     saved,
-    /\/models|\/last one two|too many arguments|HTTP 401|fake-mistral-secret/,
+    /\/models|\/result one two|too many arguments|HTTP 401|fake-mistral-secret/,
   );
 
   for (const expected of [
@@ -190,16 +190,34 @@ test('PTY commands reuse CLI operations and preserve literal slash prompts', asy
     '/toString',
     '/constructor',
     '/unknown literal',
-    '/last one two',
-    '/edit --title "Attached title"',
+    '/result one two',
+    '/set --title "Attached title"',
     '/ls',
-    '/last',
+    '/result',
     '/models mistral --refresh',
   ]) {
     before = text().length;
     screen.type('\x1b[A');
     await until(() => text().slice(before).includes(expected));
   }
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY /rm requires an explicit ID and removes only the named session', async (t) => {
+  const h = localHome(t);
+  h.fake();
+  const attachedId = h.ok(['new', '--model', 'faux/faux-1']).trim();
+  const other = h.ok(['new', '--model', 'faux/faux-1']).trim();
+  h.markUsed(attachedId);
+  h.markUsed(other);
+  const screen = await attached(t, h.env, attachedId);
+  await screen.shows('/rm\r', "missing required argument 'id'");
+  assert.ok(existsSync(h.path(attachedId, 'meta.json')));
+  assert.ok(existsSync(h.path(other, 'meta.json')));
+  screen.type(`/rm ${other}\r`);
+  await until(() => !existsSync(h.path(other)));
+  assert.ok(existsSync(h.path(attachedId, 'meta.json')));
   screen.type('\x03');
   await screen.done();
 });
@@ -612,7 +630,7 @@ test('PTY an extension cancelling its own login signal restores the editor', asy
   await screen.done();
 });
 
-test('PTY interrupt and clear use the attached session without entering chat', async (t) => {
+test('PTY cancel and clear use the attached session without entering chat', async (t) => {
   const h = home(t);
   const { env, ok, path, messages, events, idle } = h;
   h.fake();
@@ -628,13 +646,13 @@ test('PTY interrupt and clear use the attached session without entering chat', a
   await until(() => text().includes(' · '));
   screen.type('tool\r');
   await until(() => existsSync(join(env.HOME, 'tool-ready')) && /[◐◓◑◒] gate/.test(text()));
-  const interruptedAt = text().length;
-  screen.type('/interrupt\r');
+  const cancelledAt = text().length;
+  screen.type('/cancel\r');
   await until(() => existsSync(join(env.HOME, 'aborted')));
   assert.deepEqual(userTexts(messages(id)), ['tool']);
   rmSync(gate);
   await idle(id);
-  await until(() => /✗\s+gate/.test(text().slice(interruptedAt)));
+  await until(() => /✗\s+gate/.test(text().slice(cancelledAt)));
 
   screen.type('/clear\r');
   await until(() => events(id).some((event) => event.type === 'clear'));
@@ -643,7 +661,7 @@ test('PTY interrupt and clear use the attached session without entering chat', a
   const prompts = events(id).filter((event) => event.type === 'user');
   assert.equal(prompts.length, 1);
   assert.equal('text' in prompts[0]!, false);
-  assert.doesNotMatch(readFileSync(path(id, 'events.jsonl'), 'utf8'), /\/interrupt|\/clear/);
+  assert.doesNotMatch(readFileSync(path(id, 'events.jsonl'), 'utf8'), /\/cancel|\/clear/);
   screen.type('\x03');
   await screen.done();
 });
@@ -670,6 +688,8 @@ test('PTY switches sessions while the first keeps working and leaks no listeners
     screen.type('tool\r');
     await until(() => existsSync(join(env.HOME, 'tool-ready')));
     await screen.shows(`/attach ${first.replace(/^.{8}/, '00000000')}\r`, 'Unknown session');
+    await sleep(50);
+    assert.equal(screen.frame().split('Unknown session').length - 1, 1, screen.frame());
     await screen.shows(`/attach ${second}\r`, 'second log');
     assert.equal(json(first, 'status').state, 'running');
     await screen.shows('hello\r', 'hello');
@@ -755,7 +775,7 @@ test('PTY command opens the session it announces, whatever its name and output',
          const id = await ctx.slopq.new({ cwd: ctx.cwd, model: 'faux/faux-1' });
          ctx.print('Created ' + id);
          writeFileSync(${JSON.stringify(idFile)}, id);
-         ctx.open(id);
+         await ctx.open(id);
        });
      });`,
   );
@@ -776,7 +796,7 @@ test('PTY renders updates applied before watch ends', async (t) => {
   const { env, ok, path } = home(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   appendFileSync(path(id, 'events.jsonl'), lines({ type: 'text_delta', delta: 'LAST-FRAME' }));
-  rmSync(path(id, 'inbox'), { recursive: true, force: true });
+  rmSync(path(id, 'messages.jsonl'));
   const screen = tty(t, env, id);
   await screen.done();
   const output = plain(screen.text());
@@ -784,7 +804,7 @@ test('PTY renders updates applied before watch ends', async (t) => {
   assert.ok(output.includes(`Session deleted: ${id}`));
 });
 
-test('PTY session deleted after slopq.session before watch starts counts as deleted', async (t) => {
+test('PTY session deleted after slopq.get before watch starts counts as deleted', async (t) => {
   const h = home(t);
   const { env, ok, path } = h;
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
@@ -797,8 +817,8 @@ test('PTY session deleted after slopq.session before watch starts counts as dele
          if (!attach) throw new Error('missing attach command');
          const slopq = new Proxy(ctx.slopq, {
            get(target, property) {
-             if (property === 'session') return value => {
-               const session = target.session(value);
+             if (property === 'get') return async value => {
+               const session = await target.get(value);
                rmSync(${JSON.stringify(path(id))}, { recursive: true, force: true });
                return session;
              };
@@ -832,7 +852,7 @@ test('PTY session errors other than missing still reach the user', async (t) => 
          if (!attach) throw new Error('missing attach command');
          const slopq = new Proxy(ctx.slopq, {
            get(target, property) {
-             if (property === 'transcript') return async function* () { throw new Error('transcript failed'); };
+             if (property === 'logs') return async function* () { throw new Error('logs failed'); };
              return Reflect.get(target, property);
            },
          });
@@ -846,7 +866,7 @@ test('PTY session errors other than missing still reach the user', async (t) => 
   );
   const screen = tty(t, env, id, 10, ['fail-watch', id]);
   await screen.done(1);
-  assert.match(plain(screen.text()), /transcript failed/);
+  assert.match(plain(screen.text()), /logs failed/);
 });
 
 test('PTY a render error in the final frame exits 1 and restores the terminal', async (t) => {
@@ -1217,12 +1237,15 @@ test('PTY help lists the attach commands', async (t) => {
   }
   assert.deepEqual(commandNames(sessions), [
     '/new',
-    '/last',
+    '/result',
     '/ls',
     '/search',
-    '/interrupt',
+    '/cancel',
     '/clear',
-    '/edit',
+    '/rm',
+    '/get',
+    '/set',
+    '/logs',
   ]);
   assert.deepEqual(commandNames(agents), [
     '/agents',
@@ -1245,6 +1268,10 @@ test('PTY help lists the attach commands', async (t) => {
   ]);
   assert.match(extensions, /\/attach <id> +Attach to a session/);
   assert.match(sessions, /\/clear \[id\] +Clear session history/);
+  assert.match(
+    sessions,
+    /\/rm <id\.\.\.> +Delete sessions and all their[\s│]+workers; history disappears from[\s│]+search and usage/,
+  );
   assert.match(sessions, /\/new \[options\] +Create a session/);
   assert.doesNotMatch(sessions, /\/login|\/agents/);
   assert.match(agents, /\/agents \[options\] +List agents/);
@@ -1297,6 +1324,48 @@ test('PTY help lists the attach commands', async (t) => {
   await screen.shows('/help send\r', "Unknown command 'send'");
   await screen.shows('/help missing\r', "Unknown command 'missing'");
   assert.deepEqual(messages(id), []);
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY a failed extension open reports its error and stays attached', async (t) => {
+  const h = home(t);
+  const { env, ok } = h;
+  h.extension(
+    'bad-open.mjs',
+    `export default api => api.registerCommand('bad-open', (command, ctx) => {
+       command.action(() => ctx.open('00000000-0000-0000-0000-000000000000'));
+     });`,
+  );
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const screen = await attached(t, env, id);
+  await screen.shows('/bad-open\r', 'Unknown session');
+  await sleep(50);
+  assert.equal(screen.frame().split('Unknown session').length - 1, 1, screen.frame());
+  screen.type('\x03');
+  await screen.done();
+});
+
+test('PTY /logs prints the attached session through the command output', async (t) => {
+  const h = localHome(t);
+  const { env, ok, path } = h;
+  const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  writeFileSync(
+    path(id, 'messages.jsonl'),
+    `${JSON.stringify({
+      role: 'user',
+      content: [{ type: 'text', text: 'hello slash logs' }],
+      timestamp: 1,
+    })}\n`,
+  );
+  const screen = await attached(t, env, id);
+  const before = screen.text().length;
+  screen.type('/logs\r');
+  await until(() =>
+    /i \/logs\b[^\n]*\d+(?:ms|\.\ds)[^\n]*▾[\s\S]*?\[user\][\s\S]*?hello slash logs/.test(
+      plain(screen.text().slice(before)),
+    ),
+  );
   screen.type('\x03');
   await screen.done();
 });
