@@ -454,7 +454,7 @@ test('tool arguments render by type and empty values are filtered', () => {
   assert.deepEqual(bash[0]!.body, {
     args: [{ key: 'command', text: 'echo hi', format: 'text' }],
   });
-  assert.equal(bash[1]!.preview, '0 false');
+  assert.equal(bash[1]!.preview, '0 · false');
   assert.deepEqual(bash[1]!.body, {
     args: [
       { key: 'zero', text: '0', format: 'pre' },
@@ -630,6 +630,70 @@ test('live thinking and its saved block share one row across text, empty and sto
   assert.deepEqual(savedOnly.items[0]?.kind === 'row' ? savedOnly.items[0].body : undefined, {
     text: 'Saved after empty',
   });
+});
+
+test('thinking bodies trim trailing blank space but keep leading and inner whitespace', () => {
+  const state = createTranscript();
+  apply(state, event({ type: 'thinking_start', id: 'm1:0', time: 1000 }), {
+    type: 'live',
+    blocks: [{ id: 'm1:0', text: 'First paragraph' }],
+  });
+  const live = rows(state.items)[0]!;
+  assert.equal(live.body?.text, 'First paragraph');
+  assert.equal(
+    apply(state, { type: 'live', blocks: [{ id: 'm1:0', text: 'First paragraph\n\n' }] }),
+    false,
+  );
+  assert.equal(live.body?.text, 'First paragraph');
+  assert.equal(
+    apply(state, {
+      type: 'live',
+      blocks: [{ id: 'm1:0', text: 'First paragraph\n\nSecond paragraph\n\n' }],
+    }),
+    true,
+  );
+  assert.equal(live.body?.text, 'First paragraph\n\nSecond paragraph');
+
+  const saved = createTranscript();
+  apply(
+    saved,
+    event({ type: 'thinking_start', id: 'm2:0', time: 1000 }),
+    assistant('m2', [{ type: 'thinking', thinking: '\n  Leading line\n\nInner line\n\n' }]),
+  );
+  assert.deepEqual(rows(saved.items)[0]!.body, {
+    text: '\n  Leading line\n\nInner line',
+  });
+});
+
+test('notice, tool output and queued bodies trim trailing blank space', () => {
+  const state = createTranscript();
+  apply(
+    state,
+    event({ type: 'notice', id: 'n1', title: 'compaction', text: 'working\n\n', state: 'running' }),
+  );
+  assert.deepEqual(rows(state.items)[0]!.body, { text: 'working' });
+  apply(
+    state,
+    event({
+      type: 'notice',
+      id: 'n1',
+      title: 'compaction',
+      text: 'still working\n\n',
+      state: 'done',
+    }),
+  );
+  assert.deepEqual(rows(state.items)[0]!.body, { text: 'still working' });
+  apply(
+    state,
+    event({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'bash' }),
+    event({ type: 'tool_execution_end', toolCallId: 't1', toolName: 'bash' }),
+    toolResult('t1', 'tool output\n'),
+  );
+  assert.equal(rows(state.items).find((item) => item.type === 'tool')!.body?.output, 'tool output');
+
+  const queued = createTranscript();
+  apply(queued, { type: 'queued', prompts: [{ id: 'q1', text: 'queued prompt\n\n' }] });
+  assert.deepEqual(rows(queued.items).at(-1)?.body, { text: 'queued prompt' });
 });
 
 test('text_start creates one answer that live blocks and the saved message fill by id', () => {
@@ -1143,7 +1207,7 @@ test('queued prompts are the last shared rows and unchanged queues are ignored',
   const queued = rows(state.items).filter((row) => row.type === 'queued');
   assert.deepEqual(
     queued.map((row) => [row.id, row.name, row.status, row.preview, row.body]),
-    [['queued-p1', '', 'queued', 'queued prompt', { text: '  queued\n prompt  ' }]],
+    [['queued-p1', '', 'queued', 'queued prompt', { text: '  queued\n prompt' }]],
   );
   apply(state, { type: 'queued', prompts: [] });
   assert.equal(state.items.length, 0);
@@ -2115,26 +2179,41 @@ test('clear resets user requests before a later event fills them', () => {
   assert.equal(last?.kind === 'user' ? last.images : null, undefined);
 });
 
-test('tool row preview puts a description first and keeps the other arguments', () => {
+test('tool row preview puts a description first and separates arguments', () => {
   const state = createTranscript();
   apply(
     state,
     assistant('m1', [
       call('described', 'bash', { command: 'npm test', description: 'Run the tests' }),
+      call('worker', 'worker', {
+        agent: 'researcher',
+        description: 'Check standards',
+        task: 'Research how agents work',
+      }),
       call('empty', 'bash', { command: 'npm test', description: '  ' }),
-      call('missing', 'bash', { command: 'npm test' }),
+      call('missing', 'bash', { command: 'npm test', cwd: '/tmp' }),
       call('null', 'bash', { command: 'npm test', description: null }),
     ]),
   );
   const tools = rows(state.items);
   assert.deepEqual(
     tools.map((tool) => tool.preview),
-    ['Run the tests · npm test', 'npm test', 'npm test', 'npm test'],
+    [
+      'Run the tests · npm test',
+      'Check standards · researcher · Research how agents work',
+      'npm test',
+      'npm test · /tmp',
+      'npm test',
+    ],
   );
   assert.deepEqual(tools[0]!.body?.args, [
-    { key: 'command', text: 'npm test', format: 'text' },
     { key: 'description', text: 'Run the tests', format: 'text' },
+    { key: 'command', text: 'npm test', format: 'text' },
   ]);
+  assert.deepEqual(
+    tools[1]!.body?.args?.map((part) => part.key),
+    ['description', 'agent', 'task'],
+  );
 });
 
 test('tool row preview and thinking preview cut at 640 code points with an ellipsis', () => {

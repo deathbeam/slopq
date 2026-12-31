@@ -1037,9 +1037,6 @@ button:disabled {
 .row-arg-block > .row-arg-value {
     flex-basis: 100%;
 }
-.row-sep {
-    height: 18px;
-}
 .row-output {
     min-width: 0;
 }

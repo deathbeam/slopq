@@ -344,13 +344,12 @@ test('row bodies handle none, one and several arguments, output headings and fai
   assert.equal(lines[onlyOutput - 1], ' │ output');
   assert.ok(lines[onlyOutput - 2].includes('✓ sample'));
   assert.ok(!lines.slice(0, onlyOutput).some((line) => line.trim() === '│'));
-  // One argument: no name, value directly under the title, one pipe-only line before output.
+  // One argument: no name, value directly under the title, output heading directly after it.
   const oneValue = lines.findIndex((line) => line === ' │ ls --help');
   assert.ok(oneValue > 0);
   assert.ok(lines[oneValue - 1].includes('✓ sample'));
-  assert.equal(lines[oneValue + 1], ' │');
-  assert.equal(lines[oneValue + 2], ' │ output');
-  assert.equal(lines[oneValue + 3], ' │ help text');
+  assert.equal(lines[oneValue + 1], ' │ output');
+  assert.equal(lines[oneValue + 2], ' │ help text');
   assert.ok(!lines.some((line) => line.includes('command')));
   // Several arguments: one-line values align; multi-line and too-long values drop below names.
   const idLine = lines.find((line) => line.includes('w-1'))!;
@@ -453,7 +452,7 @@ test('messages, answers and dividers start in column one while rows keep columns
   const open = rows(transcript, 60).map((line) => line.trimEnd());
   const body = open.find((line) => line.includes('ls'))!;
   assert.equal(body.indexOf('ls'), 3);
-  assert.equal(open.find((line) => line.trim() === '│')!.indexOf('│'), 1);
+  assert.equal(open[open.indexOf(body) + 1]?.trim(), '│ output');
   assert.ok(rows(transcript, 60).every((line) => visibleWidth(line) <= 60));
 });
 
@@ -533,8 +532,8 @@ test('parallel tools, late results and reused IDs across clear keep separate row
   assert.doesNotMatch(settled, /discarded|Took|private|\x07|\x1b\[3J/);
   transcript.toggle();
   const open = render();
-  assert.match(open, /✓ sample 1\.2s ▾ │ one │ │ output │ first/);
-  assert.match(open, /✓ sample 1ms ▾ │ two │ │ output │ second/);
+  assert.match(open, /✓ sample 1\.2s ▾ │ one │ output │ first/);
+  assert.match(open, /✓ sample 1ms ▾ │ two │ output │ second/);
 
   appendFileSync(
     log,

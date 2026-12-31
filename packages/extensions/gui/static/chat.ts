@@ -414,7 +414,6 @@ function RowBody({ row }: { row: RowItem }) {
           </div>`
         : null
     }
-    ${args.length > 0 && body.output ? html`<div class="row-sep" aria-hidden="true"></div>` : null}
     ${
       body.output
         ? html`<div class="row-part-label">output</div>

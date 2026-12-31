@@ -172,6 +172,8 @@ function argText(value: unknown, indent?: number) {
 
 function bodyOf(item: RowItem, patch: { args?: RowArg[]; output?: string; text?: string }) {
   const body = { ...item.body, ...patch };
+  if (body.output) body.output = body.output.trimEnd();
+  if (body.text) body.text = body.text.trimEnd();
   if (!body.args?.length) delete body.args;
   if (!body.output) delete body.output;
   if (!body.text) delete body.text;
@@ -240,13 +242,14 @@ function noticeRow(
   status: RowItem['status'],
   time: number | undefined,
 ) {
+  const shown = text.trimEnd();
   return pushItem(
     state,
     row(state, 'notice', {
       name: title,
       preview: oneLine(text),
       status,
-      ...(text ? { body: { text } } : {}),
+      ...(shown ? { body: { text: shown } } : {}),
       ...(status === 'running' && time !== undefined ? { startedAt: time } : {}),
     }),
   );
@@ -290,6 +293,7 @@ function thinkingPreview(text: string) {
 }
 
 function queuedRow(prompt: QueuedPrompt): RowItem {
+  const shown = prompt.text.trimEnd();
   return {
     kind: 'row',
     id: `queued-${prompt.id}`,
@@ -297,7 +301,7 @@ function queuedRow(prompt: QueuedPrompt): RowItem {
     status: 'queued',
     name: '',
     preview: oneLine(prompt.text),
-    ...(prompt.text ? { body: { text: prompt.text } } : {}),
+    ...(shown ? { body: { text: shown } } : {}),
     ...(prompt.sender ? { sender: prompt.sender } : {}),
   };
 }
@@ -318,10 +322,10 @@ function applyAssistantMessage(state: State, message: StoredAssistantMessage) {
           : { value: call.arguments };
     const parts: RowArg[] = [];
     const preview: string[] = [];
-    const description =
-      isRecord(args) && typeof args.description === 'string' ? args.description.trim() : '';
-    if (isRecord(args))
-      for (const [key, value] of Object.entries(args)) {
+    if (isRecord(args)) {
+      const entries = Object.entries(args);
+      entries.sort(([a], [b]) => Number(b === 'description') - Number(a === 'description'));
+      for (const [key, value] of entries) {
         if (emptyArg(value)) continue;
         const items = Array.isArray(value) ? value : [value];
         const text =
@@ -333,12 +337,11 @@ function applyAssistantMessage(state: State, message: StoredAssistantMessage) {
           text,
           format: items.every((item) => typeof item === 'string') ? 'text' : 'pre',
         });
-        if (key === 'description' && description) continue;
-        preview.push(items.map((item) => argText(item)).join(', '));
+        const shown = items.map((item) => argText(item)).join(', ');
+        preview.push(key === 'description' && typeof value === 'string' ? shown.trim() : shown);
       }
-    const rest = preview.join(' ');
-    const text = description ? (rest ? `${description} · ${rest}` : description) : rest;
-    item.preview = shortenText(text.replace(/\s+/g, ' '), maxPreview);
+    }
+    item.preview = shortenText(preview.join(' · ').replace(/\s+/g, ' '), maxPreview);
     bodyOf(item, { args: parts });
   }
   const messageId = message.id;
@@ -519,10 +522,11 @@ function setBlockText(state: State, id: string, text: string, done = false) {
     return true;
   }
   if (item?.kind !== 'row' || item.type !== 'thinking') return false;
-  const changed = item.body?.text !== text || (done && item.status !== 'done');
-  if (item.body?.text !== text) {
-    item.preview = thinkingPreview(text);
-    bodyOf(item, { text });
+  const shown = text.trimEnd();
+  const changed = item.body?.text !== shown || (done && item.status !== 'done');
+  if (item.body?.text !== shown) {
+    item.preview = thinkingPreview(shown);
+    bodyOf(item, { text: shown });
   }
   if (done) item.status = 'done';
   return changed;

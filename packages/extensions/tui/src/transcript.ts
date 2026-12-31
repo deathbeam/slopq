@@ -362,7 +362,6 @@ function drawBody(item: RowItem, width: number, env: ViewEnv) {
   }
 
   if (body.output) {
-    if (args.length > 0) add(pipeOnly);
     add(pipePrefix + bold('output'));
     addText(body.output, item.status === 'failed' ? theme.failure.fg : undefined);
   } else if (args.length === 0 && body.text) {
