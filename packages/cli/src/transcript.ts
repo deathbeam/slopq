@@ -666,7 +666,6 @@ export function addImage<T>(images: Map<number, T>, image: T) {
   return imagePlaceholder(number);
 }
 
-/** Images whose placeholder is still in the text. */
 export function imagesInText<T>(text: string, images: ReadonlyMap<number, T>): T[] {
   return [...images]
     .filter(([number]) => text.includes(imagePlaceholder(number)))
@@ -717,7 +716,7 @@ export function senderName(
   return agentOf(sender.id) || (sender.reason === undefined ? 'parent' : 'worker');
 }
 
-/** Row label: row() lowercases stored names; queued rows show their lowercase sender. */
+/** Row label: `row()` lowercases non-tool names; queued rows show their lowercase sender. */
 export function rowName(
   row: RowItem,
   agentOf: (id: string) => string | undefined = () => undefined,

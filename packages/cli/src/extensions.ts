@@ -39,13 +39,11 @@ import type { Session } from './session.ts';
 const registration = new AsyncLocalStorage<{ active: boolean }>();
 let cached: Promise<Runtime> | undefined;
 
-/** What a command action receives. */
 export interface CommandContext extends SlopqContext {
   readonly session?: Session;
   /**
    * Built-in commands that can run from an action and the extension commands whose installation succeeded.
-   * Complete when an action runs. Shell-only built-ins (`run`, `send`, `wait`)
-   * are not listed.
+   * Complete when an action runs. Shell-only built-ins (`run`, `send`, `wait`) are not listed.
    */
   readonly commands: readonly RegisteredCommand[];
   print(text: string): void;

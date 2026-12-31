@@ -36,21 +36,8 @@ function statEntry(path: string) {
   }
 }
 
-function localAgentDirs(cwd: string, subdir: string): string[] {
-  return [
-    ...projectDirs(cwd)
-      .reverse()
-      .map((dir) => join(dir, '.agents', subdir)),
-    join(agentsDir(), subdir),
-  ];
-}
-
-function bundledAgentsDir() {
-  return fileURLToPath(new URL('../agents/', import.meta.url));
-}
-
 function agentSourceDirs(cwd: string): string[] {
-  return [...agentDirs(cwd, 'agents'), bundledAgentsDir()];
+  return [...agentDirs(cwd, 'agents'), fileURLToPath(new URL('../agents/', import.meta.url))];
 }
 
 function readAgentFile(agent: string, path: string) {
@@ -148,20 +135,16 @@ function readAgentLayers(agent: string, cwd: string, cache?: WalkCache) {
   return mergeAgentLayers(agent, layers);
 }
 
-/**
- * `.agents/<subdir>` directories that apply to `cwd`, nearest first: every directory from `cwd` up to the
- * Git root (or only `cwd` outside Git), then `~/.agents/<subdir>`, then every installed package's
- * `<subdir>` directory.
- */
 function agentDirs(cwd: string, subdir: string): string[] {
-  return [...localAgentDirs(cwd, subdir), ...packageDirs(subdir).map(({ dir }) => dir)];
+  return [
+    ...projectDirs(cwd)
+      .reverse()
+      .map((dir) => join(dir, '.agents', subdir)),
+    join(agentsDir(), subdir),
+    ...packageDirs(subdir).map(({ dir }) => dir),
+  ];
 }
 
-/**
- * Finds files under `root` whose base name matches, following directory symlinks without revisiting an
- * ancestor on the same path and skipping dot-directories and `node_modules`. Results sort by depth, then
- * path. With `stopBelowMatch`, a matching regular file below the root makes its directory a leaf.
- */
 function walkFiles(
   root: string,
   match: (name: string, depth: number) => boolean,
@@ -214,24 +197,20 @@ export function agentsDir() {
 }
 
 /**
- * Finds matching files under `.agents/<subdir>` for `cwd`, nearest directory first: every directory from
- * `cwd` up to the Git root (or only `cwd` outside Git), then `~/.agents/<subdir>`, then every installed
- * package's `<subdir>` directory. `match` receives the base name and depth (0 at the root).
+ * Searches each `.agents/<subdir>` directory, nearest first: `cwd` up to the Git root (only `cwd` outside
+ * Git), `~/.agents/<subdir>`, then each installed package's `<subdir>`.
  */
 export function findAgentFiles(
   cwd: string,
   subdir: string,
+  /** Receives the base name and depth (0 at the root). */
   match: (name: string, depth: number) => boolean,
   options?: WalkOptions,
 ): string[] {
   return agentDirs(cwd, subdir).flatMap((dir) => walkFiles(dir, match, options));
 }
 
-/**
- * Reads a Markdown file and splits its optional YAML frontmatter from the body. `frontmatter` is undefined
- * without a `---` header; malformed YAML or a non-mapping header throws. The body is not trimmed.
- * Extensions use this because they cannot resolve the `yaml` package themselves.
- */
+/** Reads Markdown frontmatter and body for extensions, which cannot resolve `yaml` themselves. */
 export function readMarkdown(path: string): {
   frontmatter?: Record<string, unknown>;
   body: string;

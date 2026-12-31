@@ -95,7 +95,7 @@ function installedPackages(): { name: string; spec: unknown; dir: string }[] {
   }));
 }
 
-export function packagesDir() {
+function packagesDir() {
   return join(configDir(), 'packages');
 }
 

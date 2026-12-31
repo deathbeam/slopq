@@ -16,17 +16,15 @@ const completionCacheTtlMs = 3000;
 
 export type CommandExamples = readonly (readonly [string, string])[];
 
-/**
- * Built-in completion source for an argument or option in a command completion menu.
- * `related-session` completes the attached session, its parent, and the direct children of either;
- * `any-session` completes every saved session; `model` completes models of providers with credentials.
- */
 export type CompletionKind =
+  /** The attached session, its parent, and the direct children of either. */
   | 'related-session'
+  /** Every saved session. */
   | 'any-session'
   | 'agent'
   | 'provider'
   | 'directory'
+  /** Models of providers with credentials. */
   | 'model';
 
 /** An item returned by a custom completion function. The menu matches `value` and inserts it, then shows `description`. */
@@ -49,21 +47,17 @@ export interface CompletionSuggestion {
   description?: string;
 }
 
-/**
- * Result of completing text before the cursor after a slash command name.
- * An object holds menu items and the raw word before the cursor they replace.
- * `null` means no menu should open. `'fallback'` means command definitions do not answer this text,
- * so the UI may use its own completion.
- */
 export type CommandCompletion =
   | { items: CompletionSuggestion[]; prefix: string }
+  /** Command definitions do not answer this text; the UI may use its own completion. */
   | 'fallback'
+  /** No menu should open. */
   | null;
 
-/** Slash commands for one session context: menu entries in `list`, completion in `complete`, execution in `run`. */
 export interface Commands {
   readonly list: readonly { name: string; description: string; usage: string }[];
   complete(text: string): Promise<CommandCompletion>;
+  /** Returns undefined if `text` names no registered command, so the UI can send it as a prompt. */
   run(text: string): Promise<{ output: string; error?: string }> | undefined;
 }
 
@@ -187,7 +181,6 @@ function visibleCommands(command: Command) {
   return command.createHelp().visibleCommands(command);
 }
 
-/** Menu entry for a command name: the cleaned name and summary or description. */
 function commandItem(command: Command): CompletionSuggestion {
   return displayItem(command.name(), command.summary() || command.description());
 }
@@ -198,10 +191,6 @@ export function withCompletion<T extends Argument | Option>(value: T, completion
   return value;
 }
 
-/**
- * Returns the completion source attached to an argument or option by `withCompletion`.
- * A `CompletionKind` names a built-in source; a function receives the earlier positional values.
- */
 export function getCompletion(value: Argument | Option) {
   return completionSources.get(value);
 }
@@ -215,7 +204,6 @@ export function withExamples<T extends Command>(command: T, examples: CommandExa
   return command;
 }
 
-/** Returns the examples attached to a command by `withExamples`. */
 export function getExamples(command: Command) {
   return commandExamples.get(command);
 }
@@ -259,13 +247,6 @@ export function modelOption() {
   );
 }
 
-/**
- * Installs a registered command on a parser under its name and returns the Commander command.
- * Non-empty `source` marks an extension command, which Commander lists under Extensions help.
- * The registrar receives `context` as given, so pass `{ ...ctx, print }` to capture another command's output.
- * To run another command, build a parser with `new Command('slopq')`, call `exitOverride()`, and detect usage
- * errors by an error with a `commander.*` `code`.
- */
 export function installCommand(
   parser: Command,
   command: RegisteredCommand,
@@ -275,7 +256,6 @@ export function installCommand(
   if (command.source) installed.helpGroup('Extensions:');
   command.registrar(installed, context);
   parser.addCommand(installed);
-  return installed;
 }
 
 /**
@@ -289,7 +269,6 @@ export function mergeCommands(
   return [...new Map([...base, ...supplied].map((command) => [command.name, command])).values()];
 }
 
-/** Registers `/attach`, which opens a session through the command context. */
 export function attachCommand(): RegisteredCommand {
   return {
     name: 'attach',
@@ -306,7 +285,6 @@ export function attachCommand(): RegisteredCommand {
   };
 }
 
-/** Registers `/help`, which renders the definitions returned by `getDefinitions` through the command context. */
 export function helpCommand(
   getDefinitions: (context: CommandContext) => Command,
 ): RegisteredCommand {
@@ -415,10 +393,6 @@ export async function withSignal<T>(operation: (signal: AbortSignal) => Promise<
   }
 }
 
-/**
- * Creates a command completer for one session context.
- * Caches session, agent, model and custom completion results until they expire or `resetCache()` runs.
- */
 export function createCompleter(context: CommandContext, registry: Models) {
   const { slopq, cwd, signal, session } = context;
   const id = session?.id;
@@ -603,28 +577,13 @@ export function createCompleter(context: CommandContext, registry: Models) {
   return { complete, resetCache };
 }
 
-/**
- * Builds the slash commands a UI offers for one session context. `context.commands` are the commands the host
- * received; this adds `/attach` and `/help`. `run(text)` returns undefined at once when `text` does not name a
- * registered command, otherwise a promise of `{ output, error? }`; when it settles it drops cached completions,
- * which otherwise expire after a few seconds. A command that fails to install is left out of `list` and
- * `/help`, and reported to `onInstallError` when given, but `run` still tries it and returns the error.
- *
- * const commands = createCommands(context, registry, { helpWidth: () => 100 });
- * renderMenu(commands.list);
- * const completion = await commands.complete(textBeforeCursor);
- * const result = commands.run(text);
- * if (!result) sendPrompt(text);
- * else {
- *   const { output, error } = await result;
- *   showResult(output, error);
- * }
- */
+/** Builds the slash commands for one session context, adding `/attach` and `/help`. */
 export function createCommands(
   context: CommandContext,
   registry: Models,
   options: {
     helpWidth: () => number;
+    /** Called for a command that fails to install; it is left out of `list`. */
     onInstallError?: (command: RegisteredCommand, error: unknown) => void;
   },
 ): Commands {

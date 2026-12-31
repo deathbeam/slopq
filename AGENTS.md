@@ -50,7 +50,7 @@ A change is done when `npm run check` and `npm test` both pass. Do not format or
 - The orchestrator uses `cacheRetention: long` because it waits more than five minutes for workers between turns. Workers keep the default because a long cache would raise their input cost. Compaction summaries use `none`.
 - Retry classification, overflow detection, event buffering and retry limits stay in `packages/cli/src/retry.ts`. The agent supplies the overflow callback; combo supplies the response status and sets `failure` on its final error.
 - `beforeModelCall` handlers run in extension name order (filename without suffix), so a handler whose name sorts after `compaction` can grow the request again.
-- Extensions share one `ctx.data` key namespace, so use the extension name (filename without suffix) as the key.
+- Extensions share one `ctx.data` key namespace, so start each key with the extension name.
 - Published extension packages ship JavaScript, because Node does not run TypeScript under `node_modules`. Local packages installed by path stay symlinked, so their `.ts` loads.
 - The build copies `extensions/` plus whatever else the package's `files` lists, so a package that adds `src/`, `agents/` or `skills/` must list them in `files` or they are not published.
 - `npm run build` runs `tsc` on an extension package's own `tsconfig.build.json`, emitting to `dist/extensions/<name>`.

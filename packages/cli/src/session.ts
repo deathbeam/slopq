@@ -43,7 +43,6 @@ export interface NewSessionOptions extends SessionOptions {
   title?: string;
 }
 
-/** Options for `slopq.set` / `slopq set`. */
 export interface SetSessionOptions {
   title?: string;
   model?: string;
@@ -64,14 +63,11 @@ export interface SessionMeta extends SessionConfig {
   title?: string;
 }
 
-/**
- * Per-session JSON store, exposed as `ctx.data`. Keys match `^[\w-]+$` and share one namespace across
- * extensions, so use the extension name as the key: the file name without its suffix in a package's
- * `extensions/` directory. `set` is atomic per key, but get-then-set is not, so code outside the session's
- * owner can overwrite a concurrent write. Missing data and malformed JSON count as missing.
- */
+/** Saved per session and shared by all extensions, so start each key with your extension's name. */
 export interface ExtensionData {
+  /** Missing or malformed JSON returns undefined. */
   get<T = unknown>(key: string): T | undefined;
+  /** Atomic per key; a read followed by a set is not. */
   set(key: string, value: unknown): void;
 }
 
@@ -102,7 +98,6 @@ export interface SessionSummary {
   title?: string;
 }
 
-/** One session as returned by `slopq.get` / `slopq get`: saved metadata plus current state and activity. */
 export interface SessionDetails extends Session {
   activity: number;
   state: SessionState;
@@ -111,7 +106,6 @@ export interface SessionDetails extends Session {
   error?: string;
 }
 
-/** A session that left the list from `slopq.ls({ watch: true })`. */
 export interface RemovedSession {
   id: string;
   removed: true;
@@ -186,40 +180,23 @@ export const logTypes = ['message', 'event', 'state', 'queued', 'live'] as const
 
 export type LogType = (typeof logTypes)[number];
 
-/**
- * One update from `slopq.logs`, which replays the session log from the start. With `watch: true` it
- * follows the session live; without it, it yields one complete pass and ends. `type` filters which update
- * kinds are yielded; a non-watch read of only `message` reads only messages.jsonl.
- *
- * - `event` and `message` are yielded in their log's file order. Before a batch of messages, events
- *   already written to the event log are yielded first, so events that explain a message precede it.
- *   After a `clear` event, no message from before the clear is yielded, and messages restart from the new log.
- * - Messages include stored image data inline; a stored image whose file is missing becomes an
- *   `[image no longer available]` text block.
- * - `state`, `queued` and `live` are yielded only when they change, not from every poll. `state` is
- *   yielded only at the end of a complete pass over events, messages, queued prompts and live blocks; a
- *   pass that sees a `clear` starts over before yielding state; a `clear` or `run_start` forgets the
- *   known state and starts a new state read immediately. `state` comes from the nonblocking session
- *   state read in the background, so watching never blocks a runner and a slow state read never delays
- *   events; if that read fails, `state` falls back to the session's status file. `queued` is the
- *   full current list of uncommitted prompts in inbox order, each with its request `id` (the ID `send`
- *   returns), raw `text` and optional `sender`; `live` is the non-empty thinking and text blocks
- *   `{ id, text }` of the assistant message being written, empty when idle. Block ids match
- *   `thinking_start`, `text_start` and the saved message.
- * - Without `watch`, it yields one complete pass over messages and events, then queued prompts and live
- *   text when present, then the state exactly once, and ends. With `watch: true`, it keeps going and ends
- *   normally when the session is deleted, when a watched session file (event log, message log, inbox or
- *   status) is missing (`ENOENT`), or when `signal` aborts. A watch still reads events to detect a clear
- *   but yields them only when selected. It rejects for an unknown session or one outside the client's parent scope. Breaking out of the loop closes its
- *   file watchers and cancels its reads and timers. A caller iterating by hand must cancel a pending
- *   `next()` with `signal`; `return()` cannot settle it while it waits (normal async generator behavior),
- *   and `for await` does not wait that way.
- */
+/** `state`, `queued` and `live` are yielded only when they change. */
 export type TranscriptUpdate =
+  /** In log file order; events that explain a message come before it. */
   | { type: 'event'; event: SessionEvent }
+  /**
+   * In log file order, after its events; no message from before a `clear` follows it. Stored images are
+   * inline, and a missing image becomes a text block.
+   */
   | { type: 'message'; message: SessionMessage }
+  /** Arrives only after the events and messages read before it. */
   | { type: 'state'; state: SessionState }
+  /** The full list in inbox order; `id` is the one `send` returned. */
   | { type: 'queued'; prompts: { id: string; text: string; sender?: Sender }[] }
+  /**
+   * The unfinished answer's blocks; empty when nothing is being written; ids match the start events and
+   * saved message.
+   */
   | { type: 'live'; blocks: { id: string; text: string }[] };
 
 function parseSession(data: string, id: string, parentId?: string): Session {
@@ -260,6 +237,13 @@ async function validateModel(reference: string) {
   await loadCachedModels(runtime.registry);
   if (!runtime.registry.getModel(provider, model.slice(slash + 1)))
     throw new Error(`Unknown model: ${reference}`);
+}
+
+function normalizeTitle(title: unknown) {
+  if (typeof title !== 'string') throw new TypeError('Expected title text');
+  const text = title.replace(/\s+/g, ' ').trim();
+  if (!text) throw new Error('Title must not be blank');
+  return text;
 }
 
 /** Sort sessions as `ls` does: parent filter first, activity descending, then id. */
@@ -371,13 +355,6 @@ export function writeJsonAtomic(dir: string, name: string, value: unknown) {
   writeFileAtomic(dir, name, data);
 }
 
-export function normalizeTitle(title: unknown) {
-  if (typeof title !== 'string') throw new TypeError('Expected title text');
-  const text = title.replace(/\s+/g, ' ').trim();
-  if (!text) throw new Error('Title must not be blank');
-  return text;
-}
-
 export async function setSession(id: string, options: SetSessionOptions = {}) {
   if (options.title === undefined && options.model === undefined && options.agent === undefined)
     throw new Error(
@@ -413,11 +390,7 @@ export async function clearSessionTitle(id: string) {
   });
 }
 
-/**
- * Returns the JSON store for a session ID. A saved session keeps one file per key under
- * `<session>/extension-data/<key>.json`, written atomically. One-off runs, non-UUID IDs and IDs without a
- * saved session directory keep values in process memory per ID and never touch disk. `clear` removes the store.
- */
+/** Values without a saved session directory stay in memory; `clear` removes them. */
 export function sessionData(sessionId?: string): ExtensionData {
   const saved =
     sessionId !== undefined && idPattern.test(sessionId) ? sessionDir(sessionId) : undefined;

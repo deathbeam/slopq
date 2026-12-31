@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import type { AuthInteraction, Models } from '@earendil-works/pi-ai';
 
 import { isMissing, stateDir } from './config.ts';
+import { writeFileAtomic } from './session.ts';
 
 export interface LoginOptions {
   apiKey?: boolean;
@@ -21,9 +22,7 @@ function deviceId() {
 
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const id = randomUUID();
-  const tmp = join(dir, `.device-id.${id}.tmp`);
-  writeFileSync(tmp, id, { mode: 0o600 });
-  renameSync(tmp, path);
+  writeFileAtomic(dir, 'device-id', id);
   return id;
 }
 

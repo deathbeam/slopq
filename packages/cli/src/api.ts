@@ -70,24 +70,17 @@ export interface PromptOptions extends InventoryOptions {
 export type { SearchMatch, SearchMessageMatch, SearchResult } from './search.ts';
 
 export interface NewOptions extends NewSessionOptions {
-  /**
-   * Parent session ID; creates a direct worker of it and defaults `cwd` to the parent's directory.
-   * A scoped client rejects a different parent.
-   */
+  /** Parent session ID; creates a direct worker of it and defaults `cwd` to the parent's directory. */
   parent?: string;
 }
 
 export interface SendOptions {
   /** Image paths relative to the session cwd when scoped, else the process cwd, or image bytes. */
   images?: (string | Uint8Array)[];
-  /**
-   * Send as this parent session ID and request a report; the target must be its direct worker.
-   * A scoped client rejects a different parent.
-   */
+  /** Send as this parent session ID and request a report; the target must be its direct worker. */
   parent?: string;
 }
 
-/** Options for `logs`. */
 export interface LogOptions<T extends LogType = LogType> {
   /** Update types to yield; all types when omitted. */
   type?: readonly T[];
@@ -100,9 +93,8 @@ export type Slopq = ReturnType<typeof createSlopq>;
 
 export interface SlopqContext {
   /** In tools and hooks, reaches only the session's direct workers, needs a saved session (its methods
-   * fail in a one-off `run`), and `new` creates a worker; use the imported `slopq` to read or change the
-   * session itself. In a command, reaches every session and `new` creates a top-level session unless
-   * `parent` is set. */
+   * fail in a one-off `run`), and `new` creates a worker; use the imported `slopq` for the session itself.
+   * In a command, reaches every session and `new` creates a top-level session unless `parent` is set. */
   readonly slopq: Slopq;
   readonly cwd: string;
   readonly signal: AbortSignal | undefined;
@@ -113,15 +105,11 @@ export interface ExtensionContext extends SlopqContext {
   readonly session: SessionMeta & { id?: string };
   readonly registry: Models;
   readonly messages: readonly AgentMessage[];
-  /**
-   * Per-session JSON store; keys are shared across extensions, so use the extension name: the file name
-   * without its suffix in a package's `extensions/` directory.
-   */
   readonly data: ExtensionData;
   /**
-   * Appends a `notice` event to the running session's event log, which a frontend shows. Returns the notice
-   * `id`; pass it as `id` in a later notice to update the same block. Without an `id`, a new one is assigned.
-   * Does nothing outside a runner, i.e. for one-off `run` and in `withSession`.
+   * Appends a `notice` event for a frontend and returns its `id`, assigning one when omitted; pass it as
+   * `id` later to update the block. Does nothing outside a runner, i.e. for one-off `run` and in
+   * `withSession`.
    */
   notify(notice: Notice): string;
 }
@@ -268,29 +256,9 @@ export function createSlopq(session?: SessionConfig | Session) {
   }
 
   /**
-   * With `watch: true`, keeps polling and yields changed rows and removed ids. Updates carry no position,
-   * so keep rows in a Map and sort by activity:
-   *
-   * ```ts
-   * import { slopq } from '@slopq/cli';
-   *
-   * const rows = new Map<string, SessionSummary>();
-   * let pending = false;
-   * for await (const item of slopq.ls({ watch: true })) {
-   *   if ('removed' in item) rows.delete(item.id);
-   *   else rows.set(item.id, item);
-   *   if (!pending) {
-   *     pending = true;
-   *     setImmediate(() => {
-   *       pending = false;
-   *       render([...rows.values()].sort((a, b) => b.activity - a.activity));
-   *     });
-   *   }
-   * }
-   * ```
-   *
-   * Use `await Array.fromAsync(slopq.ls())` for an array. The first listing failure rejects; while
-   * watching, later failures are ignored and retried. Watch ends normally when `signal` aborts.
+   * With `watch: true`, yields new or changed rows and removed ids; updates carry no position, so keep
+   * rows in a Map and sort by activity. The first listing failure rejects; later failures are ignored and
+   * retried. Watch ends normally when `signal` aborts.
    */
   function ls(
     options?: ListSessionsOptions & { watch?: false },
@@ -350,7 +318,6 @@ export function createSlopq(session?: SessionConfig | Session) {
         cwd: cwd === undefined ? undefined : resolveDirectory(cwd),
       });
     },
-    /** Reads a session's metadata, state and activity, enforcing the client's parent scope. */
     async get(id: string): Promise<SessionDetails> {
       return readSessionDetails(loadSession(id, persistentParent()?.id));
     },
@@ -404,24 +371,20 @@ export function createSlopq(session?: SessionConfig | Session) {
       await setSession(session.id, options);
     },
     /**
-     * Runs `fn` while owning the session, with the same parent scope, busy check and cancellation as other
-     * session operations. `ctx` and `nextRequest` are valid only while `fn` runs; the session lock is released
-     * when it settles. Messages that arrive meanwhile stay queued and hand off to a runner afterward. An error
-     * from `fn` reaches the caller without failing the session; if the handoff also fails, the caller receives
-     * both errors.
+     * Runs `fn` while owning the session, with the same parent scope, busy check and cancellation as
+     * other session operations. Messages that arrive meanwhile stay queued and hand off to a runner
+     * afterward; if the handoff also fails, the caller receives both errors.
      */
     async withSession<T>(
       id: string,
       fn: SessionOperation<T>,
       { signal }: { signal?: AbortSignal } = {},
     ): Promise<T> {
-      signal?.throwIfAborted();
       return withSession(id, persistentParent()?.id, fn, signal);
     },
     /**
-     * Replays a session, or follows it with `watch: true`. See `TranscriptUpdate` for ordering, clear
-     * handling and end conditions. `type` selects update kinds; a non-watch read of only `message` reads
-     * only messages.jsonl.
+     * Without `watch`, yields one pass that ends with `state`. With `watch: true`, continues until
+     * `signal` aborts or the session is deleted.
      */
     async *logs<T extends LogType = LogType>(
       id: string,
@@ -459,7 +422,6 @@ export function createSlopq(session?: SessionConfig | Session) {
     },
     async run(text: string, options: RunOptions = {}): Promise<string> {
       const { signal } = options;
-      signal?.throwIfAborted();
       const images = await loadPromptImages(text, options.images, signal);
       if (!text.trim()) throw new Error('Expected prompt text or piped stdin');
       const config = await sessionConfig(options, parent);

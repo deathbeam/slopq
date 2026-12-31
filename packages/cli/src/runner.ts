@@ -101,19 +101,13 @@ function inbox(dir: string) {
   return readdirSync(join(dir, 'inbox')).sort();
 }
 
-async function openLock(dir: string) {
-  try {
-    return await open(join(dir, 'lock'), 'r');
-  } catch (error) {
+// Close the probe while the caller still holds the gate.
+async function ownerHeld(dir: string, lock: Lock) {
+  const probe = await open(join(dir, 'lock'), 'r').catch((error: unknown) => {
     // Fresh sessions have no lock.
     if (isMissing(error)) return undefined;
     throw error;
-  }
-}
-
-// Close the probe while the caller still holds the gate.
-async function ownerHeld(dir: string, lock: Lock) {
-  const probe = await openLock(dir);
+  });
   try {
     return probe !== undefined && !(await lock(probe.fd, '-n'));
   } finally {
@@ -156,11 +150,6 @@ function deriveState(current: SessionStatus, pending: boolean): SessionState {
   return pending && current.state === 'idle' ? 'pending' : current.state;
 }
 
-function deriveWaiting(state: SessionState, workersActive: boolean): SessionState {
-  return state === 'idle' && workersActive ? 'waiting' : state;
-}
-
-// Probe running sessions and non-empty inboxes, and close the probe before releasing the gate.
 async function readState(dir: string, options: DirLockOptions): Promise<StateReading | undefined> {
   // Inbox before status, here and below: a run marks itself running before it consumes a request.
   const pending = inbox(dir).length > 0;
@@ -271,7 +260,7 @@ async function readSessionStates(
       const { state: current, pending, owned } = reading;
       const active =
         current !== 'error' && current !== 'killed' && (owned || activeWorkers.has(session.id));
-      const state = deriveWaiting(current, active);
+      const state = current === 'idle' && active ? 'waiting' : current;
       rows.push({ session, state, pending });
       if (session.parentId && active) activeWorkers.add(session.parentId);
     } catch (error) {
@@ -328,7 +317,6 @@ async function ownerGate(
   }
 }
 
-// Launch, drain, ownership and delivery recurse through parent reports; keep this cluster together.
 async function launch(session: Session, dir: string, fd: number) {
   const executable = join(
     import.meta.dirname,
@@ -464,7 +452,6 @@ async function drain(session: Session, dir: string) {
       (window) => {
         contextWindow = Number.isFinite(window) ? window : undefined;
       },
-      undefined,
       (notice) => emit({ type: 'notice', ...notice }),
     );
   }
@@ -845,7 +832,6 @@ export async function readSessionState(
   return rows.find((row) => row.session.id === session.id)?.state ?? state;
 }
 
-/** Reads one session's metadata, state, activity and first prompt. */
 export async function readSessionDetails(session: Session): Promise<SessionDetails> {
   const dir = sessionDir(session.id);
   const rows = await readSessionStates({ root: session.id });
@@ -973,12 +959,7 @@ export async function listSessions(
   return summaries.sort(compareSessions(parentFilter));
 }
 
-/**
- * Polls every second and yields new or changed rows and removed ids. All items of one round are yielded
- * without waiting for I/O between them. The cache reuses unchanged idle, error or killed sessions without
- * pending prompts, while running and pending sessions are always reread. The first listing failure
- * rejects; later failures are ignored and retried. Ends normally when `signal` aborts.
- */
+/** Yields all items of a round without I/O between them, so the whole round can be applied together. */
 export async function* streamSessions(
   parentId: string | undefined,
   options: ListSessionsOptions,

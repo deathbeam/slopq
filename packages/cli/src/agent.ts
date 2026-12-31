@@ -279,10 +279,9 @@ export async function createAgent(
   runtime: Runtime,
   onEvent?: Parameters<Agent['subscribe']>[0],
   onContextWindow?: (contextWindow: number) => void,
-  signal?: AbortSignal,
   notify?: (notice: Notice) => void,
 ): Promise<Agent> {
-  return (await buildAgent(session, runtime, onEvent, onContextWindow, signal, notify)).agent;
+  return (await buildAgent(session, runtime, onEvent, onContextWindow, undefined, notify)).agent;
 }
 
 export async function createAgentContext(session: Session, runtime: Runtime, signal?: AbortSignal) {

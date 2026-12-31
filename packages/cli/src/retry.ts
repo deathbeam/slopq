@@ -129,17 +129,18 @@ export function readRetrySettings(
 }
 
 /**
- * Yields one attempt's events, holding events without output until real output arrives. `contextWindow`
- * and `signal` classify the terminal `done` or `error` event, which is passed to `onEnd`. Returning true
- * from `onEnd` drops the attempt: the held events are discarded and the terminal event is not yielded.
- * `responseStatus` supplies the status of the attempt's last HTTP response, when there was one.
- * Returns true only when the attempt was dropped.
+ * Yields one attempt's events, holding events without output until real output arrives. Returns true only
+ * when `onEnd` dropped the attempt.
  */
 export async function* attemptStream(
   stream: AsyncIterable<AssistantMessageEvent>,
+  /** Classifies the terminal event as overflow. */
   contextWindow: number,
+  /** Classifies the terminal event as aborted when it aborts. */
   signal: AbortSignal | undefined,
+  /** Returning true drops the attempt: held events are discarded and the terminal event is not yielded. */
   onEnd: (end: AttemptEnd) => boolean | Promise<boolean>,
+  /** Supplies the status of the attempt's last HTTP response, when there was one. */
   responseStatus?: () => number | undefined,
 ): AsyncGenerator<AssistantMessageEvent, boolean> {
   const pending: AssistantMessageEvent[] = [];
@@ -173,16 +174,18 @@ export async function* attemptStream(
 }
 
 /**
- * Streams a request with retries. Retries a retryable error up to `settings.maxRetries` times with
- * exponential backoff, stopping when an attempt produced output or was aborted. On a pre-output context
- * overflow it calls `onOverflow` with the error message; returning true drops the attempt and re-requests.
- * `request` receives options with `maxRetries: 0`. `settings` defaults to the `retry` settings. Each retry
- * of a retryable error prints one sanitized line to stderr.
+ * Streams a request with retries. Retries retryable errors up to `settings.maxRetries` times with
+ * exponential backoff, stopping when an attempt produced output or was aborted.
  */
 export function streamWithRetry(
   model: Model<Api>,
   options: SimpleStreamOptions | undefined,
+  /** Receives options with `maxRetries: 0`. */
   request: (options: SimpleStreamOptions) => AssistantMessageEventStream,
+  /**
+   * Called on a pre-output context overflow with the failed message; returning true drops the attempt
+   * and re-requests.
+   */
   onOverflow?: (message: AssistantMessage) => Promise<boolean>,
   settings: RetrySettings = readRetrySettings(),
 ) {
