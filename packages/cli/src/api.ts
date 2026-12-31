@@ -460,9 +460,15 @@ export async function rm(ids: string | readonly string[], parentId?: string): Pr
     const session = pending.shift();
     if (!session) {
       for (const item of locked.toReversed()) {
-        rmSync(join(stateDir(), 'by-cwd', cwdKey(item.cwd), item.id), { force: true });
+        rmSync(join(stateDir(), 'by-cwd', cwdKey(item.cwd), item.id), {
+          recursive: true,
+          force: true,
+        });
         if (item.parentId)
-          rmSync(join(sessionDir(item.parentId), 'workers', item.id), { force: true });
+          rmSync(join(sessionDir(item.parentId), 'workers', item.id), {
+            recursive: true,
+            force: true,
+          });
         rmSync(sessionDir(item.id), { recursive: true, force: true });
       }
       return;

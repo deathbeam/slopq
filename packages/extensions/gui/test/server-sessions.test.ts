@@ -271,8 +271,8 @@ test('idle refreshes skip slopq.ls while nothing changed', async (t) => {
   for (const session of [id, other]) utimesSync(h.path(session), old, old);
   const stream = await connected(t, h);
   try {
-    // The startup listing and the stream's first watch listing each read both status files.
-    await until(() => readFileSync(log, 'utf8').length >= 4);
+    // Startup, the listing before watching, and the first watch round each read both status files.
+    await until(() => readFileSync(log, 'utf8').length >= 6);
     const before = readFileSync(log, 'utf8').length;
     await new Promise((resolve) => setTimeout(resolve, 4500));
     assert.equal(readFileSync(log, 'utf8').length, before, 'idle refresh must not call slopq.ls');
