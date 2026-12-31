@@ -1,6 +1,6 @@
 {
   "name": "@slopq/bash",
-  "version": "0.0.6",
+  "version": "0.0.7",
   "description": "@slopq/cli extension that adds the bash tool, with truncation and image support",
   "keywords": [
     "slopq-package"
