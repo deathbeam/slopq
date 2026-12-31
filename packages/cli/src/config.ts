@@ -2,6 +2,8 @@ import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 
+import { MODEL_THINKING_LEVELS } from '@earendil-works/pi-ai/providers/model-schema';
+
 function xdg(variable: string, fallback: string) {
   const path = process.env[variable];
   return join(path && isAbsolute(path) ? path : join(homedir(), fallback), 'slopq');
@@ -59,4 +61,41 @@ export function readSettings(): Record<string, unknown> {
     throw new Error(`Invalid settings ${path}: expected an object`);
   }
   return parsed as Record<string, unknown>;
+}
+
+export function parseModel(value: unknown) {
+  if (typeof value !== 'string')
+    throw new Error(`Invalid model ${JSON.stringify(value)}, expected provider/model`);
+  const slash = value.indexOf('/');
+  const colon = value.lastIndexOf(':');
+  const candidate = value.slice(colon + 1);
+  const level = MODEL_THINKING_LEVELS.find((level) => level === candidate);
+  const hasThinking = colon > slash && level !== undefined;
+  const model = hasThinking ? value.slice(0, colon) : value;
+  if (!/^[\w.-]+\/[^\s/][^\s]*$/.test(model)) {
+    throw new Error(`Invalid model ${JSON.stringify(value)}, expected provider/model`);
+  }
+  return { model, thinking: hasThinking ? level : undefined };
+}
+
+/** The `models` setting: agent name to `provider/model[:thinking]`. */
+export function readModelsSetting(
+  settings: Record<string, unknown> = readSettings(),
+): Record<string, string> {
+  const result: Record<string, string> = Object.create(null);
+  const models = settings.models;
+  if (models === undefined) return result;
+  if (!models || typeof models !== 'object' || Array.isArray(models))
+    throw new Error('Invalid models setting: expected an object');
+  for (const [agent, value] of Object.entries(models)) {
+    try {
+      parseModel(value);
+    } catch {
+      throw new Error(
+        `Invalid models setting for ${JSON.stringify(agent)}: expected provider/model[:thinking]`,
+      );
+    }
+    result[agent] = value as string;
+  }
+  return result;
 }

@@ -152,7 +152,7 @@ test('composes instructions for agents without tools and avoids leading blank li
   const project = join(env.HOME, 'project');
   writeAgents(project, 'Project rules');
   writeSampleAgent(agentDir);
-  writeFileSync(join(agentDir, 'empty.md'), '---\n---\n');
+  writeFileSync(join(agentDir, 'empty.md'), '---\ntools: []\n---\n');
   const sample = await sessionConfig({ model: 'faux/faux-1', agent: 'sample', cwd: project });
   assert.deepEqual(sample.tools, []);
   assert.ok(sample.systemPrompt.startsWith(`${samplePrompt}\n\n<environment>`));

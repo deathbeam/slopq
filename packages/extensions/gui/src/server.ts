@@ -650,17 +650,17 @@ export async function runGui(options: GuiOptions): Promise<void> {
         res.off('close', abort);
       }
     }),
-    '/api/agents': get((url) => {
+    '/api/agents': get(async (url) => {
       const cwdParam = url.searchParams.get('cwd') ?? cwd;
       if (cwdParam.length > 4096) throw statusError(400, 'cwd is too long');
       try {
-        return slopq
-          .agents({ cwd: resolvedFolder(cwdParam) })
-          .map(({ id, description, model }) => ({
+        return (await slopq.agents({ cwd: resolvedFolder(cwdParam) })).map(
+          ({ id, description, model }) => ({
             id,
             description,
             ...(model === undefined ? {} : { model }),
-          }));
+          }),
+        );
       } catch (error) {
         operationError(error);
       }

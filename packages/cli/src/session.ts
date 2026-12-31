@@ -21,9 +21,8 @@ import type {
   Usage,
   UserMessage,
 } from '@earendil-works/pi-ai';
-import { MODEL_THINKING_LEVELS } from '@earendil-works/pi-ai/providers/model-schema';
 
-import { isMissing, requireDirectory, stateDir } from './config.ts';
+import { isMissing, parseModel, readModelsSetting, requireDirectory, stateDir } from './config.ts';
 import { withDirLock } from './lock.ts';
 import { readAgent } from './project.ts';
 
@@ -303,21 +302,6 @@ export function unknownSession(id: string) {
   return Object.assign(new Error(`Unknown session: ${id}`), { code: 'ENOENT' });
 }
 
-export function parseModel(value: unknown) {
-  if (typeof value !== 'string')
-    throw new Error(`Invalid model ${JSON.stringify(value)}, expected provider/model`);
-  const slash = value.indexOf('/');
-  const colon = value.lastIndexOf(':');
-  const candidate = value.slice(colon + 1);
-  const level = MODEL_THINKING_LEVELS.find((level) => level === candidate);
-  const hasThinking = colon > slash && level !== undefined;
-  const model = hasThinking ? value.slice(0, colon) : value;
-  if (!/^[\w.-]+\/[^\s/][^\s]*$/.test(model)) {
-    throw new Error(`Invalid model ${JSON.stringify(value)}, expected provider/model`);
-  }
-  return { model, thinking: hasThinking ? level : undefined };
-}
-
 export async function sessionConfig(
   options: SessionOptions = {},
   parent?: SessionConfig,
@@ -328,20 +312,20 @@ export async function sessionConfig(
   const cwd = requireDirectory(requestedCwd);
   const parsed = readAgent(agent, cwd);
   const { model: agentModel, cacheRetention, systemPrompt } = parsed;
-  const reference = options.model === undefined ? agentModel : options.model;
-  const model = reference === undefined ? parent?.model : reference;
-  if (model === undefined)
-    throw new Error('Select a model with --model provider/model or configure the agent');
-  parseModel(model);
-  const { composeSystemPrompt, getRuntime } = await import('./extensions.ts');
+  const models = readModelsSetting();
+  const reference = options.model ?? models[agent] ?? agentModel ?? parent?.model ?? models.default;
+  if (reference === undefined)
+    throw new Error('Select a model with --model provider/model or configure the models setting');
+  parseModel(reference);
+  const { composeSystemPrompt, getRuntime, resolveAgent } = await import('./extensions.ts');
   runtime ??= await getRuntime();
-  const tools = [...parsed.agent.tools];
+  const resolved = resolveAgent(parsed.agent, runtime);
   return {
     agent,
-    model,
+    model: reference,
     ...(cacheRetention === undefined ? {} : { cacheRetention }),
-    tools,
-    systemPrompt: await composeSystemPrompt(parsed.agent, systemPrompt, cwd, parentId, runtime),
+    tools: [...resolved.tools],
+    systemPrompt: await composeSystemPrompt(resolved, systemPrompt, cwd, parentId, runtime),
     cwd,
   };
 }

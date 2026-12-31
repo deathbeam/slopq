@@ -34,7 +34,7 @@ import type { LoginOptions } from './auth.ts';
 import { isMissing } from './config.ts';
 import { createRegistry } from './models.ts';
 import { packageDirs } from './packages.ts';
-import type { AgentInfo } from './project.ts';
+import type { AgentDefinition, AgentInfo } from './project.ts';
 import type { Session } from './session.ts';
 
 const registration = new AsyncLocalStorage<{ active: boolean }>();
@@ -337,6 +337,10 @@ export function getRuntime(onError?: (error: Error) => void): Promise<Runtime> {
       });
   }
   return cached;
+}
+
+export function resolveAgent(agent: AgentDefinition, runtime: Runtime): AgentInfo {
+  return { ...agent, tools: agent.tools ?? [...runtime.tools.keys()] };
 }
 
 export async function composeSystemPrompt(

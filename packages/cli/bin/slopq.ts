@@ -386,12 +386,20 @@ async function main() {
     })
     .exitOverride();
   program.addHelpText('after', () => {
+    const environment = [
+      ['SLOPQ_SESSION', "current session ID in an agent's bash"],
+      ['SLOPQ_AGENT', "agent name in an agent's bash"],
+    ] as const;
     const examples = program.commands.flatMap((command) => getExamples(command) ?? []);
-    if (!examples.length) return '';
-    const width = Math.max(...examples.map(([command]) => command.length));
-    return `\nExamples:\n${examples
-      .map(([command, description]) => `  ${command.padEnd(width)}  ${description}`)
-      .join('\n')}`;
+    function format(rows: readonly (readonly [string, string])[]) {
+      const width = Math.max(...rows.map(([name]) => name.length));
+      return rows
+        .map(([name, description]) => `  ${name.padEnd(width)}  ${description}`)
+        .join('\n');
+    }
+    const environmentText = `\nEnvironment:\n${format(environment)}`;
+    if (!examples.length) return environmentText;
+    return `${environmentText}\n\nExamples:\n${format(examples)}`;
   });
 
   function builtin(name: string, registrar: CommandRegistrar) {
@@ -434,7 +442,7 @@ async function main() {
         withCompletion(
           new Option(
             '--parent <id>',
-            "create a worker of this parent; $SLOPQ_SESSION holds the current session ID in an agent's bash; inherits its model unless --model or the agent sets one",
+            'create a worker of this parent; inherits its model unless another is set',
           ),
           'any-session',
         ),
@@ -565,9 +573,7 @@ async function main() {
     command
       .helpGroup('Sessions:')
       .summary('Edit a session')
-      .description(
-        'Edit session settings. Switching the agent rebuilds the tools and system prompt. It also changes what the bash sandbox allows through SLOPQ_AGENT.',
-      )
+      .description('Edit the title, model or agent of a session')
       .addOption(new Option('--title <title>', 'set the session title'))
       .addOption(modelOption())
       .addOption(agentOption())
@@ -607,8 +613,11 @@ async function main() {
       .helpGroup('Agents and models:')
       .description('List agents')
       .addOption(cwdOption(context))
-      .action(({ cwd = context.cwd }) => {
-        const rows = context.slopq.agents({ cwd }).map(({ id, path }) => [id, displayPath(path)]);
+      .action(async ({ cwd = context.cwd }) => {
+        const rows = (await context.slopq.agents({ cwd })).map(({ id, path }) => [
+          id,
+          displayPath(path),
+        ]);
         for (const row of table(['agent', 'path'], rows)) context.print(row);
       });
   });

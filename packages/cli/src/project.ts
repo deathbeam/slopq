@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { CACHE_RETENTIONS } from '@earendil-works/pi-ai/providers/model-schema';
 import { parse } from 'yaml';
 
+import { readModelsSetting } from './config.ts';
 import { packageDirs } from './packages.ts';
 
 export interface AgentInfo {
@@ -15,6 +16,8 @@ export interface AgentInfo {
   readonly tools: readonly string[];
   readonly path: string;
 }
+
+export type AgentDefinition = Omit<AgentInfo, 'tools'> & { readonly tools?: readonly string[] };
 
 interface WalkOptions {
   /** A matching regular file below the root makes its directory a leaf. Defaults to false. */
@@ -42,10 +45,6 @@ function localAgentDirs(cwd: string, subdir: string): string[] {
   ];
 }
 
-function packageAgentDirs(): string[] {
-  return packageDirs('agents').map(({ dir }) => dir);
-}
-
 function bundledAgentsDir() {
   return fileURLToPath(new URL('../agents/', import.meta.url));
 }
@@ -55,45 +54,51 @@ function agentSourceDirs(cwd: string): string[] {
 }
 
 function readAgentFile(agent: string, path: string) {
-  const stat = statSync(path);
-  if (!stat.isFile()) throw new Error(`Agent is not a file: ${agent}`);
-  const { frontmatter, body } = readMarkdown(path);
-  if (!frontmatter)
+  try {
+    const stat = statSync(path);
+    if (!stat.isFile()) throw new Error(`Agent is not a file: ${agent}`);
+    const { frontmatter, body } = readMarkdown(path);
+    if (!frontmatter)
+      return {
+        agent: { id: agent, description: undefined, tools: undefined, path },
+        model: undefined,
+        cacheRetention: undefined,
+        systemPrompt: body.trim(),
+      };
+    const { name, description, model, cacheRetention, tools } = frontmatter;
+    const retention = CACHE_RETENTIONS.find((value) => value === cacheRetention);
+    if (model !== undefined && typeof model !== 'string')
+      throw new Error(`Invalid model ${JSON.stringify(model)}, expected provider/model`);
+    if (name !== undefined && name !== agent) throw new Error('Agent name must match its filename');
+    if (description !== undefined && (typeof description !== 'string' || !description.trim()))
+      throw new Error('Agent description must be nonempty text');
+    if (cacheRetention !== undefined && retention === undefined)
+      throw new Error('Agent cacheRetention must be none, short or long');
+    if (
+      tools !== undefined &&
+      (!Array.isArray(tools) ||
+        !tools.every(
+          (name: unknown): name is string => typeof name === 'string' && /^[\w-]+$/.test(name),
+        ) ||
+        new Set(tools).size !== tools.length)
+    ) {
+      throw new Error('Agent tools must be a list of unique names (letters, digits, _ or -)');
+    }
     return {
-      agent: { id: agent, description: undefined, tools: [], path },
-      model: undefined,
-      cacheRetention: undefined,
+      agent: {
+        id: agent,
+        description: description?.trim(),
+        tools: tools as string[] | undefined,
+        path,
+      },
+      model,
+      cacheRetention: retention,
       systemPrompt: body.trim(),
     };
-  const { name, description, model, cacheRetention, tools = [] } = frontmatter;
-  const retention = CACHE_RETENTIONS.find((value) => value === cacheRetention);
-  if (model !== undefined && typeof model !== 'string')
-    throw new Error(`Invalid model ${JSON.stringify(model)}, expected provider/model`);
-  if (name !== undefined && name !== agent) throw new Error('Agent name must match its filename');
-  if (description !== undefined && (typeof description !== 'string' || !description.trim()))
-    throw new Error('Agent description must be nonempty text');
-  if (cacheRetention !== undefined && retention === undefined)
-    throw new Error('Agent cacheRetention must be none, short or long');
-  if (
-    !Array.isArray(tools) ||
-    !tools.every(
-      (name: unknown): name is string => typeof name === 'string' && /^[\w-]+$/.test(name),
-    ) ||
-    new Set(tools).size !== tools.length
-  ) {
-    throw new Error('Agent tools must be a list of unique names (letters, digits, _ or -)');
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`${path}: ${message}`, { cause: error });
   }
-  return {
-    agent: {
-      id: agent,
-      description: description?.trim(),
-      tools: tools as string[],
-      path,
-    },
-    model,
-    cacheRetention: retention,
-    systemPrompt: body.trim(),
-  };
 }
 
 function walkAgentFiles(dir: string, cache?: WalkCache): string[] {
@@ -115,44 +120,32 @@ function mergeAgentLayers(agent: string, layers: AgentLayer[]) {
   const nearest = layers[0];
   if (!nearest) throw new Error(`Unknown agent: ${agent}`);
   const model = layers.find((layer) => layer.model !== undefined)?.model;
+  const toolLayers = layers.flatMap((layer) =>
+    layer.agent.tools === undefined ? [] : [layer.agent.tools],
+  );
   return {
     agent: {
       id: agent,
       description: layers.find((layer) => layer.agent.description !== undefined)?.agent.description,
-      ...(typeof model === 'string' ? { model } : {}),
-      tools: [...new Set(layers.toReversed().flatMap((layer) => layer.agent.tools))],
+      ...(model === undefined ? {} : { model }),
+      tools: toolLayers.length
+        ? [...new Set(toolLayers.toReversed().flatMap((names) => names))]
+        : undefined,
       path: nearest.agent.path,
     },
     model,
     cacheRetention: layers.find((layer) => layer.cacheRetention !== undefined)?.cacheRetention,
-    systemPrompt: layers.at(-1)!.systemPrompt,
+    systemPrompt: layers.find((layer) => layer.systemPrompt)?.systemPrompt ?? '',
   };
 }
 
 function readAgentLayers(agent: string, cwd: string, cache?: WalkCache) {
   const layers: AgentLayer[] = [];
-  for (const dir of localAgentDirs(cwd, 'agents')) {
+  for (const dir of agentSourceDirs(cwd)) {
     const path = agentFileInDir(agent, dir, cache);
-    if (!path) continue;
-    const layer = readAgentFile(agent, path);
-    layers.push(layer);
-    if (layer.systemPrompt) return mergeAgentLayers(agent, layers);
+    if (path) layers.push(readAgentFile(agent, path));
   }
-  const overlays: AgentLayer[] = [];
-  let body: AgentLayer | undefined;
-  for (const dir of packageAgentDirs()) {
-    const path = agentFileInDir(agent, dir, cache);
-    if (!path) continue;
-    const layer = readAgentFile(agent, path);
-    if (layer.systemPrompt) body ??= layer;
-    else overlays.push(layer);
-  }
-  if (!body) {
-    const bundled = agentFileInDir(agent, bundledAgentsDir(), cache);
-    if (bundled) body = readAgentFile(agent, bundled);
-    else if (!layers.length) throw new Error(`Unknown agent: ${agent}`);
-  }
-  return mergeAgentLayers(agent, body ? [...layers, ...overlays, body] : [...layers, ...overlays]);
+  return mergeAgentLayers(agent, layers);
 }
 
 /** Directories from the Git root down to `cwd`, or only `cwd` outside a Git worktree. */
@@ -244,20 +237,16 @@ export function readMarkdown(path: string): {
 }
 
 /**
- * Reads the effective agent `agent` for `cwd`. Project and home files layer nearest first: a file with a
- * body replaces everything below it, while a blank-body file adds its `tools` to lower tools and overrides
- * `description`, `model` and `cacheRetention` when set. Installed package files form one layer: every
- * package blank-body overlay applies above the first package body in package order, or above the bundled
- * agent when no package has a body. Package order breaks conflicts, and overlays beat package bodies.
- * Package-only overlays with no body are unknown. `agent.path` is the nearest contributing file.
+ * Same-name files merge: `tools` lists add up, and other fields come from the nearest file that sets them.
  */
 export function readAgent(agent: string, cwd: string) {
   if (typeof agent !== 'string' || !/^[\w-]+$/.test(agent)) throw new Error('Invalid agent name');
   return readAgentLayers(agent, cwd);
 }
 
-/** Lists the effective agents for `cwd` using `readAgent`'s selection, skipping invalid ones. */
-export function listAgents(cwd: string): AgentInfo[] {
+/** Lists the effective agents for `cwd` using `readAgent`'s merge, skipping invalid ones. */
+export function listAgents(cwd: string): AgentDefinition[] {
+  const models = readModelsSetting();
   const cache: WalkCache = new Map();
   const ids = new Set<string>();
   for (const dir of agentSourceDirs(cwd)) {
@@ -268,7 +257,9 @@ export function listAgents(cwd: string): AgentInfo[] {
   }
   return [...ids].sort().flatMap((id) => {
     try {
-      return [readAgentLayers(id, cwd, cache).agent];
+      const { agent } = readAgentLayers(id, cwd, cache);
+      const model = models[id] ?? agent.model ?? models.default;
+      return [model === undefined ? agent : { ...agent, model }];
     } catch {
       return [];
     }

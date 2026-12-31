@@ -1,7 +1,6 @@
 ---
 name: orchestrator
 description: Plan work and delegate self-contained tasks to available agents.
-model: combo/strong:high
 cacheRetention: long
 tools:
   - bash

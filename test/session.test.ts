@@ -226,7 +226,7 @@ test('agent cache retention validates, persists and stays with its own agent', a
 test('--cwd selects local agents and child sessions inherit the parent cwd but default to default agent', async (t) => {
   const { env, cli, ok, json } = localHome(t);
   const { nested } = gitProject(env.HOME);
-  writeAgent(nested, 'local-agent', 'Local prompt');
+  writeAgent(nested, 'local-agent', '---\ntools: []\n---\nLocal prompt');
   assert.match(
     cli(['new', '--agent', 'local-agent', '--model', 'faux/faux-1']).stderr,
     /Unknown agent: local-agent/,

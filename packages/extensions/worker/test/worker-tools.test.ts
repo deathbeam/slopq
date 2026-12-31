@@ -15,6 +15,7 @@ import {
 import { freshAgent } from '../../../../test/support/agent.ts';
 import { faux } from '../../../../test/support/faux.ts';
 import { localHome, until, withEnv, writeAgent } from '../../../../test/support/home.ts';
+import { installExtensionPackages } from '../../../../test/support/packages.ts';
 import {
   call,
   directTools,
@@ -49,7 +50,8 @@ async function workerTools(t: TestContext, settings: unknown) {
 }
 
 test('worker uses a static description and accepts described or worker targets unless self', async (t) => {
-  const { env } = localHome(t);
+  const { env } = localHome(t, { packages: false });
+  installExtensionPackages(env, ['worker']);
   writeAgent(
     env.HOME,
     'reviewer',

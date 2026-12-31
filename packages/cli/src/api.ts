@@ -563,12 +563,23 @@ export function createSlopq(session?: SessionConfig | Session) {
     },
     /** Reads a session's metadata, enforcing the client's parent scope. */
     session: (id: string): Session => loadSession(id, persistentParent()?.id),
-    agents: (options: InventoryOptions = {}): AgentInfo[] => listAgents(resolveCwd(options)),
+    async agents(options: InventoryOptions = {}): Promise<AgentInfo[]> {
+      const { resolveAgent } = await import('./extensions.ts');
+      const runtime = await loadRuntime();
+      return listAgents(resolveCwd(options)).map((agent) => resolveAgent(agent, runtime));
+    },
     async prompt({ agent = 'default', cwd }: PromptOptions = {}): Promise<string> {
       const directory = resolveCwd({ cwd });
       const parsed = readAgent(agent, directory);
-      const { composeSystemPrompt } = await import('./extensions.ts');
-      return composeSystemPrompt(parsed.agent, parsed.systemPrompt, directory);
+      const { composeSystemPrompt, resolveAgent } = await import('./extensions.ts');
+      const runtime = await loadRuntime();
+      return composeSystemPrompt(
+        resolveAgent(parsed.agent, runtime),
+        parsed.systemPrompt,
+        directory,
+        undefined,
+        runtime,
+      );
     },
     async send(
       id: string,

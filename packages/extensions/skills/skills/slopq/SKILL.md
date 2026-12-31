@@ -39,7 +39,7 @@ Recall when the user refers to earlier work, when you need the reason behind a p
    slopq run --agent explorer 'Answer only from the piped transcript and quote the messages you rely on: why was the daemon rejected?' < "/tmp/$id.txt"
    ```
 
-   The bundled `explorer` defaults to `combo/cheap`; if the model is unknown, pass `--model` with one from `slopq models`. If `slopq run` fails, narrow the file with `grep` and read that part yourself.
+   If no model is configured, pass `--model` with one from `slopq models`. If `slopq run` fails, narrow the file with `grep` and read that part yourself.
 
 Recall is done when a quoted message supports the answer. A transcript shows what was true then, so check the current files before you act on it.
 
@@ -73,10 +73,10 @@ Pick the first that does the job:
 
 1. **Instructions that always apply:** `AGENTS.md`, read only when `@slopq/instructions` is installed.
 2. **A process or reference needed only sometimes:** a skill, `.agents/skills/<name>/SKILL.md`.
-3. **A role with its own prompt, model or tools:** an agent, `.agents/agents/<name>.md`. A file named after an existing agent with a blank body keeps that agent's prompt and adds to its tools.
+3. **A role with its own prompt, model or tools:** an agent, `.agents/agents/<name>.md`. A file named after an existing agent merges with it: `tools` add up, other fields override.
 4. **A tool, command, provider, hook or system prompt section:** an extension package. Follow "extend" in the README, and copy the installed package closest to what you need.
 
-The first three work in a project or in `~/.agents`, and packages can ship skills and agents too. Extensions load only from installed packages, never from `.agents`. An agent gets a new tool only when its `tools` list names it.
+The first three work in a project or in `~/.agents`, and packages can ship skills and agents too. Extensions load only from installed packages, never from `.agents`. An agent gets a new tool when its `tools` list names it, or when it has no `tools` list.
 
 Try an extension in a scratch config, which starts without the user's settings and packages:
 

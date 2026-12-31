@@ -44,7 +44,7 @@ export {
 export type { CommandCompletion, CompletionSuggestion, Commands } from './completion.ts';
 export { createCommands } from './completion.ts';
 
-export { isMissing, readSettings, requireDirectory, resolvePath } from './config.ts';
+export { isMissing, parseModel, readSettings, requireDirectory, resolvePath } from './config.ts';
 
 export type {
   BeforeModelCallContext,
@@ -93,7 +93,7 @@ export type {
   TranscriptUpdate,
 } from './session.ts';
 
-export { parseModel, sessionData } from './session.ts';
+export { sessionData } from './session.ts';
 
 export { displayPath, oneLine, sanitizeText, sessionSubject, table } from './text.ts';
 export { formatTokens, shortenText } from './transcript.ts';

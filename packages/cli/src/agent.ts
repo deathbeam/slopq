@@ -18,7 +18,7 @@ import {
 } from '@earendil-works/pi-ai';
 
 import { createSlopq, type ExtensionContext } from './api.ts';
-import { readSettings } from './config.ts';
+import { parseModel, readSettings } from './config.ts';
 import {
   bindTools,
   checkRuntime,
@@ -32,7 +32,6 @@ import {
   clearSessionData,
   modelText,
   type Notice,
-  parseModel,
   type Sender,
   type Session,
   type SessionConfig,
@@ -76,7 +75,7 @@ async function buildAgent(
 ) {
   checkRuntime(session, runtime);
   if (!session.model)
-    throw new Error('Select a model with --model provider/model or configure the agent');
+    throw new Error('Select a model with --model provider/model or configure the models setting');
   const { model: reference, thinking = 'off' } = parseModel(session.model);
   const retry = readRetrySettings(readSettings()); // Fail before the runner commits input.
   const { registry, hooks } = runtime;

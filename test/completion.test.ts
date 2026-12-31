@@ -64,7 +64,7 @@ function fixture(
     ls: async function* () {
       yield* options.sessions ?? [];
     },
-    agents: () =>
+    agents: async () =>
       (options.agents ?? []).map((agent) => ({
         id: agent.id,
         description: agent.description,

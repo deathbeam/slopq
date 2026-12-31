@@ -47,9 +47,7 @@ extensions load only from installed packages and run with your full user permiss
 - `~/.config/slopq/settings.json` - configuration
 - `~/.config/slopq/packages` - installed extension packages
 - `~/.local/state/slopq` - sessions, images and saved credentials
-- `AGENTS.md`, `.agents/agents` and `.agents/skills` - read from the Git root down to cwd, or only cwd outside Git, plus `~/.agents`
-
-skills are `<name>/SKILL.md`. `AGENTS.md` needs `@slopq/instructions`, and skills need `@slopq/skills`. installed packages can add more agents and skills. `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME` are respected.
+- `AGENTS.md`, `.agents/agents` and `.agents/skills` - read from git root down to cwd, plus `~/.agents`
 
 ```json
 {
@@ -60,24 +58,28 @@ skills are `<name>/SKILL.md`. `AGENTS.md` needs `@slopq/instructions`, and skill
       "strong": ["openai/gpt-6.3-astra"]
     }
   },
-  "compaction": { "model": "combo/cheap:high" }
+  "models": {
+    "default": "combo/cheap:high",
+    "orchestrator": "combo/strong:high",
+    "worker": "combo/cheap:high",
+    "explorer": "combo/cheap:low",
+    "researcher": "combo/cheap:high",
+    "reviewer": "combo/balanced:max"
+  },
+  "compaction": { "model": "combo/cheap:high" },
+  "title": { "model": "combo/cheap:off" }
 }
 ```
 
 save that as `~/.config/slopq/settings.json` and run `slopq login openai` to sign in with ChatGPT.
 
-models use `provider/model[:thinking]`. the thinking level is `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`, and no suffix means `off`. combo models use `combo/<name>[:thinking]`.
+models use `provider/model[:thinking]`. the thinking level is `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`, and no suffix means `off`.
+
+`models` sets the model per agent, and `models.default` is the fallback. `--model` overrides it. an agent without an entry uses the model in its file, then its parent session's model. shipped agents set no model.
 
 `slopq providers` lists providers and auth status. `slopq login <provider>` uses OAuth when the provider supports it. `slopq login <provider> --api-key` stores an API key instead.
 
-bundled agents (list them with `slopq agents`):
-
-- `default` - helpful assistant, with no model set
-- `explorer` - read-only codebase search
-- `reviewer` - independent review of a diff, plan or finished change
-- `worker` - coding tasks
-
-`@slopq/worker` adds `orchestrator` for planning work and delegating to workers. `@slopq/web` adds `researcher` for web research with cited sources. all bundled agents except `default` use `combo/cheap`, `combo/balanced` or `combo/strong`. [packages/cli/agents](https://github.com/deathbeam/slopq/tree/main/packages/cli/agents) has the CLI agent prompts and models. the `orchestrator` and `researcher` prompts and models are in the `agents/` directory of their package.
+`slopq agents` lists your agents. the CLI only has `default`, a plain assistant with no tools, and packages add the rest.
 
 ## use
 
@@ -131,7 +133,7 @@ console.log(await slopq.last(id));
 
 ## packages
 
-the CLI includes the agent runtime, built-in model providers and bundled agents. these packages add the rest. `slopq install <package>` adds a package to `~/.config/slopq/packages`, and `slopq uninstall <package>` removes it.
+the CLI includes the agent runtime, built-in model providers and the bundled `default` agent. these packages add the rest. `slopq install <package>` adds a package to `~/.config/slopq/packages`, and `slopq uninstall <package>` removes it.
 
 - `@slopq/anthropic` - Claude Code OAuth billing headers and model version handling for the built-in `anthropic` provider
 - `@slopq/bash` - `bash` tool with truncation and image support
@@ -149,7 +151,7 @@ the CLI includes the agent runtime, built-in model providers and bundled agents.
 - `@slopq/tui` - `attach` command and terminal UI for viewing and steering a session
 - `@slopq/usage` - `usage` command for per-model tokens and cost, and cache miss notices
 - `@slopq/web` - `web_search` and `web_fetch` tools, and the `researcher` agent
-- `@slopq/worker` - `worker`, `worker_list`, `worker_cancel`, `worker_apply` and `worker_discard` tools, the `orchestrator` agent, and the available-agents section in the system prompt
+- `@slopq/worker` - `worker`, `worker_list`, `worker_cancel`, `worker_apply` and `worker_discard` tools, the `orchestrator`, `worker`, `explorer` and `reviewer` agents, and the available-agents section in the system prompt
 
 ## recipes
 
@@ -206,9 +208,10 @@ done
 
 ## extend
 
-- agents are markdown files with a prompt and a `tools` list, as in [agents](https://github.com/deathbeam/slopq/tree/main/packages/cli/agents)
+- agents are markdown files with a prompt and optional `tools`, `model` and `cacheRetention`, as in [agents](https://github.com/deathbeam/slopq/tree/main/packages/extensions/worker/agents)
+- agent files with the same name merge: `tools` lists add up, and other fields come from the nearest file that sets them. to give an agent fewer tools, use a new name
 - extension packages need an `extensions/` directory. `agents/` and `skills/` are optional, as in [extension packages](https://github.com/deathbeam/slopq/tree/main/packages/extensions)
-- to use a new tool, add it to an agent's `tools` list
+- to use a new tool, add it to an agent's `tools` list, or omit `tools` so the agent gets every installed tool
 
 to write your own extension, make a folder with a `package.json` that sets `"type": "module"` and an `extensions/<name>.ts` file that default-exports a registration function:
 
@@ -227,7 +230,7 @@ export default function register(api) {
 }
 ```
 
-install it with `slopq install ./my-extension`, then add `hello` to the bundled `worker` agent by creating `.agents/agents/worker.md` in your project with a blank body:
+install it with `slopq install ./my-extension`, then add `hello` to the `worker` agent by creating `.agents/agents/worker.md` in your project:
 
 ```md
 ---

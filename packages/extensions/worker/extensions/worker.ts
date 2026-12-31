@@ -291,7 +291,7 @@ export default function register(api: ExtensionAPI) {
   api.on('buildSystemPrompt', async ({ agent, cwd, parentId }) => {
     const update: Record<string, string> = {};
     if (agent.tools.includes('worker')) {
-      const text = describeAgents(agent.id, slopq.agents({ cwd }));
+      const text = describeAgents(agent.id, await slopq.agents({ cwd }));
       if (text) update.agents = text;
     }
     if (parentId) {
@@ -349,7 +349,7 @@ export default function register(api: ExtensionAPI) {
       }
       const cwd = requestedCwd === undefined ? ctx.cwd : resolve(ctx.cwd, requestedCwd);
       const target = agent || 'worker';
-      const candidate = ctx.slopq.agents({ cwd }).find((entry) => entry.id === target);
+      const candidate = (await ctx.slopq.agents({ cwd })).find((entry) => entry.id === target);
       if (
         !candidate ||
         candidate.id === ctx.session.agent ||

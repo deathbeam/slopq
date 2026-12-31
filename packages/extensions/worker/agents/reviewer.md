@@ -1,7 +1,6 @@
 ---
 name: reviewer
 description: Independent review of a diff, plan, or finished change before claiming non-trivial work is done.
-model: combo/balanced:max
 tools: [bash]
 ---
 

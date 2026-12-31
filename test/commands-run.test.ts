@@ -252,12 +252,13 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
   const help = helpText(['--help']);
   const extensionsAt = help.indexOf('\n\nExtensions:\n');
   const commandsAt = help.indexOf('\n\nCommands:\n');
+  const environmentAt = help.indexOf('\n\nEnvironment:\n');
   const examplesAt = help.indexOf('\n\nExamples:\n');
   assert.ok(extensionsAt > 0 && commandsAt > extensionsAt, help);
-  assert.ok(examplesAt > commandsAt, help);
+  assert.ok(environmentAt > commandsAt && examplesAt > environmentAt, help);
   const builtins = help.slice(0, extensionsAt);
   const extensions = help.slice(extensionsAt, commandsAt);
-  const commandsHelp = help.slice(commandsAt, examplesAt);
+  const commandsHelp = help.slice(commandsAt, environmentAt);
   const sessionsAt = builtins.indexOf('\nSessions:\n');
   const agentsAt = builtins.indexOf('\nAgents and models:\n');
   const packagesAt = builtins.indexOf('\nPackages:\n');

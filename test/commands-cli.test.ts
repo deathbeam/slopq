@@ -58,7 +58,7 @@ test('CLI and API reject missing models even with old selection env vars and wri
   const { env, fail } = localHome(t);
   env.SLOPQ_MODEL = 'faux/faux-1';
   env.SLOPQ_THINKING = 'high';
-  const guidance = /Select a model with --model provider\/model or configure the agent/;
+  const guidance = /Select a model with --model provider\/model or configure the models setting/;
   for (const args of [['new'], ['run', 'hello']]) {
     assert.match(fail(args), guidance);
   }

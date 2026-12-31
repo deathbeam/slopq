@@ -152,6 +152,34 @@ for (const [field, value, pattern] of [
   });
 }
 
+test('buildSystemPrompt receives every installed tool when the agent omits tools', async (t) => {
+  const h = localHome(t);
+  const log = join(h.env.HOME, 'seen-tools.json');
+  h.env.TOOL_LOG = log;
+  writeAgent(h.env.HOME, 'all', '---\n---\nAll tools');
+  h.extension(
+    'tool-hook.mjs',
+    `import { writeFileSync } from 'node:fs';
+     export default api => {
+       api.registerTool({
+         name: 'probe_tool',
+         description: 'Probe',
+         parameters: { type: 'object', properties: {} },
+         async execute() { return { content: [] }; },
+       });
+       api.on('buildSystemPrompt', ({ agent }) => {
+         writeFileSync(process.env.TOOL_LOG, JSON.stringify(agent.tools));
+       });
+     };`,
+  );
+  h.ok(['prompt', '--agent', 'all', '--cwd', h.env.HOME]);
+  const { tools } = await freshRuntime();
+  assert.deepEqual(
+    (JSON.parse(readFileSync(log, 'utf8')) as string[]).sort(),
+    [...tools.keys()].sort(),
+  );
+});
+
 test('a thrown buildSystemPrompt handler fails creation without writes', async (t) => {
   const h = localHome(t);
   h.extension(

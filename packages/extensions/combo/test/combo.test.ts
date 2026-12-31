@@ -505,7 +505,7 @@ test('3. a real agent hook keeps member auth and headers isolated', async (t) =>
       });
     };`,
   );
-  writeAgent(h.env.HOME, 'empty', '---\n---\n');
+  writeAgent(h.env.HOME, 'empty', '---\ntools: []\n---\n');
   const agent = await freshAgent(
     await sessionConfig({ agent: 'empty', model: 'combo/cheap', cwd: h.env.HOME }),
   );

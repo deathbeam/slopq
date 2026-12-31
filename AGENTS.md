@@ -16,7 +16,7 @@ A change is done when `npm run check` and `npm test` both pass. Do not format or
 
 ## Where code goes
 
-- `packages/cli/src/` is the runtime: sessions, runner, agent loop, client. `packages/cli/agents/` holds the agent prompts bundled with the CLI. `slopq` bundles no extensions. Each extension package under `packages/extensions/<name>/` is `@slopq/<name>` and holds `extensions/<name>.ts`, plus optional `src/`, `agents/`, `skills/` and `test/`. Put new tools in an extension package.
+- `packages/cli/src/` is the runtime: sessions, runner, agent loop, client. `packages/cli/agents/` holds the bundled `default` agent. `slopq` bundles no extensions. Each extension package under `packages/extensions/<name>/` is `@slopq/<name>` and holds `extensions/<name>.ts`, plus optional `src/`, `agents/`, `skills/` and `test/`. Put new tools and role agents in an extension package.
 - If it changes how an agent works, start with a Markdown agent definition or an extension. A planner or orchestrator is an agent with instructions and tools, not a special kind of session.
 - Every operation works without a terminal first. `attach` is only a view over a session: if nobody ever runs it, a shell script or another agent must still be able to do the work and collect the result.
 - Give people, programs and agents the same operations. The CLI, `attach` and extension commands use the JavaScript client, and hosts give built-in and extension commands the same `CommandContext`.
@@ -25,7 +25,7 @@ A change is done when `npm run check` and `npm test` both pass. Do not format or
 - Sessions are addressed by ID, not by directory: a directory can hold several conversations and one task can span directories. `run` is for a one-off answer. Inbox, messages and events stay on disk, so a viewer can follow a session without owning the runner and an idle session needs no process.
 - Keep pipes useful. `send` and `run` read stdin, and external tools own their UI.
 - Extensions import from `@slopq/cli`, the public surface in `packages/cli/src/index.ts`. Export only what an extension needs, and prefer one function that does the whole job over several that callers must combine.
-- Agents get only the tools their frontmatter lists, so a new tool also needs adding to the agents that should have it.
+- Same-name agent files merge: `tools` lists add up, and other fields come from the nearest file that sets them. An agent without a `tools` list gets every installed tool, so shipped agents list theirs.
 - Core knows nothing about specific providers, compaction, skills, `AGENTS.md`, `<environment>` or the worker's available-agents section. Provider wire behavior lives in the provider packages under `packages/extensions/`; compaction lives in `packages/extensions/compaction/extensions/compaction.ts` and has no core hook; skills, instructions, environment and the worker's available-agents section live in their extension packages.
 - Extensions load only from installed packages, as the files in each package's `extensions/` directory. The extension name is the filename without its suffix, and installed packages share one name namespace; two packages providing the same name is an error.
 - Slopq never loads extensions from project or home `.agents/` directories. Agents can write to project `.agents/` from inside the sandbox, and extensions run outside it with the user's full permissions.
@@ -56,7 +56,7 @@ A change is done when `npm run check` and `npm test` both pass. Do not format or
 - `npm run build` runs `tsc` on an extension package's own `tsconfig.build.json`, emitting to `dist/extensions/<name>`.
 - Prefer deleting code, Node built-ins and installed dependencies over new abstractions or packages.
 - Publish every package from `dist/<name>/` with `publish.sh` in `.github/workflows/release.yml`; root `package.json` stays `private: true`, and each package has its own version.
-- Model inputs use `provider/model[:thinking]`; an omitted suffix means `off`.
+- Model inputs use `provider/model[:thinking]`; an omitted suffix means `off`. An agent's model comes from an explicit option, `models[<agent>]`, the agent file, the parent session, then `models.default`.
 - Code reads facts from structured fields, ids, codes and statuses, never by matching text written for people or for the model. If a field is missing, add it where the text is written. Accepted exceptions: errors from model providers and pi-ai that exist only as text, and the `[image N]` placeholder in the TUI input box.
 - Comment only a reason the code cannot show, in one line.
 

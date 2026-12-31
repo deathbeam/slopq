@@ -141,7 +141,7 @@ test('worker returns before completion; only the short worker result wakes the i
   assert.deepEqual(meta, {
     parentId: parent,
     agent: 'worker',
-    tools: ['bash', 'worker'],
+    tools: ['bash', 'plan_get', 'worker'],
     cwd: env.HOME,
     model: 'faux/faux-2:xhigh',
   });
@@ -315,7 +315,7 @@ test('worker tool defaults to the worker agent without a description and refuses
   await idle(parent);
   const child = firstText(messages(parent).at(-1));
   assert.equal(json(child, 'meta').agent, 'worker');
-  assert.deepEqual(json(child, 'meta').tools, ['worker', 'bash']);
+  assert.deepEqual(json(child, 'meta').tools, ['bash', 'plan_get', 'worker']);
   await until(() => existsSync(join(env.HOME, 'ready')));
   writeFileSync(join(env.HOME, 'release'), '');
   await idle(child);

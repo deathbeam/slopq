@@ -14,9 +14,9 @@ import {
   mergeCommands,
   tokenize,
 } from './commands.ts';
-import { resolvePath } from './config.ts';
+import { parseModel, resolvePath } from './config.ts';
 import type { CommandContext, RegisteredCommand } from './extensions.ts';
-import { parseModel, type SessionSummary } from './session.ts';
+import type { SessionSummary } from './session.ts';
 import { oneLine, sanitizeText, sessionSubject } from './text.ts';
 
 const completionCacheTtlMs = 3000;
@@ -49,7 +49,7 @@ export interface Commands {
 type CompletionCache = {
   time: number;
   sessionItems?: Promise<SessionSummary[]>;
-  agentItems?: CompletionSuggestion[];
+  agentItems?: Promise<CompletionSuggestion[]>;
   modelItems?: Promise<CompletionSuggestion[]>;
   functionItems: Map<Argument | Option, Map<string, Promise<CompletionSuggestion[]>>>;
 };
@@ -207,7 +207,11 @@ export function createCompleter(context: CommandContext, registry: Models) {
     const current = cache;
     return (current.agentItems ??= slopq
       .agents({ cwd })
-      .map((agent) => displayItem(agent.id, agent.description)));
+      .then((agents) => agents.map((agent) => displayItem(agent.id, agent.description)))
+      .catch((error) => {
+        current.agentItems = undefined;
+        throw error;
+      }));
   }
   function modelCompletionItems() {
     const current = cache;
