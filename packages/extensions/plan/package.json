@@ -1,6 +1,6 @@
 {
   "name": "@slopq/plan",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "description": "@slopq/cli extension that adds plan tools and the plans command for multi-task work",
   "keywords": [
     "slopq-package"
