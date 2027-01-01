@@ -1,29 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-const stored: Record<string, string> = { 'slopq-gui-token': 'stored-token' };
+import { stubBrowser } from './support.ts';
 
-const location = {
+const { stored } = stubBrowser({
   hash: '#token=bad-token&session=s1',
-  pathname: '/',
-  origin: 'http://127.0.0.1:1',
-};
-
-Object.assign(globalThis, {
-  location,
-  localStorage: {
-    getItem: (key: string) => stored[key] ?? null,
-    setItem: (key: string, value: string) => {
-      stored[key] = value;
-    },
-  },
-  history: { pushState: () => {}, replaceState: () => {} },
+  stored: { 'slopq-gui-token': 'stored-token' },
   fetch: async () =>
     new Response(JSON.stringify({ error: 'Unauthorized' }), {
       status: 401,
       headers: { 'Content-Type': 'application/json' },
     }),
 });
+
 const { reconnect, store, token } = await import('../../static/state.ts');
 
 test('a rejected launch token does not replace the stored token', async () => {

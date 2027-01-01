@@ -7,7 +7,13 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import type { SessionDetails, SessionListUpdate, SessionSummary, Slopq } from '@slopq/cli';
 
-import { openStream, request, startGui, writePrompt } from '../../../../test/support/gui.ts';
+import {
+  getGui,
+  openStream,
+  postGui,
+  startGui,
+  writePrompt,
+} from '../../../../test/support/gui.ts';
 import { holdRunnerLock, localHome, until, writeAgent } from '../../../../test/support/home.ts';
 import { sessionDir, writeJsonAtomic } from '../../../cli/src/session.ts';
 import { runGui } from '../src/server.ts';
@@ -154,9 +160,7 @@ test('session stream refreshes on reconnect after no clients are connected', asy
     await until(() =>
       replay.messages.some((message) => rowsFrom(message).some((row) => row.id === second)),
     );
-    const config = await request(gui.port, '/api/config', {
-      headers: { 'x-slopq-token': gui.token },
-    });
+    const config = await getGui(gui, '/api/config');
     assert.equal(config.status, 200);
   } finally {
     replay.close();
@@ -384,15 +388,7 @@ test('a second tab sees a session created through /api/new', async (t) => {
   const two = await openStream(gui.port, `/api/sessions/stream?token=${gui.token}`);
   try {
     await until(() => one.messages.length >= 1 && two.messages.length >= 1);
-    const response = await request(gui.port, '/api/new', {
-      method: 'POST',
-      headers: {
-        'x-slopq-token': gui.token,
-        origin: gui.origin,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({ cwd: h.env.HOME, agent: 'fresh' }),
-    });
+    const response = await postGui(gui, '/api/new', { cwd: h.env.HOME, agent: 'fresh' });
     assert.equal(response.status, 200);
     const { id } = JSON.parse(response.body) as { id: string };
     await until(
@@ -505,18 +501,6 @@ async function startFakeGui(
   };
 }
 
-function postRound(gui: Awaited<ReturnType<typeof startFakeGui>>, path: string, body: unknown) {
-  return request(gui.port, path, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      'x-slopq-token': gui.token,
-      origin: gui.origin,
-    },
-    body: JSON.stringify(body),
-  });
-}
-
 test('session stream keeps a session added while a round checks extras', async (t) => {
   const h = localHome(t);
   const baseId = randomUUID();
@@ -566,7 +550,7 @@ test('session stream keeps a session added while a round checks extras', async (
       extraBlocked,
       sleep(2000).then(() => assert.fail('extra existence check did not start')),
     ]);
-    const pending = postRound(gui, '/api/new', { cwd: h.env.HOME, agent: 'default' });
+    const pending = postGui(gui, '/api/new', { cwd: h.env.HOME, agent: 'default' });
     await Promise.race([
       newGetStarted,
       sleep(2000).then(() => assert.fail('new addExtra get did not start')),
@@ -625,7 +609,7 @@ test('session stream keeps a real row delivered while addExtra awaits get', asyn
   const stream = await openStream(gui.port, `/api/sessions/stream?token=${gui.token}`);
   try {
     await until(() => stream.messages.length >= 1);
-    const pending = postRound(gui, '/api/new', { cwd: h.env.HOME, agent: 'default' });
+    const pending = postGui(gui, '/api/new', { cwd: h.env.HOME, agent: 'default' });
     await Promise.race([
       getStarted,
       sleep(2000).then(() => assert.fail('addExtra did not start get')),

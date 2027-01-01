@@ -1,39 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import type { SessionSummary } from '@slopq/cli';
+import { row, stubBrowser } from './support.ts';
 
-const pushes: string[] = [];
-const replaces: string[] = [];
-const stored: Record<string, string> = {};
-const initialHash = '#token=secret&session=from-url&item=item%3A1';
-const location = { hash: initialHash, pathname: '/', origin: 'http://127.0.0.1:1' };
-
-function historyUrl(url: string) {
-  const index = url.indexOf('#');
-  location.hash = index < 0 ? '' : url.slice(index);
-  return url;
-}
-
-Object.assign(globalThis, {
-  location,
-  localStorage: {
-    getItem: (key: string) => stored[key] ?? null,
-    setItem: (key: string, value: string) => {
-      stored[key] = value;
-    },
-  },
-  history: {
-    pushState: (_state: unknown, _title: string, url: string) => {
-      pushes.push(historyUrl(url));
-    },
-    replaceState: (_state: unknown, _title: string, url: string) => {
-      replaces.push(historyUrl(url));
-    },
-  },
-});
-
-Object.assign(globalThis, {
+const { location, pushes, replaces, stored } = stubBrowser({
+  hash: '#token=secret&session=from-url&item=item%3A1',
   fetch: async () =>
     new Response(JSON.stringify({ cwd: '/work', home: '/home', initialId: null, commands: [] }), {
       status: 200,
@@ -50,18 +21,6 @@ const {
   store,
   token,
 } = await import('../../static/state.ts');
-
-function row(id: string): SessionSummary {
-  return {
-    id,
-    agent: 'default',
-    model: 'faux/faux-1',
-    cwd: '/work',
-    activity: 1,
-    state: 'idle',
-    prompt: '',
-  };
-}
 
 function emptyChat() {
   return { transcript: [], context: undefined, cache: undefined };
@@ -146,7 +105,7 @@ test('Back, Forward and pasted links update the selection without adding history
   assert.equal(replaces.length, 0);
 });
 
-test('a hash without a session keeps the current selection and restores the URL', () => {
+test('a hash without a session keeps the current selection', () => {
   store.set((prev) => ({
     ...prev,
     selectedId: 'b',
@@ -160,23 +119,14 @@ test('a hash without a session keeps the current selection and restores the URL'
   applyHashChange();
   assert.equal(store.get().selectedId, 'b');
   assert.equal(store.get().itemId, 'm:0');
-  assert.equal(location.hash, '#session=b&item=m%3A0');
   assert.deepEqual(pushes, []);
-  assert.deepEqual(replaces, ['/#session=b&item=m%3A0']);
+  assert.deepEqual(replaces, []);
   location.hash = '#item=x';
   applyHashChange();
   assert.equal(store.get().selectedId, 'b');
   assert.equal(store.get().itemId, 'm:0');
-  assert.equal(location.hash, '#session=b&item=m%3A0');
   assert.deepEqual(pushes, []);
-  assert.deepEqual(replaces, ['/#session=b&item=m%3A0', '/#session=b&item=m%3A0']);
-
-  store.set((prev) => ({ ...prev, selectedId: null, itemId: null }));
-  location.hash = '#';
-  applyHashChange();
-  assert.equal(location.hash, '#');
-  assert.deepEqual(pushes, []);
-  assert.deepEqual(replaces, ['/#session=b&item=m%3A0', '/#session=b&item=m%3A0']);
+  assert.deepEqual(replaces, []);
 });
 
 test('deleting the selected session leaves a newer link hash alone', () => {

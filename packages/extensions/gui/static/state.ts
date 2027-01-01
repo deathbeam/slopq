@@ -342,11 +342,7 @@ export function selectSession(id: string, itemId: string | null = null) {
 
 export function applyHashChange() {
   const target = parseHash(location.hash);
-  if (!target.sessionId) {
-    const current = store.get();
-    if (current.selectedId) replaceLocation(current.selectedId, current.itemId);
-    return;
-  }
+  if (!target.sessionId) return;
   const sessionId = target.sessionId;
   store.set((state) => withTarget(state, sessionId, target.itemId));
 }

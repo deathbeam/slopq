@@ -72,11 +72,23 @@ function TreeRow({ node }: { node: TreeRowNode }) {
   const children = node.children;
   const hasChildren = children.length > 0;
   const expanded = Boolean(node.expanded);
-  const rowClass = `tree-row${node.rowClass ? ` ${node.rowClass}` : ''}${selected ? ' selected' : ''}`;
+  const suffix = `${node.rowClass ? ` ${node.rowClass}` : ''}${selected ? ' selected' : ''}`;
+  const rowClass = `tree-row${suffix}`;
   function linkClick() {
     closeMobile();
     if (node.href && location.hash === node.href) applyHashChange();
   }
+  const content = html`${agent}${creature}${label}${right}`;
+  const markerSlot = html`<span class="tree-marker">${marker}</span>`;
+  const shared = {
+    'data-id': node.id || undefined,
+    title: node.title || undefined,
+  };
+  const linkAttrs = {
+    ...shared,
+    'aria-current': selected ? 'true' : undefined,
+    onClick: linkClick,
+  };
   let row;
   if (hasChildren && node.href) {
     row = html`<div class=${rowClass} style=${style}>
@@ -90,42 +102,22 @@ function TreeRow({ node }: { node: TreeRowNode }) {
       >
         ${marker}
       </button>
-      <a
-        href=${node.href}
-        class=${`tree-main row${node.rowClass ? ` ${node.rowClass}` : ''}${selected ? ' selected' : ''}`}
-        data-id=${node.id || undefined}
-        title=${node.title || undefined}
-        aria-current=${selected ? 'true' : undefined}
-        onClick=${linkClick}
-      >
-        ${agent}${creature}${label}${right}
-      </a>
+      <a href=${node.href} class=${`tree-main row${suffix}`} ...${linkAttrs}>${content}</a>
     </div>`;
   } else if (node.href) {
-    row = html`<a
-      href=${node.href}
-      class=${`${rowClass} row`}
-      style=${style}
-      data-id=${node.id || undefined}
-      title=${node.title || undefined}
-      aria-current=${selected ? 'true' : undefined}
-      onClick=${linkClick}
-    >
-      <span class="tree-marker">${marker}</span>
-      ${agent}${creature}${label}${right}
+    row = html`<a href=${node.href} class=${`${rowClass} row`} style=${style} ...${linkAttrs}>
+      ${markerSlot}${content}
     </a>`;
   } else {
     row = html`<button
       type="button"
       class=${`${rowClass} row`}
       style=${style}
-      data-id=${node.id || undefined}
-      title=${node.title || undefined}
+      ...${shared}
       aria-expanded=${hasChildren ? (expanded ? 'true' : 'false') : undefined}
       onClick=${node.onToggle}
     >
-      <span class="tree-marker">${marker}</span>
-      ${agent}${creature}${label}${right}
+      ${markerSlot}${content}
     </button>`;
   }
   return html`<li>
@@ -148,13 +140,11 @@ export function Sidebar() {
   const bootError = useStore(store, (state) => state.bootError);
   const disconnected = useStore(store, (state) => state.disconnected);
   const [now, setNow] = useState(Date.now());
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const [projectExpanded, setProjectExpanded] = useState<Map<string, boolean>>(new Map());
   const [showAll, setShowAll] = useState<Set<string>>(new Set());
   const [openSessions, setOpenSessions] = useState<Set<string>>(new Set());
-  const [otherOpen, setOtherOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [search, setSearch] = useState<SearchState>(emptySearch);
-  const [retry, setRetry] = useState(0);
   const trimmed = query.trim();
   const searching = trimmed !== '';
   const complete = search.text === trimmed;
@@ -257,7 +247,7 @@ export function Sidebar() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [trimmed, disconnected, retry]);
+  }, [trimmed, disconnected]);
   useLayoutEffect(() => {
     const nav = document.getElementById('sessions');
     if (nav) nav.scrollTop = searching ? 0 : treeScroll.current;
@@ -279,13 +269,9 @@ export function Sidebar() {
   useEffect(() => {
     const selectedCwd = sidebar.selectedGroupCwd;
     if (!selectedCwd) return;
-    setCollapsed((prev) => {
-      if (!prev.has(selectedCwd)) return prev;
-      const next = new Set(prev);
-      next.delete(selectedCwd);
-      return next;
-    });
-    if (sidebar.otherProjects.some((group) => group.cwd === selectedCwd)) setOtherOpen(true);
+    setProjectExpanded((prev) =>
+      prev.get(selectedCwd) === true ? prev : new Map(prev).set(selectedCwd, true),
+    );
   }, [selectedId]);
   function toggleIn(
     setter: (update: (current: Set<string>) => Set<string>) => void,
@@ -360,15 +346,15 @@ export function Sidebar() {
       href,
     };
   }
-  function projectNode(group: SidebarGroup, depth: number): TreeRowNode {
-    const groupCollapsed = collapsed.has(group.cwd);
+  function projectNode(group: SidebarGroup): TreeRowNode {
+    const expandedProject = projectExpanded.get(group.cwd) ?? !group.old;
     const expanded = showAll.has(group.cwd);
     const children = groupEntries(group, expanded).map((entry): TreeRowNode =>
       entry.kind === 'session'
-        ? treeNode(entry.row, depth + 1)
+        ? treeNode(entry.row, 1)
         : {
             key: `more-${group.cwd}`,
-            depth: depth + 1,
+            depth: 1,
             rowClass: 'more',
             label: entry.text,
             expanded: entry.expanded,
@@ -378,39 +364,24 @@ export function Sidebar() {
     );
     return {
       key: `project-${group.cwd}`,
-      depth,
+      depth: 0,
       rowClass: 'project-row',
       marker: 'arrow',
       label: html`<span class="project-name">${group.label}</span>`,
       title: group.fullPath,
-      expanded: !groupCollapsed,
+      expanded: expandedProject,
       children,
       childrenLabel: `${group.label} sessions`,
-      onToggle: () => toggleIn(setCollapsed, group.cwd),
-      right: groupCollapsed
-        ? html`<span class="project-trail">
+      onToggle: () => setProjectExpanded((prev) => new Map(prev).set(group.cwd, !expandedProject)),
+      right: expandedProject
+        ? undefined
+        : html`<span class="project-trail">
             ${group.displayState ? html`<${Marker} state=${group.displayState} />` : null}
             <span>${group.count}</span>
-          </span>`
-        : undefined,
+          </span>`,
     };
   }
-  const tree: TreeRowNode[] = sidebar.groups.map((group) => projectNode(group, 0));
-  if (sidebar.otherProjects.length > 0) {
-    tree.push({
-      key: 'other-projects',
-      depth: 0,
-      rowClass: 'project-row',
-      marker: 'arrow',
-      label: html`<span class="project-name">Other projects</span>`,
-      title: 'Other projects',
-      expanded: otherOpen,
-      children: sidebar.otherProjects.map((group) => projectNode(group, 1)),
-      childrenLabel: 'Other projects',
-      onToggle: () => setOtherOpen((value) => !value),
-      right: html`<span class="project-trail"><span>${sidebar.otherProjects.length}</span></span>`,
-    });
-  }
+  const tree: TreeRowNode[] = sidebar.groups.map(projectNode);
   function renderSearch() {
     const note = search.error
       ? html`<li class="search-note search-error" role="alert">${search.error}</li>`
@@ -476,11 +447,6 @@ export function Sidebar() {
         onInput=${(event: Event) => changeQuery((event.currentTarget as HTMLInputElement).value)}
         onKeyDown=${(event: KeyboardEvent) => {
           if (event.key !== 'Enter' || event.isComposing) return;
-          if (search.error && complete) {
-            event.preventDefault();
-            setRetry((value) => value + 1);
-            return;
-          }
           if (!complete || !search.results.length) return;
           event.preventDefault();
           const first = search.results[0];

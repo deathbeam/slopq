@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { openStream, request, startGui } from '../../../../test/support/gui.ts';
+import { getGui, openStream, postGui, request, startGui } from '../../../../test/support/gui.ts';
 import { localHome, until, writeAgent } from '../../../../test/support/home.ts';
 
 interface TranscriptUpdate {
@@ -58,9 +58,7 @@ test('sends a prompt, streams updates over SSE and replays on reconnect', async 
   h.markUsed(worker);
 
   const gui = await startGui(t, h.env);
-  const config = await request(gui.port, '/api/config', {
-    headers: { 'x-slopq-token': gui.token },
-  });
+  const config = await getGui(gui, '/api/config');
   assert.equal(JSON.parse(config.body).initialId, id);
 
   const sessions = await openStream(gui.port, `/api/sessions/stream?token=${gui.token}`);
@@ -75,15 +73,7 @@ test('sends a prompt, streams updates over SSE and replays on reconnect', async 
     assert.ok((stream.headers['content-type'] ?? '').startsWith('text/event-stream'));
     await until(() => stream.messages.some((raw) => (raw as TranscriptUpdate).type === 'state'));
 
-    const sent = await request(gui.port, '/api/send', {
-      method: 'POST',
-      headers: {
-        'x-slopq-token': gui.token,
-        origin: gui.origin,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({ id, text: 'hello gui' }),
-    });
+    const sent = await postGui(gui, '/api/send', { id, text: 'hello gui' });
     assert.equal(sent.status, 200);
 
     await until(() => hasUserMessage(stream.messages, 'hello gui'), 15000);
@@ -109,15 +99,7 @@ test('sends a prompt, streams updates over SSE and replays on reconnect', async 
       JSON.stringify({ state: 'running', runId: 'held', pid: process.pid }),
     );
     try {
-      const interrupted = await request(gui.port, '/api/cancel', {
-        method: 'POST',
-        headers: {
-          'x-slopq-token': gui.token,
-          origin: gui.origin,
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({ id }),
-      });
+      const interrupted = await postGui(gui, '/api/cancel', { id });
       assert.equal(interrupted.status, 200);
       assert.ok(existsSync(h.path(id, 'cancel-held')));
     } finally {
@@ -140,20 +122,13 @@ test('creates a session from a chosen cwd, agent and optional model', async (t) 
   const workspace = join(h.env.HOME, 'projects');
   mkdirSync(workspace, { recursive: true });
   const gui = await startGui(t, h.env);
-  const headers = { 'x-slopq-token': gui.token };
-
   const agents = JSON.parse(
-    (await request(gui.port, `/api/agents?cwd=${encodeURIComponent('~/projects')}`, { headers }))
-      .body,
+    (await getGui(gui, `/api/agents?cwd=${encodeURIComponent('~/projects')}`)).body,
   ) as { id: string; model?: string }[];
   assert.equal(agents.find((agent) => agent.id === 'faux-agent')?.model, 'faux/faux-1');
 
   async function create(body: Record<string, unknown>) {
-    return request(gui.port, '/api/new', {
-      method: 'POST',
-      headers: { ...headers, origin: gui.origin, 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    });
+    return postGui(gui, '/api/new', body);
   }
   const created = await create({ cwd: '${HOME}/projects', agent: 'faux-agent', model: '' });
   assert.equal(created.status, 200);

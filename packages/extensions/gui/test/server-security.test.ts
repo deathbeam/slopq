@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 
-import { request, startGui } from '../../../../test/support/gui.ts';
+import { getGui, request, startGui } from '../../../../test/support/gui.ts';
 import { localHome } from '../../../../test/support/home.ts';
 
 test('token, Host and Origin guards reject unauthorized requests', async (t) => {
@@ -17,9 +17,7 @@ test('token, Host and Origin guards reject unauthorized requests', async (t) => 
     (await request(gui.port, '/api/config', { headers: { 'x-slopq-token': 'wrong' } })).status,
     401,
   );
-  const config = await request(gui.port, '/api/config', {
-    headers: { 'x-slopq-token': gui.token },
-  });
+  const config = await getGui(gui, '/api/config');
   assert.equal(config.status, 200);
   const configBody = JSON.parse(config.body) as {
     initialId: string | null;
@@ -122,9 +120,7 @@ test('static files are a fixed set and request bodies are capped', async (t) => 
     '/fonts/unknown.woff2',
     '/api/unknown',
   ]) {
-    const response = await request(gui.port, path, {
-      headers: { 'x-slopq-token': gui.token },
-    });
+    const response = await getGui(gui, path);
     assert.equal(response.status, 404, path);
   }
   assert.equal((await request(gui.port, '/', { method: 'POST' })).status, 405);

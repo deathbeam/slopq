@@ -3,12 +3,7 @@ import test from 'node:test';
 
 import type { RowItem } from '@slopq/cli/transcript';
 
-Object.assign(globalThis, {
-  location: { hash: '', pathname: '/' },
-  localStorage: { getItem: () => null, setItem: () => {} },
-  history: { pushState: () => {}, replaceState: () => {} },
-});
-const { rowLinkable, rowState } = await import('../../static/chat.ts');
+import { rowLinkable, rowState } from '../../static/chat-window.ts';
 
 function row(overrides: Partial<RowItem>): RowItem {
   return {

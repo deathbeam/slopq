@@ -30,6 +30,7 @@ export interface SidebarGroup {
   cwd: string;
   label: string;
   fullPath: string;
+  old: boolean;
   count: number;
   displayState: SessionState | undefined;
   visible: SidebarRow[];
@@ -70,7 +71,6 @@ export type SidebarMemoryInput = Partial<SidebarMemory>;
 
 export interface SidebarResult {
   groups: SidebarGroup[];
-  otherProjects: SidebarGroup[];
   workersByRoot: Map<string, WorkerInfo>;
   selectedGroupCwd: string | undefined;
   memory: SidebarMemory;
@@ -410,7 +410,6 @@ export function buildSidebar(
   }
   const labels = uniqueLabels([...rootsByCwd.keys()]);
   const groups: SidebarGroup[] = [];
-  const otherProjects: SidebarGroup[] = [];
   for (const [cwd, cwdRoots] of rootsByCwd) {
     const ordered = nextRoots.get(cwd) ?? [];
     const rows: SidebarRow[] = ordered.map((id) => {
@@ -418,48 +417,32 @@ export function buildSidebar(
       const info = effective.get(root.id)!;
       return { ...root, displayState: meaningfulStates.has(info.state) ? info.state : undefined };
     });
-    const recentIds = new Set(
-      ordered
-        .filter((id) => {
-          const root = byId.get(id);
-          return root && effective.get(root.id)!.activity >= cutoff;
-        })
-        .slice(0, projectSessionLimit),
+    const visibleIds = new Set(
+      ordered.filter(
+        (id, index) =>
+          index < projectSessionLimit || previousVisible.has(id) || forcedRoots.has(id),
+      ),
     );
-    function choose(isMain: boolean): Set<string> {
-      const base = isMain ? recentIds : new Set(ordered.slice(0, projectSessionLimit));
-      return new Set(
-        ordered.filter((id) => previousVisible.has(id) || forcedRoots.has(id) || base.has(id)),
-      );
-    }
-    const hasRecent = recentIds.size > 0;
+    const hasRecent = cwdRoots.some((root) => effective.get(root.id)!.activity >= cutoff);
     const hasForced = cwdRoots.some((root) => forcedRoots.has(root.id));
-    let main = hasRecent || hasForced || previousProjects.has(cwd);
-    let visibleIds = choose(main);
-    if (main && !rows.some((row) => visibleIds.has(row.id))) {
-      main = false;
-      visibleIds = choose(false);
-    }
-    if (main) nextProjects.add(cwd);
+    const old = !hasRecent && !hasForced && !previousProjects.has(cwd);
+    if (!old) nextProjects.add(cwd);
     for (const id of visibleIds) nextVisible.add(id);
     const groupStates = cwdRoots.map((root) => effective.get(root.id)!.state);
-    const group: SidebarGroup = {
+    groups.push({
       cwd,
       label: labels.get(cwd) ?? cwd,
       fullPath: cwd,
+      old,
       count: rows.length,
       displayState: stateOrder.find((state) => groupStates.includes(state)),
       visible: rows.filter((row) => visibleIds.has(row.id)),
       more: rows.filter((row) => !visibleIds.has(row.id)),
-    };
-    if (main) groups.push(group);
-    else otherProjects.push(group);
+    });
   }
-  groups.sort(compareLabel);
-  otherProjects.sort(compareLabel);
+  groups.sort((left, right) => Number(left.old) - Number(right.old) || compareLabel(left, right));
   return {
     groups,
-    otherProjects,
     workersByRoot,
     selectedGroupCwd: selectedRoot?.cwd,
     memory: {

@@ -7,7 +7,7 @@ import test from 'node:test';
 import { slopq } from '@slopq/cli';
 
 import { createSession, type Session } from '../../../../packages/cli/src/session.ts';
-import { request, startGui } from '../../../../test/support/gui.ts';
+import { getGui, request, startGui } from '../../../../test/support/gui.ts';
 import { localHome } from '../../../../test/support/home.ts';
 
 function user(text: string, extra: Record<string, unknown> = {}) {
@@ -86,9 +86,7 @@ test('GET /api/search returns the same ranked sessions as slopq.search', async (
   });
   const gui = await startGui(t, h.env);
   const expected = await slopq.search('zebra');
-  const response = await request(gui.port, '/api/search?q=zebra', {
-    headers: { 'x-slopq-token': gui.token },
-  });
+  const response = await getGui(gui, '/api/search?q=zebra');
   assert.equal(response.status, 200);
   assert.ok((response.headers['content-type'] ?? '').startsWith('application/json'));
   const results = JSON.parse(response.body) as {
@@ -115,9 +113,7 @@ test('GET /api/search returns killed state for search result markers', async (t)
     JSON.stringify({ state: 'running', runId: 'stale', pid: 999999 }),
   );
   const gui = await startGui(t, h.env);
-  const response = await request(gui.port, '/api/search?q=marker', {
-    headers: { 'x-slopq-token': gui.token },
-  });
+  const response = await getGui(gui, '/api/search?q=marker');
   assert.equal(response.status, 200);
   const results = JSON.parse(response.body) as { id: string; state: string }[];
   assert.deepEqual(
@@ -143,11 +139,10 @@ test('GET /api/search requires the page token and validates q', async (t) => {
     ).status,
     403,
   );
-  const headers = { 'x-slopq-token': gui.token };
-  assert.equal((await request(gui.port, '/api/search', { headers })).status, 400);
-  assert.equal((await request(gui.port, '/api/search?q=%20%20', { headers })).status, 400);
+  assert.equal((await getGui(gui, '/api/search')).status, 400);
+  assert.equal((await getGui(gui, '/api/search?q=%20%20')).status, 400);
   const long = 'a'.repeat(1001);
-  const tooLong = await request(gui.port, `/api/search?q=${long}`, { headers });
+  const tooLong = await getGui(gui, `/api/search?q=${long}`);
   assert.equal(tooLong.status, 400);
   const error = JSON.parse(tooLong.body) as { error: string };
   assert.match(error.error, /Search text is too long/);
@@ -185,9 +180,7 @@ test('GET /api/search stops when the request closes and stays usable', async (t)
       resolve();
     }, 10);
   });
-  const response = await request(gui.port, '/api/search?q=marker', {
-    headers: { 'x-slopq-token': gui.token },
-  });
+  const response = await getGui(gui, '/api/search?q=marker');
   assert.equal(response.status, 200);
   const results = JSON.parse(response.body) as { id: string }[];
   assert.deepEqual(

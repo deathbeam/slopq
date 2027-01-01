@@ -3,24 +3,12 @@ import { mkdirSync, readFileSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { request, startGui } from '../../../../test/support/gui.ts';
+import { postGui, request, startGui } from '../../../../test/support/gui.ts';
 import { localHome, writeAgent } from '../../../../test/support/home.ts';
 
 interface CompletionResponse {
   items?: { value: string; label: string; description?: string }[];
   prefix?: string;
-}
-
-function postGui(gui: Awaited<ReturnType<typeof startGui>>, path: string, body: unknown) {
-  return request(gui.port, path, {
-    method: 'POST',
-    headers: {
-      'x-slopq-token': gui.token,
-      origin: gui.origin,
-      'content-type': 'application/json',
-    },
-    body: JSON.stringify(body),
-  });
 }
 
 function complete(gui: Awaited<ReturnType<typeof startGui>>, id: string, text: string) {

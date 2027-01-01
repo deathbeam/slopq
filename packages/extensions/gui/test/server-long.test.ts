@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import test from 'node:test';
 
-import { openStream, request, startGui } from '../../../../test/support/gui.ts';
+import { getGui, openStream, startGui } from '../../../../test/support/gui.ts';
 import { localHome, until } from '../../../../test/support/home.ts';
 
 interface Update {
@@ -309,8 +309,6 @@ test('slow SSE clients finish receiving the whole replay', async (t) => {
     req.end();
   });
   assert.equal(result, messages.length);
-  const config = await request(gui.port, '/api/config', {
-    headers: { 'x-slopq-token': gui.token },
-  });
+  const config = await getGui(gui, '/api/config');
   assert.equal(config.status, 200);
 });

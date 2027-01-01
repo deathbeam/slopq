@@ -6,7 +6,6 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { stripTypeScriptTypes } from 'node:module';
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -20,14 +19,11 @@ import {
   type SearchResult,
   type Session,
   type SessionDetails,
-  type SessionState,
-  type SessionListUpdate,
-  type SessionSummary,
-  shortenText,
   type Slopq,
 } from '@slopq/cli';
 
 import { createGuiCommands, executeCommand, maxCommandChars } from './commands.ts';
+import { createSessionFeed, shortPrompt, type SessionRow } from './session-feed.ts';
 
 const host = '127.0.0.1';
 const maxBodyBytes = 1024 * 1024;
@@ -35,8 +31,6 @@ const maxBodyBytes = 1024 * 1024;
 const maxSendBodyBytes = 32 * 1024 * 1024;
 const imageRoutes = new Set(['/api/send', '/api/command']);
 const storedImageRoute = '/api/images/';
-const maxPromptChars = 640;
-const watchRetryMs = 1000;
 const staticDir = join(import.meta.dirname, '..', 'static');
 
 const importMap = `{
@@ -115,42 +109,12 @@ interface GuiOptions {
   open: boolean;
 }
 
-interface SessionRow {
-  id: string;
-  parentId?: string;
-  agent: string;
-  cwd: string;
-  activity: number;
-  state: SessionState;
-  prompt: string;
-  title?: string;
-  model: string;
-}
-
 function statusError(status: number, message: string): Error {
   return Object.assign(new Error(message), { status });
 }
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error);
-}
-
-function shortPrompt(prompt: string) {
-  return shortenText(prompt.replace(/\s+/g, ' ').trim(), maxPromptChars);
-}
-
-function sessionRow(summary: SessionSummary): SessionRow {
-  return {
-    id: summary.id,
-    ...(summary.parentId === undefined ? {} : { parentId: summary.parentId }),
-    agent: summary.agent,
-    cwd: summary.cwd,
-    activity: summary.activity,
-    state: summary.state,
-    prompt: shortPrompt(summary.prompt),
-    ...(summary.title === undefined ? {} : { title: shortPrompt(summary.title) }),
-    model: summary.model,
-  };
 }
 
 function operationError(error: unknown): never {
@@ -351,6 +315,7 @@ function launchBrowser(url: string) {
 export async function runGui(options: GuiOptions): Promise<void> {
   const { slopq, registry, cwd, initialId, signal, commands, print, open } = options;
   signal.throwIfAborted();
+  const feed = await createSessionFeed({ slopq, signal, initialId });
   function resolvedFolder(value: string) {
     const expanded = expandEnv(value);
     try {
@@ -359,32 +324,6 @@ export async function runGui(options: GuiOptions): Promise<void> {
       throw folderError(error, value);
     }
   }
-  const extras = new Map<string, SessionRow>();
-  const sessionClients = new Set<ServerResponse>();
-  let sessionRows = new Map<string, SessionRow>();
-  function sendSession(res: ServerResponse, update: unknown) {
-    if (res.destroyed || res.writableEnded) return;
-    try {
-      res.write(`data: ${JSON.stringify(update)}\n\n`);
-    } catch {}
-  }
-  function sendRows(upsert: SessionRow[], remove: string[] = []) {
-    for (const res of sessionClients) sendSession(res, { type: 'sessions', upsert, remove });
-  }
-  async function addExtra(id: string) {
-    const session = await slopq.get(id);
-    const existing = sessionRows.get(id) ?? extras.get(id);
-    if (existing) return existing;
-    const row = sessionRow({ ...session, activity: Date.now(), state: 'idle', prompt: '' });
-    extras.set(id, row);
-    sessionRows.set(id, row);
-    sendRows([row]);
-    return row;
-  }
-  const initialSessions = await Array.fromAsync(slopq.ls({ signal }));
-  for (const summary of initialSessions) sessionRows.set(summary.id, sessionRow(summary));
-  let start = initialId ?? initialSessions.find(({ parentId }) => parentId === undefined)?.id;
-  if (start !== undefined && !initialSessions.some(({ id }) => id === start)) await addExtra(start);
   const assets = loadAssets();
   const csp = buildCsp();
   const commandList = createGuiCommands(slopq, registry, commands, cwd, signal, {
@@ -440,83 +379,6 @@ export async function runGui(options: GuiOptions): Promise<void> {
     )
       return url.searchParams.get('token') ?? undefined;
     return undefined;
-  }
-  let watchController: AbortController | undefined;
-  let watchTask: Promise<void> | undefined;
-  let searchQueue: Promise<unknown> = Promise.resolve();
-  async function applyRound(items: readonly SessionListUpdate[], replace: boolean) {
-    const updated = new Set(items.flatMap((item) => ('removed' in item ? [] : [item.id])));
-    for (const id of Array.from(extras.keys())) {
-      if (updated.has(id)) continue;
-      try {
-        await slopq.get(id);
-      } catch {
-        extras.delete(id);
-      }
-    }
-    const next = replace ? new Map<string, SessionRow>() : new Map(sessionRows);
-    for (const item of items) {
-      if ('removed' in item) next.delete(item.id);
-      else {
-        next.set(item.id, sessionRow(item));
-        extras.delete(item.id);
-      }
-    }
-    for (const [id, row] of extras) next.set(id, row);
-    const upsert = [...next].flatMap(([id, row]) =>
-      isDeepStrictEqual(sessionRows.get(id), row) ? [] : [row],
-    );
-    const remove = [...sessionRows.keys()].filter((id) => !next.has(id));
-    sessionRows = next;
-    if (upsert.length > 0 || remove.length > 0) sendRows(upsert, remove);
-  }
-  function addSessionClient(res: ServerResponse) {
-    sessionClients.add(res);
-    function cleanup() {
-      if (!sessionClients.delete(res) || sessionClients.size > 0) return;
-      watchController?.abort();
-      watchController = undefined;
-    }
-    res.on('close', cleanup).on('error', cleanup);
-    sendSession(res, {
-      type: 'sessions',
-      upsert: [...sessionRows.values()],
-      remove: [],
-      full: true,
-    });
-    startSessionWatch();
-  }
-  function startSessionWatch() {
-    if (signal.aborted || watchController) return;
-    const controller = new AbortController();
-    watchController = controller;
-    const watchSignal = AbortSignal.any([signal, controller.signal]);
-    watchTask = (async () => {
-      while (!watchSignal.aborted) {
-        try {
-          await applyRound(await Array.fromAsync(slopq.ls({ signal: watchSignal })), true);
-        } catch {}
-        let round: SessionListUpdate[] = [];
-        let flushing = Promise.resolve();
-        function flush() {
-          if (watchSignal.aborted || !round.length) return;
-          const items = round;
-          round = [];
-          flushing = flushing.then(() => applyRound(items, false)).catch(() => {});
-        }
-        try {
-          for await (const item of slopq.ls({ watch: true, signal: watchSignal })) {
-            round.push(item);
-            if (round.length === 1) setImmediate(flush);
-          }
-        } catch {}
-        flush();
-        await flushing;
-        if (watchSignal.aborted) break;
-        await sleep(watchRetryMs, undefined, { signal: watchSignal }).catch(() => {});
-      }
-      if (watchController === controller) watchController = undefined;
-    })();
   }
   async function streamSession(id: string, res: ServerResponse) {
     const controller = new AbortController();
@@ -626,14 +488,14 @@ export async function runGui(options: GuiOptions): Promise<void> {
   }
   const routes: Record<string, ApiRoute> = {
     '/api/config': get(() => ({
-      initialId: start ?? null,
+      initialId: feed.start ?? null,
       cwd,
       home: process.env.HOME || homedir(),
       commands: commandList,
     })),
     '/api/sessions/stream': get((_url, res) => {
       openEventStream(res);
-      addSessionClient(res);
+      feed.addClient(res);
     }),
     '/api/search': get(async (url, res) => {
       const q = url.searchParams.get('q') ?? '';
@@ -643,12 +505,7 @@ export async function runGui(options: GuiOptions): Promise<void> {
       res.on('close', abort);
       try {
         const requestSignal = AbortSignal.any([signal, controller.signal]);
-        const next = searchQueue.then(() => {
-          requestSignal.throwIfAborted();
-          return slopq.search(q, { signal: requestSignal });
-        });
-        searchQueue = next.catch(() => {});
-        const results = await next;
+        const results = await slopq.search(q, { signal: requestSignal });
         return results.map((result: SearchResult) => ({
           ...result,
           prompt: shortPrompt(result.prompt),
@@ -731,12 +588,9 @@ export async function runGui(options: GuiOptions): Promise<void> {
         completionState = undefined;
         let row: SessionRow | undefined;
         if (result.sessionId) {
-          if (!extras.has(result.sessionId) && !sessionRows.has(result.sessionId)) {
-            try {
-              await addExtra(result.sessionId);
-            } catch {}
-          }
-          row = sessionRows.get(result.sessionId) ?? extras.get(result.sessionId);
+          try {
+            row = await feed.addExtra(result.sessionId);
+          } catch {}
         }
         return {
           ...(result.output ? { output: result.output } : {}),
@@ -754,7 +608,7 @@ export async function runGui(options: GuiOptions): Promise<void> {
       const id = url.searchParams.get('id');
       if (!id) throw statusError(400, 'Missing session id');
       openEventStream(res);
-      addSessionClient(res);
+      feed.addClient(res);
       streamSession(id, res);
     }),
     '/api/send': post(async (_url, _res, body) => {
@@ -791,7 +645,7 @@ export async function runGui(options: GuiOptions): Promise<void> {
           agent,
           ...(model ? { model } : {}),
         });
-        const row = await addExtra(id);
+        const row = await feed.addExtra(id);
         return { id, row };
       } catch (error) {
         operationError(error);
@@ -893,17 +747,13 @@ export async function runGui(options: GuiOptions): Promise<void> {
   print(url);
   if (open) launchBrowser(url);
   async function stop() {
-    watchController?.abort();
-    for (const res of sessionClients) {
-      if (!res.writableEnded) res.end();
-    }
-    sessionClients.clear();
+    const feedStopped = feed.stop();
     for (const controller of controllers) controller.abort();
     const closed = new Promise<void>((resolve) => {
       server.close(() => resolve());
       server.closeAllConnections();
     });
-    await Promise.allSettled([...streams, watchTask ?? Promise.resolve(), closed]);
+    await Promise.allSettled([...streams, feedStopped, closed]);
   }
   try {
     if (!signal.aborted)

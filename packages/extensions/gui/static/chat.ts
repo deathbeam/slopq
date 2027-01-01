@@ -24,7 +24,7 @@ import MarkdownIt from 'markdown-it/browser';
 import type { ComponentChild, RefObject } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 
-import { chatWindow, pageSize, targetWindow } from './chat-window.ts';
+import { chatWindow, pageSize, rowLinkable, rowState, targetWindow } from './chat-window.ts';
 import { clock } from './clock.ts';
 import { completionBefore, completionRange } from './completion.ts';
 import { createMarkdown, renderMarkdownBlocks } from './markdown.ts';
@@ -118,17 +118,6 @@ function sessionAgent(sessions: ReadonlyMap<string, SessionSummary>, id: string)
 
 function selectedRow(state: State) {
   return state.selectedId === null ? undefined : state.sessions.rows.get(state.selectedId);
-}
-
-let modelsPromise: Promise<string[]> | undefined;
-
-function loadModels(): Promise<string[]> {
-  if (!modelsPromise)
-    modelsPromise = api<string[]>('GET', '/api/models').catch((error) => {
-      modelsPromise = undefined;
-      throw error;
-    });
-  return modelsPromise;
 }
 
 function Markdown({ text, class: extra = '' }: { text: string; class?: string }) {
@@ -310,32 +299,6 @@ function Message({
   </article>`;
 }
 
-function rowState(row: RowItem) {
-  if (!row.status) return null;
-  if (row.type === 'queued') return { icon: 'pending', tone: 'pending' };
-  const failed = row.status === 'failed';
-  const unfinished = row.status === 'running';
-  const icon = failed
-    ? 'failed'
-    : unfinished
-      ? 'running'
-      : row.type === 'thinking'
-        ? 'thought'
-        : row.type === 'notice'
-          ? 'info'
-          : 'done';
-  const tone = failed
-    ? 'error'
-    : unfinished
-      ? 'running'
-      : row.type === 'tool' && row.status === 'done'
-        ? 'ok'
-        : row.type === 'notice'
-          ? 'notice'
-          : 'neutral';
-  return { icon, tone };
-}
-
 function RowMarker({ row }: { row: RowItem }) {
   const state = rowState(row);
   if (!state) return null;
@@ -349,57 +312,22 @@ function Elapsed({ row }: { row: RowItem }) {
   const startedAt = row.startedAt;
   const running =
     row.durationMs === undefined && startedAt !== undefined && row.status === 'running';
-  const ref = useRef<HTMLSpanElement>(null);
   const [elapsed, setElapsed] = useState('');
   useEffect(() => {
     if (!running) return;
-    const node = ref.current;
-    if (!node) return;
-    let visible = false;
-    let subscribed = false;
     function update(now = Date.now()) {
       const next = formatDuration(rowDuration(row, now));
       setElapsed((current) => (current === next ? current : next));
     }
-    function sync() {
-      const should = visible && !document.hidden;
-      if (should === subscribed) return;
-      subscribed = should;
-      if (subscribed) {
-        update();
-        clock.add(update);
-      } else clock.remove(update);
-    }
-    const observer = new IntersectionObserver((entries) => {
-      visible = Boolean(entries[0]?.isIntersecting);
-      sync();
-    });
-    observer.observe(node);
-    document.addEventListener('visibilitychange', sync);
     update();
-    return () => {
-      observer.disconnect();
-      document.removeEventListener('visibilitychange', sync);
-      if (subscribed) clock.remove(update);
-    };
+    clock.add(update);
+    return () => clock.remove(update);
   }, [running, startedAt]);
   if (!running) {
     if (row.durationMs === undefined) return null;
     return html`<span class="row-duration">${formatDuration(row.durationMs)}</span>`;
   }
-  return html`<span class="row-duration" ref=${ref}>${elapsed}</span>`;
-}
-
-function textColumns(text: string): number {
-  let width = 0;
-  for (const char of String(text))
-    width +=
-      /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe6f\uff00-\uff60\uffe0-\uffe6]/.test(
-        char,
-      )
-        ? 2
-        : 1;
-  return width;
+  return html`<span class="row-duration">${elapsed}</span>`;
 }
 
 function RowValue({
@@ -424,7 +352,7 @@ function RowBody({ row }: { row: RowItem }) {
   if (!body) return null;
   if (row.type !== 'tool') return body.text ? html`<${RowValue} text=${body.text} />` : null;
   const args = body.args ?? [];
-  const maxKey = Math.min(24, Math.max(0, ...args.map((part) => textColumns(part.key))));
+  const maxKey = Math.min(24, Math.max(0, ...args.map((part) => part.key.length)));
   return html`
     ${
       args.length === 1 ? html`<${RowValue} text=${args[0].text} format=${args[0].format} />` : null
@@ -560,10 +488,6 @@ function Row({
 
 const drafts = new Map<string | null, string>();
 const pastedImages = new Map<string, Map<number, File>>();
-
-function rowLinkable(row: RowItem) {
-  return row.type === 'tool' || row.type === 'thinking' || row.type === 'queued';
-}
 
 function linkableItem(item: ChatItem) {
   return item.kind !== 'divider' && (item.kind !== 'row' || rowLinkable(item));
@@ -908,22 +832,12 @@ function CopyButton({
 }) {
   const [status, setStatus] = useState('');
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const request = useRef(0);
-  useEffect(
-    () => () => {
-      request.current++;
-      clearTimeout(timer.current);
-    },
-    [],
-  );
   async function copy() {
-    const current = ++request.current;
     let next = 'error';
     try {
       await navigator.clipboard.writeText(value);
       next = 'ok';
     } catch {}
-    if (request.current !== current) return;
     setStatus(next);
     clearTimeout(timer.current);
     timer.current = setTimeout(() => setStatus(''), 1600);
@@ -1164,6 +1078,7 @@ function Composer() {
     const id = selectedId;
     const isCommand = value.startsWith('/');
     const sessionImages = pastedImages.get(id);
+    const imageCount = sessionImages?.size ?? 0;
     const files = sessionImages ? imagesInText(value, sessionImages) : [];
     setError((current) => (current?.id === id ? null : current));
     setSending(true);
@@ -1178,8 +1093,10 @@ function Composer() {
         ...(isCommand ? { id, command: value } : { id, text: value }),
         ...(images.length ? { images } : {}),
       });
+      if (isCommand && !result.sent && result.error) restoreDraft(id, value);
+      else if (sessionImages?.size === imageCount && pastedImages.get(id) === sessionImages)
+        pastedImages.delete(id);
       if (!isCommand) return;
-      if (!result.sent && result.error) restoreDraft(id, value);
       const output = [result.output, result.error].filter(Boolean).join('\n');
       if (result.row) applySessionEvent({ upsert: [result.row] });
       const sessionId = result.sent || !result.sessionId ? id : result.sessionId;
@@ -1499,7 +1416,7 @@ function NewPanel({ panel }: { panel: Extract<Panel, { kind: 'new' }> }) {
   }, [checked]);
   useEffect(() => {
     let live = true;
-    loadModels().then(
+    api<string[]>('GET', '/api/models').then(
       (list) => live && setModels(list),
       () => {},
     );
@@ -1662,5 +1579,3 @@ export function Chat({ scrollRef }: { scrollRef: RefObject<HTMLElement | null> }
     </div>
     <${Composer} />`;
 }
-
-export { rowLinkable, rowState };

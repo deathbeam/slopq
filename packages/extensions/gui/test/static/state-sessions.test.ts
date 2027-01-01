@@ -3,24 +3,10 @@ import test from 'node:test';
 
 import type { SessionSummary } from '@slopq/cli';
 
-Object.assign(globalThis, {
-  location: { hash: '', pathname: '/' },
-  localStorage: { getItem: () => null, setItem: () => {} },
-  history: { pushState: () => {}, replaceState: () => {} },
-});
-const { applySessionEvent, applyStreamEnd, store } = await import('../../static/state.ts');
+import { row, stubBrowser } from './support.ts';
 
-function row(id: string): SessionSummary {
-  return {
-    id,
-    agent: 'default',
-    model: 'faux/faux-1',
-    cwd: '/work',
-    activity: 1,
-    state: 'idle',
-    prompt: '',
-  };
-}
+stubBrowser();
+const { applySessionEvent, applyStreamEnd, store } = await import('../../static/state.ts');
 
 test('removing the selected session clears the GUI selection and stream state', () => {
   const attached = row('attached');

@@ -144,6 +144,26 @@ export function request(
   });
 }
 
+export function postGui(
+  gui: Pick<GuiProcess, 'port' | 'token' | 'origin'>,
+  path: string,
+  body: unknown,
+) {
+  return request(gui.port, path, {
+    method: 'POST',
+    headers: {
+      'x-slopq-token': gui.token,
+      origin: gui.origin,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+export function getGui(gui: Pick<GuiProcess, 'port' | 'token' | 'origin'>, path: string) {
+  return request(gui.port, path, { headers: { 'x-slopq-token': gui.token } });
+}
+
 export function openStream(
   port: number,
   path: string,

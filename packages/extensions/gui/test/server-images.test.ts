@@ -6,7 +6,7 @@ import test from 'node:test';
 
 import { slopq } from '@slopq/cli';
 
-import { openStream, request, startGui } from '../../../../test/support/gui.ts';
+import { openStream, postGui, request, startGui } from '../../../../test/support/gui.ts';
 import { localHome, until } from '../../../../test/support/home.ts';
 import { readMessages } from '../../../../test/support/logs.ts';
 
@@ -33,19 +33,10 @@ test('sends pasted images to the model and leaves image data out of the stream',
   h.env.FAUX_REQUEST_LOG = requests;
   const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
   const gui = await startGui(t, h.env, [id]);
-  const headers = {
-    'x-slopq-token': gui.token,
-    origin: gui.origin,
-    'content-type': 'application/json',
-  };
   const stream = await openStream(gui.port, `/api/stream?id=${id}&token=${gui.token}`);
   try {
     await until(() => stream.messages.some((raw) => (raw as { type: string }).type === 'state'));
-    const sent = await request(gui.port, '/api/send', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ id, text: 'look [image 1]', images: [png] }),
-    });
+    const sent = await postGui(gui, '/api/send', { id, text: 'look [image 1]', images: [png] });
     assert.equal(sent.status, 200);
     await until(() => h.messages(id).some((message) => message.role === 'assistant'), 15000);
     await h.idle(id);
@@ -128,16 +119,11 @@ test('command fallbacks send pasted images and real commands ignore them', async
   h.env.FAUX_REQUEST_LOG = requests;
   const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
   const gui = await startGui(t, h.env, [id]);
-  const headers = {
-    'x-slopq-token': gui.token,
-    origin: gui.origin,
-    'content-type': 'application/json',
-  };
   async function command(value: string, images?: string[]) {
-    return request(gui.port, '/api/command', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ id, command: value, ...(images === undefined ? {} : { images }) }),
+    return postGui(gui, '/api/command', {
+      id,
+      command: value,
+      ...(images === undefined ? {} : { images }),
     });
   }
   function userContentFor(text: string) {
@@ -200,24 +186,13 @@ test('send rejects bad image shapes, types and sizes with readable errors', asyn
   h.fake();
   const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
   const gui = await startGui(t, h.env, [id]);
-  const headers = {
-    'x-slopq-token': gui.token,
-    origin: gui.origin,
-    'content-type': 'application/json',
-  };
-  async function post(path: string, body: unknown) {
-    return request(gui.port, path, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-    });
-  }
   async function send(body: unknown) {
-    return post('/api/send', body);
+    return postGui(gui, '/api/send', body);
   }
   for (const path of ['/api/send', '/api/command']) {
     for (const images of [null, 'abc', [1]]) {
-      const response = await post(
+      const response = await postGui(
+        gui,
         path,
         path === '/api/send' ? { id, text: 'look', images } : { id, command: '/ls', images },
       );
@@ -225,7 +200,7 @@ test('send rejects bad image shapes, types and sizes with readable errors', asyn
       assert.match(JSON.parse(response.body).error, /images must be an array of base64 strings/);
     }
   }
-  const badFallback = await post('/api/command', {
+  const badFallback = await postGui(gui, '/api/command', {
     id,
     command: '/tmp/notes.txt [image 1] look',
     images: [Buffer.from('not an image').toString('base64')],

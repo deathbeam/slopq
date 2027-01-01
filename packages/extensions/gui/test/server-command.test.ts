@@ -4,24 +4,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { openStream, request, startGui } from '../../../../test/support/gui.ts';
+import { getGui, openStream, postGui, request, startGui } from '../../../../test/support/gui.ts';
 import { holdRunnerLock, localHome, until, writeAgent } from '../../../../test/support/home.ts';
-
-function postGui(gui: Awaited<ReturnType<typeof startGui>>, path: string, body: unknown) {
-  return request(gui.port, path, {
-    method: 'POST',
-    headers: {
-      'x-slopq-token': gui.token,
-      origin: gui.origin,
-      'content-type': 'application/json',
-    },
-    body: JSON.stringify(body),
-  });
-}
-
-function getGui(gui: Awaited<ReturnType<typeof startGui>>, path: string) {
-  return request(gui.port, path, { headers: { 'x-slopq-token': gui.token } });
-}
 
 test('agents, models and new session resolve shell paths and reject bad folders', async (t) => {
   const h = localHome(t);
