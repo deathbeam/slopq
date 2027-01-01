@@ -75,6 +75,11 @@ export interface SidebarResult {
   memory: SidebarMemory;
 }
 
+export interface SettleState {
+  pending: Set<string>;
+  error: { id: string; text: string } | null;
+}
+
 interface SessionInfo {
   state: SessionState;
 }
@@ -190,6 +195,41 @@ function orderIds<T>(
 
 export function isStopped(state: SessionState) {
   return !activeStates.has(state);
+}
+
+export function applySettling(
+  rows: ReadonlyMap<string, SidebarSession>,
+  pending: ReadonlySet<string>,
+): ReadonlyMap<string, SidebarSession> {
+  if (pending.size === 0) return rows;
+  let next: Map<string, SidebarSession> | undefined;
+  for (const id of pending) {
+    const row = rows.get(id);
+    if (!row || row.active !== true) continue;
+    next ??= new Map(rows);
+    next.set(id, { ...row, active: false });
+  }
+  return next ?? rows;
+}
+
+export function reconcileSettle(
+  settle: SettleState,
+  rows: ReadonlyMap<string, SidebarSession>,
+  disconnected: boolean,
+): SettleState {
+  if (settle.pending.size === 0 && settle.error === null) return settle;
+  const pending = new Set<string>();
+  if (!disconnected) {
+    for (const id of settle.pending) {
+      const row = rows.get(id);
+      if (row && row.active === true && isStopped(row.state)) pending.add(id);
+    }
+  }
+  const errorRow = settle.error ? rows.get(settle.error.id) : undefined;
+  const error =
+    errorRow && errorRow.active === true && isStopped(errorRow.state) ? settle.error : null;
+  if (pending.size === settle.pending.size && error === settle.error) return settle;
+  return { pending, error };
 }
 
 export function shortPath(path: string, home: string): string {

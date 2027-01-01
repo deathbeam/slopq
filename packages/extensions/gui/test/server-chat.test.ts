@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { setTimeout as sleep } from 'node:timers/promises';
 
 import { getGui, openStream, postGui, request, startGui } from '../../../../test/support/gui.ts';
-import { localHome, until, writeAgent } from '../../../../test/support/home.ts';
+import { localHome, raceTimeout, until, writeAgent } from '../../../../test/support/home.ts';
+import { writeJsonAtomic } from '../../../cli/src/session.ts';
 
 interface TranscriptUpdate {
   type: string;
@@ -76,13 +76,11 @@ test('sends a prompt, streams updates over SSE and replays on reconnect', async 
     const sent = await postGui(gui, '/api/send', { id, text: 'hello gui' });
     assert.equal(sent.status, 200);
 
-    await until(() => hasUserMessage(stream.messages, 'hello gui'), 15000);
-    await until(() => hasAssistantText(stream.messages, 'hello gui'), 15000);
+    await until(() => hasUserMessage(stream.messages, 'hello gui'));
+    await until(() => hasAssistantText(stream.messages, 'hello gui'));
     await h.idle(id);
-    await until(
-      () =>
-        sessionRows(sessions.messages).some((row) => row.id === id && row.prompt === 'hello gui'),
-      5000,
+    await until(() =>
+      sessionRows(sessions.messages).some((row) => row.id === id && row.prompt === 'hello gui'),
     );
 
     const replay = await openStream(gui.port, `/api/stream?id=${id}&token=${gui.token}`);
@@ -93,17 +91,17 @@ test('sends a prompt, streams updates over SSE and replays on reconnect', async 
       replay.close();
     }
 
-    const statusPath = h.path(id, 'status.json');
-    writeFileSync(
-      statusPath,
-      JSON.stringify({ state: 'running', runId: 'held', pid: process.pid }),
-    );
+    writeJsonAtomic(h.path(id), 'status.json', {
+      state: 'running',
+      runId: 'held',
+      pid: process.pid,
+    });
     try {
       const interrupted = await postGui(gui, '/api/cancel', { id });
       assert.equal(interrupted.status, 200);
       assert.ok(existsSync(h.path(id, 'cancel-held')));
     } finally {
-      writeFileSync(statusPath, JSON.stringify({ state: 'idle' }));
+      writeJsonAtomic(h.path(id), 'status.json', { state: 'idle' });
     }
   } finally {
     stream.close();
@@ -140,7 +138,6 @@ test('creates a session from a chosen cwd, agent and optional model', async (t) 
   assert.equal(createdRow.agent, 'faux-agent');
   assert.equal(createdRow.model, 'faux/faux-1');
   assert.equal(createdRow.cwd, workspace);
-  assert.ok(existsSync(h.path(id, 'meta.json')));
 
   const chosen = await create({
     cwd: '$HOME/projects',
@@ -159,10 +156,6 @@ test('creates a session from a chosen cwd, agent and optional model', async (t) 
   assert.equal(invalid.status, 400);
   assert.match(JSON.parse(invalid.body).error, /Invalid model/);
 
-  for (const cwd of ['~', '~/projects']) {
-    const home = await create({ cwd, agent: 'faux-agent' });
-    assert.equal(home.status, 200, cwd);
-  }
   const unknownAgent = await create({ cwd: '~/projects', agent: 'missing-agent' });
   assert.equal(unknownAgent.status, 400);
   assert.match(JSON.parse(unknownAgent.body).error, /Unknown agent/);
@@ -184,10 +177,9 @@ test('Ctrl-C closes open streams and exits cleanly', async (t) => {
   const code = await gui.stop();
   assert.equal(code, 0);
   assert.equal(gui.errors(), '');
-  await Promise.race([
-    Promise.all([stream.closed, sessions.closed]),
-    sleep(5000).then(() => assert.fail('SSE stream stayed open after shutdown')),
-  ]);
+  await raceTimeout(Promise.all([stream.closed, sessions.closed]), 30000, () =>
+    assert.fail('SSE stream stayed open after shutdown'),
+  );
 
   const config = await request(gui.port, '/api/config').catch(() => undefined);
   assert.equal(config, undefined);

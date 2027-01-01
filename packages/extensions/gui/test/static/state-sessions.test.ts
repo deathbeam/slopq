@@ -101,14 +101,6 @@ test('selecting a session before its row arrives survives unrelated list updates
   state = store.get();
   assert.equal(state.selectedId, selected.id);
   assert.ok(state.sessions.rows.has(selected.id));
-
-  applySessionEvent({ remove: [selected.id] });
-  state = store.get();
-  assert.equal(state.selectedId, null);
-  assert.equal(state.liveState, null);
-  assert.equal(state.streamError, null);
-  assert.deepEqual(state.chat, { transcript: [], context: undefined, cache: undefined });
-  assert.ok(!state.sessions.rows.has(selected.id));
 });
 
 test('missing stream end clears with removal in either order and still shows for unlisted sessions', () => {

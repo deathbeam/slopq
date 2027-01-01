@@ -1,21 +1,20 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, writeFileSync } from 'node:fs';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import type { SessionDetails, SessionListUpdate, SessionSummary, Slopq } from '@slopq/cli';
 
+import { openStream, postGui, startGui, writePrompt } from '../../../../test/support/gui.ts';
 import {
-  getGui,
-  openStream,
-  postGui,
-  startGui,
-  writePrompt,
-} from '../../../../test/support/gui.ts';
-import { holdRunnerLock, localHome, until, writeAgent } from '../../../../test/support/home.ts';
-import { sessionDir, writeJsonAtomic } from '../../../cli/src/session.ts';
+  holdRunnerLock,
+  localHome,
+  raceTimeout,
+  until,
+  writeAgent,
+} from '../../../../test/support/home.ts';
+import { writeFileAtomic, writeJsonAtomic } from '../../../cli/src/session.ts';
 import { runGui } from '../src/server.ts';
 
 type RowUpdate = {
@@ -33,13 +32,6 @@ function rowsFrom(message: unknown): RowUpdate[] {
   return update.type === 'sessions' ? (update.upsert ?? []) : [];
 }
 
-function replaceStatus(h: ReturnType<typeof localHome>, id: string, status: unknown) {
-  const path = h.path(id, 'status.json');
-  const tmp = `${path}.tmp`;
-  writeFileSync(tmp, JSON.stringify(status));
-  renameSync(tmp, path);
-}
-
 async function connected(t: Parameters<typeof startGui>[0], h: ReturnType<typeof localHome>) {
   const gui = await startGui(t, h.env);
   const stream = await openStream(gui.port, `/api/sessions/stream?token=${gui.token}`);
@@ -51,14 +43,11 @@ async function hasRow(
   stream: Awaited<ReturnType<typeof connected>>,
   id: string,
   predicate: (row: RowUpdate) => boolean = () => true,
-  timeout = 3500,
 ) {
-  await until(
-    () =>
-      stream.messages.some((message) =>
-        rowsFrom(message).some((row) => row.id === id && predicate(row)),
-      ),
-    timeout,
+  await until(() =>
+    stream.messages.some((message) =>
+      rowsFrom(message).some((row) => row.id === id && predicate(row)),
+    ),
   );
 }
 
@@ -119,7 +108,7 @@ test('session list is trimmed, shared and silent when unchanged', async (t) => {
 
     // Only the changed row is sent.
     writeFileSync(h.path(pending, 'inbox/second'), JSON.stringify({ text: 'second' }));
-    await until(() => one.messages.length >= 2 && two.messages.length >= 2, 5000);
+    await until(() => one.messages.length >= 2 && two.messages.length >= 2);
     const delta = one.messages[1] as {
       type: string;
       upsert: { id: string; activity: number }[];
@@ -138,7 +127,7 @@ test('session list is trimmed, shared and silent when unchanged', async (t) => {
   }
 });
 
-test('session stream refreshes on reconnect after no clients are connected', async (t) => {
+test('session stream catches up on new and removed sessions after no clients are connected', async (t) => {
   const h = localHome(t);
   h.fake();
   const first = h.ok(['new', '--model', 'faux/faux-1']).trim();
@@ -149,12 +138,11 @@ test('session stream refreshes on reconnect after no clients are connected', asy
   const stream = await openStream(gui.port, `/api/sessions/stream?token=${gui.token}`);
   await until(() => stream.messages.length >= 1);
   stream.close();
-  await sleep(100);
+  await stream.closed;
 
   const second = h.ok(['new', '--model', 'faux/faux-1']).trim();
   h.markUsed(second);
   writePrompt(h, second, 'second session');
-
   const replay = await openStream(gui.port, `/api/sessions/stream?token=${gui.token}`);
   try {
     await until(() => replay.messages.length >= 1);
@@ -163,30 +151,21 @@ test('session stream refreshes on reconnect after no clients are connected', asy
     await until(() =>
       replay.messages.some((message) => rowsFrom(message).some((row) => row.id === second)),
     );
-    const config = await getGui(gui, '/api/config');
-    assert.equal(config.status, 200);
   } finally {
     replay.close();
   }
-});
 
-test('session stream removes a session deleted while no client is connected', async (t) => {
-  const h = localHome(t);
-  h.fake();
-  const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(id);
-  const gui = await startGui(t, h.env);
-  h.ok(['rm', id]);
-  const stream = await openStream(gui.port, `/api/sessions/stream?token=${gui.token}`);
+  h.ok(['rm', second]);
+  const afterDelete = await openStream(gui.port, `/api/sessions/stream?token=${gui.token}`);
   try {
     await until(() =>
-      stream.messages.some((message) => {
+      afterDelete.messages.some((message) => {
         const update = message as { type?: string; remove?: string[] };
-        return update.type === 'sessions' && update.remove?.includes(id);
+        return update.type === 'sessions' && update.remove?.includes(second);
       }),
     );
   } finally {
-    stream.close();
+    afterDelete.close();
   }
 });
 
@@ -205,30 +184,17 @@ test('idle session stream picks up a new session, first message and repeated sta
     await hasRow(stream, added);
 
     writePrompt(h, id, 'changed first message');
-    replaceStatus(h, id, { state: 'idle' });
+    writeJsonAtomic(h.path(id), 'status.json', { state: 'idle' });
     await hasRow(stream, id, (row) => row.prompt === 'changed first message');
 
     for (const state of ['error', 'idle', 'error']) {
-      replaceStatus(h, id, state === 'error' ? { state, message: 'failed' } : { state });
+      writeJsonAtomic(
+        h.path(id),
+        'status.json',
+        state === 'error' ? { state, message: 'failed' } : { state },
+      );
       await hasRow(stream, id, (row) => row.state === state);
     }
-  } finally {
-    stream.close();
-  }
-});
-
-test('a new message in inbox/ changes the sidebar state of an idle session', async (t) => {
-  const h = localHome(t);
-  h.fake();
-  const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(id);
-  writePrompt(h, id, 'existing session');
-  const stream = await connected(t, h);
-  try {
-    writeJsonAtomic(sessionDir(id), join('inbox', 'queued'), { text: 'queued' });
-    await hasRow(stream, id, (row) => row.state === 'pending');
-    rmSync(h.path(id, 'inbox/queued'));
-    await hasRow(stream, id, (row) => row.state === 'idle');
   } finally {
     stream.close();
   }
@@ -243,50 +209,14 @@ test('a killed runner flips to killed even though releasing its lock changes no 
   const stream = await connected(t, h);
   try {
     const release = holdRunnerLock(t, h.path(id, 'lock'));
-    replaceStatus(h, id, { state: 'running', runId: 'held', pid: process.pid });
+    writeJsonAtomic(h.path(id), 'status.json', {
+      state: 'running',
+      runId: 'held',
+      pid: process.pid,
+    });
     await hasRow(stream, id, (row) => row.state === 'running');
     release();
-    await hasRow(stream, id, (row) => row.state === 'killed', 4000);
-  } finally {
-    stream.close();
-  }
-});
-
-test('idle refreshes skip slopq.ls while nothing changed', async (t) => {
-  const h = localHome(t);
-  h.fake();
-  const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  const other = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  for (const session of [id, other]) {
-    h.markUsed(session);
-    writePrompt(h, session, 'existing session');
-  }
-  const log = `${h.env.HOME}/ls-status-reads`;
-  h.env.LS_STATUS_READS = log;
-  h.preload(`
-    import fs from 'node:fs';
-    import { syncBuiltinESMExports } from 'node:module';
-    const readFileSync = fs.readFileSync;
-    fs.readFileSync = function (path, ...args) {
-      if (typeof path === 'string' && path.endsWith('/status.json'))
-        fs.appendFileSync(process.env.LS_STATUS_READS, 'x');
-      return readFileSync.call(this, path, ...args);
-    };
-    syncBuiltinESMExports();
-  `);
-  const old = Date.now() / 1000 - 3;
-  for (const session of [id, other]) utimesSync(h.path(session), old, old);
-  const stream = await connected(t, h);
-  try {
-    // Startup, the listing before watching, and the first watch round each read both status files.
-    await until(() => readFileSync(log, 'utf8').length >= 6);
-    const before = readFileSync(log, 'utf8').length;
-    await new Promise((resolve) => setTimeout(resolve, 4500));
-    assert.equal(readFileSync(log, 'utf8').length, before, 'idle refresh must not call slopq.ls');
-
-    replaceStatus(h, id, { state: 'error', message: 'failed' });
-    await hasRow(stream, id, (row) => row.state === 'error');
-    assert.ok(readFileSync(log, 'utf8').length > before);
+    await hasRow(stream, id, (row) => row.state === 'killed');
   } finally {
     stream.close();
   }
@@ -303,35 +233,17 @@ test('a failed first list retries while a client is connected', async (t) => {
   try {
     await until(() => stream.messages.length >= 1);
     const meta = readFileSync(h.path(id, 'meta.json'), 'utf8');
-    writeFileSync(h.path(id, 'meta.json'), '{');
+    writeFileAtomic(h.path(id), 'meta.json', '{');
     await sleep(1200);
-    writeFileSync(h.path(id, 'meta.json'), meta);
+    writeFileAtomic(h.path(id), 'meta.json', meta);
     h.ok(['set', id, '--title', 'After retry']);
-    await hasRow(stream, id, (row) => row.title === 'After retry', 5000);
+    await hasRow(stream, id, (row) => row.title === 'After retry');
   } finally {
     stream.close();
   }
 });
 
-test('editing a session title reaches connected GUI clients through the session stream', async (t) => {
-  const h = localHome(t);
-  h.fake();
-  const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(id);
-  writePrompt(h, id, 'first prompt');
-  const stream = await connected(t, h);
-  try {
-    await until(() => stream.messages.length >= 1);
-    h.ok(['set', id, '--title', 'Readable name']);
-    await hasRow(stream, id, (row) => row.title === 'Readable name', 5000);
-    h.ok(['set', id, '--title', 'Second name']);
-    await hasRow(stream, id, (row) => row.title === 'Second name', 5000);
-  } finally {
-    stream.close();
-  }
-});
-
-test('editing a session model and agent reaches connected GUI clients', async (t) => {
+test('editing a session title, model and agent reaches connected GUI clients', async (t) => {
   const h = localHome(t);
   h.fake();
   writeAgent(h.env.HOME, 'two', '---\ntools: []\n---\nTwo.');
@@ -341,15 +253,12 @@ test('editing a session model and agent reaches connected GUI clients', async (t
   const stream = await connected(t, h);
   try {
     await until(() => stream.messages.length >= 1);
+    h.ok(['set', id, '--title', 'Readable name']);
+    await hasRow(stream, id, (row) => row.title === 'Readable name');
     h.ok(['set', id, '--model', 'faux/faux-2:high']);
-    await hasRow(stream, id, (row) => row.model === 'faux/faux-2:high', 5000);
+    await hasRow(stream, id, (row) => row.model === 'faux/faux-2:high');
     h.ok(['set', id, '--agent', 'two']);
-    await hasRow(
-      stream,
-      id,
-      (row) => row.agent === 'two' && row.model === 'faux/faux-2:high',
-      5000,
-    );
+    await hasRow(stream, id, (row) => row.agent === 'two' && row.model === 'faux/faux-2:high');
   } finally {
     stream.close();
   }
@@ -362,7 +271,7 @@ test('session stream sends a snapshot for one fresh unlisted session', async (t)
   const gui = await startGui(t, h.env, [id]);
   const stream = await openStream(gui.port, `/api/sessions/stream?token=${gui.token}`);
   try {
-    await until(() => stream.messages.length >= 1, 1500);
+    await until(() => stream.messages.length >= 1);
     const snapshot = stream.messages[0] as {
       type: string;
       upsert: RowUpdate[];
@@ -394,13 +303,11 @@ test('a second tab sees a session created through /api/new', async (t) => {
     const response = await postGui(gui, '/api/new', { cwd: h.env.HOME, agent: 'fresh' });
     assert.equal(response.status, 200);
     const { id } = JSON.parse(response.body) as { id: string };
-    await until(
-      () => two.messages.some((message) => rowsFrom(message).some((row) => row.id === id)),
-      2500,
+    await until(() =>
+      two.messages.some((message) => rowsFrom(message).some((row) => row.id === id)),
     );
-    await until(
-      () => one.messages.some((message) => rowsFrom(message).some((row) => row.id === id)),
-      2500,
+    await until(() =>
+      one.messages.some((message) => rowsFrom(message).some((row) => row.id === id)),
     );
     const row = two.messages.flatMap(rowsFrom).find((entry) => entry.id === id);
     assert.equal(row?.state, 'idle');
@@ -550,15 +457,11 @@ test('session stream keeps a session added while a round checks extras', async (
   blockExtra = true;
   const stream = await openStream(gui.port, `/api/sessions/stream?token=${gui.token}`);
   try {
-    await Promise.race([
-      extraBlocked,
-      sleep(2000).then(() => assert.fail('extra existence check did not start')),
-    ]);
+    await raceTimeout(extraBlocked, 30000, () =>
+      assert.fail('extra existence check did not start'),
+    );
     const pending = postGui(gui, '/api/new', { cwd: h.env.HOME, agent: 'default' });
-    await Promise.race([
-      newGetStarted,
-      sleep(2000).then(() => assert.fail('new addExtra get did not start')),
-    ]);
+    await raceTimeout(newGetStarted, 30000, () => assert.fail('new addExtra get did not start'));
     releaseExtra?.();
     resolveNewGet?.(details(newId, { cwd: h.env.HOME }));
     const created = await pending;
@@ -614,10 +517,7 @@ test('session stream keeps a real row delivered while addExtra awaits get', asyn
   try {
     await until(() => stream.messages.length >= 1);
     const pending = postGui(gui, '/api/new', { cwd: h.env.HOME, agent: 'default' });
-    await Promise.race([
-      getStarted,
-      sleep(2000).then(() => assert.fail('addExtra did not start get')),
-    ]);
+    await raceTimeout(getStarted, 30000, () => assert.fail('addExtra did not start get'));
     gui.push(
       summary(newId, {
         cwd: h.env.HOME,

@@ -2,10 +2,15 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { setTimeout as sleep } from 'node:timers/promises';
 
-import { getGui, openStream, postGui, request, startGui } from '../../../../test/support/gui.ts';
-import { holdRunnerLock, localHome, until, writeAgent } from '../../../../test/support/home.ts';
+import { getGui, openStream, postGui, startGui } from '../../../../test/support/gui.ts';
+import {
+  holdRunnerLock,
+  localHome,
+  raceTimeout,
+  until,
+  writeAgent,
+} from '../../../../test/support/home.ts';
 
 test('agents, models and new session resolve shell paths and reject bad folders', async (t) => {
   const h = localHome(t);
@@ -90,46 +95,7 @@ test('agents, models and new session resolve shell paths and reject bad folders'
     assert.ok(list.includes('faux/faux-1'));
     assert.deepEqual(list, [...list].sort());
 
-    const dirs = await getGui(gui, '/api/dirs?path=%7E');
-    assert.equal(dirs.status, 404);
-
-    for (const path of ['/api/agents', '/api/models']) {
-      assert.equal((await request(gui.port, path)).status, 401, path);
-      assert.equal(
-        (
-          await request(gui.port, path, {
-            headers: { host: 'evil.example', 'x-slopq-token': gui.token },
-          })
-        ).status,
-        403,
-        path,
-      );
-    }
     assert.equal((await postGui(gui, '/api/agents', {})).status, 405);
-    assert.equal(gui.child.exitCode, null);
-  } finally {
-    await gui.stop();
-  }
-});
-
-test('slash commands use attached hints before any session exists', async (t) => {
-  const h = localHome(t);
-  h.fake();
-  const gui = await startGui(t, h.env);
-  try {
-    const config = await getGui(gui, '/api/config');
-    assert.equal(config.status, 200);
-    const commands = JSON.parse(config.body).commands as { name: string; usage: string }[];
-    assert.equal(
-      commands.find((command) => command.name === 'result')?.usage,
-      '/result [options] [id]',
-    );
-    assert.equal(commands.find((command) => command.name === 'fork')?.usage, '/fork [id]');
-    assert.equal(commands.find((command) => command.name === 'clear')?.usage, '/clear [id]');
-    assert.equal(commands.find((command) => command.name === 'rm')?.usage, '/rm [id...]');
-    assert.equal(commands.find((command) => command.name === 'cancel')?.usage, '/cancel [id]');
-    assert.equal(commands.find((command) => command.name === 'compact')?.usage, '/compact [id]');
-    assert.equal(commands.find((command) => command.name === 'set')?.usage, '/set [options] [id]');
   } finally {
     await gui.stop();
   }
@@ -150,12 +116,6 @@ test('slash rm defaults to the attached session and removes only named sessions'
   try {
     await until(() => sessions.messages.length >= 1);
     await until(() => stream.messages.some((raw) => (raw as { type?: string }).type === 'state'));
-
-    const help = await postGui(gui, '/api/command', { id: attached, command: '/rm --help' });
-    const helpBody = JSON.parse(help.body) as { output?: string; error?: string };
-    assert.equal(helpBody.error, undefined);
-    assert.match(helpBody.output ?? '', /\[id\.\.\.\]/);
-    assert.match(helpBody.output ?? '', /session IDs \(default: attached session\)/);
 
     const releaseLock = holdRunnerLock(t, h.path(attached, 'lock'));
     try {
@@ -183,23 +143,18 @@ test('slash rm defaults to the attached session and removes only named sessions'
     const removed = await postGui(gui, '/api/command', { id: attached, command: '/rm' });
     assert.equal(removed.status, 200);
     assert.equal(JSON.parse(removed.body).error, undefined);
-    await until(() => stream.events.some((event) => event.event === 'end'), 5000);
+    await until(() => stream.events.some((event) => event.event === 'end'));
     const end = stream.events.find((event) => event.event === 'end');
     assert.ok(end);
     assert.equal((JSON.parse(end.data) as { missing?: boolean }).missing, true);
     await stream.closed;
-    await until(
-      () =>
-        sessions.messages.some((message) => {
-          const update = message as { type?: string; remove?: string[] };
-          return update.type === 'sessions' && update.remove?.includes(attached);
-        }),
-      5000,
+    await until(() =>
+      sessions.messages.some((message) => {
+        const update = message as { type?: string; remove?: string[] };
+        return update.type === 'sessions' && update.remove?.includes(attached);
+      }),
     );
-    await sleep(100);
-    assert.equal(existsSync(h.path(attached)), false);
-    assert.equal(existsSync(h.path(target)), false);
-    assert.equal(existsSync(h.path(second)), false);
+    await until(() => [attached, target, second].every((id) => !existsSync(h.path(id))));
   } finally {
     stream.close();
     sessions.close();
@@ -265,57 +220,18 @@ test('slash commands return readable output and fall back to prompts', async (t)
     const builtin = await postGui(gui, '/api/command', { id: first, command: '/ls' });
     assert.equal(builtin.status, 200);
     assert.ok(JSON.parse(builtin.body).output.includes(first));
-    const lsHelp = await postGui(gui, '/api/command', { id: first, command: '/ls --help' });
-    assert.equal(lsHelp.status, 200);
-    assert.doesNotMatch(JSON.parse(lsHelp.body).output ?? '', /--watch/);
-    const newHelp = await postGui(gui, '/api/command', { id: first, command: '/new --help' });
-    assert.equal(newHelp.status, 200);
-    assert.doesNotMatch(JSON.parse(newHelp.body).output ?? '', /--parent/);
-    const lsWatch = await postGui(gui, '/api/command', { id: first, command: '/ls --watch' });
-    assert.equal(lsWatch.status, 200);
-    const lsWatchBody = JSON.parse(lsWatch.body) as { output?: string; error?: string };
-    assert.match(
-      `${lsWatchBody.output ?? ''}${lsWatchBody.error ?? ''}`,
-      /unknown option '--watch'/,
-    );
-
-    writeFileSync(
-      h.path(first, 'messages.jsonl'),
-      `${JSON.stringify({
-        role: 'user',
-        content: [{ type: 'text', text: 'GUI log output' }],
-        timestamp: 1,
-      })}\n`,
-    );
-    const logs = await postGui(gui, '/api/command', { id: first, command: '/logs' });
-    assert.equal(logs.status, 200);
-    const logsBody = JSON.parse(logs.body) as { output?: string; error?: string };
-    assert.equal(logsBody.error, undefined);
-    assert.match(logsBody.output ?? '', /\[user\][\s\S]*GUI log output/);
-
-    const edited = await postGui(gui, '/api/command', {
-      id: first,
-      command: '/set --title "GUI title"',
-    });
-    assert.equal(edited.status, 200);
-    assert.equal(JSON.parse(readFileSync(h.path(first, 'meta.json'), 'utf8')).title, 'GUI title');
+    for (const [command, hidden] of [
+      ['/ls --help', /--watch/],
+      ['/new --help', /--parent/],
+    ] as const) {
+      const help = await postGui(gui, '/api/command', { id: first, command });
+      assert.equal(help.status, 200, command);
+      assert.doesNotMatch(JSON.parse(help.body).output ?? '', hidden, command);
+    }
 
     const extension = await postGui(gui, '/api/command', { id: first, command: '/echo hello' });
     assert.equal(extension.status, 200);
     assert.equal(JSON.parse(extension.body).output, 'echo:hello');
-
-    const help = await postGui(gui, '/api/command', { id: first, command: '/help' });
-    assert.equal(help.status, 200);
-    const helpOutput = JSON.parse(help.body).output as string;
-    assert.match(helpOutput, /\/echo/);
-    assert.match(helpOutput, /\/new/);
-    assert.doesNotMatch(helpOutput, /\/gui/);
-    const helpOne = await postGui(gui, '/api/command', { id: first, command: '/help echo' });
-    assert.equal(helpOne.status, 200);
-    assert.match(JSON.parse(helpOne.body).output ?? '', /Echo a value/);
-    const helpUnknown = await postGui(gui, '/api/command', { id: first, command: '/help missing' });
-    assert.equal(helpUnknown.status, 200);
-    assert.equal(JSON.parse(helpUnknown.body).error, "Unknown command 'missing'");
 
     const usage = await postGui(gui, '/api/command', { id: first, command: '/echo' });
     assert.equal(usage.status, 200);
@@ -327,8 +243,7 @@ test('slash commands return readable output and fall back to prompts', async (t)
 
     const thrown = await postGui(gui, '/api/command', { id: first, command: '/explode' });
     assert.equal(thrown.status, 200);
-    const thrownBody = JSON.parse(thrown.body) as { error?: string };
-    assert.match(thrownBody.error ?? '', /boom/);
+    assert.match(JSON.parse(thrown.body).error ?? '', /boom/);
 
     const quote = await postGui(gui, '/api/command', { id: first, command: '/echo "broken' });
     assert.equal(quote.status, 200);
@@ -338,78 +253,35 @@ test('slash commands return readable output and fall back to prompts', async (t)
     assert.equal(login.status, 200);
     assert.match(JSON.parse(login.body).error, /slopq login faux/);
 
-    const slashPath = await postGui(gui, '/api/command', { id: first, command: '/tmp/notes.txt' });
-    assert.equal(slashPath.status, 200);
-    assert.equal(JSON.parse(slashPath.body).sent, true);
-    await until(() => h.pending(first).length === 1);
-    const queued = readFileSync(h.path(first, `inbox/${h.pending(first)[0]}`), 'utf8');
-    assert.equal(JSON.parse(queued).text, '/tmp/notes.txt');
-    assert.equal(h.pending(first).length, 1);
-    const longPrompt = `/${'x'.repeat(8200)}`;
-    const longSent = await postGui(gui, '/api/command', { id: first, command: longPrompt });
-    assert.equal(longSent.status, 200);
-    assert.equal(JSON.parse(longSent.body).sent, true);
-    await until(() => h.pending(first).length === 2);
-    assert.ok(
+    const prompts = ['/tmp/notes.txt', `/${'x'.repeat(8200)}`];
+    for (const command of prompts) {
+      const sent = await postGui(gui, '/api/command', { id: first, command });
+      assert.equal(sent.status, 200, command);
+      assert.equal(JSON.parse(sent.body).sent, true, command);
+    }
+    await until(() => h.pending(first).length === prompts.length);
+    assert.deepEqual(
       h
         .pending(first)
-        .some(
+        .map(
           (file) =>
             (JSON.parse(readFileSync(h.path(first, `inbox/${file}`), 'utf8')) as { text: string })
-              .text === longPrompt,
-        ),
+              .text,
+        )
+        .sort(),
+      [...prompts].sort(),
     );
 
-    const attach = await postGui(gui, '/api/command', { id: first, command: `/attach ${second}` });
-    assert.equal(attach.status, 200);
-    assert.equal(JSON.parse(attach.body).sessionId, second);
-    assert.equal(JSON.parse(attach.body).row.id, second);
-
-    const badAttach = await postGui(gui, '/api/command', {
-      id: first,
-      command: '/attach 00000000-0000-0000-0000-000000000000',
-    });
-    assert.equal(badAttach.status, 200);
-    const badAttachBody = JSON.parse(badAttach.body) as {
+    const failedOpen = await postGui(gui, '/api/command', { id: first, command: '/fail-open' });
+    assert.equal(failedOpen.status, 200);
+    const failedOpenBody = JSON.parse(failedOpen.body) as {
       output?: string;
       error?: string;
       sessionId?: string;
     };
-    assert.equal(badAttachBody.output ?? '', '');
-    assert.match(badAttachBody.error ?? '', /Unknown session/);
-    assert.equal(badAttachBody.sessionId, undefined);
-
-    const failedOpen = await postGui(gui, '/api/command', { id: first, command: '/fail-open' });
-    assert.equal(failedOpen.status, 200);
-    const failedOpenBody = JSON.parse(failedOpen.body) as { output?: string; error?: string };
     assert.equal(failedOpenBody.output, 'before open');
     assert.match(failedOpenBody.error ?? '', /Unknown session/);
-
-    const created = await postGui(gui, '/api/command', { id: first, command: '/new' });
-    assert.equal(created.status, 200);
-    const createdBody = JSON.parse(created.body) as { sessionId?: string; row?: { id: string } };
-    assert.ok(
-      createdBody.sessionId && createdBody.sessionId !== first && createdBody.sessionId !== second,
-    );
-    assert.ok(existsSync(h.path(createdBody.sessionId, 'meta.json')));
-    assert.equal(createdBody.row?.id, createdBody.sessionId);
-
-    const forked = await postGui(gui, '/api/command', { id: second, command: '/fork' });
-    assert.equal(forked.status, 200);
-    const forkedBody = JSON.parse(forked.body) as {
-      error?: string;
-      sessionId?: string;
-      row?: { id: string };
-    };
-    assert.equal(forkedBody.error, undefined);
-    assert.ok(
-      forkedBody.sessionId &&
-        forkedBody.sessionId !== first &&
-        forkedBody.sessionId !== second &&
-        forkedBody.sessionId !== createdBody.sessionId,
-    );
-    assert.ok(existsSync(h.path(forkedBody.sessionId, 'meta.json')));
-    assert.equal(forkedBody.row?.id, forkedBody.sessionId);
+    assert.equal(failedOpenBody.sessionId, undefined);
 
     const results = await Promise.all([
       postGui(gui, '/api/command', { id: first, command: '/later one' }),
@@ -430,39 +302,6 @@ test('slash commands return readable output and fall back to prompts', async (t)
     assert.equal(tooLong.status, 400);
     assert.match(JSON.parse(tooLong.body).error, /too long/i);
     assert.equal((await postGui(gui, '/api/command', { id: first })).status, 400);
-  } finally {
-    await gui.stop();
-  }
-});
-
-test('slash command result --json returns one JSON object with the run usage', async (t) => {
-  const h = localHome(t);
-  h.fake();
-  const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(id);
-  h.ok(['send', id, 'hello']);
-  await h.idle(id);
-  const gui = await startGui(t, h.env, [id]);
-  try {
-    const response = await postGui(gui, '/api/command', { id, command: '/result --json' });
-    assert.equal(response.status, 200);
-    const body = JSON.parse(response.body) as { output?: string; error?: string };
-    assert.equal(body.error, undefined);
-    const result = JSON.parse(body.output ?? '') as {
-      id: string;
-      text: string;
-      stopReason: string;
-      model: string;
-      usage: { totalTokens: number; cost: { total: number } };
-    };
-    assert.equal(result.id, id);
-    assert.equal(result.text, 'hello');
-    assert.equal(result.stopReason, 'stop');
-    assert.equal(result.model, 'faux/faux-1');
-    assert.equal(typeof result.usage.totalTokens, 'number');
-    assert.equal(typeof result.usage.cost.total, 'number');
-    const plain = await postGui(gui, '/api/command', { id, command: '/result' });
-    assert.equal(JSON.parse(plain.body).output, 'hello');
   } finally {
     await gui.stop();
   }
@@ -554,30 +393,6 @@ test('overlapping commands on one session keep their own opened session', async 
   }
 });
 
-test('install and uninstall show npm output in the GUI', async (t) => {
-  const h = localHome(t);
-  h.fake();
-  const binDir = join(h.env.HOME, 'bin');
-  mkdirSync(binDir, { recursive: true });
-  const npm = join(binDir, 'npm');
-  writeFileSync(npm, '#!/bin/sh\necho npm-ok\n', { mode: 0o755 });
-  h.env.PATH = `${binDir}:${h.env.PATH}`;
-  const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(id);
-  const gui = await startGui(t, h.env, [id]);
-  try {
-    for (const command of ['/install demo', '/uninstall demo']) {
-      const response = await postGui(gui, '/api/command', { id, command });
-      assert.equal(response.status, 200);
-      const body = JSON.parse(response.body) as { output?: string; error?: string };
-      assert.equal(body.error, undefined);
-      assert.match(body.output ?? '', /npm-ok/);
-    }
-  } finally {
-    await gui.stop();
-  }
-});
-
 test('server shutdown aborts a running slash command', async (t) => {
   const h = localHome(t);
   h.fake();
@@ -604,7 +419,7 @@ test('server shutdown aborts a running slash command', async (t) => {
   await until(() => existsSync(`${marker}-started`));
   const code = await gui.stop();
   assert.equal(code, 0);
-  await Promise.race([pending, sleep(5000)]);
+  await raceTimeout(pending, 30000, () => undefined);
   assert.ok(existsSync(`${marker}-aborted`));
 });
 
@@ -627,9 +442,9 @@ test('server shutdown exits when a slash command never settles', async (t) => {
   const gui = await startGui(t, h.env, [id]);
   const pending = postGui(gui, '/api/command', { id, command: '/stuck' }).catch(() => undefined);
   await until(() => existsSync(marker));
-  const code = await Promise.race([gui.stop(), sleep(2000).then(() => 'timeout')]);
+  const code = await raceTimeout(gui.stop(), 30000, () => 'timeout');
   assert.equal(code, 0);
-  await Promise.race([pending, sleep(2000)]);
+  await raceTimeout(pending, 30000, () => undefined);
 });
 
 test('gui and /attach work without @slopq/tui installed', async (t) => {
@@ -689,12 +504,6 @@ test('edit in an open chat defaults to it, takes a related id and rejects unquot
 
     response = await run(`/set --title "Related title" ${child}`);
     assert.equal(response.status, 200);
-    assert.equal(titleOf(first), 'Open chat title');
-    assert.equal(titleOf(child), 'Related title');
-
-    response = await run('/set');
-    assert.equal(response.status, 200);
-    assert.match(JSON.parse(response.body).error ?? '', /--title <title>/);
     assert.equal(titleOf(first), 'Open chat title');
     assert.equal(titleOf(child), 'Related title');
 

@@ -198,7 +198,6 @@ test('long transcript replays every message, tool call and large result in order
       () =>
         stream.messages.filter((raw) => (raw as Update).type === 'message').length >=
         messages.length,
-      20000,
     );
     const updates = stream.messages as Update[];
     const deliveredMessages = updates.filter((update) => update.type === 'message');

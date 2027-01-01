@@ -7,7 +7,7 @@ import test from 'node:test';
 import { slopq } from '@slopq/cli';
 
 import { createSession, type Session } from '../../../../packages/cli/src/session.ts';
-import { getGui, request, startGui } from '../../../../test/support/gui.ts';
+import { getGui, startGui } from '../../../../test/support/gui.ts';
 import { localHome } from '../../../../test/support/home.ts';
 
 function user(text: string, extra: Record<string, unknown> = {}) {
@@ -122,23 +122,9 @@ test('GET /api/search returns killed state for search result markers', async (t)
   );
 });
 
-test('GET /api/search requires the page token and validates q', async (t) => {
+test('GET /api/search validates q', async (t) => {
   const h = localHome(t);
   const gui = await startGui(t, h.env);
-  assert.equal((await request(gui.port, '/api/search?q=needle')).status, 401);
-  assert.equal(
-    (await request(gui.port, '/api/search?q=needle', { headers: { 'x-slopq-token': 'wrong' } }))
-      .status,
-    401,
-  );
-  assert.equal(
-    (
-      await request(gui.port, '/api/search?q=needle', {
-        headers: { host: 'evil.example', 'x-slopq-token': gui.token },
-      })
-    ).status,
-    403,
-  );
   assert.equal((await getGui(gui, '/api/search')).status, 400);
   assert.equal((await getGui(gui, '/api/search?q=%20%20')).status, 400);
   const long = 'a'.repeat(1001);

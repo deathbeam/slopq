@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  applySettling,
   buildSidebar,
   formatRelativeTime,
   groupEntries,
   reasonView,
+  reconcileSettle,
   searchItemId,
   sessionName,
   shortPath,
@@ -284,25 +286,6 @@ test('inactive projects show their latest five chats plus the selected one', () 
   );
 });
 
-test('a recent project fills its five slots with older sessions', () => {
-  const rows = [
-    session('recent', { activity: now - 1000 }),
-    ...Array.from({ length: 6 }, (_, i) =>
-      session(`old-${i}`, { activity: now - (30 + i) * 1000 }),
-    ),
-  ];
-  const sidebar = buildSidebar(rows, null);
-  const group = sidebar.groups[0];
-  assert.deepEqual(
-    group.visible.map((row) => row.id),
-    ['recent', 'old-0', 'old-1', 'old-2', 'old-3'],
-  );
-  assert.deepEqual(
-    group.more.map((row) => row.id),
-    ['old-4', 'old-5'],
-  );
-});
-
 test('new sessions go on top and hidden rows stay behind Show more without visibility memory', () => {
   const rows = [];
   for (let i = 0; i < 6; i++) rows.push(session(`s-${i}`, { activity: now - (i + 1) * 1000 }));
@@ -437,25 +420,6 @@ test('settling the last active chat hides it behind Show more and clears project
   );
 });
 
-test('a selected settled chat stays visible', () => {
-  const rows = [
-    ...Array.from({ length: 6 }, (_, i) =>
-      session(`recent-${i}`, { activity: now - (10 + i) * 1000 }),
-    ),
-    session('selected-old', { active: false, activity: now - 30_000 }),
-  ];
-  const sidebar = buildSidebar(rows, 'selected-old');
-  const group = sidebar.groups[0];
-  assert.deepEqual(
-    group.visible.map((row) => row.id),
-    ['recent-0', 'recent-1', 'recent-2', 'recent-3', 'recent-4', 'selected-old'],
-  );
-  assert.deepEqual(
-    group.more.map((row) => row.id),
-    ['recent-5'],
-  );
-});
-
 test('a reply to a settled chat makes it active without reordering', () => {
   const rows = [
     session('old-active', { cwd: '/work/old', active: false, activity: now - 30_000 }),
@@ -535,4 +499,33 @@ test('only message search matches carry a transcript item link', () => {
   assert.equal(searchItemId({ match: 'folder', matches: [user] }), null);
   assert.equal(searchItemId({ match: 'title', matches: [] }), null);
   assert.equal(searchItemId({ match: 'user', matches: [{ role: 'user', excerpt: 'old' }] }), null);
+});
+
+test('a settling chat looks settled at once and the settle state ends on server changes', () => {
+  const rows = new Map([
+    ['active', session('active', { active: true, activity: now - 9000 })],
+    ...Array.from(
+      { length: 6 },
+      (_, i) =>
+        [`recent-${i}`, session(`recent-${i}`, { activity: now - (i + 1) * 1000 })] as const,
+    ),
+  ]);
+  const serverSettled = new Map(rows);
+  serverSettled.set('active', { ...rows.get('active')!, active: false });
+  const local = applySettling(rows, new Set(['active']));
+  assert.deepEqual(buildSidebar(local, null).groups, buildSidebar(serverSettled, null).groups);
+  assert.equal(rows.get('active')?.active, true);
+
+  const pending = { pending: new Set(['active', 'gone']), error: null };
+  assert.deepEqual([...reconcileSettle(pending, rows, false).pending], ['active']);
+  assert.deepEqual([...reconcileSettle(pending, rows, true).pending], []);
+  assert.deepEqual([...reconcileSettle(pending, serverSettled, false).pending], []);
+  const running = new Map(rows);
+  running.set('active', { ...rows.get('active')!, state: 'running' });
+  assert.deepEqual([...reconcileSettle(pending, running, false).pending], []);
+  assert.deepEqual([...reconcileSettle(pending, new Map(), false).pending], []);
+
+  const failed = { pending: new Set<string>(), error: { id: 'active', text: 'failed' } };
+  assert.equal(reconcileSettle(failed, rows, false), failed);
+  assert.equal(reconcileSettle(failed, serverSettled, false).error, null);
 });

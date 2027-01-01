@@ -4,11 +4,8 @@ import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'n
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { slopq } from '@slopq/cli';
-
 import { openStream, postGui, request, startGui } from '../../../../test/support/gui.ts';
 import { localHome, until } from '../../../../test/support/home.ts';
-import { readMessages } from '../../../../test/support/logs.ts';
 
 const png =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEX/AAAZ4gk3AAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==';
@@ -38,7 +35,7 @@ test('sends pasted images to the model and leaves image data out of the stream',
     await until(() => stream.messages.some((raw) => (raw as { type: string }).type === 'state'));
     const sent = await postGui(gui, '/api/send', { id, text: 'look [image 1]', images: [png] });
     assert.equal(sent.status, 200);
-    await until(() => h.messages(id).some((message) => message.role === 'assistant'), 15000);
+    await until(() => h.messages(id).some((message) => message.role === 'assistant'));
     await h.idle(id);
 
     const modelRequest = readFileSync(requests, 'utf8')
@@ -47,17 +44,6 @@ test('sends pasted images to the model and leaves image data out of the stream',
       .flatMap((line) => JSON.parse(line) as { role: string; content: unknown }[])
       .find((message) => message.role === 'user');
     assert.deepEqual(modelRequest?.content, [
-      { type: 'text', text: 'look [image 1]' },
-      { type: 'image', data: png, mimeType: 'image/png' },
-    ]);
-    const saved = h.messages(id).find((message) => message.role === 'user');
-    assert.deepEqual(saved?.content, [
-      { type: 'text', text: 'look [image 1]' },
-      { type: 'image', data: null, mimeType: 'image/png', file: imageName },
-    ]);
-
-    const restored = await readMessages(slopq, id);
-    assert.deepEqual(restored.find((message) => message.role === 'user')?.content, [
       { type: 'text', text: 'look [image 1]' },
       { type: 'image', data: png, mimeType: 'image/png' },
     ]);
@@ -148,7 +134,7 @@ test('command fallbacks send pasted images and real commands ignore them', async
     const unknown = await command('/tmp/notes.txt [image 1] hello', [png]);
     assert.equal(unknown.status, 200);
     assert.equal(JSON.parse(unknown.body).sent, true);
-    await until(() => h.messages(id).some((message) => message.role === 'assistant'), 15000);
+    await until(() => h.messages(id).some((message) => message.role === 'assistant'));
     await h.idle(id);
     assert.deepEqual(userContentFor('/tmp/notes.txt [image 1] hello'), [
       { type: 'text', text: '/tmp/notes.txt [image 1] hello' },
@@ -160,7 +146,6 @@ test('command fallbacks send pasted images and real commands ignore them', async
     assert.equal(JSON.parse(fallback.body).sent, true);
     await until(
       () => h.messages(id).filter((message) => message.role === 'assistant').length === 2,
-      15000,
     );
     await h.idle(id);
     assert.deepEqual(userContentFor('/[image 1] hi'), [

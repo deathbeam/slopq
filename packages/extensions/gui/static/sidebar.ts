@@ -4,13 +4,16 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 
 import {
   ancestorIds,
+  applySettling,
   buildSidebar,
   formatRelativeTime,
   groupEntries,
   isStopped,
+  reconcileSettle,
   searchItemId,
   sessionName,
   stateView,
+  type SettleState,
   type SidebarGroup,
   type SidebarMemory,
   type SidebarSession,
@@ -146,7 +149,7 @@ export function Sidebar() {
   const [now, setNow] = useState(Date.now());
   const [projectExpanded, setProjectExpanded] = useState<Map<string, boolean>>(new Map());
   const [showAll, setShowAll] = useState<Set<string>>(new Set());
-  const [settleError, setSettleError] = useState<{ id: string; text: string } | null>(null);
+  const [settle, setSettle] = useState<SettleState>({ pending: new Set(), error: null });
   const [openSessions, setOpenSessions] = useState<Set<string>>(new Set());
   const [query, setQuery] = useState('');
   const [search, setSearch] = useState<SearchState>(emptySearch);
@@ -260,13 +263,12 @@ export function Sidebar() {
       nav.querySelector<HTMLElement>('.tree-row.selected')?.scrollIntoView({ block: 'nearest' });
   }, [searching]);
   const orderRef = useRef<SidebarMemory | undefined>(undefined);
-  const sidebar = buildSidebar(sessions.rows, selectedId, orderRef.current);
+  const rows = applySettling(sessions.rows, settle.pending);
+  const sidebar = buildSidebar(rows, selectedId, orderRef.current);
   orderRef.current = sidebar.memory;
   useEffect(() => {
-    if (!settleError) return;
-    const row = sessions.rows.get(settleError.id);
-    if (!row || row.active !== true || !isStopped(row.state)) setSettleError(null);
-  }, [sessions.rows, settleError]);
+    setSettle((prev) => reconcileSettle(prev, sessions.rows, disconnected));
+  }, [sessions.rows, settle, disconnected]);
   useEffect(() => {
     const selectedCwd = sidebar.selectedGroupCwd;
     if (!selectedCwd) return;
@@ -348,11 +350,21 @@ export function Sidebar() {
     };
   }
   async function settleRow(id: string) {
-    setSettleError((prev) => (prev?.id === id ? null : prev));
+    setSettle((prev) => ({
+      pending: new Set(prev.pending).add(id),
+      error: prev.error?.id === id ? null : prev.error,
+    }));
     try {
       await api('POST', '/api/settle', { id });
     } catch (error) {
-      if (!store.get().disconnected) setSettleError({ id, text: messageOf(error) });
+      setSettle((prev) => {
+        const pending = new Set(prev.pending);
+        pending.delete(id);
+        return {
+          pending,
+          error: store.get().disconnected ? prev.error : { id, text: messageOf(error) },
+        };
+      });
     }
   }
   function settleButton(id: string, task: string) {
@@ -386,7 +398,8 @@ export function Sidebar() {
     const expandedProject =
       projectExpanded.get(group.cwd) ?? (group.active || group.cwd === sidebar.selectedGroupCwd);
     const expanded = showAll.has(group.cwd);
-    const errorRow = settleError ? sessions.rows.get(settleError.id) : undefined;
+    const settleError = settle.error;
+    const errorRow = settleError ? rows.get(settleError.id) : undefined;
     const errorVisible =
       settleError &&
       errorRow?.cwd === group.cwd &&
@@ -439,7 +452,7 @@ export function Sidebar() {
       aria-busy=${complete ? 'false' : 'true'}
     >
       ${searchResults.map((result) => {
-        const live = sessions.rows.get(result.id);
+        const live = rows.get(result.id);
         return html`<${TreeRow}
           key=${result.id}
           node=${treeNode(

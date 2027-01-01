@@ -457,14 +457,19 @@ button:disabled {
 }
 .settle-btn {
     z-index: 1;
-    display: grid;
     grid-column: 7;
     justify-self: end;
-    place-items: center end;
     width: var(--row-sidebar);
     height: var(--row-sidebar);
-    padding: 0;
+    /* Centre the hover box on the icon while its centre stays on the marker column. */
+    transform: translateX(calc((var(--row-sidebar) - var(--space-4)) / 2));
     color: var(--ink-muted);
+}
+.settle-btn:hover {
+    background: var(--surface-3);
+}
+.settle-btn:active {
+    background: var(--line-strong);
 }
 .brand {
     height: var(--header);
@@ -648,17 +653,22 @@ button:disabled {
     align-items: center;
     flex: none;
 }
-.copy-btn {
+:is(.copy-btn, .settle-btn) {
     display: grid;
     place-items: center;
+    padding: 0;
+}
+.copy-btn {
     width: var(--item-copy);
     height: 24px;
-    padding: 0;
     color: var(--ink-soft);
+}
+:is(.copy-btn, .settle-btn):hover,
+.settle-btn:active {
+    color: var(--ink);
 }
 .copy-btn:hover {
     background: var(--surface-2);
-    color: var(--ink);
 }
 :is(.copy-btn[data-tone], .copy-btn[data-tone]:hover) {
     color: var(--tone);
