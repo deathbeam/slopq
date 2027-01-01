@@ -5,8 +5,8 @@ import type { SessionSummary } from '@slopq/cli';
 
 Object.assign(globalThis, {
   location: { hash: '', pathname: '/' },
-  sessionStorage: { getItem: () => null, setItem: () => {} },
-  history: { replaceState: () => {} },
+  localStorage: { getItem: () => null, setItem: () => {} },
+  history: { pushState: () => {}, replaceState: () => {} },
 });
 const { applySessionEvent, applyStreamEnd, store } = await import('../../static/state.ts');
 

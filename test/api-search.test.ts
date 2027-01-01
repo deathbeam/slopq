@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { slopq } from '@slopq/cli';
+import { blockId, userItemId } from '@slopq/cli/transcript';
 
 import { createSession } from '../packages/cli/src/session.ts';
 import { bin, localHome, scriptSync } from './support/home.ts';
@@ -514,4 +515,49 @@ test('search rejects overlong queries without repeating them', async (t) => {
   assert.match(stderr, /1000/);
   assert.ok(!stderr.includes(query));
   assert.deepEqual(await slopq.search('a'.repeat(1000)), []);
+});
+
+test('search message matches carry stable transcript item ids when saved logs have them', async (t) => {
+  const h = localHome(t);
+  const withUser = await save(h, {
+    lines: [user('needle user', { requestId: 'request-1' })],
+    activity: 1000,
+  });
+  const withAnswer = await save(h, {
+    lines: [
+      user('start', { requestId: 'request-0' }),
+      JSON.stringify({
+        role: 'assistant',
+        id: 'message-1',
+        content: [
+          { type: 'thinking', thinking: 'ignored needle thought' },
+          { type: 'text', text: 'first block' },
+          { type: 'text', text: 'needle second block' },
+        ],
+        timestamp: 1,
+        stopReason: 'stop',
+      }),
+    ],
+    activity: 2000,
+  });
+  const oldUser = await save(h, { lines: [user('needle old user')], activity: 3000 });
+  const oldAnswer = await save(h, {
+    lines: [
+      JSON.stringify({
+        role: 'assistant',
+        content: [{ type: 'text', text: 'needle old answer' }],
+        timestamp: 1,
+        stopReason: 'stop',
+      }),
+    ],
+    activity: 4000,
+  });
+
+  const results = await slopq.search('needle');
+  const byId = new Map(results.map((result) => [result.id, result]));
+  assert.equal(byId.get(withUser)?.matches[0]?.itemId, userItemId('request-1'));
+  assert.equal(byId.get(withAnswer)?.matches[0]?.itemId, blockId('message-1', 2));
+  assert.equal(byId.get(oldUser)?.matches[0]?.itemId, undefined);
+  assert.equal('itemId' in (byId.get(oldUser)?.matches[0] ?? {}), false);
+  assert.equal(byId.get(oldAnswer)?.matches[0]?.itemId, undefined);
 });

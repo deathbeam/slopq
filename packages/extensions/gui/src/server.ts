@@ -422,7 +422,6 @@ export async function runGui(options: GuiOptions): Promise<void> {
   const tokenHash = createHash('sha256').update(token).digest();
   const controllers = new Set<AbortController>();
   const streams = new Set<Promise<void>>();
-  let port = 0;
   let origin = '';
   let hostHeader = '';
   function checkToken(value: string | undefined) {
@@ -877,23 +876,20 @@ export async function runGui(options: GuiOptions): Promise<void> {
   const server = createServer((req, res) => {
     void handle(req, res).catch(() => {});
   });
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, host, () => {
-      server.off('error', reject);
-      const address = server.address();
-      if (!address || typeof address === 'string') {
-        server.close();
-        reject(new Error('GUI server did not get a port'));
-        return;
-      }
-      port = address.port;
-      hostHeader = `${host}:${port}`;
-      origin = `http://${hostHeader}`;
-      resolve();
-    });
-  });
-  const url = `${origin}/#${token}`;
+  server.listen(1337, host);
+  try {
+    await once(server, 'listening');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;
+    server.listen(0, host);
+    await once(server, 'listening');
+  }
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('GUI server did not get a port');
+  const port = address.port;
+  hostHeader = `${host}:${port}`;
+  origin = `http://${hostHeader}`;
+  const url = `${origin}/#token=${token}`;
   print(url);
   if (open) launchBrowser(url);
   async function stop() {

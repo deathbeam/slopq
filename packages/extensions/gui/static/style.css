@@ -46,6 +46,8 @@
     --chat-columns: var(--chat-side) var(--chat-icon) minmax(0, 1fr) var(--chat-pad);
     --chat-row-columns: var(--chat-side) var(--chat-icon) minmax(0, max-content) minmax(0, 1fr)
         max-content;
+    --item-copy: 24px;
+    --item-copy-right: calc(var(--chat-icon-center) - var(--item-copy) / 2);
     --sidebar-trail: calc(var(--space-6) + var(--space-3));
     --bg: light-dark(#f7f6f9, #0d0b11);
     --side-bg: light-dark(#efedf3, #121018);
@@ -171,7 +173,7 @@ button:disabled {
     grid-template-columns: minmax(0, 1fr);
     padding: var(--space-1) 0;
 }
-.row:is(button) {
+.row:is(button, a) {
     cursor: pointer;
 }
 :is(.btn, .project-trail) {
@@ -181,7 +183,7 @@ button:disabled {
 :is(.topbar, .topbar-end, .context, .composer-wrap, .composer-actions) {
     flex: none;
 }
-.row:is(button):hover,
+.row:is(button, a):hover,
 .sender-line:is(button):hover,
 .btn.quiet:hover,
 .markdown code,
@@ -327,12 +329,13 @@ button:disabled {
 }
 .tree-row {
     --tree-indent: calc(var(--space-2) + var(--depth, 0) * var(--space-2));
+    text-decoration: none;
     grid-template-columns:
         var(--tree-indent) var(--space-2) var(--space-2) calc(var(--space-4) + var(--space-2))
-        minmax(0, 1fr) var(--sidebar-trail) var(--chat-side);
+        minmax(0, 1fr) var(--sidebar-trail) var(--space-2);
     padding: 0;
 }
-.tree-row:is(button, :has(button)):hover {
+.tree-row:is(button, a, :has(button, a)):hover {
     background: var(--surface-2);
 }
 .tree-row.selected,
@@ -344,7 +347,7 @@ button:disabled {
     outline: 2px solid var(--focus);
     outline-offset: -2px;
 }
-.tree-row button:focus-visible {
+.tree-row :is(button, a):focus-visible {
     outline: none;
 }
 .tree-row > .tree-marker {
@@ -415,9 +418,10 @@ button:disabled {
 }
 .tree-main {
     grid-column: 4 / -1;
+    text-decoration: none;
     grid-template-columns:
         var(--space-4) var(--space-2) minmax(0, 1fr) var(--sidebar-trail)
-        var(--chat-side);
+        var(--space-2);
     padding: 0;
 }
 .tree-main > .tree-creature {
@@ -567,7 +571,7 @@ button:disabled {
 .topbar-inner {
     position: relative;
     height: var(--header);
-    padding: 0 calc(var(--chat-pad) - var(--space-1)) 0 var(--chat-text);
+    padding: 0 var(--item-copy-right) 0 var(--chat-text);
 }
 :is(.topbar .creature-slot.top, .menu-btn) {
     position: absolute;
@@ -611,7 +615,7 @@ button:disabled {
     color: var(--accent);
 }
 .topbar-end {
-    margin-left: var(--space-2);
+    margin-left: var(--gap);
     gap: var(--space-2);
 }
 .copy-control {
@@ -622,7 +626,7 @@ button:disabled {
 .copy-btn {
     display: grid;
     place-items: center;
-    width: 24px;
+    width: var(--item-copy);
     height: 24px;
     padding: 0;
     color: var(--ink-soft);
@@ -843,9 +847,26 @@ button:disabled {
     justify-self: end;
     padding: 0;
 }
+.message-sender > .item-action {
+    position: absolute;
+    top: 50%;
+    right: var(--item-copy-right);
+    transform: translateY(-50%);
+}
 .turn,
 .turn-body {
     gap: var(--space-3);
+}
+.answer-item {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+.answer-item > .item-action {
+    position: absolute;
+    top: 0;
+    right: var(--item-copy-right);
 }
 .markdown {
     display: flex;
@@ -861,7 +882,7 @@ button:disabled {
 .markdown :is(h1, h2, h3, h4, h5, h6, p, ul, ol, pre, blockquote, table) {
     margin: 0;
 }
-.markdown-block > :is(h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote, hr) {
+.markdown-block > :is(h1, h2, h3, h4, h5, h6, p, ul, ol, pre, blockquote, hr, table) {
     grid-column: 3;
     min-width: 0;
 }
@@ -888,9 +909,7 @@ button:disabled {
     font: 600 12px/18px var(--font-mono);
 }
 .markdown pre {
-    grid-column: 1 / -1;
-    width: 100%;
-    padding: var(--space-3) var(--chat-pad) var(--space-3) var(--chat-text);
+    padding: var(--space-3);
     overflow-x: auto;
     font: 400 12px/18px var(--font-mono);
 }
@@ -915,12 +934,10 @@ button:disabled {
     margin: 0;
     border-top: 1px solid var(--line);
 }
-.markdown-block:has(> table) {
-    overflow-x: auto;
-}
 .markdown table {
-    grid-column: 1 / -1;
+    display: block;
     width: 100%;
+    overflow-x: auto;
     border-collapse: collapse;
     font-size: 13px;
     line-height: 18px;
@@ -929,12 +946,6 @@ button:disabled {
     padding: var(--space-1) var(--space-2);
     border: 1px solid var(--line);
     text-align: left;
-}
-.markdown :is(th, td):first-child {
-    padding-left: var(--chat-text);
-}
-.markdown :is(th, td):last-child {
-    padding-right: var(--chat-pad);
 }
 .markdown th {
     font-weight: 700;
@@ -950,8 +961,18 @@ button:disabled {
 .row-run {
     gap: var(--space-3);
 }
-.row-details {
+.row-details,
+.row-head {
     display: flow-root;
+}
+.row-head {
+    position: relative;
+}
+.row-head > .item-action {
+    position: absolute;
+    top: 50%;
+    right: var(--item-copy-right);
+    transform: translateY(-50%);
 }
 .row-details > .images {
     margin-top: var(--space-3);
@@ -1212,6 +1233,30 @@ button:disabled {
 .empty h1 {
     margin: 0 0 var(--space-2);
     font: 700 20px/28px var(--font-body);
+}
+
+.item-target,
+.turn.user.item-target {
+    background: var(--accent-soft);
+    box-shadow: inset 2px 0 0 var(--accent);
+}
+.item-action {
+    opacity: 0;
+}
+.turn.user:hover .item-action,
+.turn.user:focus-within .item-action,
+.answer-item:hover .item-action,
+.answer-item:focus-within .item-action,
+.row-head:hover .item-action,
+.row-head:focus-within .item-action,
+.row-details:hover .item-action,
+.row-details:focus-within .item-action {
+    opacity: 1;
+}
+@media (hover: none), (pointer: coarse) {
+    .item-action {
+        opacity: 1;
+    }
 }
 
 @keyframes spin {

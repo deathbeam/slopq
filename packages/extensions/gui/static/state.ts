@@ -3,6 +3,8 @@ import { createTranscript } from '@slopq/cli/transcript';
 import type { CacheUsage, ChatItem, ContextUsage, Transcript } from '@slopq/cli/transcript';
 import { useEffect, useRef, useState } from 'preact/hooks';
 
+import { parseHash, sessionHash } from './url.ts';
+
 export const disconnectedMessage =
   'Disconnected. slopq gui is not running. Start it again and use the new window.';
 
@@ -48,6 +50,8 @@ export interface State {
   disconnected: boolean;
   sessions: { rows: Map<string, SessionSummary>; loaded: boolean };
   selectedId: string | null;
+  itemId: string | null;
+  itemRequest: number;
   liveState: { id: string; state: SessionState } | null;
   streamError: StreamError | null;
   streamAttempt: number;
@@ -84,12 +88,16 @@ export function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-const hashToken = location.hash.slice(1);
-export const token = hashToken || sessionStorage.getItem('slopq-gui-token') || '';
+const initialLocation = parseHash(location.hash);
 
-if (hashToken) {
-  sessionStorage.setItem('slopq-gui-token', hashToken);
-  history.replaceState(null, '', location.pathname);
+export const token = initialLocation.token || localStorage.getItem('slopq-gui-token') || '';
+
+if (initialLocation.token) {
+  history.replaceState(
+    null,
+    '',
+    `${location.pathname}${sessionHash(initialLocation.sessionId, initialLocation.itemId)}`,
+  );
 }
 
 const emptyChat: ChatState = { transcript: [], context: undefined, cache: undefined };
@@ -102,7 +110,9 @@ let state: State = {
   bootError: token ? '' : 'Missing token. Reopen the URL printed by slopq gui.',
   disconnected: false,
   sessions: { rows: new Map(), loaded: false },
-  selectedId: null,
+  selectedId: initialLocation.sessionId,
+  itemId: initialLocation.sessionId ? initialLocation.itemId : null,
+  itemRequest: initialLocation.sessionId && initialLocation.itemId ? 1 : 0,
   liveState: null,
   streamError: null,
   streamAttempt: 0,
@@ -152,6 +162,35 @@ function firstRoot(rows: ReadonlyMap<string, SessionSummary>): string | null {
   );
 }
 
+function pushLocation(sessionId: string, itemId: string | null) {
+  const hash = sessionHash(sessionId, itemId);
+  if (location.hash !== hash) history.pushState(null, '', `${location.pathname}${hash}`);
+}
+
+function replaceLocation(sessionId: string | null, itemId: string | null) {
+  const hash = sessionHash(sessionId, itemId);
+  if (location.hash !== hash) history.replaceState(null, '', `${location.pathname}${hash}`);
+}
+
+function withTarget(prev: State, selectedId: string, itemId: string | null): State {
+  const sessionChanged = prev.selectedId !== selectedId;
+  const changed = sessionChanged || prev.itemId !== itemId;
+  if (!changed && !itemId && !prev.mobileOpen) return prev;
+  const next: State = {
+    ...prev,
+    selectedId,
+    itemId,
+    mobileOpen: false,
+    ...(itemId ? { itemRequest: prev.itemRequest + 1 } : {}),
+  };
+  if (sessionChanged) {
+    next.chat = emptyChat;
+    next.liveState = null;
+    next.streamError = null;
+  }
+  return next;
+}
+
 export async function api<T = unknown>(
   method: string,
   path: string,
@@ -198,6 +237,7 @@ export async function api<T = unknown>(
 export async function reconnect() {
   try {
     const { cwd, home, initialId, commands } = await api<ConfigResponse>('GET', '/api/config');
+    if (initialLocation.token) localStorage.setItem('slopq-gui-token', initialLocation.token);
     store.set((prev) => ({
       ...prev,
       ready: true,
@@ -245,6 +285,7 @@ export function applyStreamEnd(selectedId: string | null, message: string, perma
 }
 
 export function applySessionEvent(message: SessionsMessage) {
+  let replaced: string | null | undefined;
   store.set((prev) => {
     const rows = message.full ? new Map<string, SessionSummary>() : new Map(prev.sessions.rows);
     let liveState = prev.liveState;
@@ -257,45 +298,57 @@ export function applySessionEvent(message: SessionsMessage) {
       if (liveState?.id === id) liveState = null;
     }
     let selectedId = prev.selectedId;
+    let itemId = prev.itemId;
     let streamError = prev.streamError;
     let chat = prev.chat;
     if (selectedId !== null && prev.sessions.rows.has(selectedId) && !rows.has(selectedId)) {
+      const removedId = selectedId;
       selectedId = null;
+      itemId = null;
       liveState = null;
       streamError = null;
       chat = emptyChat;
+      if (parseHash(location.hash).sessionId === removedId) replaced = null;
     }
     if (selectedId === null && !prev.sessions.loaded) {
       const initialId = prev.initialId;
       selectedId = initialId !== null && rows.has(initialId) ? initialId : firstRoot(rows);
+      itemId = null;
+      if (selectedId !== null) replaced = selectedId;
     }
     return {
       ...prev,
       liveState,
       selectedId,
+      itemId,
       streamError,
       chat,
       sessions: { rows, loaded: true },
     };
   });
+  if (replaced !== undefined) replaceLocation(replaced, null);
 }
 
 export function closeMobile() {
   store.set((prev) => (prev.mobileOpen ? { ...prev, mobileOpen: false } : prev));
 }
 
-export function selectSession(id: string) {
-  store.set((prev) => {
-    if (prev.selectedId === id) return prev.mobileOpen ? { ...prev, mobileOpen: false } : prev;
-    return {
-      ...prev,
-      selectedId: id,
-      mobileOpen: false,
-      chat: emptyChat,
-      liveState: null,
-      streamError: null,
-    };
-  });
+export function selectSession(id: string, itemId: string | null = null) {
+  const prev = store.get();
+  const changed = prev.selectedId !== id || prev.itemId !== itemId;
+  store.set((state) => withTarget(state, id, itemId));
+  if (changed) pushLocation(id, itemId);
+}
+
+export function applyHashChange() {
+  const target = parseHash(location.hash);
+  if (!target.sessionId) {
+    const current = store.get();
+    if (current.selectedId) replaceLocation(current.selectedId, current.itemId);
+    return;
+  }
+  const sessionId = target.sessionId;
+  store.set((state) => withTarget(state, sessionId, target.itemId));
 }
 
 export function setPanel(panel: Panel | null) {

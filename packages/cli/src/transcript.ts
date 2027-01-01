@@ -119,10 +119,6 @@ interface State {
 
 type QueuedPrompt = Extract<TranscriptUpdate, { type: 'queued' }>['prompts'][number];
 
-function blockId(messageId: string, contentIndex: number) {
-  return `${messageId}:${contentIndex}`;
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -232,7 +228,7 @@ function row(
 function userItem(state: State, requestId: string) {
   let item = state.userRequests.get(requestId);
   if (!item) {
-    item = { kind: 'user', id: nextItemId(state, 'user'), text: '' };
+    item = { kind: 'user', id: userItemId(requestId), text: '' };
     state.userRequests.set(requestId, item);
   }
   return item;
@@ -241,7 +237,7 @@ function userItem(state: State, requestId: string) {
 function settleUser(state: State, requestId: string, item: UserItem) {
   // Saved user messages always have text or a sender, so neither means the message has not arrived.
   if ((!item.text && !item.sender) || !state.items.includes(item)) return;
-  state.queued = state.queued.filter((queued) => queued.id !== `queued-${requestId}`);
+  state.queued = state.queued.filter((queued) => queued.id !== userItemId(requestId));
 }
 
 function messageText(content: string | readonly (TextContent | { type: string })[]) {
@@ -324,7 +320,7 @@ function queuedRow(prompt: QueuedPrompt): RowItem {
   const shown = prompt.text.trimEnd();
   return {
     kind: 'row',
-    id: `queued-${prompt.id}`,
+    id: userItemId(prompt.id),
     type: 'queued',
     status: 'queued',
     name: '',
@@ -633,6 +629,16 @@ function applyUpdate(state: State, update: TranscriptUpdate) {
 
 function imagePlaceholder(number: number) {
   return `[image ${number}]`;
+}
+
+/** Saved assistant block id shared by live events and search matches. */
+export function blockId(messageId: string, contentIndex: number) {
+  return `${messageId}:${contentIndex}`;
+}
+
+/** Stable user message id shared with search matches. */
+export function userItemId(requestId: string) {
+  return `user:${requestId}`;
 }
 
 /** Shortens text to at most `max` code points, ending with `…` when it cuts. */

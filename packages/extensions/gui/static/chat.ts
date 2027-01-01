@@ -24,7 +24,7 @@ import MarkdownIt from 'markdown-it/browser';
 import type { ComponentChild, RefObject } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 
-import { chatWindow, pageSize } from './chat-window.ts';
+import { chatWindow, pageSize, targetWindow } from './chat-window.ts';
 import { clock } from './clock.ts';
 import { completionBefore, completionRange } from './completion.ts';
 import { createMarkdown, renderMarkdownBlocks } from './markdown.ts';
@@ -44,6 +44,7 @@ import {
   useStore,
 } from './state.ts';
 import { Button, Creature, Icon, ImageGallery, Line, Marker, html } from './ui.ts';
+import { sessionUrl } from './url.ts';
 
 const md = createMarkdown(MarkdownIt);
 
@@ -172,12 +173,33 @@ function revealOpen(element: Element | null, first: Element | null = element) {
   else if (firstTop < top) main.scrollTop += firstTop - top;
 }
 
+function findItemElement(root: HTMLElement, id: string) {
+  for (const element of root.querySelectorAll<HTMLElement>('[data-item-id]'))
+    if (element.dataset.itemId === id) return element;
+  return null;
+}
+
+function scrollToItem(root: HTMLElement, element: HTMLElement) {
+  const rootRect = root.getBoundingClientRect();
+  const topbar = root.querySelector('.topbar')?.getBoundingClientRect();
+  const composer = root.querySelector('.composer-wrap')?.getBoundingClientRect();
+  const top = topbar ? Math.max(rootRect.top, topbar.bottom) : rootRect.top;
+  const bottom = composer ? Math.min(rootRect.bottom, composer.top) : rootRect.bottom;
+  const rect = element.getBoundingClientRect();
+  root.scrollTop +=
+    rect.height > bottom - top ? rect.top - top : rect.top - top - (bottom - top - rect.height) / 2;
+}
+
 function Message({
   item,
   sessions,
+  sessionId,
+  target,
 }: {
   item: UserItem;
   sessions: ReadonlyMap<string, SessionSummary>;
+  sessionId: string;
+  target: boolean;
 }) {
   const sender = item.sender;
   const report = Boolean(sender);
@@ -241,7 +263,11 @@ function Message({
         ${content}
       </button>`
     : html`<div ref=${lineRef} class="sender-line" title=${senderId || undefined}>${content}</div>`;
-  return html`<article class="turn user" ref=${ref}>
+  return html`<article
+    class=${`turn user${target ? ' item-target' : ''}`}
+    data-item-id=${item.id}
+    ref=${ref}
+  >
     <div class="message-sender">
       ${line}
       ${
@@ -255,6 +281,11 @@ function Message({
             >`
           : null
       }
+      <${CopyButton}
+        value=${sessionUrl(sessionId, item.id)}
+        label=${sender ? `Copy link to message from ${name}` : 'Copy link to your message'}
+        class="item-action"
+      />
     </div>
     ${
       hasText
@@ -433,9 +464,23 @@ function RowBody({ row }: { row: RowItem }) {
   `;
 }
 
-function Row({ row, agentOf }: { row: RowItem; agentOf: (id: string) => string | undefined }) {
+function Row({
+  row,
+  agentOf,
+  sessionId,
+  target,
+}: {
+  row: RowItem;
+  agentOf: (id: string) => string | undefined;
+  sessionId: string;
+  target: boolean;
+}) {
   const failed = row.status === 'failed';
   const hasBody = Boolean(row.body);
+  const hasImages = Boolean(row.images?.length);
+  const wrapped = hasBody || hasImages;
+  const linkable = rowLinkable(row);
+  const targetClass = target ? ' item-target' : '';
   const [open, setOpen] = useState(Boolean(row.body && failed));
   const detailsRef = useRef<HTMLDivElement>(null);
   const scrollOpenRef = useRef(false);
@@ -479,12 +524,30 @@ function Row({ row, agentOf }: { row: RowItem; agentOf: (id: string) => string |
       </span>
     </span>
   </${Line}>`;
-  const images = row.images?.length
+  const controls = linkable
+    ? html`<${CopyButton}
+        value=${sessionUrl(sessionId, row.id)}
+        label=${row.type === 'queued' ? 'Copy link to queued message' : `Copy link to ${name}`}
+        class="item-action"
+      />`
+    : null;
+  const images = hasImages
     ? html`<${ImageGallery} images=${row.images} label=${row.name || 'Tool'} token=${token} />`
     : null;
-  if (!hasBody && !images) return line;
-  return html`<div ref=${detailsRef} class="row-details">
-    ${line} ${images}
+  if (!wrapped)
+    return html`<div
+      class=${`row-head${targetClass}`}
+      data-item-id=${linkable ? row.id : undefined}
+    >
+      ${line}${controls}
+    </div>`;
+  return html`<div
+    ref=${detailsRef}
+    class=${`row-details${targetClass}`}
+    data-item-id=${linkable ? row.id : undefined}
+  >
+    <div class="row-head">${line}${controls}</div>
+    ${images}
     ${
       open
         ? html`<div class="row-body">
@@ -492,6 +555,36 @@ function Row({ row, agentOf }: { row: RowItem; agentOf: (id: string) => string |
           </div>`
         : null
     }
+  </div>`;
+}
+
+const drafts = new Map<string | null, string>();
+const pastedImages = new Map<string, Map<number, File>>();
+
+function rowLinkable(row: RowItem) {
+  return row.type === 'tool' || row.type === 'thinking' || row.type === 'queued';
+}
+
+function linkableItem(item: ChatItem) {
+  return item.kind !== 'divider' && (item.kind !== 'row' || rowLinkable(item));
+}
+
+function Answer({
+  item,
+  sessionId,
+  target,
+}: {
+  item: AnswerItem;
+  sessionId: string;
+  target: boolean;
+}) {
+  return html`<div class=${`answer-item${target ? ' item-target' : ''}`} data-item-id=${item.id}>
+    <${Markdown} text=${(item.text || '').trimEnd()} />
+    <${CopyButton}
+      value=${sessionUrl(sessionId, item.id)}
+      label="Copy link to answer"
+      class="item-action"
+    />
   </div>`;
 }
 
@@ -533,12 +626,16 @@ function groupTurns(items: readonly ChatItem[], initialBoundary = 'start'): Turn
 
 function Transcript({
   agent,
+  sessionId,
   scrollRef,
 }: {
   agent: string;
+  sessionId: string;
   scrollRef: RefObject<HTMLElement | null>;
 }) {
   const all = useStore(store, (state) => state.chat.transcript);
+  const targetId = useStore(store, (state) => state.itemId);
+  const itemRequest = useStore(store, (state) => state.itemRequest);
   const [transcript, queued] = useMemo(() => {
     const transcript: ChatItem[] = [];
     const queued: RowItem[] = [];
@@ -552,12 +649,17 @@ function Transcript({
   function agentOf(id: string) {
     return sessionAgent(sessions, id);
   }
+  const targetActive = all.some((item) => item.id === targetId && linkableItem(item));
   const [view, setView] = useState<TranscriptView>({ following: true, firstId: null });
   const transcriptRef = useRef<readonly ChatItem[]>(transcript);
   transcriptRef.current = transcript;
   const viewRef = useRef<TranscriptView>(view);
   viewRef.current = view;
+  const targetActiveRef = useRef(false);
+  targetActiveRef.current = targetActive;
   const anchorRef = useRef<{ el: Element; top: number } | null>(null);
+  const handledTarget = useRef<number | null>(null);
+  const pendingTarget = useRef<string | null>(null);
   const visible = useMemo(
     () => chatWindow(transcript, view.firstId, view.following),
     [transcript, view],
@@ -595,11 +697,44 @@ function Transcript({
   useLayoutEffect(() => {
     const node = scrollRef.current;
     if (!node) return;
+    if (targetId === null) {
+      if (handledTarget.current !== null) {
+        handledTarget.current = null;
+        pendingTarget.current = null;
+        if (!viewRef.current.following || viewRef.current.firstId !== null) {
+          anchorRef.current = null;
+          setView({ following: true, firstId: null });
+          return;
+        }
+      }
+    } else if (targetActive && handledTarget.current !== itemRequest) {
+      // A queued target is rendered outside the transcript window.
+      const window = targetWindow(transcript, targetId, pageSize) ?? {
+        following: false,
+        firstId: null,
+      };
+      handledTarget.current = itemRequest;
+      pendingTarget.current = targetId;
+      if (viewRef.current.following || viewRef.current.firstId !== window.firstId) {
+        anchorRef.current = null;
+        setView(window);
+        return;
+      }
+    }
+    if (pendingTarget.current !== null) {
+      const target = findItemElement(node, pendingTarget.current);
+      if (target) {
+        pendingTarget.current = null;
+        anchorRef.current = null;
+        scrollToItem(node, target);
+        return;
+      }
+    }
     if (view.following) {
       anchorRef.current = null;
       node.scrollTop = node.scrollHeight;
     } else if (!revealAnchor(node)) rememberAnchor(node);
-  }, [transcript, queued, view]);
+  }, [transcript, queued, view, targetId, targetActive, itemRequest]);
   useEffect(() => {
     const node = scrollRef.current;
     if (!node) return;
@@ -609,8 +744,8 @@ function Transcript({
       let next = current;
       if (atBottom) {
         anchorRef.current = null;
-        if (!current.following || current.firstId !== null)
-          next = { following: true, firstId: null };
+        const firstId = targetActiveRef.current ? current.firstId : null;
+        if (!current.following || current.firstId !== firstId) next = { following: true, firstId };
       } else {
         rememberAnchor(node!);
         if (current.following)
@@ -641,7 +776,13 @@ function Transcript({
   return html`<section class="transcript" id="transcript" aria-label="Conversation">
     ${turns.map((turn) => {
       if (turn.kind === 'user')
-        return html`<${Message} key=${turn.key} item=${turn.item} sessions=${sessions} />`;
+        return html`<${Message}
+          key=${turn.key}
+          item=${turn.item}
+          sessions=${sessions}
+          sessionId=${sessionId}
+          target=${turn.item.id === targetId}
+        />`;
       if (turn.kind === 'divider') return html`<${Divider} key=${turn.key} item=${turn.item} />`;
       return html`<article class="turn" key=${turn.key}>
         <${SenderLine} name=${agent} />
@@ -649,9 +790,23 @@ function Transcript({
           ${turn.groups.map((group) =>
             group.kind === 'rows'
               ? html`<div class="row-run" key=${group.key}>
-                  ${group.items.map((item) => html`<${Row} key=${item.id} row=${item} agentOf=${agentOf} />`)}
+                  ${group.items.map(
+                    (item) =>
+                      html`<${Row}
+                        key=${item.id}
+                        row=${item}
+                        agentOf=${agentOf}
+                        sessionId=${sessionId}
+                        target=${rowLinkable(item) && item.id === targetId}
+                      />`,
+                  )}
                 </div>`
-              : html`<${Markdown} key=${group.key} text=${(group.item.text || '').trimEnd()} />`,
+              : html`<${Answer}
+                  key=${group.key}
+                  item=${group.item}
+                  sessionId=${sessionId}
+                  target=${group.item.id === targetId}
+                />`,
           )}
         </div>
       </article>`;
@@ -659,7 +814,16 @@ function Transcript({
     ${
       queued.length > 0
         ? html`<div class="row-run" id="queued">
-            ${queued.map((item) => html`<${Row} key=${item.id} row=${item} agentOf=${agentOf} />`)}
+            ${queued.map(
+              (item) =>
+                html`<${Row}
+                  key=${item.id}
+                  row=${item}
+                  agentOf=${agentOf}
+                  sessionId=${sessionId}
+                  target=${item.id === targetId}
+                />`,
+            )}
           </div>`
         : null
     }
@@ -733,7 +897,15 @@ function MenuButton() {
   </button>`;
 }
 
-function CopyButton({ id }: { id: string }) {
+function CopyButton({
+  value,
+  label = 'Copy session ID',
+  class: extra = '',
+}: {
+  value: string;
+  label?: string;
+  class?: string;
+}) {
   const [status, setStatus] = useState('');
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const request = useRef(0);
@@ -748,7 +920,7 @@ function CopyButton({ id }: { id: string }) {
     const current = ++request.current;
     let next = 'error';
     try {
-      await navigator.clipboard.writeText(id);
+      await navigator.clipboard.writeText(value);
       next = 'ok';
     } catch {}
     if (request.current !== current) return;
@@ -757,12 +929,12 @@ function CopyButton({ id }: { id: string }) {
     timer.current = setTimeout(() => setStatus(''), 1600);
   }
   const spoken = status === 'ok' ? 'Copied' : status === 'error' ? 'Copy failed' : '';
-  return html`<span class="copy-control">
+  return html`<span class=${`copy-control ${extra}`.trim()}>
     <button
       class="copy-btn"
       type="button"
-      aria-label="Copy session ID"
-      title="Copy session ID"
+      aria-label=${label}
+      title=${label}
       data-tone=${status || undefined}
       onClick=${copy}
     >
@@ -799,7 +971,7 @@ function Header() {
         ${path ? html`<span class="session-path" title=${row?.cwd}>${path}</span>` : null}
       </span>
       <div class="topbar-end">
-        <${CopyButton} key=${selectedId} id=${selectedId} />
+        <${CopyButton} key=${selectedId} value=${selectedId} />
       </div>
     </div>
   </header>`;
@@ -833,9 +1005,6 @@ function StatusLine() {
     </span>
   </div>`;
 }
-
-const drafts = new Map<string | null, string>();
-const pastedImages = new Map<string, Map<number, File>>();
 
 function readPastedImage(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -1222,7 +1391,7 @@ function Empty() {
   const selectedId = useStore(store, (state) => state.selectedId);
   const bootError = useStore(store, (state) => state.bootError);
   const disconnected = useStore(store, (state) => state.disconnected);
-  if (selectedId !== null || disconnected) return null;
+  if (!bootError && (selectedId !== null || disconnected)) return null;
   return html`<div class="empty" id="empty">
     <${MenuButton} />
     <h1>${bootError ? 'Cannot open the GUI' : 'No session selected'}</h1>
@@ -1456,10 +1625,11 @@ function NewPanel({ panel }: { panel: Extract<Panel, { kind: 'new' }> }) {
 
 export function Chat({ scrollRef }: { scrollRef: RefObject<HTMLElement | null> }) {
   const selectedId = useStore(store, (state) => state.selectedId);
+  const bootError = useStore(store, (state) => state.bootError);
   const row = useStore(store, selectedRow);
   const panel = useStore(store, (state) => state.panel);
   const error = useStreamError();
-  if (selectedId === null) {
+  if (selectedId === null || bootError) {
     return html`<div class="alerts"><${DisconnectedBanner} /></div>
       <${Empty} />
       ${
@@ -1483,9 +1653,14 @@ export function Chat({ scrollRef }: { scrollRef: RefObject<HTMLElement | null> }
       <${DisconnectedBanner} />
     </div>
     <div class="content" id="content">
-      <${Transcript} key=${selectedId} agent=${row?.agent || 'default'} scrollRef=${scrollRef} />
+      <${Transcript}
+        key=${selectedId}
+        agent=${row?.agent || 'default'}
+        sessionId=${selectedId}
+        scrollRef=${scrollRef}
+      />
     </div>
     <${Composer} />`;
 }
 
-export { rowState };
+export { rowLinkable, rowState };

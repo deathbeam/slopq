@@ -3,7 +3,15 @@ import { useLayoutEffect, useRef } from 'preact/hooks';
 
 import { Chat } from './chat.ts';
 import { Sidebar } from './sidebar.ts';
-import { Connection, closeMobile, reconnect, store, token, useStore } from './state.ts';
+import {
+  Connection,
+  applyHashChange,
+  closeMobile,
+  reconnect,
+  store,
+  token,
+  useStore,
+} from './state.ts';
 import { html } from './ui.ts';
 
 function App() {
@@ -28,5 +36,6 @@ function App() {
     </div>`;
 }
 
+window.addEventListener('hashchange', applyHashChange);
 if (token) void reconnect();
 render(html`<${App} />`, document.getElementById('root')!);

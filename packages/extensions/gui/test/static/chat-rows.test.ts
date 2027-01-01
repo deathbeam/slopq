@@ -5,10 +5,10 @@ import type { RowItem } from '@slopq/cli/transcript';
 
 Object.assign(globalThis, {
   location: { hash: '', pathname: '/' },
-  sessionStorage: { getItem: () => null, setItem: () => {} },
-  history: { replaceState: () => {} },
+  localStorage: { getItem: () => null, setItem: () => {} },
+  history: { pushState: () => {}, replaceState: () => {} },
 });
-const { rowState } = await import('../../static/chat.ts');
+const { rowLinkable, rowState } = await import('../../static/chat.ts');
 
 function row(overrides: Partial<RowItem>): RowItem {
   return {
@@ -21,6 +21,11 @@ function row(overrides: Partial<RowItem>): RowItem {
     ...overrides,
   };
 }
+
+test('only tool, thinking and queued rows are linkable', () => {
+  for (const type of ['tool', 'thinking', 'queued', 'notice'] as const)
+    assert.equal(rowLinkable(row({ type })), type !== 'notice');
+});
 
 test('row markers keep thinking and notice tones distinct and state precedence intact', () => {
   assert.deepEqual(rowState(row({ type: 'thinking' })), { icon: 'thought', tone: 'neutral' });

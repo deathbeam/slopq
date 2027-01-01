@@ -7,6 +7,7 @@ import { readBatches } from './log.ts';
 import { type ListSessionsOptions, listSessions } from './runner.ts';
 import { type Sender, type SessionMessage, type SessionSummary, sessionDir } from './session.ts';
 import { oneLine, sanitizeText } from './text.ts';
+import { blockId, userItemId } from './transcript.ts';
 
 const rank: Record<SearchMatch, number> = { folder: 0, title: 0, user: 1, answer: 2 };
 const toolResultPrefix = Buffer.from('{"role":"toolResult"');
@@ -14,16 +15,20 @@ const toolResultPrefix = Buffer.from('{"role":"toolResult"');
 /** Why a session matched, best first; folder and title rank equally. `user` is a message from a person, `answer` an assistant message or one with a `sender`. `title` falls back to the first prompt. */
 export type SearchMatch = 'folder' | 'title' | 'user' | 'answer';
 
-/** One matching message shown under a `slopq.search` result. `role` and `sender` feed the speaker label. */
+/**
+ * One matching message shown under a `slopq.search` result. `role` and `sender` feed the speaker label.
+ * `itemId` is the transcript item id of the match (for an assistant message, the text block that matched) and is omitted when saved logs have no stable id for it.
+ */
 export interface SearchMessageMatch {
   role: 'user' | 'assistant';
   sender?: Sender;
   excerpt: string;
+  itemId?: string;
 }
 
 /**
  * An `slopq ls` row with its matches, sorted by `match`, then newest `activity`. `excerpt` is a one-line snippet of the best match.
- * `matches` has up to three messages, user messages first, then newest. `total` counts all matching messages.
+ * `matches` has up to three messages, user messages first, then newest, and `matches[0]` is the message `excerpt` comes from when `match` is `user` or `answer`. `total` counts all matching messages.
  */
 export interface SearchResult extends SessionSummary {
   match: SearchMatch;
@@ -34,6 +39,24 @@ export interface SearchResult extends SessionSummary {
 
 function escape(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function matchItemId(message: SessionMessage, regex: RegExp, text: string) {
+  if (message.role === 'user')
+    return typeof message.requestId === 'string' && message.requestId
+      ? userItemId(message.requestId)
+      : undefined;
+  if (message.role !== 'assistant' || !message.id) return undefined;
+  if (typeof message.content === 'string') return undefined;
+  const match = regex.exec(text);
+  if (!match) return undefined;
+  let offset = 0;
+  for (const [index, block] of message.content.entries()) {
+    if (block.type !== 'text') continue;
+    if (match.index < offset + block.text.length) return blockId(message.id, index);
+    offset += block.text.length + 1;
+  }
+  return undefined;
 }
 
 function excerpt(text: string, regex: RegExp) {
@@ -68,13 +91,16 @@ async function searchMessages(id: string, regex: RegExp, raw: RegExp, signal?: A
           if (typeof value !== 'object' || value === null) continue;
           const message = value as SessionMessage;
           if (message.role !== 'user' && message.role !== 'assistant') continue;
-          const snippet = excerpt(contentText(message.content), regex);
+          const text = contentText(message.content);
+          const snippet = excerpt(text, regex);
           if (snippet === undefined) continue;
           const sender = message.role === 'user' ? message.sender : undefined;
+          const itemId = matchItemId(message, regex, text);
           const match: SearchMessageMatch = {
             role: message.role,
             ...(sender === undefined ? {} : { sender }),
             excerpt: snippet,
+            ...(itemId === undefined ? {} : { itemId }),
           };
           const bucket = message.role === 'assistant' || sender !== undefined ? answer : user;
           bucket.push(match);

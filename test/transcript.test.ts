@@ -18,6 +18,7 @@ import {
   senderName,
   type ChatItem,
   usageMeter,
+  userItemId,
   type RowItem,
   type Transcript,
 } from '@slopq/cli/transcript';
@@ -1351,8 +1352,10 @@ test('queued prompts are the last shared rows and unchanged queues are ignored',
   const queued = rows(state.items).filter((row) => row.type === 'queued');
   assert.deepEqual(
     queued.map((row) => [row.id, row.name, row.status, row.preview, row.body]),
-    [['queued-p1', '', 'queued', 'queued prompt', { text: '  queued\n prompt' }]],
+    [['user:p1', '', 'queued', 'queued prompt', { text: '  queued\n prompt' }]],
   );
+  const queuedId = queued[0]?.id;
+  assert.equal(queuedId, userItemId('p1'));
   apply(state, { type: 'queued', prompts: [] });
   assert.equal(state.items.length, 0);
 
@@ -1369,6 +1372,7 @@ test('queued prompts are the last shared rows and unchanged queues are ignored',
         assert.equal(ordered.items[0]?.kind, 'row');
         assert.equal(ordered.items[0]?.kind === 'row' && ordered.items[0].type, 'queued');
       } else {
+        assert.equal(ordered.items[0]?.id, queuedId);
         assert.deepEqual(labels(ordered.items), [['user', '  queued\n prompt  ']]);
       }
     }
@@ -2395,4 +2399,20 @@ test('usage meter rounds percentages and picks context and cache tones at their 
   assert.deepEqual(usageMeter({ ratio: 0.745, tokens: 1 }), { percent: 75, tone: 'running' });
   assert.deepEqual(usageMeter({ ratio: 0.8949, tokens: 1 }), { percent: 89, tone: 'running' });
   assert.deepEqual(usageMeter({ ratio: 0.895, tokens: 1 }), { percent: 90, tone: 'ok' });
+});
+
+test('user items derive stable ids from request ids and old messages without one add no item', () => {
+  const first = createTranscript();
+  apply(first, userEvent('r1'), userMessage('r1', [{ type: 'text', text: 'stable' }]));
+  const item = first.items.find((entry) => entry.kind === 'user');
+  assert.ok(item?.kind === 'user');
+  assert.equal(item.id, userItemId('r1'));
+
+  const replay = createTranscript();
+  apply(replay, userEvent('r1'), userMessage('r1', [{ type: 'text', text: 'stable' }]));
+  assert.equal(replay.items.find((entry) => entry.kind === 'user')?.id, item.id);
+
+  const old = createTranscript();
+  apply(old, message({ role: 'user', content: [{ type: 'text', text: 'old message' }] }));
+  assert.equal(old.items.length, 0);
 });

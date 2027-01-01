@@ -7,6 +7,7 @@ import {
   buildSidebar,
   formatRelativeTime,
   groupEntries,
+  searchItemId,
   sessionName,
   stateView,
   type SidebarGroup,
@@ -16,6 +17,7 @@ import {
 } from './sessions.ts';
 import {
   api,
+  applyHashChange,
   closeMobile,
   messageOf,
   openNewPanel,
@@ -24,6 +26,7 @@ import {
   useStore,
 } from './state.ts';
 import { Creature, Icon, Marker, html } from './ui.ts';
+import { sessionHash } from './url.ts';
 
 interface SearchState {
   text: string;
@@ -45,7 +48,7 @@ interface TreeRowNode {
   children: TreeRowNode[];
   childrenLabel?: string;
   right?: ComponentChild;
-  onSelect?: () => void;
+  href?: string;
   onToggle?: () => void;
 }
 
@@ -70,8 +73,12 @@ function TreeRow({ node }: { node: TreeRowNode }) {
   const hasChildren = children.length > 0;
   const expanded = Boolean(node.expanded);
   const rowClass = `tree-row${node.rowClass ? ` ${node.rowClass}` : ''}${selected ? ' selected' : ''}`;
+  function linkClick() {
+    closeMobile();
+    if (node.href && location.hash === node.href) applyHashChange();
+  }
   let row;
-  if (hasChildren && node.onSelect) {
+  if (hasChildren && node.href) {
     row = html`<div class=${rowClass} style=${style}>
       <button
         type="button"
@@ -83,17 +90,30 @@ function TreeRow({ node }: { node: TreeRowNode }) {
       >
         ${marker}
       </button>
-      <button
-        type="button"
+      <a
+        href=${node.href}
         class=${`tree-main row${node.rowClass ? ` ${node.rowClass}` : ''}${selected ? ' selected' : ''}`}
         data-id=${node.id || undefined}
         title=${node.title || undefined}
         aria-current=${selected ? 'true' : undefined}
-        onClick=${node.onSelect}
+        onClick=${linkClick}
       >
         ${agent}${creature}${label}${right}
-      </button>
+      </a>
     </div>`;
+  } else if (node.href) {
+    row = html`<a
+      href=${node.href}
+      class=${`${rowClass} row`}
+      style=${style}
+      data-id=${node.id || undefined}
+      title=${node.title || undefined}
+      aria-current=${selected ? 'true' : undefined}
+      onClick=${linkClick}
+    >
+      <span class="tree-marker">${marker}</span>
+      ${agent}${creature}${label}${right}
+    </a>`;
   } else {
     row = html`<button
       type="button"
@@ -102,8 +122,7 @@ function TreeRow({ node }: { node: TreeRowNode }) {
       data-id=${node.id || undefined}
       title=${node.title || undefined}
       aria-expanded=${hasChildren ? (expanded ? 'true' : 'false') : undefined}
-      aria-current=${selected ? 'true' : undefined}
-      onClick=${node.onSelect ?? node.onToggle}
+      onClick=${node.onToggle}
     >
       <span class="tree-marker">${marker}</span>
       ${agent}${creature}${label}${right}
@@ -161,13 +180,15 @@ export function Sidebar() {
     wasMobileOpen.current = true;
     (
       sidebar?.querySelector<HTMLElement>(
-        '.tree-row.selected:is(button), .tree-row.selected .tree-main',
+        '.tree-row.selected:is(button, a), .tree-row.selected .tree-main',
       ) ?? sidebar?.querySelector<HTMLElement>('button')
     )?.focus();
     function onKey(event: KeyboardEvent) {
       if (event.key !== 'Tab' || !sidebar) return;
       const focusable = [
-        ...sidebar.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled)'),
+        ...sidebar.querySelectorAll<HTMLElement>(
+          'button:not(:disabled), a[href], input:not(:disabled)',
+        ),
       ].filter((element) => element.getClientRects().length > 0);
       if (focusable.length === 0) return;
       const first = focusable[0];
@@ -292,7 +313,13 @@ export function Sidebar() {
       projects: new Set([...memory.projects].filter((cwd) => cwd !== group.cwd)),
     };
   }
-  function treeNode(row: TreeRowData, depth: number, worker = false, flat = false): TreeRowNode {
+  function treeNode(
+    row: TreeRowData,
+    depth: number,
+    worker = false,
+    flat = false,
+    href = sessionHash(row.id),
+  ): TreeRowNode {
     const task = sessionName(row) || 'New session';
     const workers = worker || flat ? undefined : sidebar.workersByRoot.get(row.id);
     const children = flat
@@ -330,7 +357,7 @@ export function Sidebar() {
         ? html`<${Marker} state=${displayState} />`
         : html`<span class="session-time">${formatRelativeTime(row.activity, now)}</span>`,
       onToggle: () => toggleIn(setOpenSessions, row.id),
-      onSelect: () => selectSession(row.id),
+      href,
     };
   }
   function projectNode(group: SidebarGroup, depth: number): TreeRowNode {
@@ -398,7 +425,13 @@ export function Sidebar() {
         const live = sessions.rows.get(result.id);
         return html`<${TreeRow}
           key=${result.id}
-          node=${treeNode(live ? { ...result, ...live } : result, 0, Boolean(result.parentId), true)}
+          node=${treeNode(
+            live ? { ...result, ...live } : result,
+            0,
+            Boolean(result.parentId),
+            true,
+            sessionHash(result.id, searchItemId(result)),
+          )}
         />`;
       })}
       ${complete ? note : null}
@@ -450,7 +483,8 @@ export function Sidebar() {
           }
           if (!complete || !search.results.length) return;
           event.preventDefault();
-          selectSession(search.results[0].id);
+          const first = search.results[0];
+          selectSession(first.id, searchItemId(first));
         }}
       />
     </label>

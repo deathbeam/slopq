@@ -356,11 +356,6 @@ export function sumUsage(usages: Iterable<Usage>): Usage {
   return total;
 }
 
-/** Pairs the start, end and live blocks of one assistant content block with its saved block. */
-export function blockId(messageId: string, contentIndex: number) {
-  return `${messageId}:${contentIndex}`;
-}
-
 export function unknownSession(id: string) {
   return Object.assign(new Error(`Unknown session: ${id}`), { code: 'ENOENT' });
 }

@@ -61,10 +61,10 @@ import {
   sumUsage,
   type TranscriptUpdate,
   sessionsDir,
-  blockId,
   unknownSession,
   writeJsonAtomic,
 } from './session.ts';
+import { blockId } from './transcript.ts';
 import { capText } from './truncate.ts';
 
 const liveFile = 'live.json';

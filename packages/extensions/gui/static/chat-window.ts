@@ -14,3 +14,14 @@ export function chatWindow<T extends { id: string }>(
   }
   return items.slice(start);
 }
+
+export function targetWindow<T extends { id: string }>(
+  items: readonly T[],
+  targetId: string | null,
+  page = pageSize,
+): { following: boolean; firstId: string | null } | null {
+  if (targetId === null) return null;
+  const index = items.findIndex((item) => item.id === targetId);
+  if (index < 0) return null;
+  return { following: false, firstId: items[Math.max(0, index - page)]?.id ?? null };
+}

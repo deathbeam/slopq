@@ -7,4 +7,4 @@ slopq install @slopq/gui
 slopq gui [id]
 ```
 
-The server listens only on `127.0.0.1`, with a new port and token on every start. Use `--no-open` to print the URL without opening a browser.
+The server listens only on `127.0.0.1`, on port 1337 (or another free port if 1337 is busy), with a new token on every start. Use `--no-open` to print the URL without opening a browser.

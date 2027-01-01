@@ -15,7 +15,7 @@ export default function register(api: ExtensionAPI) {
     ])
       .summary('Open the browser GUI')
       .description(
-        'Serve a browser GUI for sessions on 127.0.0.1, print its URL and open it. Ctrl+C stops the server; sessions keep running',
+        'Serve a browser GUI for sessions on 127.0.0.1, preferring port 1337, print its URL and open it. Ctrl+C stops the server; sessions keep running',
       )
       .addArgument(withCompletion(command.createArgument('[id]', 'session ID'), 'related-session'))
       .option('--no-open', 'print the URL without opening a browser')

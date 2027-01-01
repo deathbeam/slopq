@@ -83,7 +83,7 @@ export async function startGui(
   });
   let found: string | undefined;
   await until(() => {
-    found ??= /http:\/\/127\.0\.0\.1:\d+\/#[A-Za-z0-9_-]+/.exec(stdout)?.[0];
+    found ??= /http:\/\/127\.0\.0\.1:\d+\/#token=[A-Za-z0-9_-]+/.exec(stdout)?.[0];
     return found !== undefined || child.exitCode !== null;
   }, 15000);
   if (!found || child.exitCode !== null)
@@ -92,7 +92,7 @@ export async function startGui(
   return {
     child,
     port: Number(parsed.port),
-    token: parsed.hash.slice(1),
+    token: new URLSearchParams(parsed.hash.slice(1)).get('token') ?? '',
     origin: parsed.origin,
     errors: () => stderr,
     stop,

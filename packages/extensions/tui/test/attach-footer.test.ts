@@ -199,7 +199,7 @@ test('queued previews follow IDs through handoff, kill recovery and clear', asyn
   request('c', unsafe);
   start();
   await until(() => queuedIds().length === 3);
-  assert.deepEqual(queuedIds(), ['queued-a', 'queued-b', 'queued-c']);
+  assert.deepEqual(queuedIds(), ['user:a', 'user:b', 'user:c']);
   const raw = transcript.render(120).join('\n');
   assert.doesNotMatch(raw, /secret|\u202e|\x1b\]52/);
   assert.match(plain(raw), /same text/);
@@ -209,28 +209,28 @@ test('queued previews follow IDs through handoff, kill recovery and clear', asyn
     assert.ok(transcript.render(width).every((line) => visibleWidth(line) <= width));
   request('a', 'changed in place');
   request('probe', 'probe');
-  await until(() => queuedIds().includes('queued-probe'));
-  assert.deepEqual(queuedIds(), ['queued-a', 'queued-b', 'queued-c', 'queued-probe']);
+  await until(() => queuedIds().includes('user:probe'));
+  assert.deepEqual(queuedIds(), ['user:a', 'user:b', 'user:c', 'user:probe']);
   rmSync(h.path(session.id, 'inbox/probe'));
-  await until(() => !queuedIds().includes('queued-probe'));
-  assert.deepEqual(queuedIds(), ['queued-a', 'queued-b', 'queued-c']);
+  await until(() => !queuedIds().includes('user:probe'));
+  assert.deepEqual(queuedIds(), ['user:a', 'user:b', 'user:c']);
 
   commit('a', 'same text');
-  await until(() => !queuedIds().includes('queued-a'));
+  await until(() => !queuedIds().includes('user:a'));
   assert.ok(existsSync(h.path(session.id, 'inbox/a')));
   rmSync(h.path(session.id, 'inbox/a'));
   appendFileSync(h.path(session.id, 'events.jsonl'), lines({ type: 'user', requestId: 'a' }));
   await until(() =>
     transcript.state.items.some((item) => item.kind === 'user' && item.text === 'same text'),
   );
-  assert.deepEqual(queuedIds(), ['queued-b', 'queued-c']);
+  assert.deepEqual(queuedIds(), ['user:b', 'user:c']);
 
   await stop();
   request('d', 'committed kill');
   commit('d', 'committed kill');
   start();
   await until(() => queuedIds().length === 2);
-  assert.deepEqual(queuedIds(), ['queued-b', 'queued-c']);
+  assert.deepEqual(queuedIds(), ['user:b', 'user:c']);
   assert.match(render(), /same text/);
 
   for (const id of h.pending(session.id)) rmSync(h.path(session.id, `inbox/${id}`));
@@ -250,11 +250,11 @@ test('queued previews follow IDs through handoff, kill recovery and clear', asyn
   symlinkSync('missing-target', h.path(session.id, 'inbox/gone'));
   mkdirSync(h.path(session.id, 'inbox/z-directory'));
   await until(() => queuedIds().length === 1);
-  assert.deepEqual(queuedIds(), ['queued-d']);
+  assert.deepEqual(queuedIds(), ['user:d']);
   assert.match(render(), /after clear/);
   request('malformed', 'now valid');
   await until(() => queuedIds().length === 2);
-  assert.deepEqual(queuedIds(), ['queued-d', 'queued-malformed']);
+  assert.deepEqual(queuedIds(), ['user:d', 'user:malformed']);
   rmSync(h.path(session.id, 'inbox/malformed'));
   rmSync(h.path(session.id, 'inbox/d'));
   await until(() => queuedIds().length === 0);

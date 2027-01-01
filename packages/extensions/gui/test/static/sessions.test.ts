@@ -7,6 +7,7 @@ import {
   groupEntries,
   reasonView,
   recentWindowMs,
+  searchItemId,
   sessionName,
   shortPath,
   stateView,
@@ -500,4 +501,14 @@ test('session titles win over prompts and titled sessions stay visible before a 
   const visible = sidebar.groups.flatMap((group) => group.visible).map((row) => row.id);
   assert.ok(visible.includes('titled'));
   assert.ok(!visible.includes('untitled'));
+});
+
+test('only message search matches carry a transcript item link', () => {
+  const user = { role: 'user' as const, excerpt: 'needle', itemId: 'user:r1' };
+  const answer = { role: 'assistant' as const, excerpt: 'needle', itemId: 'm:1' };
+  assert.equal(searchItemId({ match: 'user', matches: [user] }), 'user:r1');
+  assert.equal(searchItemId({ match: 'answer', matches: [answer] }), 'm:1');
+  assert.equal(searchItemId({ match: 'folder', matches: [user] }), null);
+  assert.equal(searchItemId({ match: 'title', matches: [] }), null);
+  assert.equal(searchItemId({ match: 'user', matches: [{ role: 'user', excerpt: 'old' }] }), null);
 });

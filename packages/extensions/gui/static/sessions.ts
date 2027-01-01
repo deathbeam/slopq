@@ -203,6 +203,11 @@ export function sessionName(session: { title?: string; prompt?: string }): strin
   return typeof value === 'string' ? value.trim() : '';
 }
 
+export function searchItemId(result: Pick<SearchResult, 'match' | 'matches'>): string | null {
+  if (result.match !== 'user' && result.match !== 'answer') return null;
+  return result.matches[0]?.itemId ?? null;
+}
+
 export function ancestorIds<T extends { id: string; parentId?: string }>(
   byId: ReadonlyMap<string, T>,
   id: string,

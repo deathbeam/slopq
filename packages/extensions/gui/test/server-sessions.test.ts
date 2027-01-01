@@ -496,7 +496,7 @@ async function startFakeGui(
   });
   return {
     port: Number(parsed.port),
-    token: parsed.hash.slice(1),
+    token: new URLSearchParams(parsed.hash.slice(1)).get('token') ?? '',
     origin: parsed.origin,
     push(...items: SessionListUpdate[]) {
       batches.push(items);
