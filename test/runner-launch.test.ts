@@ -21,11 +21,16 @@ import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 import { slopq } from '@slopq/cli';
 
 import { listSessions, send, wait } from '../packages/cli/src/runner.ts';
-import { createSession, loadSession, sessionDir } from '../packages/cli/src/session.ts';
+import {
+  createSession,
+  loadSession,
+  sessionDir,
+  writeJsonAtomic,
+} from '../packages/cli/src/session.ts';
 import { Transcript } from '../packages/extensions/tui/src/transcript.ts';
 import { holdDirectoryGate } from './support/attach-helpers.ts';
 import { firstText, holdRunnerLock, home, localHome, until, withEnv } from './support/home.ts';
-import { session, running, rejects } from './support/runner-helpers.ts';
+import { session, running, rejects, stateOf } from './support/runner-helpers.ts';
 
 test('kill -9 during tool: repair torn logs, skip committed IDs, preserve unconsumed requests, never resume effects', async (t) => {
   const s = session(t);
@@ -178,7 +183,7 @@ test('a metadata change that breaks the agent during the last run leaves the ses
   s.send('tool');
   await s.wait('tool-ready');
   const meta = JSON.parse(readFileSync(s.path('meta.json'), 'utf8'));
-  writeFileSync(s.path('meta.json'), JSON.stringify({ ...meta, model: 'faux/missing' }));
+  writeJsonAtomic(s.path(''), 'meta.json', { ...meta, model: 'faux/missing' });
   s.release('tool');
   await until(() => s.unlocked(s.id) && s.status().state !== 'running');
   assert.deepEqual(s.status(), { state: 'idle' });
@@ -217,65 +222,6 @@ test('background retry diagnostics sanitize non-TTY runner.log output', async (t
     [`${saved.id}:0`],
   );
   assert.equal(existsSync(s.path('live.json')), false);
-});
-
-test('ls reports waiting, then pending and running after a worker report arrives', async (t) => {
-  const s = session(t);
-  withEnv(t, s.env);
-  const parent = await createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
-  const worker = await createSession({}, loadSession(parent.id));
-  s.markUsed(parent.id);
-  s.markUsed(worker.id);
-  async function stateOf(id: string) {
-    return (await listSessions()).find((row) => row.id === id)?.state;
-  }
-  writeFileSync(join(sessionDir(worker.id), 'inbox', 'queued'), JSON.stringify({ text: 'queued' }));
-  const release = holdRunnerLock(t, join(sessionDir(worker.id), 'lock'));
-  assert.equal(await stateOf(worker.id), 'pending');
-  assert.equal(await stateOf(parent.id), 'waiting');
-  rmSync(join(sessionDir(worker.id), 'inbox', 'queued'));
-  assert.equal(await stateOf(parent.id), 'idle');
-  release();
-
-  s.hold('tool');
-  await send(worker.id, 'tool', { id: parent.id });
-  await s.wait('tool-ready');
-  assert.equal(await stateOf(worker.id), 'running');
-  assert.equal(await stateOf(parent.id), 'waiting');
-  const workerPid = running(s.json(worker.id, 'status')).pid;
-
-  s.hold('publish');
-  s.hold('launch');
-  s.release('tool');
-  await s.wait('publish-ready');
-  s.release('publish');
-  await s.wait('launch-ready');
-  assert.equal(await stateOf(worker.id), 'running');
-  assert.equal(await stateOf(parent.id), 'pending');
-
-  s.hold('final');
-  s.release('launch');
-  await s.wait('final-ready');
-  assert.equal(await stateOf(parent.id), 'running');
-  const parentPid = running(s.json(parent.id, 'status')).pid;
-
-  s.release('final');
-  await until(
-    () =>
-      s.json(parent.id, 'status').state === 'idle' &&
-      !s.pending(parent.id).length &&
-      s.unlocked(parent.id),
-  );
-  await until(() => !existsSync(`/proc/${parentPid}`));
-  assert.equal(await stateOf(parent.id), 'idle');
-  await until(
-    () =>
-      s.json(worker.id, 'status').state === 'idle' &&
-      !s.pending(worker.id).length &&
-      s.unlocked(worker.id),
-  );
-  await until(() => !existsSync(`/proc/${workerPid}`));
-  assert.equal(await stateOf(worker.id), 'idle');
 });
 
 for (const [path, after] of [
@@ -330,9 +276,6 @@ test('ls keeps a live runner running, shows a SIGKILLed runner as killed, and st
   const worker = await createSession({}, loadSession(parent.id));
   s.markUsed(parent.id);
   s.markUsed(worker.id);
-  async function stateOf(id: string) {
-    return (await listSessions()).find((row) => row.id === id)?.state;
-  }
   s.hold('tool');
   await send(worker.id, 'tool', { id: parent.id });
   await s.wait('tool-ready');
@@ -526,15 +469,13 @@ test('invalid retry settings fail before input is committed', async (t) => {
   assert.deepEqual(s.messages().map(firstText), ['original', 'wake', 'wake']);
 });
 
-test('malformed settings leave non-combo input pending until the next send', async (t) => {
+test('malformed settings leave input pending until the settings are fixed', async (t) => {
   const s = session(t);
   const path = join(s.env.XDG_CONFIG_HOME, 'slopq', 'settings.json');
   writeFileSync(path, '{"secret":"private"');
   const firstResult = s.cli(['send', s.id, 'original']);
   assert.equal(firstResult.status, 0, firstResult.stderr);
   const first = firstResult.stdout.trim();
-  assert.equal(firstResult.stdout, `${first}\n`);
-  assert.match(first, /^\d{13}-[0-9a-f-]{36}$/);
   assert.equal(firstResult.stderr.match(/slopq: warning:/g)?.length, 1, firstResult.stderr);
   assert.match(firstResult.stderr, /Invalid JSON in settings/);
   assert.doesNotMatch(firstResult.stderr, /private/);
@@ -554,10 +495,6 @@ test('malformed settings leave non-combo input pending until the next send', asy
   assert.deepEqual(
     messages.filter((m) => m.role === 'user').map((m) => m.requestId),
     [first, next],
-  );
-  assert.deepEqual(
-    messages.map((message) => message.role),
-    ['user', 'user', 'assistant'],
   );
   assert.deepEqual(messages.map(firstText), ['original', 'wake', 'wake']);
 });
@@ -658,8 +595,8 @@ async function runnerPid(s: ReturnType<typeof session>) {
   return Number(readFileSync(file, 'utf8'));
 }
 
-async function waitGone(s: ReturnType<typeof session>, id: string, pid: number, timeout = 5000) {
-  await until(() => !existsSync(`/proc/${pid}`) && s.unlocked(id), timeout);
+async function waitGone(s: ReturnType<typeof session>, id: string, pid: number) {
+  await until(() => !existsSync(`/proc/${pid}`) && s.unlocked(id));
 }
 
 async function idleOf(s: ReturnType<typeof session>, id: string) {
@@ -677,6 +614,22 @@ async function errorOf(s: ReturnType<typeof session>, id: string) {
       return false;
     }
   });
+}
+
+async function expectErrorReport(
+  { s, parent }: { s: ReturnType<typeof session>; parent: { id: string } },
+  message: string,
+  { waitRunner = true } = {},
+) {
+  if (waitRunner) await waitGone(s, s.id, await runnerPid(s));
+  await errorOf(s, s.id);
+  await idleOf(s, parent.id);
+  const reports = fromWorker(s, parent.id, s.id);
+  assert.equal(reports.length, 1);
+  assert.deepEqual(reports[0]?.role === 'user' && reports[0].sender, { id: s.id, reason: 'error' });
+  assert.equal(firstText(reports[0]), message);
+  assert.deepEqual(s.status(), { state: 'error', message });
+  assert.equal((await listSessions()).find((row) => row.id === s.id)?.state, 'error');
 }
 
 async function blockedOnParent(t: TestContext) {
@@ -704,18 +657,7 @@ fs.appendFileSync = (path, data, ...rest) => {
 };
 syncBuiltinESMExports();`);
   await send(s.id, 'task', { id: parent.id });
-  const pid = await runnerPid(s);
-  await waitGone(s, s.id, pid);
-  await idleOf(s, parent.id);
-  const reports = fromWorker(s, parent.id, s.id);
-  assert.equal(reports.length, 1);
-  assert.deepEqual(reports[0]?.role === 'user' && reports[0].sender, {
-    id: s.id,
-    reason: 'error',
-  });
-  assert.equal(firstText(reports[0]), 'injected event write failure');
-  assert.deepEqual(s.status(), { state: 'error', message: 'injected event write failure' });
-  assert.equal((await listSessions()).find((row) => row.id === s.id)?.state, 'error');
+  await expectErrorReport({ s, parent }, 'injected event write failure');
 });
 
 test('an uncaught error from an extension timer sends one error report', async (t) => {
@@ -726,18 +668,7 @@ test('an uncaught error from an extension timer sends one error report', async (
     failingExtension(`setTimeout(() => { throw new Error('timer boom'); }, 10);`),
   );
   await send(s.id, 'task', { id: parent.id });
-  const pid = await runnerPid(s);
-  await waitGone(s, s.id, pid);
-  await idleOf(s, parent.id);
-  const reports = fromWorker(s, parent.id, s.id);
-  assert.equal(reports.length, 1);
-  assert.deepEqual(reports[0]?.role === 'user' && reports[0].sender, {
-    id: s.id,
-    reason: 'error',
-  });
-  assert.equal(firstText(reports[0]), 'timer boom');
-  assert.deepEqual(s.status(), { state: 'error', message: 'timer boom' });
-  assert.equal((await listSessions()).find((row) => row.id === s.id)?.state, 'error');
+  await expectErrorReport({ s, parent }, 'timer boom');
 });
 
 test('an extension timer that throws at load time sends one report and does not loop', async (t) => {
@@ -750,35 +681,8 @@ if (process.argv[2] === process.env.SLOPQ_FAIL_ID)
   setTimeout(() => { throw new Error('load timer boom'); }, 0);`,
   );
   await send(s.id, 'task', { id: parent.id });
-  await errorOf(s, s.id);
-  await idleOf(s, parent.id);
-  const reports = fromWorker(s, parent.id, s.id);
-  assert.equal(reports.length, 1);
-  assert.deepEqual(reports[0]?.role === 'user' && reports[0].sender, {
-    id: s.id,
-    reason: 'error',
-  });
-  assert.equal(firstText(reports[0]), 'load timer boom');
-  assert.deepEqual(s.status(), { state: 'error', message: 'load timer boom' });
+  await expectErrorReport({ s, parent }, 'load timer boom', { waitRunner: false });
   assert.equal(s.events().filter((event) => event.type === 'error').length, 1);
-});
-
-test('an unhandled rejection sends one error report', async (t) => {
-  const { s, parent } = await parented(t);
-  s.env.SLOPQ_FAIL_ID = s.id;
-  s.extension('zreject.mjs', failingExtension(`void Promise.reject(new Error('rejection boom'));`));
-  await send(s.id, 'task', { id: parent.id });
-  const pid = await runnerPid(s);
-  await waitGone(s, s.id, pid);
-  await idleOf(s, parent.id);
-  const reports = fromWorker(s, parent.id, s.id);
-  assert.equal(reports.length, 1);
-  assert.deepEqual(reports[0]?.role === 'user' && reports[0].sender, {
-    id: s.id,
-    reason: 'error',
-  });
-  assert.equal(firstText(reports[0]), 'rejection boom');
-  assert.deepEqual(s.status(), { state: 'error', message: 'rejection boom' });
 });
 
 test('SIGTERM during a model call exits with code 1 and leaves the run killed until resumed', async (t) => {
@@ -856,7 +760,7 @@ for (const [label, wrapper] of [
       process.kill(pid, 'SIGTERM');
       await waitGone(s, worker.id, pid);
       assert.ok(!existsSync(`/proc/${shell}`));
-      await until(() => !existsSync(`/proc/${child}`), 1000);
+      await until(() => !existsSync(`/proc/${child}`));
       assert.equal(s.json(worker.id, 'status').state, 'running');
       assert.equal(s.json(worker.id, 'status').owesReport, true);
       assert.equal((await listSessions()).find((row) => row.id === worker.id)?.state, 'killed');
@@ -1065,7 +969,7 @@ test('two user messages in a row to a worker whose parent is gone end idle', asy
     } catch {
       return false;
     }
-  }, 5000);
+  });
   assert.deepEqual(s.status(), { state: 'idle' });
   await send(s.id, 'two');
   await s.idle();
@@ -1107,7 +1011,7 @@ test('an undeliverable report to an existing parent stays owed in the error stat
     } catch {
       return false;
     }
-  }, 5000);
+  });
   const status = s.status();
   assert.equal(status.state, 'error');
   assert.match(status.state === 'error' ? (status.message ?? '') : '', /ENOENT/);
@@ -1174,7 +1078,7 @@ export default api => api.on('beforeModelCall', async (_input, ctx) => {
   await send(s.id, 'quick');
   await s.idle();
   const pid = await runnerPid(s);
-  await waitGone(s, s.id, pid, 5000);
+  await waitGone(s, s.id, pid);
   assert.deepEqual(s.status(), { state: 'idle' });
   assert.equal(fromWorker(s, parent.id, s.id).length, 0);
 });

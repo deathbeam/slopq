@@ -6,7 +6,7 @@ import test from 'node:test';
 import { plain, tty } from '../../../../test/support/attach-helpers.ts';
 import { home, until } from '../../../../test/support/home.ts';
 
-type Render = { transcript: boolean; footer: boolean; home: boolean };
+type Render = { transcript: boolean; footer: boolean; home: boolean; draft: boolean };
 
 test('PTY attach replays a session into one drawing after the first state', async (t) => {
   const h = home(t);
@@ -30,6 +30,7 @@ test('PTY attach replays a session into one drawing after the first state', asyn
           transcript: text.includes('REPLAY-LINE'),
           footer: text.includes('idle · default · faux/faux-1'),
           home: text.includes('faux/faux-1 · ~'),
+          draft: text.includes('draft during replay'),
         }) + '\\n');
       }
       return result;
@@ -52,7 +53,6 @@ test('PTY attach replays a session into one drawing after the first state', asyn
                  yield { type: 'message', message: { role: 'user', requestId: 'r' + i, content: [{ type: 'text', text: 'REPLAY-LINE ' + i }], timestamp: 0 } };
                  if (i === 1) writeFileSync(${JSON.stringify(ready)}, '');
                  if (i === 1) while (!existsSync(${JSON.stringify(proceed)})) await sleep(10);
-                 await sleep(40);
                }
                if (signal?.aborted) return;
                yield { type: 'state', state: 'idle' };
@@ -82,11 +82,17 @@ test('PTY attach replays a session into one drawing after the first state', asyn
   const screen = tty(t, env, id, 15, ['replay', id]);
   await until(() => existsSync(ready));
   screen.type('draft during replay');
+  await until(() => renders().some((render) => render.draft));
   writeFileSync(proceed, '');
   await until(() => renders().some((render) => render.transcript && render.footer));
   const transcriptRenders = renders().filter((render) => render.transcript);
   assert.equal(transcriptRenders.length, 1, JSON.stringify(renders()));
-  assert.deepEqual(transcriptRenders[0], { transcript: true, footer: true, home: true });
+  assert.deepEqual(transcriptRenders[0], {
+    transcript: true,
+    footer: true,
+    home: true,
+    draft: true,
+  });
   await until(() => plain(screen.text()).includes('draft during replay'));
   screen.type('\x03');
   await screen.done();

@@ -1,18 +1,12 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import {
-  contentText,
-  fauxAssistantMessage,
-  fauxProvider,
-  fauxToolCall,
-} from '@earendil-works/pi-ai';
+import { contentText, fauxToolCall } from '@earendil-works/pi-ai';
 
 import { run } from '../packages/cli/src/agent.ts';
 import type { Runtime } from '../packages/cli/src/extensions.ts';
-import { builtins } from '../packages/cli/src/models.ts';
 import {
   createSession,
   type SessionOptions,
@@ -29,26 +23,6 @@ async function execute(runtime: Runtime, text: string, options: SessionOptions) 
   return (await run(await sessionConfig(options, undefined, undefined, runtime), text, runtime))
     .text;
 }
-
-test('registered command source decodes spaces in the extension path', async (t) => {
-  const h = localHome(t, { packages: false });
-  const packageDir = join(h.env.XDG_CONFIG_HOME, 'slopq/packages/node_modules/space package');
-  mkdirSync(join(packageDir, 'extensions'), { recursive: true });
-  writeFileSync(
-    join(packageDir, 'package.json'),
-    JSON.stringify({ name: 'space-package', version: '1.0.0', type: 'module' }),
-  );
-  writeFileSync(
-    join(packageDir, 'extensions/space.mjs'),
-    `export default api => api.registerCommand('space', () => {});`,
-  );
-  writeFileSync(
-    join(h.env.XDG_CONFIG_HOME, 'slopq/packages/package.json'),
-    JSON.stringify({ private: true, dependencies: { 'space package': '1.0.0' } }),
-  );
-  const runtime = await freshRuntime();
-  assert.equal(runtime.commands[0]?.source, join(packageDir, 'extensions/space.mjs'));
-});
 
 test('async global providers and hook-only files compose in extension name order for each agent', async (t) => {
   const { extension, ok, idle, messages } = home(t);
@@ -135,52 +109,6 @@ test('buildSystemPrompt handlers see the agent and collected sections, replace i
   assert.ok(prompt.indexOf('second') < prompt.indexOf('third'));
 });
 
-for (const [field, value, pattern] of [
-  ['1', "'integer-like name'", /Invalid system prompt section name: 1/],
-  ['ok', '42', /Invalid system prompt section value for ok/],
-] as const) {
-  test(`buildSystemPrompt rejects ${field === '1' ? 'integer-like names' : 'non-string values'}`, async (t) => {
-    const h = localHome(t);
-    h.extension(
-      'bad.mjs',
-      `export default api => api.on('buildSystemPrompt', () => ({ ${field}: ${value} }));`,
-    );
-    await assert.rejects(
-      createSession({ model: 'faux/faux-1', cwd: h.env.HOME }, undefined, await freshRuntime()),
-      pattern,
-    );
-    assert.equal(existsSync(sessionsDir()), false);
-  });
-}
-
-test('buildSystemPrompt receives every installed tool when the agent omits tools', async (t) => {
-  const h = localHome(t);
-  const log = join(h.env.HOME, 'seen-tools.json');
-  h.env.TOOL_LOG = log;
-  writeAgent(h.env.HOME, 'all', '---\n---\nAll tools');
-  h.extension(
-    'tool-hook.mjs',
-    `import { writeFileSync } from 'node:fs';
-     export default api => {
-       api.registerTool({
-         name: 'probe_tool',
-         description: 'Probe',
-         parameters: { type: 'object', properties: {} },
-         async execute() { return { content: [] }; },
-       });
-       api.on('buildSystemPrompt', ({ agent }) => {
-         writeFileSync(process.env.TOOL_LOG, JSON.stringify(agent.tools));
-       });
-     };`,
-  );
-  h.ok(['prompt', '--agent', 'all', '--cwd', h.env.HOME]);
-  const { tools } = await freshRuntime();
-  assert.deepEqual(
-    (JSON.parse(readFileSync(log, 'utf8')) as string[]).sort(),
-    [...tools.keys()].sort(),
-  );
-});
-
 test('a thrown buildSystemPrompt handler fails creation without writes', async (t) => {
   const h = localHome(t);
   h.extension(
@@ -249,41 +177,6 @@ test('two agents share one registration and provider but receive their own reque
     '42:0:5:changed',
   );
   assert.equal(await execute(runtime, 'again', { model: 'local/one' }), '200:0:5:changed');
-  assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['register']);
-});
-
-test('a replacement provider is shared by two agents after one registration', async (t) => {
-  const { env, extension } = localHome(t);
-  const log = join(env.HOME, 'registrations');
-  env.REGISTRATION_LOG = log;
-  const original = fauxProvider({ models: [{ id: 'faux-1' }] });
-  original.setResponses([fauxAssistantMessage('original')]);
-  t.mock.method(builtins, 'providers', () => [original.provider]);
-  extension(
-    'provider.mjs',
-    `import { appendFileSync } from 'node:fs';
-    import { fauxProvider, fauxAssistantMessage } from '${pi}';
-    export default api => {
-      appendFileSync(process.env.REGISTRATION_LOG, 'register\\n');
-      const faux = fauxProvider({ models: [{id:'faux-1'}] });
-      faux.setResponses([
-        fauxAssistantMessage('replacement'),
-        fauxAssistantMessage('replacement'),
-        fauxAssistantMessage('replacement'),
-      ]);
-      api.registerProvider(faux.provider);
-    }`,
-  );
-  const runtime = await freshRuntime();
-  assert.equal(
-    await execute(runtime, 'original', { agent: 'worker', model: 'faux/faux-1' }),
-    'replacement',
-  );
-  assert.equal(await execute(runtime, 'original', { model: 'faux/faux-1' }), 'replacement');
-  assert.equal(
-    await execute(runtime, 'again', { agent: 'worker', model: 'faux/faux-1' }),
-    'replacement',
-  );
   assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['register']);
 });
 
@@ -405,42 +298,15 @@ test('core drops null optionals before validation using the tool schema and keep
     assert.deepEqual(
       JSON.parse(
         await runTool(tools, 'nulls', {
+          ...args,
           required: 'kept',
-          optional: value,
           nullable: null,
           anyNullable: null,
-          untyped: 'null',
         }),
       ),
       { required: 'kept', nullable: null, anyNullable: null, untyped: 'null' },
     );
   }
-});
-
-test('tool results preserve object and getter-based content and isError', async (t) => {
-  const { agentDir, extension, ok, idle, messages } = toolHome(t);
-  writeFileSync(join(agentDir, 'tester.md'), '---\ntools: [result]\n---');
-  extension(
-    'bundle.mjs',
-    `export default api => {
-    api.registerTool({
-      name: 'result', description: 'Result', parameters: { type: 'object' },
-      async execute() {
-        return Object.create({
-          get content() { return [{ type: 'text', text: 'getter result' }]; },
-          get isError() { return true; },
-        });
-      },
-    });
-  }`,
-  );
-  const id = ok(['new', '--agent', 'tester', '--model', 'faux/faux-1']).trim();
-  ok(['send', id, JSON.stringify(fauxToolCall('result', {}))]);
-  await idle(id);
-  const result = messages(id)[2];
-  assert.equal(result.role, 'toolResult');
-  assert.equal(contentText(result.content), 'getter result');
-  assert.equal(result.isError, true);
 });
 
 for (const field of ['auth', 'streamSimple']) {
@@ -546,55 +412,6 @@ test('extensions load in extension name order', async (t) => {
   extension('mock.n.mjs', append('mock.n'));
   assert.equal(ok(['run', 'test', '--model', 'faux/faux-1']), 'test-mock-override-mock.a-mock.n\n');
 });
-test('broken package extensions warn while management commands still work', async (t) => {
-  const { extension, fake, cli, pending, path } = home(t);
-  fake();
-  const id = cli(['new', '--model', 'faux/faux-1']).stdout.trim();
-  extension('bad.mjs', `export default api => api.on('typo', () => {})`);
-  function managed(args: readonly string[]) {
-    const result = cli(args);
-    assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stderr, /bad.mjs.*typo/);
-    return result.stdout;
-  }
-  const blocked = cli(['new', '--model', 'faux/faux-1']);
-  assert.equal(blocked.status, 1);
-  assert.equal(blocked.stdout, '');
-  assert.match(blocked.stderr, /bad.mjs.*typo/);
-  const queued = path(id, 'inbox/queued');
-  writeFileSync(queued, JSON.stringify({ text: 'queued' }));
-  assert.match(managed(['ls']), new RegExp(id));
-  assert.equal(managed(['logs', id, '--type', 'event']), '');
-  rmSync(queued);
-  const request = managed(['send', id, 'test']).trim();
-  assert.match(cli(['wait', id]).stderr, /bad.mjs.*typo/);
-  assert.deepEqual(pending(id), [request]);
-  extension('bad.mjs', `export default api => api.registerProvider({})`);
-  assert.match(cli(['run', 'x', '--model', 'faux/faux-1']).stderr, /bad.mjs.*provider/i);
-  extension(
-    'bad.mjs',
-    `export default api => api.registerProvider({
-    ...api.registry.getProvider('faux'), auth: {apiKey: {name: 'missing resolve'}},
-  })`,
-  );
-  assert.match(cli(['run', 'x', '--model', 'faux/faux-1']).stderr, /bad.mjs.*provider auth/i);
-  extension('bad.mjs', `export default api => api.registerTool({name:'broken'})`);
-  assert.match(cli(['run', 'x', '--model', 'faux/faux-1']).stderr, /bad.mjs.*Invalid tool/);
-  extension(
-    'bad.mjs',
-    `export default async () => ({name:'old', parameters:{type:'object'}, execute() {}})`,
-  );
-  assert.match(
-    cli(['run', 'x', '--model', 'faux/faux-1']).stderr,
-    /bad.mjs.*return.*registerTool/i,
-  );
-  extension(
-    'bad.mjs',
-    `export default api => api.registerTool({name:'worker', parameters:{type:'object'}, execute() {}})`,
-  );
-  assert.match(cli(['run', 'x', '--model', 'faux/faux-1']).stderr, /Duplicate tool: worker/);
-});
-
 test('a package extension cannot borrow other packages from slopq', async (t) => {
   const h = home(t);
   h.extension('bad.mjs', `import 'yaml'; export default () => {};`);

@@ -206,6 +206,15 @@ function markActive(t: TestContext, s: Setup, id: string, state: 'running' | 'pe
   holdRunnerLock(t, s.h.path(id, 'lock'));
 }
 
+function startWorker(s: Setup, args: Record<string, unknown> = {}) {
+  return runTool(s.tools, 'worker', {
+    task: 'work',
+    description: 'Work',
+    model: 'faux/faux-1',
+    ...args,
+  });
+}
+
 function writePrompt(s: Setup, id: string, text: string) {
   writeFileSync(
     s.h.path(id, 'messages.jsonl'),
@@ -1037,8 +1046,28 @@ test('sending to a discarded isolated worker rejects before queueing and keeps s
   assert.deepEqual(s.h.json(id, 'status'), status);
 });
 
-test('worker shared-tree check lists active sessions and requires an isolation choice', async (t) => {
+test('worker shared-tree check lists blocking sessions, requires a choice and ignores ignored sessions', async (t) => {
   const s = await setup(t);
+  markActive(t, s, s.parent.id, 'running');
+  const ownWorker = await createSession(
+    { agent: 'worker', model: 'faux/faux-1', cwd: s.project },
+    loadSession(s.parent.id),
+  );
+  markActive(t, s, ownWorker.id, 'running');
+  await createSession({
+    agent: 'orchestrator',
+    model: 'faux/faux-1',
+    cwd: s.project,
+    title: 'Idle other',
+  });
+  const { copy } = await isolated(s);
+  const cloneOther = await createSession({
+    agent: 'orchestrator',
+    model: 'faux/faux-1',
+    cwd: copy,
+    title: 'Clone other',
+  });
+  markActive(t, s, cloneOther.id, 'running');
   const running = await createSession({
     agent: 'worker',
     model: 'faux/faux-1',
@@ -1067,35 +1096,26 @@ test('worker shared-tree check lists active sessions and requires an isolation c
       );
   }
 
-  await assert.rejects(
-    runTool(s.tools, 'worker', {
-      task: 'work',
-      description: 'Share work',
-      model: 'faux/faux-1',
-    }),
-    (error: unknown) => {
-      assert.ok(error instanceof Error);
-      assertListed(error.message);
-      assert.match(
-        error.message,
-        /Pass isolated: true for a separate clone or isolated: false to share the tree\.$/,
-      );
-      return true;
-    },
-  );
+  await assert.rejects(startWorker(s), (error: unknown) => {
+    assert.ok(error instanceof Error);
+    assertListed(error.message);
+    assert.match(
+      error.message,
+      /Pass isolated: true for a separate clone or isolated: false to share the tree\.$/,
+    );
+    for (const ignored of ['Idle other', 'Clone other', s.parent.id, ownWorker.id])
+      assert.ok(!error.message.includes(ignored));
+    return true;
+  });
   assert.deepEqual(readdirSync(s.h.path('')).sort(), sessionsBefore);
   assert.deepEqual(worktrees(s.project), worktreesBefore);
   assert.equal(s.sends.length, 0);
 
-  const shared = await runTool(s.tools, 'worker', {
-    task: 'work',
-    description: 'Share work',
-    model: 'faux/faux-1',
-    isolated: false,
-  });
+  const shared = await startWorker(s, { isolated: false });
   const [sharedId] = shared.split('\n');
   assert.match(sharedId ?? '', /^[0-9a-f-]{36}$/);
   assertListed(shared);
+  assert.ok(!shared.includes('Idle other') && !shared.includes('Clone other'));
   assert.equal(loadSession(sharedId!).parentId, s.parent.id);
   assert.equal(s.sends.length, 1);
 
@@ -1104,7 +1124,7 @@ test('worker shared-tree check lists active sessions and requires an isolation c
   assert.ok(existsSync(isolatedRun.copy));
 });
 
-test('read-only sessions never block a worker and a read-only worker starts with a notice', async (t) => {
+test('shared-tree check shows read-only sessions without blocking and treats unreadable agents as writing', async (t) => {
   const s = await setup(t);
   const reviewer = await createSession({
     agent: 'reviewer',
@@ -1113,11 +1133,7 @@ test('read-only sessions never block a worker and a read-only worker starts with
     title: 'Active reviewer',
   });
   markActive(t, s, reviewer.id, 'running');
-  const writer = await runTool(s.tools, 'worker', {
-    task: 'write',
-    description: 'Write beside reviewer',
-    model: 'faux/faux-1',
-  });
+  const writer = await startWorker(s);
   assert.match(writer, /^[0-9a-f-]{36}/);
   assert.match(writer, /Other sessions are active in this tree:/);
   assert.ok(writer.includes('- reviewer running "Active reviewer"'));
@@ -1129,19 +1145,11 @@ test('read-only sessions never block a worker and a read-only worker starts with
     title: 'Active writer',
   });
   markActive(t, s, writerSession.id, 'running');
-  const reader = await runTool(s.tools, 'worker', {
-    task: 'read',
-    description: 'Read beside writer',
-    agent: 'reviewer',
-    model: 'faux/faux-1',
-  });
+  const reader = await startWorker(s, { agent: 'reviewer' });
   assert.match(reader, /^[0-9a-f-]{36}/);
   assert.match(reader, /Other sessions are active in this tree:/);
   assert.ok(reader.includes('- worker running "Active writer"'));
-});
 
-test('worker shared-tree check treats unreadable active agents as writing', async (t) => {
-  const s = await setup(t);
   for (const name of ['gone', 'broken']) {
     writeFileSync(join(s.h.agentDir, `${name}.md`), `---\ntools: []\n---\n${name}`);
   }
@@ -1161,20 +1169,13 @@ test('worker shared-tree check treats unreadable active agents as writing', asyn
   });
   markActive(t, s, broken.id, 'pending');
   writeFileSync(join(s.h.agentDir, 'broken.md'), '---\nname: wrong\n---\nBroken');
-  await assert.rejects(
-    runTool(s.tools, 'worker', {
-      task: 'work',
-      description: 'Work beside unreadable agents',
-      model: 'faux/faux-1',
-    }),
-    (error: unknown) => {
-      assert.ok(error instanceof Error);
-      assert.match(error.message, /Other sessions are active in this tree:/);
-      assert.ok(error.message.includes('"Deleted agent"'));
-      assert.ok(error.message.includes('"Broken agent"'));
-      return true;
-    },
-  );
+  await assert.rejects(startWorker(s), (error: unknown) => {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /Other sessions are active in this tree:/);
+    assert.ok(error.message.includes('"Deleted agent"'));
+    assert.ok(error.message.includes('"Broken agent"'));
+    return true;
+  });
 });
 
 test('a one-off run without a session id checks active sessions in the tree', async (t) => {
@@ -1202,49 +1203,6 @@ test('a one-off run without a session id checks active sessions in the tree', as
   );
 });
 
-test('worker starts normally without isolation when no other session is active in its tree', async (t) => {
-  const s = await setup(t);
-  const result = await runTool(s.tools, 'worker', {
-    task: 'work',
-    description: 'Normal work',
-    model: 'faux/faux-1',
-  });
-  assert.match(result, /^[0-9a-f-]{36}$/);
-});
-
-test('worker shared-tree check ignores self, own workers, idle sessions and isolated clones', async (t) => {
-  const s = await setup(t);
-  markActive(t, s, s.parent.id, 'running');
-  const ownWorker = await createSession(
-    { agent: 'worker', model: 'faux/faux-1', cwd: s.project },
-    loadSession(s.parent.id),
-  );
-  markActive(t, s, ownWorker.id, 'running');
-  await createSession({
-    agent: 'orchestrator',
-    model: 'faux/faux-1',
-    cwd: s.project,
-    title: 'Idle other',
-  });
-  const { copy } = await isolated(s);
-  const cloneOther = await createSession({
-    agent: 'orchestrator',
-    model: 'faux/faux-1',
-    cwd: copy,
-    title: 'Clone other',
-  });
-  markActive(t, s, cloneOther.id, 'running');
-
-  const result = await runTool(s.tools, 'worker', {
-    task: 'work',
-    description: 'Normal work',
-    model: 'faux/faux-1',
-  });
-  assert.match(result, /^[0-9a-f-]{36}$/);
-  assert.ok(!result.includes('Idle other'));
-  assert.ok(!result.includes('Clone other'));
-});
-
 test('worker shared-tree check uses the target cwd git root and plain directory', async (t) => {
   const s = await setup(t);
   const nested = await createSession({
@@ -1254,25 +1212,12 @@ test('worker shared-tree check uses the target cwd git root and plain directory'
     title: 'Nested other',
   });
   markActive(t, s, nested.id, 'running');
-  await assert.rejects(
-    runTool(s.tools, 'worker', {
-      task: 'work',
-      description: 'Nested work',
-      model: 'faux/faux-1',
-      cwd: 'sub',
-    }),
-    /Nested other/,
-  );
+  await assert.rejects(startWorker(s, { cwd: 'sub' }), /Nested other/);
 
   const otherRepo = join(s.h.env.HOME, 'other-repo');
   mkdirSync(otherRepo);
   initRepo(otherRepo);
-  const elsewhere = await runTool(s.tools, 'worker', {
-    task: 'work',
-    description: 'Work elsewhere',
-    model: 'faux/faux-1',
-    cwd: '../other-repo',
-  });
+  const elsewhere = await startWorker(s, { cwd: '../other-repo' });
   assert.match(elsewhere, /^[0-9a-f-]{36}$/);
 
   const plain = join(s.h.env.HOME, 'plain');
@@ -1284,20 +1229,7 @@ test('worker shared-tree check uses the target cwd git root and plain directory'
     title: 'Plain other',
   });
   markActive(t, s, plainOther.id, 'running');
-  await assert.rejects(
-    runTool(s.tools, 'worker', {
-      task: 'work',
-      description: 'Plain work',
-      model: 'faux/faux-1',
-      cwd: '../plain',
-    }),
-    /Plain other/,
-  );
-  const nestedPlain = await runTool(s.tools, 'worker', {
-    task: 'work',
-    description: 'Nested plain work',
-    model: 'faux/faux-1',
-    cwd: '../plain/sub',
-  });
+  await assert.rejects(startWorker(s, { cwd: '../plain' }), /Plain other/);
+  const nestedPlain = await startWorker(s, { cwd: '../plain/sub' });
   assert.match(nestedPlain, /^[0-9a-f-]{36}$/);
 });

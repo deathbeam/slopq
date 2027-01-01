@@ -1,3 +1,4 @@
+import { appendFileSync, existsSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import type { OAuthAuth, Provider } from '@earendil-works/pi-ai';
@@ -88,14 +89,38 @@ function deviceOAuth(id: string): OAuthAuth {
   };
 }
 
+const gatePath = process.env.AUTH_GATE;
+const inputLog = process.env.AUTH_INPUT_LOG;
+
+if (inputLog) {
+  const stdin = process.stdin;
+  let raw = '';
+  const emit = stdin.emit;
+  stdin.emit = function (this: typeof stdin, event: string | symbol, ...args: unknown[]) {
+    const result = emit.call(this, event, ...args);
+    if (event === 'data') {
+      raw += String(args[0]);
+      appendFileSync(inputLog, raw);
+    }
+    return result;
+  } as typeof stdin.emit;
+}
+
+async function waitForGate(signal?: AbortSignal) {
+  if (!gatePath) throw new Error('AUTH_GATE is missing');
+  while (!existsSync(gatePath)) {
+    if (signal?.aborted) return;
+    await sleep(10);
+  }
+}
+
 const delayed: OAuthAuth = {
   ...oauthAuth(),
   name: 'Delayed OAuth',
   async login(interaction) {
     const first = await interaction.prompt({ type: 'secret', message: 'First secret' });
     interaction.notify({ type: 'progress', message: 'Waiting between prompts' });
-    // Give the test time to type between the two prompts.
-    await sleep(400);
+    await waitForGate(interaction.signal);
     const second = await interaction.prompt({ type: 'secret', message: 'Second secret' });
     return token(`first-${first}-second-${second}`);
   },
@@ -155,8 +180,7 @@ const undo: OAuthAuth = {
         (value) => ({ type: 'value', value }),
         (error) => ({ type: 'error', error }),
       );
-    // Give the input time to reach the masked prompt before cancelling it.
-    await sleep(400);
+    await waitForGate(interaction.signal);
     manual.abort();
     const result = await pending;
     if (result.type !== 'error')
@@ -176,11 +200,6 @@ const entries: Provider[] = [
   { ...fakeProvider('device-a', { oauth: deviceOAuth('device-a') }), name: 'Device A' },
   { ...fakeProvider('device-b', { oauth: deviceOAuth('device-b') }), name: 'Device B' },
   { ...fakeProvider('api-only', { apiKey }), name: 'API only' },
-  { ...fakeProvider('oauth-only', { oauth }), name: 'OAuth only' },
-  {
-    ...fakeProvider('neither', { apiKey: { name: 'Ambient key', resolve: async () => undefined } }),
-    name: 'Neither',
-  },
   { ...fakeProvider('callback', { oauth: callback }), name: 'Callback' },
 ];
 

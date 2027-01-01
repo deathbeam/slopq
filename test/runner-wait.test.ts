@@ -14,6 +14,7 @@ import {
   loadSession,
   type SessionMessage,
   sessionDir,
+  writeJsonAtomic,
 } from '../packages/cli/src/session.ts';
 import {
   firstText,
@@ -24,7 +25,7 @@ import {
   withEnv,
   wrapFlock,
 } from './support/home.ts';
-import { session, gate } from './support/runner-helpers.ts';
+import { gate, session, stateOf } from './support/runner-helpers.ts';
 
 function flockPids(file: string) {
   return existsSync(file)
@@ -34,6 +35,13 @@ function flockPids(file: string) {
 
 async function waitForFlock(file: string, match: (pids: number[]) => boolean) {
   await until(() => match(flockPids(file)));
+}
+
+function withAnswer(homeDir: string) {
+  writeFileSync(
+    join(homeDir, 'messages.jsonl'),
+    `${JSON.stringify(fauxAssistantMessage('answer'))}\n`,
+  );
 }
 
 function armFlockProbe(h: ReturnType<typeof home>, target: string, name: string) {
@@ -147,20 +155,22 @@ test('readSessionState follows worker links, skips dangling links and honors par
   assert.equal(await state(), 'idle');
 
   const worker = await createSession({}, loadSession(root.id));
-  writeFileSync(
-    join(sessionDir(worker.id), 'status.json'),
-    JSON.stringify({ state: 'running', runId: 'worker', pid: process.pid }),
-  );
+  writeJsonAtomic(sessionDir(worker.id), 'status.json', {
+    state: 'running',
+    runId: 'worker',
+    pid: process.pid,
+  });
   const release = holdRunnerLock(t, join(sessionDir(worker.id), 'lock'));
   assert.equal(await state(), 'waiting');
   release();
-  writeFileSync(join(sessionDir(worker.id), 'status.json'), JSON.stringify({ state: 'idle' }));
+  writeJsonAtomic(sessionDir(worker.id), 'status.json', { state: 'idle' });
 
   const nested = await createSession({}, loadSession(worker.id));
-  writeFileSync(
-    join(sessionDir(nested.id), 'status.json'),
-    JSON.stringify({ state: 'running', runId: 'nested', pid: process.pid }),
-  );
+  writeJsonAtomic(sessionDir(nested.id), 'status.json', {
+    state: 'running',
+    runId: 'nested',
+    pid: process.pid,
+  });
   holdRunnerLock(t, join(sessionDir(nested.id), 'lock'));
   assert.equal(await state(), 'waiting');
 
@@ -171,10 +181,11 @@ test('readSessionState follows worker links, skips dangling links and honors par
   const other = await createSession({ model: 'faux/faux-1' });
   const misplaced = await createSession({}, loadSession(other.id));
   fs.symlinkSync(`../../${misplaced.id}`, join(sessionDir(root.id), 'workers', misplaced.id));
-  writeFileSync(
-    join(sessionDir(misplaced.id), 'status.json'),
-    JSON.stringify({ state: 'running', runId: 'misplaced', pid: process.pid }),
-  );
+  writeJsonAtomic(sessionDir(misplaced.id), 'status.json', {
+    state: 'running',
+    runId: 'misplaced',
+    pid: process.pid,
+  });
   holdRunnerLock(t, join(sessionDir(misplaced.id), 'lock'));
   assert.equal(await state(), 'idle');
 
@@ -227,9 +238,6 @@ test('wait and ls include a running grandchild below an idle worker', async (t) 
   await send(grandchild.id, 'assigned task', { id: worker.id });
   await s.wait('ready');
 
-  async function stateOf(id: string) {
-    return (await listSessions()).find((row) => row.id === id)?.state;
-  }
   const before = [await stateOf(grandchild.id), await stateOf(worker.id), await stateOf(parent.id)];
   const pids = armFlockProbe(s, sessionDir(grandchild.id), 'wait-grandchild');
   let returned = false;
@@ -273,14 +281,11 @@ test('wait ignores worker failures and killed runs but preserves the parent erro
   const worker = await createSession({}, loadSession(parent.id));
   s.markUsed(parent.id);
   const client = createSlopq();
-  writeFileSync(
-    join(sessionDir(parent.id), 'messages.jsonl'),
-    `${JSON.stringify(fauxAssistantMessage('answer'))}\n`,
-  );
-  writeFileSync(
-    join(sessionDir(worker.id), 'status.json'),
-    JSON.stringify({ state: 'error', message: 'worker failed' }),
-  );
+  withAnswer(sessionDir(parent.id));
+  writeJsonAtomic(sessionDir(worker.id), 'status.json', {
+    state: 'error',
+    message: 'worker failed',
+  });
   await client.wait(parent.id);
 
   const grandchild = await createSession({}, loadSession(worker.id));
@@ -294,43 +299,25 @@ test('wait ignores worker failures and killed runs but preserves the parent erro
   assert.equal(states.get(parent.id), 'idle');
   await client.wait(parent.id);
 
-  writeFileSync(
-    join(sessionDir(worker.id), 'status.json'),
-    JSON.stringify({ state: 'running', runId: 'killed', pid: 999999 }),
-  );
+  writeJsonAtomic(sessionDir(worker.id), 'status.json', {
+    state: 'running',
+    runId: 'killed',
+    pid: 999999,
+  });
   assert.equal((await listSessions()).find((row) => row.id === worker.id)?.state, 'killed');
   await assert.rejects(client.wait(worker.id), /Previous run was killed/);
   await client.wait(parent.id);
 
   writeFileSync(join(sessionDir(worker.id), 'inbox', 'queued'), JSON.stringify({ text: 'work' }));
   holdRunnerLock(t, join(sessionDir(worker.id), 'lock'));
-  writeFileSync(
-    join(sessionDir(parent.id), 'status.json'),
-    JSON.stringify({ state: 'error', message: 'parent failed' }),
-  );
+  writeJsonAtomic(sessionDir(parent.id), 'status.json', {
+    state: 'error',
+    message: 'parent failed',
+  });
   await assert.rejects(client.wait(parent.id), /parent failed/);
 });
 
-test('wait ignores an orphaned worker inbox but the worker itself still fails', async (t) => {
-  const s = session(t);
-  withEnv(t, s.env);
-  const parent = await createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
-  const worker = await createSession({}, loadSession(parent.id));
-  s.markUsed(parent.id);
-  const client = createSlopq();
-  writeFileSync(
-    join(sessionDir(parent.id), 'messages.jsonl'),
-    `${JSON.stringify(fauxAssistantMessage('answer'))}\n`,
-  );
-  writeFileSync(join(sessionDir(worker.id), 'inbox', 'queued'), JSON.stringify({ text: 'work' }));
-  const states = new Map((await listSessions()).map(({ id, state }) => [id, state]));
-  assert.equal(states.get(worker.id), 'pending');
-  assert.equal(states.get(parent.id), 'idle');
-  await client.wait(parent.id);
-  await assert.rejects(client.wait(worker.id), /Queued messages are not being processed/);
-});
-
-test('wait carries a live grandchild through an orphaned pending worker', async (t) => {
+test('wait ignores an orphaned worker inbox, carries a live grandchild and still fails the worker', async (t) => {
   const s = session(t);
   withEnv(t, s.env);
   const parent = await createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
@@ -339,19 +326,19 @@ test('wait carries a live grandchild through an orphaned pending worker', async 
   s.markUsed(parent.id);
   s.markUsed(grandchild.id);
   const client = createSlopq();
-  writeFileSync(
-    join(sessionDir(parent.id), 'messages.jsonl'),
-    `${JSON.stringify(fauxAssistantMessage('answer'))}\n`,
-  );
+  withAnswer(sessionDir(parent.id));
   writeFileSync(join(sessionDir(worker.id), 'inbox', 'queued'), JSON.stringify({ text: 'work' }));
-  writeFileSync(
-    join(sessionDir(grandchild.id), 'status.json'),
-    JSON.stringify({ state: 'running', runId: 'held', pid: process.pid }),
-  );
+  assert.equal(await stateOf(worker.id), 'pending');
+  assert.equal(await stateOf(parent.id), 'idle');
+  await client.wait(parent.id);
+  await assert.rejects(client.wait(worker.id), /Queued messages are not being processed/);
+
+  writeJsonAtomic(sessionDir(grandchild.id), 'status.json', {
+    state: 'running',
+    runId: 'held',
+    pid: process.pid,
+  });
   const release = holdRunnerLock(t, join(sessionDir(grandchild.id), 'lock'));
-  async function stateOf(id: string) {
-    return (await listSessions()).find((row) => row.id === id)?.state;
-  }
   const before = [await stateOf(grandchild.id), await stateOf(worker.id), await stateOf(parent.id)];
   const pids = armFlockProbe(s, sessionDir(parent.id), 'wait-orphaned');
   let returned = false;
@@ -360,7 +347,7 @@ test('wait carries a live grandchild through an orphaned pending worker', async 
   });
   await waitForFlock(pids, (list) => list.filter((pid) => pid === process.pid).length >= 2);
   const returnedWhileGrandchildRan = returned;
-  writeFileSync(join(sessionDir(grandchild.id), 'status.json'), JSON.stringify({ state: 'idle' }));
+  writeJsonAtomic(sessionDir(grandchild.id), 'status.json', { state: 'idle' });
   release();
   await waiter;
 
@@ -380,10 +367,7 @@ test('wait rechecks a new grandchild before returning', async (t) => {
   const parent = await createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
   const worker = await createSession({}, loadSession(parent.id));
   const grandchild = await createSession({}, loadSession(worker.id));
-  writeFileSync(
-    join(sessionDir(parent.id), 'messages.jsonl'),
-    `${JSON.stringify(fauxAssistantMessage('answer'))}\n`,
-  );
+  withAnswer(sessionDir(parent.id));
   writeFileSync(
     join(sessionDir(grandchild.id), 'inbox', 'queued'),
     JSON.stringify({ text: 'work' }),
@@ -423,10 +407,7 @@ test('wait compares session IDs for a new worker before its first message', asyn
   withEnv(t, s.env);
   const parent = await createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
   const worker = await createSession({}, loadSession(parent.id));
-  writeFileSync(
-    join(sessionDir(parent.id), 'messages.jsonl'),
-    `${JSON.stringify(fauxAssistantMessage('answer'))}\n`,
-  );
+  withAnswer(sessionDir(parent.id));
   const readDir = fsp.readdir;
   let sessionReads = 0;
   t.mock.method(fsp, 'readdir', (async (dir: string) => {
@@ -506,10 +487,7 @@ test('wait tolerates a worker deleted while it is active', async (t) => {
   withEnv(t, s.env);
   const parent = await createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
   const worker = await createSession({}, loadSession(parent.id));
-  writeFileSync(
-    join(sessionDir(parent.id), 'messages.jsonl'),
-    `${JSON.stringify(fauxAssistantMessage('answer'))}\n`,
-  );
+  withAnswer(sessionDir(parent.id));
   writeFileSync(join(sessionDir(worker.id), 'inbox', 'queued'), JSON.stringify({ text: 'work' }));
   holdRunnerLock(t, join(sessionDir(worker.id), 'lock'));
   const pids = armFlockProbe(s, sessionDir(parent.id), 'wait-deleted');

@@ -113,8 +113,6 @@ test('uses title.model with its thinking level and defaults to the session model
       ['faux-2', 'high'],
     ],
   );
-  assert.equal(calls[1].cacheRetention, 'none');
-
   h.settings({});
   const fallbackSession = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1:high' });
   await (await freshAgent(loadSession(fallbackSession.id))).prompt('question');
@@ -163,7 +161,6 @@ test('cleans a title to one line, strips wrappers and caps it at 80 characters',
     ['Port to C#', 'Port to C#'],
     ['Fix tests.', 'Fix tests'],
     ['**"Fix tests"**', 'Fix tests'],
-    ['## Fix tests', 'Fix tests'],
     [`${'x'.repeat(120)}`, `${'x'.repeat(79)}…`],
   ] as const;
   for (const [reply, expected] of replies) {

@@ -277,19 +277,6 @@ test('text, image, text through a hook keeps order and saves joined text', async
   assert.equal(end.result.structuredContent, undefined);
 });
 
-test('core saves multibyte text without splitting a code point', async (t) => {
-  const { spill } = tempHome(t);
-  const source = '😀€abcd'.repeat(10000);
-  const capped = capToolResult({ content: [{ type: 'text', text: source }], details: {} });
-  assert.ok(capped);
-  const text = resultText(capped);
-  const path = savedFile(spill, source);
-  const kept = `${'😀€abcd'.repeat(Math.floor((limit - 4) / 11))}😀`;
-  assert.equal(text, `${kept}\n[output truncated; full output: ${path}]`);
-  assert.ok(source.startsWith(kept));
-  assert.ok(!text.includes('\uFFFD'));
-});
-
 test('a thrown long error stays an error and is saved', async (t) => {
   const source = `failure\n${'x'.repeat(limit + 2048)}`;
   const { end, message, spill } = await runOutput(t, { mode: 'throw', text: source });

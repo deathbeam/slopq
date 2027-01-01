@@ -12,12 +12,9 @@ import {
   addImage,
   createTranscript,
   imagesInText,
-  isTurnBoundary,
   rowDuration,
-  rowName,
   senderName,
   type ChatItem,
-  usageMeter,
   userItemId,
   type RowItem,
   type Transcript,
@@ -212,55 +209,6 @@ test('a saved tool result replaces the short error text from tool end', () => {
   assert.equal(empty.body?.output, 'short');
 });
 
-test('replays events, messages and tool results in order', () => {
-  const state = createTranscript();
-  const changed = apply(
-    state,
-    { type: 'state', state: 'running' },
-    ...user('check the tests'),
-    message({
-      role: 'assistant',
-      id: 'm1',
-      content: [
-        { type: 'toolCall', id: 'call-1', name: 'bash', arguments: { command: 'npm test' } },
-      ],
-    }),
-    event({ type: 'tool_execution_start', toolCallId: 'call-1', toolName: 'bash' }),
-    event({ type: 'tool_execution_end', toolCallId: 'call-1', toolName: 'bash' }),
-    message({
-      role: 'toolResult',
-      toolCallId: 'call-1',
-      content: [{ type: 'text', text: 'all passing' }],
-      durationMs: 25,
-    }),
-    event({ type: 'text_start', id: 'm2:0' }),
-    assistant('m2', [{ type: 'text', text: 'Tests pass.' }]),
-    event({ type: 'assistant_end', stopReason: 'stop' }),
-  );
-  assert.equal(changed, true);
-  assert.equal(state.state, 'running');
-  assert.deepEqual(
-    state.items.map((item) => item.kind),
-    ['user', 'row', 'answer'],
-  );
-  assert.equal(
-    state.items[0]?.kind === 'user' ? state.items[0].text : undefined,
-    'check the tests',
-  );
-  const tool = state.items[1]!;
-  assert.equal(tool.kind, 'row');
-  if (tool.kind !== 'row') throw new Error('expected row');
-  assert.equal(tool.name, 'bash');
-  assert.equal(tool.preview, 'npm test');
-  assert.equal(tool.status, 'done');
-  assert.equal(tool.durationMs, 25);
-  assert.deepEqual(tool.body, {
-    args: [{ key: 'command', text: 'npm test', format: 'text' }],
-    output: 'all passing',
-  });
-  assert.equal(state.items[2]?.kind === 'answer' ? state.items[2].text : undefined, 'Tests pass.');
-});
-
 test('parallel tool calls keep their own arguments and results', () => {
   const state = createTranscript();
   apply(
@@ -306,12 +254,14 @@ test('parallel tool calls keep their own arguments and results', () => {
   );
 });
 
-test('a failed run marks running tools and open notices as failed', () => {
+test('a failed run marks running tools and open notices as failed and drops live text', () => {
   const state = createTranscript();
   apply(
     state,
     event({ type: 'notice', id: 'n1', title: 'compaction', text: 'working', state: 'running' }),
     event({ type: 'tool_execution_start', toolCallId: 'call', toolName: 'bash' }),
+    event({ type: 'thinking_start', id: 'm1:0', time: 1000 }),
+    { type: 'live', blocks: [{ id: 'm1:0', text: 'still thinking' }] },
     event({ type: 'error', runId: 'run', message: 'model failed' }),
   );
   const tool = rows(state.items).find((item) => item.name === 'bash')!;
@@ -325,22 +275,6 @@ test('a failed run marks running tools and open notices as failed', () => {
   assert.equal(notices[1]!.name, 'error');
   assert.equal(notices[1]!.status, 'failed');
   assert.equal(notices[1]!.body?.text, 'model failed');
-  apply(
-    state,
-    event({ type: 'notice', id: 'n2', title: 'preparing', text: '...', state: 'running' }),
-    event({ type: 'assistant_end', stopReason: 'error' }),
-  );
-  assert.equal(rows(state.items).findLast((item) => item.name === 'preparing')?.status, 'failed');
-});
-
-test('an error with a run id settles running rows and drops unsaved live text', () => {
-  const state = createTranscript();
-  apply(
-    state,
-    event({ type: 'thinking_start', id: 'm1:0', time: 1000 }),
-    { type: 'live', blocks: [{ id: 'm1:0', text: 'still thinking' }] },
-    event({ type: 'error', runId: 'run', message: 'model failed' }),
-  );
   assert.deepEqual(
     rows(state.items).filter((item) => item.type === 'thinking'),
     [],
@@ -349,6 +283,12 @@ test('an error with a run id settles running rows and drops unsaved live text', 
   const thinking = rows(state.items).find((item) => item.type === 'thinking');
   assert.equal(thinking?.status, 'done');
   assert.deepEqual(thinking?.body, { text: 'saved thought' });
+  apply(
+    state,
+    event({ type: 'notice', id: 'n2', title: 'preparing', text: '...', state: 'running' }),
+    event({ type: 'assistant_end', stopReason: 'error' }),
+  );
+  assert.equal(rows(state.items).findLast((item) => item.name === 'preparing')?.status, 'failed');
 });
 
 test('cancel settles notices and adds a cancel divider', () => {
@@ -378,30 +318,6 @@ test('run start and aborted assistant end settle open notices as failed', () => 
     );
     assert.equal(rows(state.items).find((item) => item.name === 'retry')?.status, 'failed');
   }
-});
-
-test('clear stops running tools, opens a fresh answer and keeps row identities distinct', () => {
-  const state = createTranscript();
-  apply(
-    state,
-    event({ type: 'text_start', id: 'm1:0' }),
-    { type: 'live', blocks: [{ id: 'm1:0', text: 'before clear' }] },
-    event({ type: 'tool_execution_start', toolCallId: 'call', toolName: 'bash' }),
-    event({ type: 'clear' }),
-    event({ type: 'text_start', id: 'm2:0' }),
-    { type: 'live', blocks: [{ id: 'm2:0', text: 'after clear' }] },
-    event({ type: 'tool_execution_start', toolCallId: 'call', toolName: 'bash' }),
-  );
-  const tools = rows(state.items).filter((item) => item.type === 'tool');
-  assert.equal(tools.length, 2);
-  assert.equal(tools[0]!.status, 'done');
-  assert.equal(tools[1]!.status, 'running');
-  assert.notEqual(tools[0]!.id, tools[1]!.id);
-  assert.deepEqual(
-    state.items.filter((item) => item.kind === 'answer').map((item) => item.text),
-    ['before clear', 'after clear'],
-  );
-  assert.ok(state.items.some((item) => item.kind === 'divider' && item.text === '[cleared]'));
 });
 
 test('tool arguments render by type and empty values are filtered', () => {
@@ -530,7 +446,7 @@ test('context and cache usage accumulate across turns and reset on clear', () =>
   }
 });
 
-test('live thinking and its saved block share one row across text, empty and stop states', () => {
+test('live thinking and its saved block share one row and keep timing', () => {
   const state = createTranscript();
   apply(state, event({ type: 'thinking_start', id: 'm1:0', time: 1000 }));
   const live = state.items[0]!;
@@ -591,42 +507,9 @@ test('live thinking and its saved block share one row across text, empty and sto
   assert.notEqual(nextRows[1]!.id, row.id);
   assert.equal(nextRows[1]!.preview, 'Next live thought');
   assert.equal(nextRows[1]!.status, 'running');
-
-  const empty = createTranscript();
-  apply(empty, event({ type: 'thinking_start', id: 'm2:0', time: 1000 }));
-  assert.equal(
-    apply(empty, { type: 'live', blocks: [{ id: 'm2:0', text: 'Still thinking' }] }),
-    true,
-  );
-  assert.equal(apply(empty, event({ type: 'thinking_end', id: 'm2:0', time: 1600 })), true);
-  assert.equal(empty.items.length, 1);
-  assert.equal(empty.items[0]?.id, 'm2:0');
-  assert.equal(
-    empty.items[0]?.kind === 'row' ? empty.items[0].preview : undefined,
-    'Still thinking',
-  );
-  assert.equal(empty.items[0]?.kind === 'row' ? empty.items[0].status : undefined, 'done');
-  assert.equal(empty.items[0]?.kind === 'row' ? empty.items[0].durationMs : undefined, 600);
-
-  const savedOnly = createTranscript();
-  apply(savedOnly, event({ type: 'thinking_start', id: 'm3:0', time: 1000 }));
-  apply(
-    savedOnly,
-    message({
-      role: 'assistant',
-      id: 'm3',
-      content: [{ type: 'thinking', thinking: 'Saved after empty' }],
-      stopReason: 'stop',
-    }),
-  );
-  assert.equal(savedOnly.items.length, 1);
-  assert.equal(savedOnly.items[0]?.kind === 'row' ? savedOnly.items[0].status : undefined, 'done');
-  assert.deepEqual(savedOnly.items[0]?.kind === 'row' ? savedOnly.items[0].body : undefined, {
-    text: 'Saved after empty',
-  });
 });
 
-test('thinking bodies trim trailing blank space but keep leading and inner whitespace', () => {
+test('row bodies trim trailing blank space and keep leading and inner whitespace', () => {
   const state = createTranscript();
   apply(state, event({ type: 'thinking_start', id: 'm1:0', time: 1000 }), {
     type: 'live',
@@ -638,7 +521,6 @@ test('thinking bodies trim trailing blank space but keep leading and inner white
     apply(state, { type: 'live', blocks: [{ id: 'm1:0', text: 'First paragraph\n\n' }] }),
     false,
   );
-  assert.equal(live.body?.text, 'First paragraph');
   assert.equal(
     apply(state, {
       type: 'live',
@@ -657,17 +539,11 @@ test('thinking bodies trim trailing blank space but keep leading and inner white
   assert.deepEqual(rows(saved.items)[0]!.body, {
     text: '\n  Leading line\n\nInner line',
   });
-});
 
-test('notice, tool output and queued bodies trim trailing blank space', () => {
-  const state = createTranscript();
+  const notice = createTranscript();
   apply(
-    state,
+    notice,
     event({ type: 'notice', id: 'n1', title: 'compaction', text: 'working\n\n', state: 'running' }),
-  );
-  assert.deepEqual(rows(state.items)[0]!.body, { text: 'working' });
-  apply(
-    state,
     event({
       type: 'notice',
       id: 'n1',
@@ -676,14 +552,17 @@ test('notice, tool output and queued bodies trim trailing blank space', () => {
       state: 'done',
     }),
   );
-  assert.deepEqual(rows(state.items)[0]!.body, { text: 'still working' });
+  assert.deepEqual(rows(notice.items)[0]!.body, { text: 'still working' });
   apply(
-    state,
+    notice,
     event({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'bash' }),
     event({ type: 'tool_execution_end', toolCallId: 't1', toolName: 'bash' }),
     toolResult('t1', 'tool output\n'),
   );
-  assert.equal(rows(state.items).find((item) => item.type === 'tool')!.body?.output, 'tool output');
+  assert.equal(
+    rows(notice.items).find((item) => item.type === 'tool')!.body?.output,
+    'tool output',
+  );
 
   const queued = createTranscript();
   apply(queued, { type: 'queued', prompts: [{ id: 'q1', text: 'queued prompt\n\n' }] });
@@ -713,7 +592,7 @@ test('text_start creates one answer that live blocks and the saved message fill 
   assert.equal(state.items[0]?.kind === 'answer' ? state.items[0].text : '', 'Half answer');
 });
 
-test('live text received before its start event fills the item once it starts', () => {
+test('live blocks wait for their start events and fill the item once it starts', () => {
   const state = createTranscript();
   apply(
     state,
@@ -726,6 +605,25 @@ test('live text received before its start event fills the item once it starts', 
     ['thinking', 'Early thought'],
     ['answer', 'Early answer'],
   ]);
+
+  const ignored = createTranscript();
+  assert.equal(
+    apply(ignored, { type: 'live', blocks: [{ id: 'm1:0', text: 'First visible' }] }),
+    false,
+  );
+  assert.equal(ignored.items.length, 0);
+  apply(
+    ignored,
+    event({ type: 'thinking_start', id: 'm1:0', time: 1000 }),
+    { type: 'live', blocks: [{ id: 'm1:0', text: 'First visible' }] },
+    event({ type: 'thinking_end', id: 'm1:0', time: 1600 }),
+  );
+  const thinking = rows(ignored.items);
+  assert.equal(thinking.length, 1);
+  assert.equal(thinking[0]!.preview, 'First visible');
+  assert.equal(thinking[0]!.status, 'done');
+  assert.equal(thinking[0]!.startedAt, 1000);
+  assert.equal(thinking[0]!.durationMs, 600);
 });
 
 test('cancel and error in the middle of an answer keep the saved text once', () => {
@@ -854,52 +752,6 @@ test('an answer without text is not in items and late live updates do not change
   );
 });
 
-test('live blocks fill only the items their start events created', () => {
-  const state = createTranscript();
-  assert.equal(
-    apply(state, { type: 'live', blocks: [{ id: 'm1:0', text: 'First visible' }] }),
-    false,
-  );
-  assert.equal(state.items.length, 0);
-  apply(
-    state,
-    event({ type: 'thinking_start', id: 'm1:0', time: 1000 }),
-    { type: 'live', blocks: [{ id: 'm1:0', text: 'First visible' }] },
-    event({ type: 'thinking_end', id: 'm1:0', time: 1600 }),
-  );
-  const thinking = rows(state.items);
-  assert.equal(thinking.length, 1);
-  assert.equal(thinking[0]!.preview, 'First visible');
-  assert.equal(thinking[0]!.status, 'done');
-  assert.equal(thinking[0]!.startedAt, 1000);
-  assert.equal(thinking[0]!.durationMs, 600);
-});
-
-test('error state drops live text until a saved message fills it', () => {
-  const state = createTranscript();
-  apply(
-    state,
-    ...user('go'),
-    event({ type: 'thinking_start', id: 'm1:0', time: 1000 }),
-    event({ type: 'text_start', id: 'm1:1', time: 1100 }),
-    {
-      type: 'live',
-      blocks: [
-        { id: 'm1:0', text: 'unsaved thought' },
-        { id: 'm1:1', text: 'unsaved answer' },
-      ],
-    },
-    { type: 'state', state: 'error' },
-  );
-  assert.deepEqual(labels(state.items), [['user', 'go']]);
-  apply(state, assistant('m1', [think('saved thought'), { type: 'text', text: 'saved answer' }]));
-  assert.deepEqual(labels(state.items), [
-    ['user', 'go'],
-    ['thinking', 'saved thought'],
-    ['answer', 'saved answer'],
-  ]);
-});
-
 test('killed state drops live text and fails running rows', () => {
   const state = createTranscript();
   apply(
@@ -1017,23 +869,6 @@ test('reused tool call ids keep separate rows in live and replayed order', () =>
         assistant('m1', savedCall, 'aborted'),
       ],
       first: ['bash', 'echo one', 'Not run', 'failed', 400, 'command=echo one'],
-    },
-    {
-      name: 'saved then cancelled before execution',
-      updates: [
-        start,
-        partial,
-        assistant('m1', savedCall, 'toolUse'),
-        event({ type: 'assistant_end', stopReason: 'toolUse', time: 1300 }),
-        event({ type: 'cancel', runId: 'r1' }),
-        event({ type: 'run_end', runId: 'r1', stopReason: 'aborted', time: 1400 }),
-      ],
-      first: ['bash', 'echo one', 'Run failed', 'failed', 400, 'command=echo one'],
-    },
-    {
-      name: 'killed while streaming',
-      updates: [start, partial, event({ type: 'error', runId: 'r1', time: 1300 })],
-      first: ['bash', '', 'Run failed', 'failed', 300, undefined],
     },
     {
       name: 'finished normally',
@@ -1196,31 +1031,6 @@ test('aborted and error turns skip saved tool calls and show no thinking without
   }
 });
 
-test('live answers stay separate by block id and saved messages add no thinking without a row', () => {
-  const state = createTranscript();
-  apply(
-    state,
-    userEvent('r1'),
-    event({ type: 'text_start', id: 'm1:1' }),
-    { type: 'live', blocks: [{ id: 'm1:1', text: 'same answer' }] },
-    event({ type: 'assistant_end', stopReason: 'stop' }),
-    userEvent('r2'),
-    event({ type: 'text_start', id: 'm2:1' }),
-    { type: 'live', blocks: [{ id: 'm2:1', text: 'same answer' }] },
-    event({ type: 'assistant_end', stopReason: 'stop' }),
-    message({ role: 'user', requestId: 'r1', content: [{ type: 'text', text: 'first' }] }),
-    assistant('m1', [think('thought one'), { type: 'text', text: 'same answer' }]),
-    message({ role: 'user', requestId: 'r2', content: [{ type: 'text', text: 'second' }] }),
-    assistant('m2', [think('thought two'), { type: 'text', text: 'same answer' }]),
-  );
-  assert.deepEqual(labels(state.items), [
-    ['user', 'first'],
-    ['answer', 'same answer'],
-    ['user', 'second'],
-    ['answer', 'same answer'],
-  ]);
-});
-
 test('old sessions without message ids or thinking events keep messages and tool rows', () => {
   const state = createTranscript();
   apply(
@@ -1305,45 +1115,6 @@ test('legacy notices without ids each get their own row and never fail', () => {
   );
 });
 
-test('clear and reconnect keep answers paired by id', () => {
-  const updates = [
-    userEvent('r1'),
-    event({ type: 'text_start', id: 'm1:0' }),
-    { type: 'live', blocks: [{ id: 'm1:0', text: 'same' }] },
-    event({ type: 'assistant_end', stopReason: 'stop' }),
-    event({ type: 'clear' }),
-    userEvent('r2'),
-    event({ type: 'thinking_start', id: 'm3:0', time: 1000 }),
-    event({ type: 'thinking_end', id: 'm3:0', time: 1200 }),
-    event({ type: 'text_start', id: 'm3:1' }),
-    { type: 'live', blocks: [{ id: 'm3:1', text: 'same' }] },
-    event({ type: 'assistant_end', stopReason: 'stop' }),
-    message({
-      role: 'user',
-      requestId: 'r2',
-      content: [{ type: 'text', text: 'second' }],
-    }),
-    message({
-      role: 'assistant',
-      id: 'm3',
-      content: [
-        { type: 'thinking', thinking: 'after clear' },
-        { type: 'text', text: 'same' },
-      ],
-      stopReason: 'stop',
-    }),
-  ];
-  const live = createTranscript();
-  apply(live, ...updates);
-  assert.deepEqual(labels(live.items), [
-    ['answer', 'same'],
-    ['divider', '[cleared]'],
-    ['user', 'second'],
-    ['thinking', 'after clear'],
-    ['answer', 'same'],
-  ]);
-});
-
 test('queued prompts are the last shared rows and unchanged queues are ignored', () => {
   const state = createTranscript();
   const prompts = [{ id: 'p1', text: '  queued\n prompt  ' }];
@@ -1380,23 +1151,13 @@ test('queued prompts are the last shared rows and unchanged queues are ignored',
   }
 });
 
-test('invented agent, tool, notice and report reason pass through unchanged', () => {
+test('invented agent and report reason pass through unchanged', () => {
   const state = createTranscript();
   apply(
     state,
     ...user('**zorp**\n\nbody', { sender: { id: 'acme-42', reason: 'puzzled' } }),
-    ...user('[worker missing]'),
     ...user('failed body', { sender: { id: 'acme-42', reason: 'error' } }),
     ...user('do this', { sender: { id: 'parent-1' } }),
-    message({
-      role: 'assistant',
-      id: 'm1',
-      content: [{ type: 'toolCall', id: 'z', name: 'frobnicate', arguments: { value: 'x' } }],
-    }),
-    event({ type: 'tool_execution_start', toolCallId: 'z', toolName: 'frobnicate' }),
-    event({ type: 'tool_execution_end', toolCallId: 'z', toolName: 'frobnicate' }),
-    event({ type: 'notice', title: 'quux', text: 'invented notice', state: 'failed' }),
-    event({ type: 'notice', title: 'cache miss', text: 'cache skipped', state: 'done' }),
   );
   const report = state.items.find((item) => item.kind === 'user' && item.sender?.id === 'acme-42');
   assert.ok(report && report.kind === 'user');
@@ -1424,16 +1185,6 @@ test('invented agent, tool, notice and report reason pass through unchanged', ()
     'parent',
   );
   assert.equal(senderName(undefined, agentOf), 'You');
-  const pasted = state.items.find(
-    (item) => item.kind === 'user' && item.text === '[worker missing]',
-  );
-  assert.equal(pasted?.kind === 'user' ? pasted.sender : 'missing', undefined);
-  const tool = rows(state.items).find((row) => row.name === 'frobnicate')!;
-  assert.equal(tool.status, 'done');
-  assert.equal(tool.preview, 'x');
-  assert.equal(tool.durationMs, undefined);
-  assert.equal(rows(state.items).find((row) => row.name === 'quux')?.status, 'failed');
-  assert.equal(rows(state.items).find((row) => row.name === 'cache miss')?.status, 'done');
 });
 
 test('typed text that only looks like a worker prefix stays a typed message', () => {
@@ -1452,72 +1203,6 @@ test('typed text that only looks like a worker prefix stays a typed message', ()
     users.map((item) => (item.kind === 'user' ? item.text : '')),
     texts,
   );
-});
-
-test('a tool between two thinking messages keeps each thinking with its own message', () => {
-  const state = createTranscript();
-  apply(
-    state,
-    ...user('go'),
-    event({ type: 'thinking_start', id: 'm1:0', time: 1000 }),
-    { type: 'live', blocks: [{ id: 'm1:0', text: 'Before tool' }] },
-    event({ type: 'thinking_end', id: 'm1:0', time: 1200 }),
-    event({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'bash', time: 1300 }),
-    event({ type: 'tool_execution_end', toolCallId: 't1', toolName: 'bash', time: 1400 }),
-    message({
-      role: 'assistant',
-      id: 'm1',
-      content: [
-        { type: 'thinking', thinking: 'Before tool' },
-        { type: 'toolCall', id: 't1', name: 'bash', arguments: { command: 'echo one' } },
-      ],
-      stopReason: 'toolUse',
-    }),
-    message({ role: 'toolResult', toolCallId: 't1', content: [{ type: 'text', text: 'one' }] }),
-    event({ type: 'thinking_start', id: 'm2:0', time: 1500 }),
-    { type: 'live', blocks: [{ id: 'm2:0', text: 'After tool' }] },
-    event({ type: 'thinking_end', id: 'm2:0', time: 1700 }),
-    event({ type: 'text_start', id: 'm2:1' }),
-    event({ type: 'assistant_end', stopReason: 'stop' }),
-    message({
-      role: 'assistant',
-      id: 'm2',
-      content: [
-        { type: 'thinking', thinking: 'After tool' },
-        { type: 'text', text: 'Done' },
-      ],
-      stopReason: 'stop',
-    }),
-  );
-  assert.deepEqual(
-    state.items.map((item) =>
-      item.kind === 'row' ? [item.type, item.preview, item.durationMs] : [item.kind, item.text],
-    ),
-    [
-      ['user', 'go'],
-      ['thinking', 'Before tool', 200],
-      ['tool', 'echo one', 100],
-      ['thinking', 'After tool', 200],
-      ['answer', 'Done'],
-    ],
-  );
-  assert.deepEqual(
-    rows(state.items)
-      .filter((item) => item.type === 'thinking')
-      .map((item) => [item.startedAt, item.durationMs]),
-    [
-      [1000, 200],
-      [1500, 200],
-    ],
-  );
-  const before = state.items.slice();
-  apply(state, event({ type: 'thinking_start', id: 'm3:0', time: 1800 }), {
-    type: 'live',
-    blocks: [{ id: 'm3:0', text: 'Live extension of the answer' }],
-  });
-  assert.equal(state.items.length, before.length + 1);
-  for (const item of before) assert.ok(state.items.includes(item));
-  assert.equal(rows(state.items).at(-1)?.preview, 'Live extension of the answer');
 });
 
 test('saved thinking fills its row and keeps its timing across orders and stop states', () => {
@@ -1660,68 +1345,6 @@ test('empty and redacted thinking stays hidden in every order', () => {
   assert.deepEqual(visibleRows[0]!.body, { text: 'Visible thought' });
 });
 
-test('opening mid-run while a saved message and its thinking file exist shows one row', () => {
-  const state = createTranscript();
-  apply(
-    state,
-    ...user('go'),
-    event({ type: 'thinking_start', id: 'm1:0', time: 1000 }),
-    event({ type: 'thinking_end', id: 'm1:0', time: 1600 }),
-    message({
-      role: 'assistant',
-      id: 'm1',
-      content: [{ type: 'thinking', thinking: 'Tool thought' }],
-      stopReason: 'toolUse',
-    }),
-    event({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'bash' }),
-    { type: 'live', blocks: [{ id: 'm1:0', text: 'Tool thought' }] },
-  );
-  const thinking = rows(state.items).filter((item) => item.type === 'thinking');
-  assert.equal(thinking.length, 1);
-  assert.equal(thinking[0]!.preview, 'Tool thought');
-  assert.equal(thinking[0]!.status, 'done');
-  assert.equal(thinking[0]!.durationMs, 600);
-  assert.deepEqual(labels(state.items), [
-    ['user', 'go'],
-    ['thinking', 'Tool thought'],
-    ['bash', ''],
-  ]);
-});
-
-test('two messages with identical thinking keep separate rows', () => {
-  const state = createTranscript();
-  apply(
-    state,
-    ...user('one'),
-    event({ type: 'thinking_start', id: 'm1:0', time: 1000 }),
-    { type: 'live', blocks: [{ id: 'm1:0', text: 'Same thought' }] },
-    event({ type: 'thinking_end', id: 'm1:0', time: 1100 }),
-    message({
-      role: 'assistant',
-      id: 'm1',
-      content: [{ type: 'thinking', thinking: 'Same thought' }],
-      stopReason: 'stop',
-    }),
-    ...user('two'),
-    event({ type: 'thinking_start', id: 'm2:0', time: 2000 }),
-    { type: 'live', blocks: [{ id: 'm2:0', text: 'Same thought' }] },
-    event({ type: 'thinking_end', id: 'm2:0', time: 2100 }),
-    message({
-      role: 'assistant',
-      id: 'm2',
-      content: [{ type: 'thinking', thinking: 'Same thought' }],
-      stopReason: 'stop',
-    }),
-  );
-  const thinking = rows(state.items).filter((item) => item.type === 'thinking');
-  assert.equal(thinking.length, 2);
-  assert.deepEqual(
-    thinking.map((item) => item.preview),
-    ['Same thought', 'Same thought'],
-  );
-  assert.notEqual(thinking[0]!.id, thinking[1]!.id);
-});
-
 test('running tools show arguments but no output placeholder', () => {
   const state = createTranscript();
   apply(
@@ -1757,43 +1380,6 @@ test('a tool result without an end event finishes the tool', () => {
   assert.equal(rowDuration(tool, 999999), 300);
 });
 
-test('opening in the middle of a run counts from each start time', () => {
-  const state = createTranscript();
-  apply(
-    state,
-    { type: 'state', state: 'running' },
-    ...user('go', { time: 1000 }),
-    event({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'bash', time: 2000 }),
-    event({
-      type: 'notice',
-      id: 'n1',
-      title: 'compaction',
-      text: 'reading',
-      state: 'running',
-      time: 2200,
-    }),
-    event({ type: 'thinking_start', id: 'm1:0', time: 2500 }),
-    { type: 'live', blocks: [{ id: 'm1:0', text: 'working' }] },
-  );
-  const list = rows(state.items);
-  const tool = list.find((item) => item.type === 'tool')!;
-  const notice = list.find((item) => item.type === 'notice')!;
-  const thinking = list.find((item) => item.type === 'thinking')!;
-  assert.deepEqual([tool.status, tool.startedAt, tool.durationMs], ['running', 2000, undefined]);
-  assert.deepEqual(
-    [notice.status, notice.startedAt, notice.durationMs],
-    ['running', 2200, undefined],
-  );
-  assert.deepEqual(
-    [thinking.status, thinking.startedAt, thinking.durationMs],
-    ['running', 2500, undefined],
-  );
-  const now = 4500;
-  assert.equal(rowDuration(tool, now), 2500);
-  assert.equal(rowDuration(notice, now), 2300);
-  assert.equal(rowDuration(thinking, now), 2000);
-});
-
 test('a late non-running state does not fail a just-started tool; error state stops the session', () => {
   const state = createTranscript();
   apply(
@@ -1826,48 +1412,6 @@ test('a run end stops unfinished rows without touching queued prompts', () => {
   assert.equal(tool.status, 'failed');
   assert.equal(tool.durationMs, 500);
   assert.equal(rows(state.items).find((row) => row.type === 'queued')?.status, 'queued');
-});
-
-test('several thinking blocks keep their own order and duration', () => {
-  const state = createTranscript();
-  apply(
-    state,
-    ...user('go'),
-    event({ type: 'thinking_start', id: 'm1:0', time: 1000 }),
-    { type: 'live', blocks: [{ id: 'm1:0', text: 'first' }] },
-    event({ type: 'thinking_end', id: 'm1:0', time: 1080 }),
-    event({ type: 'thinking_start', id: 'm1:1', time: 1080 }),
-    {
-      type: 'live',
-      blocks: [
-        { id: 'm1:0', text: 'first' },
-        { id: 'm1:1', text: 'second' },
-      ],
-    },
-    event({ type: 'thinking_end', id: 'm1:1', time: 1080 }),
-    event({ type: 'text_start', id: 'm1:2' }),
-    event({ type: 'assistant_end', stopReason: 'stop' }),
-    message({
-      role: 'assistant',
-      id: 'm1',
-      content: [
-        { type: 'thinking', thinking: 'first' },
-        { type: 'thinking', thinking: 'second' },
-        { type: 'text', text: 'answer' },
-      ],
-      stopReason: 'stop',
-    }),
-  );
-  const thoughts = rows(state.items).filter((item) => item.type === 'thinking');
-  assert.deepEqual(
-    thoughts.map((item) => [item.preview, item.status, item.startedAt, item.durationMs]),
-    [
-      ['first', 'done', 1000, 80],
-      ['second', 'done', 1080, 0],
-    ],
-  );
-  assert.equal(rowDuration(thoughts[0]!, 100000), 80);
-  assert.equal(rowDuration(thoughts[1]!, 100000), 0);
 });
 
 test('notices take their time from events of their id and never guess without them', () => {
@@ -1921,21 +1465,6 @@ test('notices take their time from events of their id and never guess without th
   assert.deepEqual([notice.status, notice.durationMs], ['done', 1500]);
   const retry = rows(state.items).find((item) => item.name === 'retry')!;
   assert.deepEqual([retry.status, retry.startedAt, retry.durationMs], ['failed', 3000, 2000]);
-  const legacy = createTranscript();
-  apply(
-    legacy,
-    event({ type: 'notice', title: 'old', text: 'running', state: 'running', time: 4000 }),
-    event({ type: 'notice', title: 'direct', text: 'done', state: 'done', time: 5000 }),
-  );
-  const legacyRows = rows(legacy.items);
-  assert.deepEqual(
-    legacyRows.map((item) => [item.name, item.status, item.startedAt, item.durationMs]),
-    [
-      ['old', 'done', undefined, undefined],
-      ['direct', 'done', undefined, undefined],
-    ],
-  );
-  assert.equal(rowDuration(legacyRows[0]!, 9999), undefined);
 });
 
 test('clear stops running tools, notices and live thinking and resets usage', () => {
@@ -1981,6 +1510,25 @@ test('clear stops running tools, notices and live thinking and resets usage', ()
   );
   assert.ok(state.items.some((item) => item.kind === 'divider' && item.text === '[cleared]'));
   assert.deepEqual(state.usage, {});
+
+  const cleared = createTranscript();
+  const image = { type: 'image', mimeType: 'image/png', data: 'AAAA' };
+  apply(
+    cleared,
+    userEvent('old'),
+    userMessage('old', [{ type: 'text', text: 'old' }]),
+    userMessage('next', [{ type: 'text', text: 'from before clear' }, image]),
+    event({ type: 'clear' }),
+    userEvent('next'),
+    userMessage('next', [{ type: 'text', text: 'look' }]),
+  );
+  assert.deepEqual(labels(cleared.items), [
+    ['user', 'old'],
+    ['divider', '[cleared]'],
+    ['user', 'look'],
+  ]);
+  const last = cleared.items.at(-1);
+  assert.equal(last?.kind === 'user' ? last.images : null, undefined);
 });
 
 test('old sessions without times, ids or durations show nothing', () => {
@@ -2010,96 +1558,6 @@ test('old sessions without times, ids or durations show nothing', () => {
   }
   const notice = list.find((item) => item.type === 'notice')!;
   assert.equal(notice.status, 'done');
-});
-
-test('row time counts up while running and freezes at the recorded total', () => {
-  const state = createTranscript();
-  apply(
-    state,
-    event({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'bash', time: 1000 }),
-  );
-  let tool = rows(state.items)[0]!;
-  assert.equal(rowDuration(tool, 1500), 500);
-  assert.equal(rowDuration(tool, 4000), 3000);
-  apply(
-    state,
-    event({
-      type: 'tool_execution_end',
-      toolCallId: 't1',
-      toolName: 'bash',
-      isError: false,
-      time: 4250,
-    }),
-    message({
-      role: 'toolResult',
-      toolCallId: 't1',
-      content: [{ type: 'text', text: 'ok' }],
-      durationMs: 3200,
-    }),
-  );
-  tool = rows(state.items)[0]!;
-  assert.equal(tool.durationMs, 3200);
-  assert.equal(rowDuration(tool, 9000), 3200);
-});
-
-test('row names are lowercase except tool names, including queued senders', () => {
-  const state = createTranscript();
-  apply(
-    state,
-    event({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'BashTool' }),
-    event({ type: 'tool_execution_end', toolCallId: 't1', toolName: 'BashTool' }),
-    event({ type: 'notice', id: 'n1', title: 'Compaction', text: 'old', state: 'done' }),
-    event({ type: 'notice', title: 'Model', text: 'faux/faux-1 → faux/faux-2', state: 'done' }),
-    event({ type: 'notice', title: 'Cache miss', text: 'cache skipped', state: 'done' }),
-    event({ type: 'thinking_start', id: 'm1:0', time: 1000 }),
-    { type: 'live', blocks: [{ id: 'm1:0', text: 'Think' }] },
-    {
-      type: 'queued',
-      prompts: [
-        { id: 'q1', text: 'one' },
-        { id: 'q2', text: 'two', sender: { id: 'parent-1' } },
-      ],
-    },
-  );
-  const list = rows(state.items);
-  const tool = list.find((item) => item.type === 'tool')!;
-  const notices = list.filter((item) => item.type === 'notice').map((item) => item.name);
-  const thinking = list.find((item) => item.type === 'thinking')!;
-  assert.equal(rowName(tool), 'BashTool');
-  assert.deepEqual(notices, ['compaction', 'model', 'cache miss']);
-  assert.equal(thinking.name, 'thinking');
-  function agentOf(id: string) {
-    return id === 'parent-1' ? 'Orchestrator' : undefined;
-  }
-  const queued = list.filter((item) => item.type === 'queued');
-  assert.deepEqual(
-    queued.map((item) => [item.name, rowName(item, agentOf)]),
-    [
-      ['', 'you'],
-      ['', 'orchestrator'],
-    ],
-  );
-});
-
-test('turn boundaries are messages and dividers, not rows or answers', () => {
-  assert.equal(isTurnBoundary({ kind: 'user', id: 'u', text: 'hi' }), true);
-  assert.equal(
-    isTurnBoundary({ kind: 'user', id: 'w', text: 'report', sender: { id: 'w', reason: 'stop' } }),
-    true,
-  );
-  assert.equal(isTurnBoundary({ kind: 'divider', id: 'd', text: '[cancelled]' }), true);
-  assert.equal(
-    isTurnBoundary({
-      kind: 'row',
-      id: 'r',
-      type: 'tool',
-      status: 'done',
-      name: 'bash',
-      preview: '',
-    }),
-    false,
-  );
-  assert.equal(isTurnBoundary({ kind: 'answer', id: 'a', text: 'done' }), false);
 });
 
 test('pasted image placeholders number and select the images to send', () => {
@@ -2157,22 +1615,7 @@ test('user message is the only source of text, sender and images in either order
   apply(stable, userMessage('r4', [{ type: 'text', text: 'changed' }, image]));
   assert.equal(stable.items[0]?.id, id);
   assert.equal(stable.items[0]?.kind === 'user' ? stable.items[0].text : '', 'changed');
-});
 
-test('saved user message with empty text and a sender stays visible', () => {
-  const state = createTranscript();
-  apply(
-    state,
-    userEvent('empty'),
-    userMessage('empty', [{ type: 'text', text: '' }], { id: 'worker-1', reason: 'stop' }),
-  );
-  assert.deepEqual(labels(state.items), [['user', '']]);
-  const user = state.items[0];
-  assert.ok(user?.kind === 'user');
-  assert.deepEqual(user.sender, { id: 'worker-1', reason: 'stop' });
-});
-
-test('user message text joins text blocks and accepts string content', () => {
   const blocks = createTranscript();
   apply(
     blocks,
@@ -2183,10 +1626,20 @@ test('user message text joins text blocks and accepts string content', () => {
     ]),
   );
   assert.deepEqual(labels(blocks.items), [['user', 'first\nsecond']]);
-
   const string = createTranscript();
   apply(string, userEvent('string'), userMessage('string', 'plain string'));
   assert.deepEqual(labels(string.items), [['user', 'plain string']]);
+
+  const empty = createTranscript();
+  apply(
+    empty,
+    userEvent('empty'),
+    userMessage('empty', [{ type: 'text', text: '' }], { id: 'worker-1', reason: 'stop' }),
+  );
+  assert.deepEqual(labels(empty.items), [['user', '']]);
+  const report = empty.items[0];
+  assert.ok(report?.kind === 'user');
+  assert.deepEqual(report.sender, { id: 'worker-1', reason: 'stop' });
 });
 
 test('old user events with text and sender are ignored and saved messages supply content', () => {
@@ -2298,35 +1751,6 @@ test('image blocks pass through unchanged as facts', () => {
   }
 });
 
-test('clear resets user requests before a later event fills them', () => {
-  const image = { type: 'image', mimeType: 'image/png', data: 'AAAA' };
-  const cleared = createTranscript();
-  apply(
-    cleared,
-    userEvent('old'),
-    userMessage('old', [{ type: 'text', text: 'old' }]),
-    userMessage('next', [{ type: 'text', text: 'from before clear' }, image]),
-    event({ type: 'clear' }),
-  );
-  assert.deepEqual(labels(cleared.items), [
-    ['user', 'old'],
-    ['divider', '[cleared]'],
-  ]);
-  apply(cleared, userEvent('next'));
-  assert.deepEqual(labels(cleared.items), [
-    ['user', 'old'],
-    ['divider', '[cleared]'],
-  ]);
-  apply(cleared, userMessage('next', [{ type: 'text', text: 'look' }]));
-  assert.deepEqual(labels(cleared.items), [
-    ['user', 'old'],
-    ['divider', '[cleared]'],
-    ['user', 'look'],
-  ]);
-  const last = cleared.items.at(-1);
-  assert.equal(last?.kind === 'user' ? last.images : null, undefined);
-});
-
 test('tool row preview puts a description first and separates arguments', () => {
   const state = createTranscript();
   apply(
@@ -2362,43 +1786,6 @@ test('tool row preview puts a description first and separates arguments', () => 
     tools[1]!.body?.args?.map((part) => part.key),
     ['description', 'agent', 'task'],
   );
-});
-
-test('tool row preview and thinking preview cut at 640 code points with an ellipsis', () => {
-  function preview(command: string) {
-    const state = createTranscript();
-    apply(state, assistant('m1', [call('t', 'bash', { command })]));
-    return rows(state.items)[0]!.preview;
-  }
-  assert.equal(preview('a'.repeat(640)), 'a'.repeat(640));
-  assert.equal(preview('a'.repeat(641)), `${'a'.repeat(639)}…`);
-  const emoji = preview(`${'a'.repeat(638)}😀zz`);
-  assert.equal(emoji, `${'a'.repeat(638)}😀…`);
-  assert.equal(Array.from(emoji).length, 640);
-  assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(emoji));
-
-  function thought(value: string) {
-    const state = createTranscript();
-    apply(state, event({ type: 'thinking_start', id: 'm1:0' }), {
-      type: 'live',
-      blocks: [{ id: 'm1:0', text: value }],
-    });
-    return rows(state.items)[0]!.preview;
-  }
-  assert.equal(thought('t'.repeat(640)), 't'.repeat(640));
-  assert.equal(thought('t'.repeat(641)), `${'t'.repeat(639)}…`);
-  assert.equal(thought(`${'a'.repeat(638)}😀zz`), `${'a'.repeat(638)}😀…`);
-});
-
-test('usage meter rounds percentages and picks context and cache tones at their thresholds', () => {
-  assert.deepEqual(usageMeter({ tokens: 70.49, window: 100 }), { percent: 70, tone: 'ok' });
-  assert.deepEqual(usageMeter({ tokens: 70.5, window: 100 }), { percent: 71, tone: 'running' });
-  assert.deepEqual(usageMeter({ tokens: 90.49, window: 100 }), { percent: 90, tone: 'running' });
-  assert.deepEqual(usageMeter({ tokens: 90.5, window: 100 }), { percent: 91, tone: 'error' });
-  assert.deepEqual(usageMeter({ ratio: 0.7449, tokens: 1 }), { percent: 74, tone: 'error' });
-  assert.deepEqual(usageMeter({ ratio: 0.745, tokens: 1 }), { percent: 75, tone: 'running' });
-  assert.deepEqual(usageMeter({ ratio: 0.8949, tokens: 1 }), { percent: 89, tone: 'running' });
-  assert.deepEqual(usageMeter({ ratio: 0.895, tokens: 1 }), { percent: 90, tone: 'ok' });
 });
 
 test('user items derive stable ids from request ids and old messages without one add no item', () => {

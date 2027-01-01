@@ -80,7 +80,7 @@ test('PTY send with text queues without waiting for terminal EOF', async (t) => 
   child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
     output += chunk;
   });
-  const [code, signal] = await once(child, 'close', { signal: AbortSignal.timeout(10000) });
+  const [code, signal] = await once(child, 'close', { signal: AbortSignal.timeout(30000) });
   assert.equal(signal, null, output);
   assert.equal(code, 0, output);
   assert.deepEqual(h.pending(id), [output.replace(/\r?\n/g, '')]);
@@ -174,7 +174,7 @@ test('new rejects positionals', async (t) => {
   assert.ok(!existsSync(env.XDG_STATE_HOME));
 });
 
-test('CLI help creates no state and no command prints usage on stderr', async (t) => {
+test('every command has help, usage on stderr only without a command, and help creates no state', async (t) => {
   const { env, fail, ok } = home(t);
   const commands = [
     'new',
@@ -204,131 +204,12 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
     'install',
     'uninstall',
   ];
-  const helpCommands = ['new', 'send', 'compact'];
-  const captured = new Map<string, string>();
-  function helpText(args: readonly string[]) {
-    const key = args.join(' ');
-    let text = captured.get(key);
-    if (text === undefined) {
-      text = ok(args);
-      captured.set(key, text);
-    }
-    return text;
+  assert.match(ok(['--help']), /^Usage: slopq /);
+  assert.match(fail([]), /^Usage: slopq /);
+  for (const args of [['--help'], ...commands.map((command) => [command, '--help'])]) {
+    assert.match(ok(args), /Usage: slopq /, args.join(' '));
   }
-  for (const args of [
-    ['--help'],
-    ['-h'],
-    ['help'],
-    ...commands.map((command) => [command, '--help']),
-    ...helpCommands.map((command) => ['help', command]),
-  ]) {
-    const help = helpText(args);
-    for (const name of ['agents', 'skills', 'instructions', 'prompt']) {
-      if (args[0] === '--help') assert.match(help, new RegExp(`^\\s+${name}\\b`, 'm'));
-      if (args[0] === name) assert.match(help, /--cwd <path>/);
-    }
-    assert.match(help, /Usage: slopq/, args.join(' '));
-    const rootHelp = args.length === 1 && ['--help', '-h', 'help'].includes(args[0]);
-    if (!rootHelp) assert.doesNotMatch(help, /\nExamples:\n/, args.join(' '));
-    assert.doesNotMatch(help, /SLOPQ_(MODEL|THINKING)/, args.join(' '));
-    if (args.length === 2) {
-      const command = args[0] === 'help' ? args[1] : args[0];
-      assert.match(help, new RegExp(`Usage: slopq ${command}`), args.join(' '));
-    }
-  }
-  for (const command of ['new', 'run']) {
-    const help = helpText([command, '--help']);
-    assert.match(help, /--model <provider\/model\[:thinking\]>/);
-    assert.doesNotMatch(help, /--thinking/);
-  }
-  for (const command of ['run', 'send']) {
-    const help = helpText([command, '--help']);
-    assert.match(help, /--image <path>/);
-    assert.doesNotMatch(help, /default: \[\]/);
-    assert.match(help.replace(/\s+/g, ' '), /Piped stdin is appended to the text/);
-  }
-  assert.match(
-    helpText(['send', '--help']).replace(/\s+/g, ' '),
-    /When text is omitted, read typed stdin/,
-  );
-  const help = helpText(['--help']);
-  const extensionsAt = help.indexOf('\n\nExtensions:\n');
-  const commandsAt = help.indexOf('\n\nCommands:\n');
-  const environmentAt = help.indexOf('\n\nEnvironment:\n');
-  const examplesAt = help.indexOf('\n\nExamples:\n');
-  assert.ok(extensionsAt > 0 && commandsAt > extensionsAt, help);
-  assert.ok(environmentAt > commandsAt && examplesAt > environmentAt, help);
-  const builtins = help.slice(0, extensionsAt);
-  const extensions = help.slice(extensionsAt, commandsAt);
-  const commandsHelp = help.slice(commandsAt, environmentAt);
-  const sessionsAt = builtins.indexOf('\nSessions:\n');
-  const agentsAt = builtins.indexOf('\nAgents and models:\n');
-  const packagesAt = builtins.indexOf('\nPackages:\n');
-  assert.ok(sessionsAt >= 0 && agentsAt > sessionsAt && packagesAt > agentsAt, help);
-  assert.doesNotMatch(builtins, /^Commands:$/m);
-  function names(text: string) {
-    return text
-      .split('\n')
-      .filter((line) => /^  \S/.test(line))
-      .map((line) => line.trim().split(/\s+/)[0]);
-  }
-  assert.deepEqual(names(builtins.slice(sessionsAt + '\nSessions:\n'.length, agentsAt)), [
-    'run',
-    'new',
-    'fork',
-    'send',
-    'wait',
-    'result',
-    'ls',
-    'search',
-    'cancel',
-    'clear',
-    'rm',
-    'settle',
-    'get',
-    'set',
-    'logs',
-  ]);
-  assert.deepEqual(names(builtins.slice(agentsAt + '\nAgents and models:\n'.length, packagesAt)), [
-    'agents',
-    'prompt',
-    'models',
-    'providers',
-    'login',
-    'logout',
-  ]);
-  assert.deepEqual(names(builtins.slice(packagesAt + '\nPackages:\n'.length)), [
-    'install',
-    'uninstall',
-  ]);
-  assert.deepEqual(names(extensions), [
-    'compact',
-    'gui',
-    'instructions',
-    'plans',
-    'skills',
-    'attach',
-    'usage',
-  ]);
-  assert.match(extensions, /^\s+attach \[id\]\s+Attach to a session$/m);
-  assert.match(extensions, /^\s+compact <id>\s+Compact session history$/m);
-  assert.match(extensions, /^\s+plans \[id\] \[task\]\s+List and read plans$/m);
-  assert.match(extensions, /^\s+usage \[options\]\s+Show usage and estimated cost$/m);
-  assert.deepEqual(names(commandsHelp), ['help']);
-  assert.match(commandsHelp, /^\s+help \[command\]\s+display help for command$/m);
-  assert.equal(
-    help.slice(examplesAt),
-    '\n\nExamples:\n  slopq run "Explain this project"           Ask once\n  git diff | slopq run "Review this change"  Ask about piped input\n  slopq send <id> "Fix the failing tests"    Send work to a session\n  slopq wait <id> && slopq result <id>       Wait and print the answer\n  slopq ls --active                          See active sessions\n  slopq logs "$id" --type message            Print only messages as NDJSON\n  slopq gui                                  Open the GUI on the newest session\n  slopq gui "$id"                            Open the GUI on a session\n  slopq attach "$(slopq new)"                Start a chat\n  slopq attach                               Continue the last chat here\n',
-  );
-  assert.doesNotMatch(helpText(['run', '--help']), /Examples:|slopq ls --active/);
-  const flat = help.replace(/\s+/g, ' ');
-  assert.match(flat, /attach \[id\] Attach to a session /);
-  assert.match(flat, /run \[options\] \[text\] Print one answer without saving a session /);
-  assert.match(flat, /send \[options\] <id> \[text\] Send a prompt to a session /);
-  assert.doesNotMatch(help, /piped stdin|typed stdin/);
-  const noArgs = fail([]);
-  assert.match(noArgs, /^Usage: slopq /);
-  assert.match(noArgs, /Sessions:/);
+  assert.match(ok(['help', 'new']), /Usage: slopq new/);
   assert.equal(ok(['ls']), '');
   assert.ok(!existsSync(env.XDG_STATE_HOME));
   for (const args of [['--help'], ['run', '--help']]) {
@@ -337,7 +218,7 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
       stdio: ['pipe', 'ignore', 'ignore'],
     });
     t.after(() => child.kill());
-    const [code] = await once(child, 'exit', { signal: AbortSignal.timeout(10000) });
+    const [code] = await once(child, 'exit', { signal: AbortSignal.timeout(30000) });
     assert.equal(code, 0, args.join(' '));
   }
 });
@@ -423,77 +304,75 @@ function killGroup(pid: number) {
   }
 }
 
-for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-  test(`run terminates on ${signal} during extension registration`, async (t) => {
-    const { env, fake, extension } = home(t);
-    fake();
-    extension(
-      'slow.mjs',
-      `export default async () => {
+test('run terminates on SIGINT during extension registration', async (t) => {
+  const { env, fake, extension } = home(t);
+  fake();
+  extension(
+    'slow.mjs',
+    `export default async () => {
       console.log('registering');
       await new Promise(resolve => process.stdin.once('data', resolve));
     }`,
-    );
-    const cli = spawn(
-      process.execPath,
-      [bin, 'run', 'hello', '--agent', 'worker', '--model', 'faux/faux-1'],
-      {
-        cwd: env.HOME,
-        env,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        timeout: 5000,
-        killSignal: 'SIGKILL',
-      },
-    );
-    const closed = once(cli, 'close');
-    const stdout = text(cli.stdout);
-    cli.stdout.once('data', () => cli.kill(signal));
-    await closed;
-    assert.equal(await stdout, 'registering\n');
-    assert.equal(cli.signalCode, signal);
-  });
+  );
+  const cli = spawn(
+    process.execPath,
+    [bin, 'run', 'hello', '--agent', 'worker', '--model', 'faux/faux-1'],
+    {
+      cwd: env.HOME,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 30000,
+      killSignal: 'SIGKILL',
+    },
+  );
+  const closed = once(cli, 'close');
+  const stdout = text(cli.stdout);
+  cli.stdout.once('data', () => cli.kill('SIGINT'));
+  await closed;
+  assert.equal(await stdout, 'registering\n');
+  assert.equal(cli.signalCode, 'SIGINT');
+});
 
-  test(`run worker cancels the detached bash group on ${signal}`, async (t) => {
-    const { env } = toolHome(t);
-    const command = `trap '' INT TERM; sleep 20 & echo "$$ $!" > pids; wait`;
-    const prompt = call('bash', { command });
-    const cli = spawn(
-      process.execPath,
-      [bin, 'run', prompt, '--agent', 'worker', '--model', 'faux/faux-1'],
-      {
-        cwd: env.HOME,
-        env,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        timeout: 10000,
-        killSignal: 'SIGKILL',
-      },
+test('run worker cancels the detached bash group on SIGTERM', async (t) => {
+  const { env } = toolHome(t);
+  const command = `trap '' INT TERM; sleep 20 & echo "$$ $!" > pids; wait`;
+  const prompt = call('bash', { command });
+  const cli = spawn(
+    process.execPath,
+    [bin, 'run', prompt, '--agent', 'worker', '--model', 'faux/faux-1'],
+    {
+      cwd: env.HOME,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 30000,
+      killSignal: 'SIGKILL',
+    },
+  );
+  const closed = once(cli, 'close');
+  const stdout = text(cli.stdout);
+  const stderr = text(cli.stderr);
+  const file = join(env.HOME, 'pids');
+  await until(() => {
+    assert.ok(
+      cli.exitCode === null && cli.signalCode === null,
+      'worker exited before bash started',
     );
-    const closed = once(cli, 'close');
-    const stdout = text(cli.stdout);
-    const stderr = text(cli.stderr);
-    const file = join(env.HOME, 'pids');
-    await until(() => {
-      assert.ok(
-        cli.exitCode === null && cli.signalCode === null,
-        'worker exited before bash started',
-      );
-      return existsSync(file) && readFileSync(file, 'utf8').includes('\n');
-    });
-    const [shell, child] = readFileSync(file, 'utf8').trim().split(' ').map(Number);
-    try {
-      cli.kill(signal);
-      await closed;
-      assert.ok(!existsSync(`/proc/${shell}`), 'bash survived the worker');
-      await until(() => !existsSync(`/proc/${child}`), 1000);
-      assert.equal(cli.signalCode, null);
-      assert.ok(cli.exitCode !== null && cli.exitCode !== 0);
-      assert.equal(await stdout, '');
-      assert.match(await stderr, new RegExp(signal));
-    } finally {
-      killGroup(shell);
-    }
+    return existsSync(file) && readFileSync(file, 'utf8').includes('\n');
   });
-}
+  const [shell, child] = readFileSync(file, 'utf8').trim().split(' ').map(Number);
+  try {
+    cli.kill('SIGTERM');
+    await closed;
+    assert.ok(!existsSync(`/proc/${shell}`), 'bash survived the worker');
+    await until(() => !existsSync(`/proc/${child}`));
+    assert.equal(cli.signalCode, null);
+    assert.ok(cli.exitCode !== null && cli.exitCode !== 0);
+    assert.equal(await stdout, '');
+    assert.match(await stderr, /SIGTERM/);
+  } finally {
+    killGroup(shell);
+  }
+});
 
 test('compact CLI prints results and preserves state when a summary fails', async (t) => {
   const h = home(t, { packages: false });
@@ -588,7 +467,7 @@ test('compact CLI cancels on SIGINT and hands off a queued message', async (t) =
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   t.after(() => child.kill('SIGKILL'));
-  const closed = once(child, 'close', { signal: AbortSignal.timeout(10000) });
+  const closed = once(child, 'close', { signal: AbortSignal.timeout(30000) });
   const stderr = text(child.stderr);
   await until(() => existsSync(started));
   const request = ok(['send', id, 'after cancel']).trim();

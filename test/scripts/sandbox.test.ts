@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { home } from '../support/home.ts';
@@ -21,43 +21,12 @@ function mountIndex(argv: string[], flag: string, dir: string) {
   return index;
 }
 
-test('sandbox confines optional paths and mounts protected directories last', async (t) => {
+function sandboxHarness(t: TestContext) {
   const { env } = home(t);
   const fakeBin = join(env.HOME, 'bin');
-  const allowed = join(env.HOME, 'allowed');
-  const allowedLink = join(env.HOME, 'allowed-link');
-  const work = join(allowed, 'work');
-  const research = join(allowed, 'research');
-  const parent = join(allowed, 'parent');
-  const protectedDir = join(parent, 'config');
-  const protectedScript = join(protectedDir, 'bin/.local/bin/sandbox');
-  const subdirectory = join(protectedDir, 'sub');
-  const protectedLink = join(env.HOME, 'protected-link');
-  const secondProtected = join(env.HOME, 'second-protected');
-  const unlisted = join(env.HOME, 'unlisted');
-  const sibling = join(env.HOME, 'allowed-other');
-  for (const dir of [
-    fakeBin,
-    work,
-    research,
-    protectedDir,
-    subdirectory,
-    secondProtected,
-    unlisted,
-    sibling,
-  ])
-    mkdirSync(dir, { recursive: true });
-  for (const repo of [work, research, protectedDir, unlisted, sibling]) {
-    const result = spawnSync('git', ['init', '-q', repo], { env, encoding: 'utf8' });
-    assert.equal(result.status, 0, result.stderr);
-  }
-  mkdirSync(dirname(protectedScript), { recursive: true });
-  copyFileSync(source, protectedScript);
-  chmodSync(protectedScript, 0o755);
-  symlinkSync(protectedScript, join(fakeBin, 'sandbox'));
-  symlinkSync(allowed, allowedLink, 'dir');
-  symlinkSync(protectedDir, protectedLink, 'dir');
-  symlinkSync(unlisted, join(allowed, 'link'), 'dir');
+  mkdirSync(fakeBin, { recursive: true });
+  copyFileSync(source, join(fakeBin, 'sandbox'));
+  chmodSync(join(fakeBin, 'sandbox'), 0o755);
   writeFileSync(
     join(fakeBin, 'bwrap'),
     `#!${process.execPath}\nimport { existsSync } from 'node:fs';\nconst args = process.argv.slice(2);\nprocess.stdout.write(JSON.stringify(args));\nfor (let i = 0; i < args.length; i++) if (args[i] === '--ro-bind' && !existsSync(args[i + 1])) process.exit(1);\n`,
@@ -85,7 +54,39 @@ test('sandbox confines optional paths and mounts protected directories last', as
       argv: result.stdout ? (JSON.parse(result.stdout) as string[]) : [],
     };
   }
+  return { env, fakeBin, run };
+}
 
+test('sandbox confines optional paths and mounts protected directories last', async (t) => {
+  const { env, run } = sandboxHarness(t);
+  const allowed = join(env.HOME, 'allowed');
+  const allowedLink = join(env.HOME, 'allowed-link');
+  const work = join(allowed, 'work');
+  const research = join(allowed, 'research');
+  const parent = join(allowed, 'parent');
+  const protectedDir = join(parent, 'config');
+  const subdirectory = join(protectedDir, 'sub');
+  const protectedLink = join(env.HOME, 'protected-link');
+  const secondProtected = join(env.HOME, 'second-protected');
+  const unlisted = join(env.HOME, 'unlisted');
+  const sibling = join(env.HOME, 'allowed-other');
+  for (const dir of [
+    work,
+    research,
+    protectedDir,
+    subdirectory,
+    secondProtected,
+    unlisted,
+    sibling,
+  ])
+    mkdirSync(dir, { recursive: true });
+  for (const repo of [work, research, protectedDir, unlisted, sibling]) {
+    const result = spawnSync('git', ['init', '-q', repo], { env, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+  }
+  symlinkSync(allowed, allowedLink, 'dir');
+  symlinkSync(protectedDir, protectedLink, 'dir');
+  symlinkSync(unlisted, join(allowed, 'link'), 'dir');
   let result = run(work, 'worker', ['--bind', research, '--allow', allowedLink]);
   assert.equal(result.status, 0, result.stderr);
   let index = mountIndex(result.argv, '--bind', work);
@@ -248,49 +249,18 @@ test('sandbox confines optional paths and mounts protected directories last', as
 });
 
 test('sandbox mounts an isolated clone writable except git config and hooks', async (t) => {
-  const { env } = home(t);
-  const fakeBin = join(env.HOME, 'bin');
+  const { env, run } = sandboxHarness(t);
   const main = join(env.HOME, 'project');
   const clone = join(main, '.slopq', 'worktrees', 'copy-id');
   const sub = join(clone, 'sub');
   const worktreeFile = join(main, '.slopq', 'worktrees', 'linked');
   const normal = join(env.HOME, 'normal');
   const other = join(env.HOME, 'other');
-  for (const dir of [fakeBin, sub, join(clone, '.git'), worktreeFile, normal, other])
+  for (const dir of [sub, join(clone, '.git'), worktreeFile, normal, other])
     mkdirSync(dir, { recursive: true });
   mkdirSync(join(normal, '.git'), { recursive: true });
   writeFileSync(join(clone, '.git', 'config'), '[core]\n');
   writeFileSync(join(worktreeFile, '.git'), 'gitdir: /elsewhere\n');
-  copyFileSync(source, join(fakeBin, 'sandbox'));
-  chmodSync(join(fakeBin, 'sandbox'), 0o755);
-  writeFileSync(
-    join(fakeBin, 'bwrap'),
-    `#!${process.execPath}\nimport { existsSync } from 'node:fs';\nconst args = process.argv.slice(2);\nprocess.stdout.write(JSON.stringify(args));\nfor (let i = 0; i < args.length; i++) if (args[i] === '--ro-bind' && !existsSync(args[i + 1])) process.exit(1);\n`,
-    { mode: 0o755 },
-  );
-  env.PATH = `${fakeBin}:${env.PATH}`;
-  env.SHELL = '/bin/bash';
-
-  function run(
-    cwd: string,
-    agent: string | undefined,
-    args: readonly string[] = [],
-    readOnly?: string,
-  ) {
-    const childEnv: NodeJS.ProcessEnv = { ...env };
-    if (agent === undefined) delete childEnv.SLOPQ_AGENT;
-    else childEnv.SLOPQ_AGENT = agent;
-    if (readOnly === undefined) delete childEnv.SLOPQ_READ_ONLY;
-    else childEnv.SLOPQ_READ_ONLY = readOnly;
-    const result = spawnSync('sandbox', args, { cwd, env: childEnv, encoding: 'utf8' });
-    assert.equal(result.error, undefined);
-    return {
-      status: result.status,
-      stderr: result.stderr,
-      argv: result.stdout ? (JSON.parse(result.stdout) as string[]) : [],
-    };
-  }
-
   let result = run(clone, 'worker');
   assert.equal(result.status, 0, result.stderr);
   let bind = mountIndex(result.argv, '--bind', clone);

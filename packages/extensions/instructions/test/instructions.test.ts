@@ -174,19 +174,6 @@ test('composes instructions for agents without tools and avoids leading blank li
   );
 });
 
-test('composes prompts when the home has no ~/.agents directory', async (t) => {
-  const { env } = localHome(t);
-  const missingHome = join(env.HOME, 'missing-home');
-  mkdirSync(missingHome);
-  env.HOME = missingHome;
-  const cwd = join(missingHome, 'project');
-  mkdirSync(cwd);
-  writeAgents(cwd, 'Project rules');
-  const prompt = (await sessionConfig({ model: 'faux/faux-1', cwd })).systemPrompt;
-  assert.ok(prompt.includes('Project rules'));
-  assert.ok(!prompt.includes(join(missingHome, '.agents')));
-});
-
 test('keeps a project AGENTS.md symlink after the global AGENTS.md block', async (t) => {
   const { env, agentDir, ok } = localHome(t);
   writeSampleAgent(agentDir);

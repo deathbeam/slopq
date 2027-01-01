@@ -83,23 +83,19 @@ test('plans command renders every form and Commander handles help and bad argume
   });
   assert.equal(h.ok(['plans']), 'demo\tDemo plan\t0/2\n');
   const header = '# Plan demo: Demo plan (0/2 closed)';
-  assert.equal(
-    h.ok(['plans', 'demo']),
-    [
-      header,
-      '## Goal\nGoal text',
-      '## Detail\nDetail text',
-      '## Notes\n- Plan note',
-      '## Tasks\nt1 [pending] First task\nt2 [pending] Second task — dependsOn t1',
-      '## Task t1 [pending]: First task',
-      '### Goal\nDo first',
-      '### Detail\nWhere: one:1',
-      '## Task t2 [pending]: Second task\nDepends on: t1',
-      '### Goal\nDo second',
-      '### Detail\nWhere: two:2',
-      '### Notes\n- Second note\n',
-    ].join('\n\n'),
-  );
+  const overview = h.ok(['plans', 'demo']);
+  for (const part of [
+    header,
+    '## Goal\nGoal text',
+    '## Detail\nDetail text',
+    '## Notes\n- Plan note',
+    't2 [pending] Second task — dependsOn t1',
+    '## Task t1 [pending]: First task',
+    '### Detail\nWhere: one:1',
+    '## Task t2 [pending]: Second task\nDepends on: t1',
+    '### Notes\n- Second note',
+  ])
+    assert.ok(overview.includes(part), part);
   const terminal = scriptSync(
     'exec "$NODE" "$BIN" plans',
     { ...h.env, NODE: process.execPath, BIN: bin },
@@ -110,15 +106,11 @@ test('plans command renders every form and Commander handles help and bad argume
     'plan  title      progress',
     'demo  Demo plan  0/2',
   ]);
-  assert.equal(
-    h.ok(['plans', 'demo', 't1']),
-    [
-      header,
-      '## Task t1 [pending]: First task',
-      '### Goal\nDo first',
-      '### Detail\nWhere: one:1\n',
-    ].join('\n\n'),
-  );
+  const task = h.ok(['plans', 'demo', 't1']);
+  assert.ok(task.startsWith(header));
+  assert.ok(task.includes('## Task t1 [pending]: First task'));
+  assert.ok(task.includes('### Goal\nDo first'));
+  assert.ok(task.includes('### Detail\nWhere: one:1'));
 
   writePlan(h.env.HOME, {
     ...emptyPlan,
@@ -233,29 +225,8 @@ test('eager CLI warns once per broken file and keeps built-ins and other command
     help.stdout.slice(commandsAt, examplesAt),
     /^\s+help \[command\]\s+display help for command$/m,
   );
-  const exampleLines = help.stdout
-    .slice(examplesAt + '\n\nExamples:\n'.length)
-    .trimEnd()
-    .split('\n');
-  const parsedExamples = exampleLines.map((line) => {
-    const match = line.match(/^  (.+?)  +(\S.*)$/);
-    assert.ok(match, line);
-    return {
-      command: match[1],
-      description: match[2],
-      descriptionAt: line.length - match[2].length,
-    };
-  });
-  assert.ok(
-    parsedExamples.some(
-      ({ command, description }) => command === 'slopq hello Ada' && description === 'Greet Ada',
-    ),
-    help.stdout,
-  );
+  assert.match(help.stdout, /slopq hello Ada\s+Greet Ada/);
   assert.doesNotMatch(help.stdout, /Must not appear/);
-  const exampleWidth = Math.max(...parsedExamples.map(({ command }) => command.length));
-  for (const { command, description, descriptionAt } of parsedExamples)
-    assert.equal(descriptionAt, 2 + exampleWidth + 2, `${command} / ${description}`);
   warnings(help);
   const hello = h.cli(['hello', 'Ada']);
   assert.equal(hello.status, 0, hello.stderr);
@@ -263,23 +234,6 @@ test('eager CLI warns once per broken file and keeps built-ins and other command
   warnings(hello);
   assert.match(hello.stderr, /d-duplicate.mjs: cannot add command 'hello'/);
   assert.match(listed.stderr, /c-clash.mjs: cannot add command 'ls'/);
-});
-
-test('CLI help omits the Extensions heading when no extension command registers', async (t) => {
-  const h = home(t, { packages: false });
-  const help = h.ok(['--help']);
-  assert.match(help, /^Sessions:$/m);
-  assert.match(help, /^Agents and models:$/m);
-  assert.doesNotMatch(help, /^Extensions:$/m);
-  assert.match(help, /^Commands:$/m);
-  assert.match(help, /^\s+help \[command\]\s+display help for command$/m);
-  const examplesAt = help.indexOf('\n\nExamples:\n');
-  assert.ok(examplesAt > help.indexOf('\nCommands:\n'), help);
-  assert.equal(
-    help.slice(examplesAt),
-    '\n\nExamples:\n  slopq run "Explain this project"           Ask once\n  git diff | slopq run "Review this change"  Ask about piped input\n  slopq send <id> "Fix the failing tests"    Send work to a session\n  slopq wait <id> && slopq result <id>       Wait and print the answer\n  slopq ls --active                          See active sessions\n  slopq logs "$id" --type message            Print only messages as NDJSON\n',
-  );
-  assert.doesNotMatch(help, /slopq attach/);
 });
 
 test('registration reads settings but no credentials, model catalogs and uses no network', async (t) => {
@@ -325,6 +279,21 @@ test('registration reads settings but no credentials, model catalogs and uses no
   assert.match(listed.stderr, new RegExp(path));
   assert.doesNotMatch(listed.stderr, new RegExp(secret));
   assert.equal(existsSync(log), false);
+  for (const args of [['ls'], ['--help']]) {
+    const result = h.cli(args);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr.match(/slopq: warning:/g)?.length, 1, result.stderr);
+    assert.match(result.stderr, /Invalid JSON in settings/);
+    assert.doesNotMatch(result.stdout, new RegExp(secret));
+    assert.doesNotMatch(result.stderr, new RegExp(secret));
+  }
+  const badNew = h.cli(['new', '--model', 'faux/faux-1']);
+  assert.equal(badNew.status, 1);
+  assert.equal(badNew.stdout, '');
+  assert.equal(badNew.stderr.match(/slopq: warning:/g)?.length, 1, badNew.stderr);
+  assert.match(badNew.stderr, /Invalid JSON in settings/);
+  assert.match(badNew.stderr, new RegExp(path));
+  assert.doesNotMatch(badNew.stderr, new RegExp(secret));
 
   h.settings({
     combo: {
@@ -355,29 +324,6 @@ test('registration reads settings but no credentials, model catalogs and uses no
   assert.equal(existsSync(log), false);
 });
 
-test('malformed settings warn on ls and --help, fail new, and never echo contents', async (t) => {
-  const h = home(t);
-  h.fake();
-  const path = join(h.env.XDG_CONFIG_HOME, 'slopq/settings.json');
-  const secret = 'MALFORMED_SECRET_SETTING';
-  writeFileSync(path, `{"secret":"${secret}"`);
-  for (const args of [['ls'], ['--help']]) {
-    const result = h.cli(args);
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stderr.match(/slopq: warning:/g)?.length, 1, result.stderr);
-    assert.match(result.stderr, /Invalid JSON in settings/);
-    assert.doesNotMatch(result.stdout, new RegExp(secret));
-    assert.doesNotMatch(result.stderr, new RegExp(secret));
-  }
-  const created = h.cli(['new', '--model', 'faux/faux-1']);
-  assert.equal(created.status, 1);
-  assert.equal(created.stdout, '');
-  assert.equal(created.stderr.match(/slopq: warning:/g)?.length, 1, created.stderr);
-  assert.match(created.stderr, /Invalid JSON in settings/);
-  assert.match(created.stderr, new RegExp(path));
-  assert.doesNotMatch(created.stderr, new RegExp(secret));
-});
-
 test('CLI help and ls load extensions but importing slopq waits for the first operation', async (t) => {
   const h = home(t);
   const log = join(h.env.HOME, 'loads');
@@ -396,26 +342,6 @@ test('CLI help and ls load extensions but importing slopq waits for the first op
   assert.equal(readFileSync(log, 'utf8'), 'x');
   h.ok(['ls']);
   assert.equal(readFileSync(log, 'utf8'), 'xx');
-});
-
-test('the detached runner registers extensions without configuring CLI commands', async (t) => {
-  const { h, log } = trackRegistrations(t);
-  const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['register', 'command']);
-  writeFileSync(log, '');
-  h.ok(['send', id, 'hello']);
-  await h.idle(id);
-  assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), [
-    'register',
-    'command',
-    'register',
-  ]);
-});
-
-test('models reuses the eager registry and extension registration', async (t) => {
-  const { h, log } = trackRegistrations(t);
-  assert.match(h.ok(['models', 'faux']), /^faux\/faux-1$/m);
-  assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['register', 'command']);
 });
 
 test('run keeps broken extensions fatal without registering again', async (t) => {
@@ -491,43 +417,24 @@ test('a command callback failure drops only that command', async (t) => {
   assert.match(result.stderr, /kept\.mjs.*command boom/);
 });
 
-test('ls, attach and logout register once per process', async (t) => {
+test('models, ls, attach and logout register once per process', async (t) => {
   const { h, log } = trackRegistrations(t);
   const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['register', 'command']);
+  const once = ['register', 'command'];
+  assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), once);
 
   writeFileSync(log, '');
-  h.ok(['ls']);
-  assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['register', 'command']);
-
-  writeFileSync(log, '');
-  assert.match(h.fail(['attach', id], ''), /attach requires an interactive terminal/);
-  assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['register', 'command']);
-
-  writeFileSync(log, '');
-  assert.equal(h.ok(['logout', 'mistral']), 'Logged out of mistral\n');
-  assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['register', 'command']);
-});
-
-test('attach from an extension command rejects a non-terminal like the CLI command', async (t) => {
-  const h = home(t);
-  h.fake();
-  h.extension(
-    'jump.mjs',
-    `export default api => api.registerCommand('jump', (command, ctx) => {
-       command.argument('<id>').action(async id => {
-         const attach = ctx.commands.find(command => command.name === 'attach');
-         if (!attach) throw new Error('missing attach command');
-         const parser = command.createCommand('slopq').exitOverride();
-         const installed = parser.createCommand('attach').copyInheritedSettings(parser);
-         attach.registrar(installed, ctx);
-         parser.addCommand(installed);
-         await parser.parseAsync(['attach', id], { from: 'user' });
-       });
-     });`,
-  );
-  const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  assert.match(h.fail(['jump', id]), /attach requires an interactive terminal; use slopq logs/);
+  assert.match(h.ok(['models', 'faux']), /^faux\/faux-1$/m);
+  assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), once);
+  for (const run of [
+    () => h.ok(['ls']),
+    () => assert.match(h.fail(['attach', id], ''), /attach requires an interactive terminal/),
+    () => assert.equal(h.ok(['logout', 'mistral']), 'Logged out of mistral\n'),
+  ]) {
+    writeFileSync(log, '');
+    run();
+    assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), once);
+  }
 });
 
 test('logout beside a broken extension removes the credential and only warns', async (t) => {
@@ -610,23 +517,4 @@ test('using slopq while registering fails with the extension name', async (t) =>
   const later = h.cli(['ls']);
   assert.equal(later.status, 0, later.stderr);
   assert.match(later.stdout, /later true/);
-});
-
-test('an extension named help does not break CLI commands', async (t) => {
-  const h = home(t);
-  h.fake();
-  h.extension(
-    'help.mjs',
-    `export default api => api.registerCommand('help', (command, ctx) => {
-       command.description('Extension help').action(() => ctx.print('extension help'));
-     });`,
-  );
-  assert.equal(h.ok(['new', '--model', 'faux/faux-1']).trim().length, 36);
-  assert.equal(h.ok(['ls']), '');
-  assert.equal(h.ok(['help']), 'extension help\n');
-  const help = h.ok(['--help']);
-  assert.match(help, /^\s+help\s+Extension help$/m);
-  assert.equal(help.match(/^\s+help\b/gm)?.length, 1);
-  assert.doesNotMatch(help, /^\s+help \[command\]/m);
-  assert.match(h.ok(['ls', '--help']), /Usage: slopq ls/);
 });

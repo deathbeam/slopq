@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import fs, {
   closeSync,
   existsSync,
@@ -25,11 +26,12 @@ import type { AssistantMessage } from '@earendil-works/pi-ai';
 import { readMarkdown } from '../../packages/cli/src/agents.ts';
 import { createRuntime } from '../../packages/cli/src/extensions.ts';
 import { createEventWriter } from '../../packages/cli/src/log.ts';
-import type {
-  SessionEvent,
-  SessionMessage,
-  SessionMeta,
-  SessionStatus,
+import {
+  type SessionEvent,
+  type SessionMessage,
+  type SessionMeta,
+  type SessionStatus,
+  writeJsonAtomic,
 } from '../../packages/cli/src/session.ts';
 
 interface SessionFiles {
@@ -45,7 +47,7 @@ interface Logs {
 export const noFetch = `globalThis.fetch = async (url) => { throw new Error('unexpected fetch ' + String(url)); };`;
 export const bin = fileURLToPath(new URL('../../packages/cli/bin/slopq.ts', import.meta.url));
 const workspacePackages = fileURLToPath(new URL('../../packages/extensions/', import.meta.url));
-export const guidance = 'Project-specific instructions and guidelines:';
+const guidance = 'Project-specific instructions and guidelines:';
 export const agentsGuidance = 'Agents the worker tool can start:';
 export const skillsGuidance = 'Skills to read when a task matches their description:';
 
@@ -74,22 +76,6 @@ function instructionsSection(blocks: [path: string, content: string][]) {
       .map(([path, content]) => `<instructions source="${path}">\n${content}\n</instructions>`)
       .join('\n\n'),
   ].join('\n\n');
-}
-
-function agentsSection(agents: { id: string; description: string; tools: readonly string[] }[]) {
-  return [
-    agentsGuidance,
-    '',
-    '<available_agents>',
-    ...agents.flatMap(({ id, description, tools }) => [
-      '<agent>',
-      `<name>${id}</name>`,
-      `<description>${description}</description>`,
-      ...(tools.length ? [`<tools>${tools.join(', ')}</tools>`] : []),
-      '</agent>',
-    ]),
-    '</available_agents>',
-  ].join('\n');
 }
 
 function holdPathLock(t: TestContext, path: string, flags: 'a' | 'r') {
@@ -127,11 +113,39 @@ export async function runChild(env: NodeJS.ProcessEnv, script: string, cwd = env
   return (await child).stdout;
 }
 
+export function backgroundCli(t: TestContext, env: NodeJS.ProcessEnv, args: readonly string[]) {
+  const child = spawn(process.execPath, [bin, ...args], {
+    env,
+    cwd: env.HOME,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  t.after(() => child.kill());
+  let stdout = '';
+  let stderr = '';
+  child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+    stdout += chunk;
+  });
+  child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+    stderr += chunk;
+  });
+  const closed = once(child, 'close', { signal: AbortSignal.timeout(15000) });
+  return {
+    child,
+    closed,
+    get stdout() {
+      return stdout;
+    },
+    get stderr() {
+      return stderr;
+    },
+  };
+}
+
 export function barrierScript(index: number, count: number, dir: string) {
   return `
     mkdirSync(${JSON.stringify(dir)}, { recursive: true });
     writeFileSync(${JSON.stringify(dir)} + '/' + ${index}, '');
-    const barrierDeadline = Date.now() + 10000;
+    const barrierDeadline = Date.now() + 30000;
     while (!Array.from({ length: ${count} }, (_, i) => existsSync(${JSON.stringify(dir)} + '/' + i)).every(Boolean)) {
       if (Date.now() >= barrierDeadline) throw new Error('barrier timeout waiting for ${count} workers');
       await sleep(10);
@@ -204,13 +218,12 @@ export function writeAgents(root: string, content: string) {
   return file;
 }
 
-export function reverseReadDir(t: TestContext, onRead?: (dir: unknown) => void) {
+export function reverseReadDir(t: TestContext) {
   const readDir = fs.readdirSync;
   function name(entry: unknown) {
     return typeof entry === 'string' ? entry : (entry as fs.Dirent).name;
   }
   t.mock.method(fs, 'readdirSync', ((...args: unknown[]) => {
-    onRead?.(args[0]);
     const entries = Reflect.apply(readDir, fs, args) as unknown[];
     return entries.sort((a, b) => (name(a) < name(b) ? 1 : name(a) > name(b) ? -1 : 0));
   }) as typeof fs.readdirSync);
@@ -242,12 +255,12 @@ export function scriptSync(command: string, env: NodeJS.ProcessEnv, cwd?: string
     env,
     ...(cwd === undefined ? {} : { cwd }),
     encoding: 'utf8',
-    timeout: 10000,
+    timeout: 30000,
   });
 }
 
-export async function until(check: () => boolean | number, timeout = 30000) {
-  const deadline = Date.now() + timeout;
+export async function until(check: () => boolean | number) {
+  const deadline = Date.now() + 30000;
   while (!check()) {
     if (Date.now() >= deadline) assert.fail(`Timed out: ${check}`);
     await sleep(15);
@@ -261,13 +274,30 @@ export function happens(check: () => boolean | number) {
   );
 }
 
+export async function raceTimeout<T, U>(
+  promise: Promise<T>,
+  ms: number,
+  onTimeout: () => U,
+): Promise<T | U> {
+  const controller = new AbortController();
+  try {
+    return await Promise.race([
+      promise,
+      sleep(ms, undefined, { signal: controller.signal }).then(onTimeout),
+    ]);
+  } finally {
+    controller.abort();
+  }
+}
+
 export function freshRuntime() {
   return createRuntime();
 }
 
 export function home(t: TestContext, options: { packages?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'slopq-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  // A detached runner can still be writing in a session directory; let Node retry ENOTEMPTY.
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const env: NodeJS.ProcessEnv & {
     HOME: string;
     XDG_CONFIG_HOME: string;
@@ -348,7 +378,7 @@ export function home(t: TestContext, options: { packages?: boolean } = {}) {
       cwd: root,
       input,
       encoding: 'utf8',
-      timeout: 10000,
+      timeout: 30000,
     });
     if (child.error) throw child.error;
     return child;
@@ -399,7 +429,7 @@ export function home(t: TestContext, options: { packages?: boolean } = {}) {
     createEventWriter(path(id))({ type: 'text_start', id: 'used:0' });
   }
   function setParent(id: string, parentId: string) {
-    writeFileSync(path(id, 'meta.json'), JSON.stringify({ ...json(id, 'meta'), parentId }));
+    writeJsonAtomic(path(id), 'meta.json', { ...json(id, 'meta'), parentId });
     const workers = path(parentId, 'workers');
     mkdirSync(workers, { recursive: true, mode: 0o700 });
     symlinkSync(`../../${id}`, join(workers, id));
@@ -407,7 +437,7 @@ export function home(t: TestContext, options: { packages?: boolean } = {}) {
   function unlocked(id: string) {
     return (
       spawnSync('flock', ['-n', path(id), 'flock', '-n', path(id, 'lock'), 'true'], {
-        timeout: 2000,
+        timeout: 30000,
       }).status === 0
     );
   }
@@ -465,14 +495,12 @@ export function expectedPrompt(
   sections: {
     instructions?: [path: string, content: string][];
     skills?: { id: string; description: string; path: string }[];
-    agents?: { id: string; description: string; tools: readonly string[] }[];
-  } = {},
+  },
 ) {
   return [
     withEnvironment(prompt, cwd),
     sections.instructions?.length ? instructionsSection(sections.instructions) : '',
     sections.skills?.length ? skillsSection(sections.skills) : '',
-    sections.agents?.length ? agentsSection(sections.agents) : '',
   ]
     .filter(Boolean)
     .join('\n\n');

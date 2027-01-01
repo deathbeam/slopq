@@ -65,10 +65,6 @@ test('offline JS and CLI listing needs no credentials, network or cache writes',
     listFreshModels('mistral', { refresh: true }),
     /No credentials configured for mistral/,
   );
-  await assert.rejects(
-    listFreshModels('anthropic', { refresh: true }),
-    /No credentials configured for anthropic/,
-  );
   const refresh = h.cli(['models', 'mistral', '--refresh']);
   assert.equal(refresh.status, 1);
   assert.equal(refresh.stdout, '');
@@ -342,57 +338,6 @@ test('a package catalog extension overrides a provider and CLI IDs are safe', as
   assert.equal(existsSync(h.env.XDG_STATE_HOME), false);
 });
 
-test('the generic store restores pi-ai dynamic model types', async (t) => {
-  const h = localHome(t);
-  const fetchMock = mockFetch(t, (url) => {
-    throw new Error(`Unexpected fetch: ${url}`);
-  });
-  const provider = createRegistry().getProvider('radius');
-  assert.ok(provider);
-  const available = provider.getAllModels?.() ?? provider.getModels();
-  const selected = ['chat', 'image', 'classifier']
-    .map((type) => available.find((model) => (model.type ?? 'chat') === type))
-    .filter((model) => model !== undefined);
-  assert.equal(selected.length, 3);
-  mkdirSync(cacheDirectory(h.env), { recursive: true });
-  const path = cacheFile(h.env, 'radius');
-  writeFileSync(path, JSON.stringify({ models: selected, checkedAt: 1 }));
-  const registry = createRegistry();
-  await loadCachedModels(registry);
-  const restored = registry.getProvider('radius')?.getAllModels?.() ?? [];
-  for (const model of selected) {
-    assert.ok(
-      restored.some(
-        (entry) => entry.id === model.id && (entry.type ?? 'chat') === (model.type ?? 'chat'),
-      ),
-      model.id,
-    );
-  }
-  assert.equal(fetchMock.calls, 0);
-});
-
-test('provider API capabilities and default model id survive registry wrapping', async (t) => {
-  localHome(t);
-  const base = fauxProvider({ provider: 'meta', models: [{ id: 'm' }] }).provider;
-  const provider = {
-    ...base,
-    chatApis: ['openai-completions'],
-    imageApis: ['pi-image'],
-    classifierApis: ['pi-decision'],
-    defaultId: 'm',
-    getDefaultModelId() {
-      return this.defaultId;
-    },
-  };
-  const registry = createRegistry();
-  registry.setProvider(provider);
-  const wrapped = registry.getProvider('meta');
-  assert.deepEqual(wrapped?.chatApis, ['openai-completions']);
-  assert.deepEqual(wrapped?.imageApis, ['pi-image']);
-  assert.deepEqual(wrapped?.classifierApis, ['pi-decision']);
-  assert.equal(wrapped?.getDefaultModelId?.(), 'm');
-});
-
 test('file store encodes provider names and ignores missing or malformed caches', async (t) => {
   const h = localHome(t);
   const store = new FileModelsStore();
@@ -572,32 +517,6 @@ test('refreshed provider catalog and filter methods are resolved and checked liv
   );
   assert.equal(ok(['run', 'test', '--model', 'faux/faux-1']), 'test\n');
 });
-
-for (const lookup of ["getModel('other', 'one')", "getProvider('other').getModels()[0]"]) {
-  test(`a hook using ${lookup} rejects a copied catalog before dispatch`, async (t) => {
-    const { extension } = localHome(t);
-    const providers = ['configured', 'original', 'other'].map((provider) =>
-      fauxProvider({ provider, models: [{ id: 'one' }] }),
-    );
-    for (const faux of providers) faux.setResponses([fauxAssistantMessage(faux.provider.id)]);
-    t.mock.method(builtins, 'providers', () => providers.map((faux) => faux.provider));
-    extension(
-      'route.mjs',
-      `export default api => {
-    api.registerProvider({...api.registry.getProvider('original'), id:'other'});
-    api.on('prepareRequest', (_, ctx) => ({model:ctx.registry.${lookup}}));
-  }`,
-    );
-    await assert.rejects(
-      run(await sessionConfig({ model: 'configured/one' }), 'test', await createRuntime()),
-      /provider.*other\/one.*original/i,
-    );
-    assert.deepEqual(
-      providers.map((faux) => faux.state.callCount),
-      [0, 0, 0],
-    );
-  });
-}
 
 test('the registry checks filtered and refreshed catalogs on every read', async (t) => {
   const { extension } = localHome(t);

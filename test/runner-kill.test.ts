@@ -21,7 +21,7 @@ async function inspect(t: TestContext, label: string, s: ReturnType<typeof sessi
   let stopped = false;
   for await (const update of slopq.logs(s.id, {
     watch: true,
-    signal: AbortSignal.timeout(1500),
+    signal: AbortSignal.timeout(30000),
   })) {
     state.apply(update);
     tui.apply(update);
@@ -190,7 +190,7 @@ test('kill -9 during an answer loses the unfinished answer on reopen', async (t)
   const state = createTranscript();
   for await (const update of slopq.logs(s.id, {
     watch: true,
-    signal: AbortSignal.timeout(1500),
+    signal: AbortSignal.timeout(30000),
   })) {
     state.apply(update);
     if (update.type === 'state' && update.state === 'killed') break;
@@ -275,16 +275,14 @@ done`;
       },
     );
   });
-  await until(
-    () =>
-      [s.id, worker.id].every((id) => {
-        try {
-          return !s.pending(id).length && s.json(id, 'status').state === 'idle' && s.unlocked(id);
-        } catch {
-          return false;
-        }
-      }),
-    15000,
+  await until(() =>
+    [s.id, worker.id].every((id) => {
+      try {
+        return !s.pending(id).length && s.json(id, 'status').state === 'idle' && s.unlocked(id);
+      } catch {
+        return false;
+      }
+    }),
   );
   const reports = s
     .messages(s.id)

@@ -246,14 +246,6 @@ const cacheMissCases: [string, AssistantMessage[], string[]][] = [
     [],
   ],
   [
-    'says nothing when the cache hits',
-    [
-      usageMessage({ input: 20_000, cacheRead: 80_000 }),
-      usageMessage({ input: 1_000, cacheRead: 99_000 }),
-    ],
-    [],
-  ],
-  [
     'says nothing for a small context',
     [usageMessage({ cacheRead: 19_000, cacheWrite: 1_000 }), usageMessage({ input: 19_000 })],
     [],

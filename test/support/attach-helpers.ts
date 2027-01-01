@@ -6,27 +6,21 @@ import { join } from 'node:path';
 import type { TestContext } from 'node:test';
 import { stripVTControlCharacters as plain } from 'node:util';
 
-import type { SessionMessage } from '../../packages/cli/src/session.ts';
-import { bin, holdRunnerLock, home, until } from './home.ts';
+import { type SessionMessage, writeJsonAtomic } from '../../packages/cli/src/session.ts';
+import { bin, firstText, holdRunnerLock, home, until } from './home.ts';
 
 export { plain };
 
 export const fullRedraw = '\x1b[2J\x1b[H\x1b[3J';
 
+type InputEvent = { key: string; text: string; raw?: string };
+
 function quoteArg(value: string) {
   return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
-export function firstUserText(messages: SessionMessage[]) {
-  const block = messages.find((m) => m.role === 'user')?.content[0];
-  assert.ok(block && typeof block !== 'string' && block.type === 'text');
-  return block.text;
-}
-
 export function userTexts(messages: SessionMessage[]) {
-  return messages
-    .filter((message) => message.role === 'user')
-    .map((message) => firstUserText([message]));
+  return messages.filter((message) => message.role === 'user').map((message) => firstText(message));
 }
 
 export function holdReasoning(
@@ -35,14 +29,8 @@ export function holdReasoning(
   id: string,
   text: string,
 ) {
-  writeFileSync(
-    path(id, 'status.json'),
-    JSON.stringify({ state: 'running', runId: 'held', pid: process.pid }),
-  );
-  writeFileSync(
-    path(id, 'live.json'),
-    JSON.stringify({ runId: 'held', blocks: [{ id: 'm1:0', text }] }),
-  );
+  writeJsonAtomic(path(id), 'status.json', { state: 'running', runId: 'held', pid: process.pid });
+  writeJsonAtomic(path(id), 'live.json', { runId: 'held', blocks: [{ id: 'm1:0', text }] });
   appendFileSync(
     path(id, 'events.jsonl'),
     `${JSON.stringify({ type: 'thinking_start', id: 'm1:0' })}\n`,
@@ -62,12 +50,14 @@ export function tty(
     sh -c 'echo $$ > pid; exec "$NODE" "$BIN" "$@"' sh ${invocation}; code=$?
     test "$(stty -g)" = "$before" || exit 99; exit "$code"`;
   const inputLog = join(env.HOME, 'tty-input.jsonl');
+  const readyLog = join(env.HOME, 'tty-ready.jsonl');
   const inputFixture = new URL('./tty-input-fixture.ts', import.meta.url).href;
   const child = spawn('script', ['-qec', command, '/dev/null'], {
     env: {
       ...env,
       NODE_OPTIONS: `${env.NODE_OPTIONS ?? ''} --import=${inputFixture}`.trim(),
       TTY_INPUT_LOG: inputLog,
+      TTY_READY_LOG: readyLog,
       NODE: process.execPath,
       BIN: bin,
       PI_HYPERLINKS: '1',
@@ -86,17 +76,11 @@ export function tty(
       ? readFileSync(inputLog, 'utf8')
           .split('\n')
           .filter((line) => line.endsWith('}'))
-          .map(
-            (line) =>
-              JSON.parse(line) as { key: string; text: string; menu: boolean; raw?: string },
-          )
+          .map((line) => JSON.parse(line) as InputEvent)
       : [];
   }
-  async function waitForInput(
-    predicate: (event: { key: string; text: string; menu: boolean; raw?: string }) => boolean,
-    after = 0,
-  ) {
-    let match: { key: string; text: string; menu: boolean; raw?: string } | undefined;
+  async function waitForInput(predicate: (event: InputEvent) => boolean, after = 0) {
+    let match: InputEvent | undefined;
     await until(() => {
       match = inputEvents().slice(after).find(predicate);
       return match !== undefined;
@@ -104,15 +88,34 @@ export function tty(
     if (!match) throw new Error('Missing input event');
     return match;
   }
+  function readyEvents() {
+    return existsSync(readyLog)
+      ? readFileSync(readyLog, 'utf8')
+          .split('\n')
+          .filter((line) => line.endsWith('}'))
+          .map((line) => JSON.parse(line) as { disabled: boolean })
+      : [];
+  }
+  // A command keeps submit disabled until its task settles, so Enter sent before that is dropped.
+  async function ready() {
+    await until(() => readyEvents().at(-1)?.disabled === false);
+  }
   async function press(key: string) {
     const after = inputEvents().length;
     child.stdin.write(key);
     await waitForInput((event) => event.key === key, after);
   }
-  async function shows(input: string, expected: string) {
+  async function after(trigger: () => unknown, expected: string | RegExp) {
     const before = plain(output).length;
-    child.stdin.write(input);
-    await until(() => plain(output).slice(before).includes(expected));
+    await trigger();
+    await until(() => {
+      const added = plain(output).slice(before);
+      return typeof expected === 'string' ? added.includes(expected) : expected.test(added);
+    });
+    return plain(output).slice(before);
+  }
+  async function shows(input: string, expected: string | RegExp) {
+    return after(() => child.stdin.write(input), expected);
   }
   // Input typed between two screens is lost, so wait for output after the new one enables paste mode.
   async function switches(input: string, expected = ' · ') {
@@ -125,6 +128,7 @@ export function tty(
   }
   return {
     text: () => output,
+    after,
     shows,
     switches,
     frame: () => {
@@ -138,6 +142,7 @@ export function tty(
     type: (text: string) => child.stdin.write(text),
     press,
     waitForInput,
+    ready,
     inputCount: () => inputEvents().length,
     pressEscape: () => press('\x1b'),
     async resize(rows: number, columns: number) {
@@ -170,6 +175,7 @@ export function tty(
     },
     async done(code = 0) {
       assert.deepEqual(await closed, [code, null], output);
+      assert.ok(!child.killed, `PTY timed out after 60 s\n${output}`);
       assert.match(output, /\x1b\[\?25h/);
       assert.match(output, /\x1b\[\?2004l/);
       assert.doesNotMatch(

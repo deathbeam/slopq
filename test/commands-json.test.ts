@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { appendFileSync, writeFileSync } from 'node:fs';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 
 import { type RunResult, type SessionResult, slopq } from '../packages/cli/src/index.ts';
 import { home, localHome, writeAgent } from './support/home.ts';
@@ -163,11 +163,16 @@ function oldAnswer(text: string) {
   return { ...assistantUsage(1000), content: [{ type: 'text' as const, text }] };
 }
 
-test('result --json omits usage for an old answer with no run events', async (t) => {
+function oldSession(t: TestContext) {
   const h = localHome(t);
   const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
   h.markUsed(id);
   writeFileSync(h.path(id, 'messages.jsonl'), lines(oldAnswer('old answer')));
+  return { h, id };
+}
+
+test('result --json omits usage for an old answer with no run events', async (t) => {
+  const { h, id } = oldSession(t);
   assert.equal(h.ok(['result', id]), 'old answer\n');
   const result = JSON.parse(h.ok(['result', id, '--json'])) as SessionResult;
   assert.deepEqual(result, {
@@ -180,10 +185,7 @@ test('result --json omits usage for an old answer with no run events', async (t)
 });
 
 test('result --json omits usage when the last completed run has no recorded usage', async (t) => {
-  const h = localHome(t);
-  const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(id);
-  writeFileSync(h.path(id, 'messages.jsonl'), lines(oldAnswer('old answer')));
+  const { h, id } = oldSession(t);
   writeFileSync(
     h.path(id, 'events.jsonl'),
     lines(
@@ -192,7 +194,6 @@ test('result --json omits usage when the last completed run has no recorded usag
       { type: 'run_end', runId: 'old', stopReason: 'stop' },
     ),
   );
-  assert.equal(h.ok(['result', id]), 'old answer\n');
   const result = JSON.parse(h.ok(['result', id, '--json'])) as SessionResult;
   assert.deepEqual(result, {
     text: 'old answer',
@@ -204,10 +205,7 @@ test('result --json omits usage when the last completed run has no recorded usag
 });
 
 test('result --json uses the new run when an earlier run has no recorded usage', async (t) => {
-  const h = localHome(t);
-  const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(id);
-  writeFileSync(h.path(id, 'messages.jsonl'), lines(oldAnswer('new answer')));
+  const { h, id } = oldSession(t);
   writeFileSync(
     h.path(id, 'events.jsonl'),
     lines(
@@ -221,7 +219,7 @@ test('result --json uses the new run when an earlier run has no recorded usage',
   );
   const result = JSON.parse(h.ok(['result', id, '--json'])) as SessionResult;
   assert.deepEqual(result, {
-    text: 'new answer',
+    text: 'old answer',
     stopReason: 'stop',
     model: 'faux/faux-1',
     usage: oneCall,

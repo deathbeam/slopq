@@ -160,54 +160,54 @@ test('search ranks and renders grouped matches in terminals', async (t) => {
 
   const results = await slopq.search('needle');
   const byId = new Map(results.map((result) => [result.id, result]));
-  assert.equal(byId.get(folderId)?.match, 'folder');
-  assert.deepEqual(byId.get(folderId)?.matches, []);
-  assert.equal(byId.get(folderId)?.total, 0);
-  assert.match(byId.get(folderId)?.excerpt ?? '', /needle-project/);
-  assert.equal(byId.get(folderMessageId)?.match, 'folder');
-  assert.equal(byId.get(folderMessageId)?.total, 1);
-  assert.equal(byId.get(folderMessageId)?.matches[0].excerpt, 'needle message in folder');
-  assert.match(byId.get(folderMessageId)?.excerpt ?? '', /needle-folder-with-message/);
-  assert.equal(byId.get(titleOnly)?.match, 'title');
-  assert.equal(byId.get(titleOnly)?.excerpt, 'needle title only');
-  assert.deepEqual(byId.get(titleOnly)?.matches, []);
-  assert.equal(byId.get(titleOnly)?.total, 0);
-  assert.equal(byId.get(titleAndMessage)?.match, 'title');
-  assert.equal(byId.get(titleAndMessage)?.excerpt, 'needle title and message');
-  assert.equal(byId.get(titleAndMessage)?.total, 1);
-  assert.equal(byId.get(titleAndMessage)?.matches[0].excerpt, 'needle message under title');
-  assert.equal(byId.get(userSession)?.match, 'user');
-  assert.equal(byId.get(userSession)?.total, 1);
-  assert.deepEqual(byId.get(userSession)?.matches, [
-    { role: 'user', excerpt: 'needle user match next' },
+  const counts = [
+    [folderId, 'folder', 0],
+    [folderMessageId, 'folder', 1],
+    [titleOnly, 'title', 0],
+    [titleAndMessage, 'title', 1],
+    [userSession, 'user', 1],
+    [assistantSession, 'answer', 1],
+    [parentSession, 'answer', 1],
+    [workerSession, 'answer', 1],
+    [many, 'user', 6],
+  ] as const;
+  for (const [id, match, total] of counts) {
+    const result = byId.get(id);
+    assert.ok(result, id);
+    assert.equal(result.match, match);
+    assert.equal(result.total, total);
+  }
+  function excerpt(id: string) {
+    return byId.get(id)!.excerpt;
+  }
+  function matches(id: string) {
+    return byId.get(id)!.matches.map((entry) => [entry.role, entry.sender, entry.excerpt]);
+  }
+  assert.match(excerpt(folderId), /needle-project/);
+  assert.deepEqual(matches(folderId), []);
+  assert.match(excerpt(folderMessageId), /needle-folder-with-message/);
+  assert.deepEqual(matches(folderMessageId), [['user', undefined, 'needle message in folder']]);
+  assert.equal(excerpt(titleOnly), 'needle title only');
+  assert.deepEqual(matches(titleOnly), []);
+  assert.equal(excerpt(titleAndMessage), 'needle title and message');
+  assert.deepEqual(matches(titleAndMessage), [['user', undefined, 'needle message under title']]);
+  assert.equal(excerpt(userSession), 'needle user match next');
+  assert.deepEqual(matches(userSession), [['user', undefined, 'needle user match next']]);
+  assert.ok(!excerpt(userSession).includes('\x1b'));
+  assert.equal(excerpt(assistantSession), 'needle assistant match');
+  assert.deepEqual(matches(assistantSession), [['assistant', undefined, 'needle assistant match']]);
+  assert.equal(excerpt(parentSession), 'needle parent match');
+  assert.deepEqual(matches(parentSession), [['user', { id: parentId }, 'needle parent match']]);
+  assert.equal(excerpt(workerSession), 'needle worker match');
+  assert.deepEqual(matches(workerSession), [
+    ['user', { id: workerId, reason: 'stop' }, 'needle worker match'],
   ]);
-  assert.ok(!byId.get(userSession)?.excerpt.includes('\x1b'));
-  assert.equal(byId.get(assistantSession)?.match, 'answer');
-  assert.equal(byId.get(assistantSession)?.total, 1);
-  assert.deepEqual(byId.get(assistantSession)?.matches, [
-    { role: 'assistant', excerpt: 'needle assistant match' },
+  assert.equal(excerpt(many), 'needle four');
+  assert.deepEqual(matches(many), [
+    ['user', undefined, 'needle four'],
+    ['user', undefined, 'needle three'],
+    ['user', undefined, 'needle two'],
   ]);
-  assert.equal(byId.get(parentSession)?.match, 'answer');
-  assert.equal(byId.get(parentSession)?.total, 1);
-  assert.deepEqual(byId.get(parentSession)?.matches, [
-    { role: 'user', sender: { id: parentId }, excerpt: 'needle parent match' },
-  ]);
-  assert.equal(byId.get(workerSession)?.match, 'answer');
-  assert.equal(byId.get(workerSession)?.total, 1);
-  assert.deepEqual(byId.get(workerSession)?.matches, [
-    {
-      role: 'user',
-      sender: { id: workerId, reason: 'stop' },
-      excerpt: 'needle worker match',
-    },
-  ]);
-  assert.equal(byId.get(many)?.match, 'user');
-  assert.equal(byId.get(many)?.excerpt, 'needle four');
-  assert.equal(byId.get(many)?.total, 6);
-  assert.deepEqual(
-    byId.get(many)?.matches.map((match) => match.excerpt),
-    ['needle four', 'needle three', 'needle two'],
-  );
   assert.equal(byId.get(longId)?.match, 'user');
   assert.ok(byId.get(longId)?.excerpt.includes('needle'));
   assert.equal(hasLoneSurrogate(byId.get(longId)?.excerpt ?? ''), false);
@@ -431,7 +431,7 @@ test('search ignores matches that appear only in thinking, tool calls or tool re
     assert.deepEqual(await slopq.search(term), []);
 });
 
-test('search excerpts keep matches after lower-case expansion and whole emoji', async (t) => {
+test('search excerpts keep matches after lower-case expansion, whole emoji and a short lead-in', async (t) => {
   const h = localHome(t);
   const expanded = await save(h, {
     lines: [user('start'), user(`${'İ'.repeat(60)} ${'x'.repeat(20)} needle ${'y'.repeat(100)}`)],
@@ -441,30 +441,27 @@ test('search excerpts keep matches after lower-case expansion and whole emoji', 
     lines: [user('start'), user(`a${'😀'.repeat(100)} needle ${'😀'.repeat(100)}`)],
     activity: 2000,
   });
+  const words = await save(h, {
+    lines: [user('start'), user(`${'word '.repeat(30)}needle ${'tail '.repeat(30)}`)],
+    activity: 1500,
+  });
+  const results = await slopq.search('needle');
   assert.deepEqual(
-    (await slopq.search('needle')).map(({ id, match }) => [id, match]),
+    results.map(({ id, match }) => [id, match]),
     [
       [emoji, 'user'],
+      [words, 'user'],
       [expanded, 'user'],
     ],
   );
-  for (const result of await slopq.search('needle')) {
+  for (const result of results) {
     assert.ok(result.excerpt.includes('needle') || result.excerpt.includes('NEEDLE'));
     assert.equal(hasLoneSurrogate(result.excerpt), false);
   }
-});
-
-test('search excerpts start about twelve characters before the match', async (t) => {
-  const h = localHome(t);
-  const id = await save(h, {
-    lines: [user(`${'word '.repeat(30)}needle ${'tail '.repeat(30)}`)],
-    activity: 1000,
-  });
-  const [result] = await slopq.search('needle');
-  assert.equal(result.id, id);
-  assert.ok(result.excerpt.startsWith('…'));
-  assert.ok(result.excerpt.indexOf('needle') <= 24);
-  assert.ok(result.excerpt.length < 120);
+  const excerpt = results.find((result) => result.id === words)!.excerpt;
+  assert.ok(excerpt.startsWith('…'));
+  assert.ok(excerpt.indexOf('needle') <= 24);
+  assert.ok(excerpt.length < 120);
 });
 
 test('search reads long image lines and ignores matches in image data', async (t) => {

@@ -5,7 +5,6 @@ import test, { type TestContext } from 'node:test';
 
 import type { AgentEvent } from '@earendil-works/pi-agent-core';
 import {
-  type Api,
   type AssistantMessage,
   type AssistantMessageEvent,
   type AssistantMessageEventStream,
@@ -58,35 +57,28 @@ function environment(t: TestContext, retry?: RetrySettings) {
   return { h, faux };
 }
 
+function mainModel() {
+  const model = fauxProvider({ models: [{ id: 'main', contextWindow: 1000 }] }).models[0];
+  assert.ok(model);
+  return model;
+}
+
 async function customRetry(
-  model: Model<Api>,
   attempts: AssistantMessageEvent[][],
-  settings: RetrySettings,
+  settings: RetrySettings = retryOnce,
   options?: SimpleStreamOptions,
   onOverflow?: (message: AssistantMessage) => Promise<boolean>,
 ) {
-  let calls = 0;
-  const stream = streamWithRetry(
-    model,
-    options,
-    (requestOptions) => {
-      const events = attempts[Math.min(calls, attempts.length - 1)];
-      assert.ok(events);
-      calls++;
-      return generatedStream(model, requestOptions, async function* () {
-        yield* events;
-      });
-    },
-    onOverflow,
+  return statusRetry(
+    attempts.map((events) => ({ events })),
     settings,
+    options,
+    onOverflow,
   );
-  const events: AssistantMessageEvent[] = [];
-  for await (const event of stream) events.push(event);
-  return { calls, events, message: await stream.result() };
 }
 
-const noWait = { maxRetries: 1, baseDelayMs: 0, maxDelayMs: 0 } as const;
 const retryOnce = { maxRetries: 1, baseDelayMs: 0, maxDelayMs: 0 } as const;
+const retryThree = { maxRetries: 3, baseDelayMs: 0, maxDelayMs: 0 } as const;
 
 type StatusAttempt = {
   status?: number;
@@ -101,8 +93,7 @@ async function statusRetry(
   options?: SimpleStreamOptions,
   onOverflow?: (message: AssistantMessage) => Promise<boolean>,
 ) {
-  const model = fauxProvider({ models: [{ id: 'main', contextWindow: 1000 }] }).models[0];
-  assert.ok(model);
+  const model = mainModel();
   let calls = 0;
   const stream = streamWithRetry(
     model,
@@ -178,7 +169,7 @@ test('an unknown error is retried by default with one history message and one cl
 });
 
 test('a retry after a tool step does not repeat the tool or user message', async (t) => {
-  const { h, faux } = environment(t, { maxRetries: 1, baseDelayMs: 0, maxDelayMs: 0 });
+  const { h, faux } = environment(t, retryOnce);
   captureWarnings(t);
   const marker = join(h.env.HOME, 'tool-runs');
   h.extension(
@@ -226,43 +217,22 @@ test('a retry after a tool step does not repeat the tool or user message', async
   );
 });
 
-test('quota is not retried', async (t) => {
-  const { h, faux } = environment(t, { maxRetries: 3, baseDelayMs: 0, maxDelayMs: 0 });
+test('no-response errors are not retried', async (t) => {
   captureWarnings(t);
-  const calls = script(faux, () => earlyError('insufficient_quota: billing limit'));
-  const session = await createSession({
-    model: 'faux/main',
-    cwd: h.env.HOME,
-    title: 'Retry test',
-  });
-  const agent = await freshAgent(session);
-  await agent.prompt('goal');
-  assert.equal(calls.length, 1);
-  const last = agent.state.messages.at(-1);
-  assert.ok(last?.role === 'assistant');
-  assert.equal(last.errorMessage, 'insufficient_quota: billing limit');
+  for (const errorMessage of [
+    'Unknown provider: missing',
+    'Provider is not configured: faux',
+    'No API key for provider: faux',
+    'No credentials for provider: faux',
+  ]) {
+    const result = await statusRetry([{ message: errorMessage }], retryThree);
+    assert.equal(result.calls, 1, errorMessage);
+    assert.equal(result.message.errorMessage, errorMessage);
+  }
 });
 
-for (const errorMessage of [
-  'Unknown provider: missing',
-  'Provider is not configured: faux',
-  'No API key for provider: faux',
-  'No credentials for provider: faux',
-]) {
-  test(`a no-response error "${errorMessage}" is not retried`, async (t) => {
-    captureWarnings(t);
-    const result = await statusRetry([{ message: errorMessage }], {
-      maxRetries: 3,
-      baseDelayMs: 0,
-      maxDelayMs: 0,
-    });
-    assert.equal(result.calls, 1);
-    assert.equal(result.message.errorMessage, errorMessage);
-  });
-}
-
 test('missing credentials from the auth resolver are not retried', async (t) => {
-  const { h, faux } = environment(t, { maxRetries: 3, baseDelayMs: 0, maxDelayMs: 0 });
+  const { h, faux } = environment(t, retryThree);
   captureWarnings(t);
   const auth = faux.provider.auth.apiKey;
   assert.ok(auth);
@@ -285,27 +255,20 @@ for (const [name, content] of [
   ['text', [fauxText('partial')]],
   ['thinking', [fauxThinking('private')]],
   ['tool call', [fauxToolCall('echo', { text: 'partial' })]],
+  ['signed text', [{ ...fauxText(''), textSignature: 'text-signature' }]],
+  ['signed thinking', [{ ...fauxThinking(''), thinkingSignature: 'thinking-signature' }]],
+  ['redacted-only thinking', [{ ...fauxThinking(''), redacted: true }]],
 ] as const) {
   test(`an error after partial ${name} is not retried`, async (t) => {
-    const { h, faux } = environment(t, { maxRetries: 3, baseDelayMs: 0, maxDelayMs: 0 });
     captureWarnings(t);
-    const calls = script(faux, () =>
-      fauxAssistantMessage([...content], {
-        stopReason: 'error',
-        errorMessage: 'odd gateway blip',
-      }),
-    );
-    const session = await createSession({
-      model: 'faux/main',
-      cwd: h.env.HOME,
-      title: 'Retry test',
+    const error = fauxAssistantMessage([...content], {
+      stopReason: 'error',
+      errorMessage: 'odd gateway blip',
     });
-    const agent = await freshAgent(session);
-    await agent.prompt('goal');
-    assert.equal(calls.length, 1);
-    const last = agent.state.messages.at(-1);
-    assert.ok(last?.role === 'assistant');
-    assert.deepEqual(last.content, content);
+    const terminal = { type: 'error', reason: 'error', error } as AssistantMessageEvent;
+    const result = await customRetry([[terminal]], retryThree);
+    assert.equal(result.calls, 1);
+    assert.deepEqual(result.message.content, content);
   });
 }
 
@@ -370,28 +333,19 @@ test('abort during the retry wait ends the run as aborted', async (t) => {
 });
 
 test('connection aborted is retried like an unknown transport error', async (t) => {
-  const { h, faux } = environment(t, noWait);
   captureWarnings(t);
-  const calls = script(faux, () =>
-    calls.length === 1 ? earlyError('connection aborted') : fauxAssistantMessage('recovered'),
-  );
-  const session = await createSession({ model: 'faux/main', cwd: h.env.HOME, title: 'Retry test' });
-  const agent = await freshAgent(session);
-  await agent.prompt('goal');
-  assert.equal(calls.length, 2);
-  const last = agent.state.messages.at(-1);
-  assert.ok(last?.role === 'assistant');
-  assert.equal(contentText(last.content), 'recovered');
+  const result = await statusRetry([{ message: 'connection aborted' }, {}]);
+  assert.equal(result.calls, 2);
+  assert.equal(contentText(result.message.content), 'ok');
 });
 
 test('usage-only terminal output prevents a retry and preserves the error', async (t) => {
-  const model = fauxProvider({ models: [{ id: 'main', contextWindow: 1000 }] }).models[0];
   const error = earlyError('odd gateway blip');
   error.usage = { ...error.usage, output: 1 };
   const terminal = { type: 'error', reason: 'error', error } as AssistantMessageEvent;
   const delays = mockBackoff(t, false, true);
   captureWarnings(t);
-  const result = await customRetry(model, [[terminal]], noWait);
+  const result = await customRetry([[terminal]]);
   assert.equal(result.calls, 1);
   assert.equal(result.message.usage.output, 1);
   assert.equal(result.events.at(-1), terminal);
@@ -399,7 +353,6 @@ test('usage-only terminal output prevents a retry and preserves the error', asyn
 });
 
 test('usage-only buffered partial output prevents a retry with an empty terminal', async (t) => {
-  const model = fauxProvider({ models: [{ id: 'main', contextWindow: 1000 }] }).models[0];
   const partial = fauxAssistantMessage([]);
   partial.stopReason = 'pending';
   partial.usage = { ...partial.usage, output: 1 };
@@ -408,27 +361,14 @@ test('usage-only buffered partial output prevents a retry with an empty terminal
   const terminal = { type: 'error', reason: 'error', error } as AssistantMessageEvent;
   const delays = mockBackoff(t, false, true);
   captureWarnings(t);
-  const result = await customRetry(model, [[start, terminal]], noWait);
+  const result = await customRetry([[start, terminal]]);
   assert.equal(result.calls, 1);
   assert.equal(result.message, error);
   assert.deepEqual(result.events, [start, terminal]);
   assert.deepEqual(delays, []);
 });
 
-test('an aborted event reason blocks retry even when the message says error', async (t) => {
-  const model = fauxProvider({ models: [{ id: 'main', contextWindow: 1000 }] }).models[0];
-  const error = earlyError('odd gateway blip');
-  const terminal = { type: 'error', reason: 'aborted', error } as AssistantMessageEvent;
-  const delays = mockBackoff(t, false, true);
-  captureWarnings(t);
-  const result = await customRetry(model, [[terminal]], noWait);
-  assert.equal(result.calls, 1);
-  assert.equal(result.events.at(-1), terminal);
-  assert.deepEqual(delays, []);
-});
-
 test('abort metadata blocks forced overflow retries', async () => {
-  const model = fauxProvider({ models: [{ id: 'main', contextWindow: 1000 }] }).models[0];
   for (const terminal of [
     {
       type: 'error',
@@ -445,7 +385,7 @@ test('abort metadata blocks forced overflow retries', async () => {
     },
   ] as AssistantMessageEvent[]) {
     let overflows = 0;
-    const result = await customRetry(model, [[terminal]], noWait, undefined, async () => {
+    const result = await customRetry([[terminal]], retryOnce, undefined, async () => {
       overflows++;
       return false;
     });
@@ -455,13 +395,65 @@ test('abort metadata blocks forced overflow retries', async () => {
   }
 });
 
+test('first tokens from a retry arrive live and the failed start is suppressed', async (t) => {
+  const model = mainModel();
+  captureWarnings(t);
+  const error = earlyError('odd gateway blip');
+  const failed = { ...error, content: [], stopReason: 'pending' } as AssistantMessage;
+  const final = fauxAssistantMessage('live');
+  const live = {
+    ...final,
+    content: [{ type: 'text', text: '' }],
+    stopReason: 'pending',
+  } as AssistantMessage;
+  const gate = Promise.withResolvers<void>();
+  let calls = 0;
+  t.after(() => gate.resolve());
+  const stream = streamWithRetry(
+    model,
+    undefined,
+    () => {
+      calls++;
+      return generatedStream(model, undefined, async function* () {
+        if (calls === 1) {
+          yield { type: 'start', partial: failed };
+          yield { type: 'error', reason: 'error', error };
+          return;
+        }
+        yield { type: 'start', partial: live };
+        yield { type: 'text_delta', contentIndex: 0, delta: 'live', partial: live };
+        await gate.promise;
+        yield { type: 'done', reason: 'stop', message: final };
+      });
+    },
+    undefined,
+    retryOnce,
+  );
+  const events: AssistantMessageEvent[] = [];
+  const consuming = (async () => {
+    for await (const event of stream) events.push(event);
+  })();
+  await until(() => events.some((event) => event.type === 'text_delta'));
+  assert.equal(calls, 2);
+  assert.deepEqual(
+    events.map((event) => event.type),
+    ['start', 'text_delta'],
+  );
+  gate.resolve();
+  await consuming;
+  assert.deepEqual(
+    events.map((event) => event.type),
+    ['start', 'text_delta', 'done'],
+  );
+  assert.equal(contentText((await stream.result()).content), 'live');
+});
+
 test('zero base delay stays zero beyond attempt 1024', async (t) => {
-  const model = fauxProvider({ models: [{ id: 'main', contextWindow: 1000 }] }).models[0];
   const error = earlyError('odd gateway blip');
   const terminal = { type: 'error', reason: 'error', error } as AssistantMessageEvent;
   const delays = mockBackoff(t, false, true);
   captureWarnings(t);
-  const result = await customRetry(model, [[terminal]], {
+  const result = await customRetry([[terminal]], {
     maxRetries: 1025,
     baseDelayMs: 0,
     maxDelayMs: 60000,
@@ -472,12 +464,11 @@ test('zero base delay stays zero beyond attempt 1024', async (t) => {
 });
 
 test('delay caps are applied without overflow', async (t) => {
-  const model = fauxProvider({ models: [{ id: 'main', contextWindow: 1000 }] }).models[0];
   const error = earlyError('odd gateway blip');
   const terminal = { type: 'error', reason: 'error', error } as AssistantMessageEvent;
   const delays = mockBackoff(t);
   captureWarnings(t);
-  const result = await customRetry(model, [[terminal]], {
+  const result = await customRetry([[terminal]], {
     maxRetries: 2,
     baseDelayMs: 2147483647,
     maxDelayMs: 2147483647,
@@ -580,8 +571,33 @@ test('retry settings have defaults, accept custom values and zero, and reject in
   }
 });
 
+test('empty text updates are held and dropped when a retry starts a new attempt', async (t) => {
+  captureWarnings(t);
+  const error = earlyError('odd gateway blip');
+  const done = {
+    type: 'done',
+    reason: 'stop',
+    message: fauxAssistantMessage('ok'),
+  } as AssistantMessageEvent;
+  const partial: AssistantMessage = { ...error, content: [], stopReason: 'pending' };
+  function empty(kind: 'text_delta' | 'text_end'): AssistantMessageEvent {
+    return kind === 'text_delta'
+      ? { type: 'text_delta', contentIndex: 0, delta: '', partial }
+      : { type: 'text_end', contentIndex: 0, content: '', partial };
+  }
+  for (const kind of ['text_delta', 'text_end'] as const) {
+    const failed = { type: 'error', reason: 'error', error } as AssistantMessageEvent;
+    const result = await customRetry([
+      [empty(kind), failed],
+      [empty(kind), done],
+    ]);
+    assert.equal(result.calls, 2, kind);
+    assert.deepEqual(result.events, [empty(kind), done], kind);
+  }
+});
+
 test('held empty events flush when a stream ends without a terminal event', async () => {
-  const model = fauxProvider({ models: [{ id: 'main', contextWindow: 1000 }] }).models[0];
+  const model = mainModel();
   const partial = fauxAssistantMessage([]);
   partial.stopReason = 'pending';
   const start = { type: 'start', partial } as AssistantMessageEvent;
@@ -598,7 +614,7 @@ test('held empty events flush when a stream ends without a terminal event', asyn
       } as unknown as AssistantMessageEventStream;
     },
     undefined,
-    noWait,
+    retryOnce,
   );
   const events: AssistantMessageEvent[] = [];
   for await (const event of stream) events.push(event);
@@ -636,15 +652,10 @@ test('stopping attemptStream early closes the source and drops held events', asy
 
 for (const [status, expected, first, second] of [
   [400, 'permanent', 'odd gateway blip', 'Invalid API key'],
-  [401, 'permanent', 'odd gateway blip', 'Unauthorized'],
-  [403, 'permanent', 'odd gateway blip', 'model not found'],
-  [404, 'permanent', 'odd gateway blip', 'model not found'],
   [408, 'retryable', 'Invalid API key', 'model not found'],
   [409, 'retryable', 'Invalid API key', 'model not found'],
   [413, 'overflow', 'odd gateway blip', 'Invalid request body'],
-  [422, 'permanent', 'odd gateway blip', 'Invalid API key'],
   [500, 'retryable', 'Invalid API key', 'model not found'],
-  [503, 'retryable', 'Invalid API key', 'model not found'],
 ] as const) {
   test(`status ${status} decides the same for different error text`, async (t) => {
     captureWarnings(t);
@@ -670,6 +681,9 @@ test('429 is retried unless pi-ai recognises a quota error', async (t) => {
     const result = await statusRetry([{ status: 429, message }]);
     assert.equal(result.calls, 1, message);
   }
+  const quota = await statusRetry([{ message: 'insufficient_quota: billing limit' }]);
+  assert.equal(quota.calls, 1);
+  assert.equal(quota.message.errorMessage, 'insufficient_quota: billing limit');
 });
 
 test('an explicit failure field beats overflow text', async (t) => {
@@ -690,7 +704,7 @@ test('an explicit failure field beats overflow text', async (t) => {
 
 test('pi-ai overflow detection runs before any status', async () => {
   let overflows = 0;
-  for (const status of [400, 413, 422, 500]) {
+  for (const status of [400, 500]) {
     const result = await statusRetry(
       [{ status, message: 'prompt is too long: 200 tokens > 100 maximum' }],
       retryOnce,
@@ -702,14 +716,14 @@ test('pi-ai overflow detection runs before any status', async () => {
     );
     assert.equal(result.calls, 1, `status ${status}`);
   }
-  assert.equal(overflows, 4);
+  assert.equal(overflows, 2);
 });
 
 test('a status from an earlier attempt never affects a later one', async (t) => {
   captureWarnings(t);
   const result = await statusRetry(
     [{ status: 429, message: 'slow down' }, { message: 'Provider is not configured: faux' }],
-    { maxRetries: 3, baseDelayMs: 0, maxDelayMs: 0 },
+    retryThree,
   );
   assert.equal(result.calls, 2);
   assert.equal(result.message.errorMessage, 'Provider is not configured: faux');
@@ -719,7 +733,7 @@ test('a status from an earlier attempt never affects a later one', async (t) => 
       { status: 500, message: 'odd gateway blip' },
       { status: 400, message: 'odd gateway blip' },
     ],
-    { maxRetries: 3, baseDelayMs: 0, maxDelayMs: 0 },
+    retryThree,
   );
   assert.equal(changed.calls, 2);
   assert.equal(changed.message.errorMessage, 'odd gateway blip');

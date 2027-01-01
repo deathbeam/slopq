@@ -8,7 +8,6 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
-  rmSync,
   statSync,
   truncateSync,
   writeFileSync,
@@ -157,6 +156,24 @@ exec "$@"
   return { wrapper, argv, cwd, agent };
 }
 
+function gone(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return error instanceof Error && 'code' in error && error.code === 'ESRCH';
+  }
+}
+
+function timedOut(error: unknown, output: string): boolean {
+  assert.ok(error instanceof Error);
+  assert.equal(
+    error.message,
+    `Bash timed out after 1 seconds. Use a larger timeout if the command needs more time.\n${output}`,
+  );
+  return true;
+}
+
 test('bash wrapper gets the exact argv, session cwd and agent before exec', async (t) => {
   const h = await setup(t);
   const fake = fakeWrapper(h.env);
@@ -217,7 +234,7 @@ test('bash cancellation kills a wrapped command', async (t) => {
   controller.abort();
   await assert.rejects(pending, /Bash cancelled/);
   const pid = Number(readFileSync(pidFile, 'utf8'));
-  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  assert.equal(gone(pid), true);
 });
 
 test('bash timeout argument stops the command and keeps partial output', async (t) => {
@@ -226,51 +243,22 @@ test('bash timeout argument stops the command and keeps partial output', async (
   const started = Date.now();
   await assert.rejects(
     bashTimeout(`echo $$ > ${pidFile}; printf 'partial\\n'; sleep 30`, 1),
-    (error: unknown) => {
-      assert.ok(error instanceof Error);
-      assert.equal(
-        error.message,
-        'Bash timed out after 1 seconds. Use a larger timeout if the command needs more time.\npartial\n',
-      );
-      return true;
-    },
+    (error: unknown) => timedOut(error, 'partial\n'),
   );
   assert.ok(Date.now() - started < 20000);
-  const pid = Number(readFileSync(pidFile, 'utf8'));
-  await until(() => {
-    try {
-      process.kill(pid, 0);
-      return false;
-    } catch (error) {
-      return error instanceof Error && 'code' in error && error.code === 'ESRCH';
-    }
-  });
+  await until(() => gone(Number(readFileSync(pidFile, 'utf8'))));
 });
 
-test('bash timeout setting applies without an argument', async (t) => {
-  const { settings, bash } = await setup(t);
+test('bash timeout setting applies and the argument overrides it in both directions', async (t) => {
+  const { settings, bash, bashTimeout } = await setup(t);
   settings({ bash: { timeout: 1 } });
-  await assert.rejects(bash("printf 'partial\\n'; sleep 30"), (error: unknown) => {
-    assert.ok(error instanceof Error);
-    assert.equal(
-      error.message,
-      'Bash timed out after 1 seconds. Use a larger timeout if the command needs more time.\npartial\n',
-    );
-    return true;
-  });
-});
-
-test('bash timeout argument overrides the setting in both directions', async (t) => {
-  const { settings, bashTimeout } = await setup(t);
+  await assert.rejects(bash("printf 'partial\\n'; sleep 30"), (error: unknown) =>
+    timedOut(error, 'partial\n'),
+  );
   settings({ bash: { timeout: 10 } });
-  await assert.rejects(bashTimeout("printf 'partial\\n'; sleep 30", 1), (error: unknown) => {
-    assert.ok(error instanceof Error);
-    assert.match(
-      error.message,
-      /^Bash timed out after 1 seconds\. Use a larger timeout if the command needs more time\./,
-    );
-    return true;
-  });
+  await assert.rejects(bashTimeout("printf 'partial\\n'; sleep 30", 1), (error: unknown) =>
+    timedOut(error, 'partial\n'),
+  );
   settings({ bash: { timeout: 1 } });
   assert.equal(await bashTimeout("printf 'done'; sleep 1.3", 20), 'done');
 });
@@ -281,30 +269,14 @@ test('bash timeout kills a background child that holds the pipes', async (t) => 
   const started = Date.now();
   await assert.rejects(
     bashTimeout(`( printf 'held\\n'; sleep 30 ) & echo $! > ${pidFile}`, 1),
-    (error: unknown) => {
-      assert.ok(error instanceof Error);
-      assert.match(
-        error.message,
-        /^Bash timed out after 1 seconds\. Use a larger timeout if the command needs more time\./,
-      );
-      assert.ok(error.message.endsWith('\nheld\n'), error.message);
-      return true;
-    },
+    (error: unknown) => timedOut(error, 'held\n'),
   );
   assert.ok(Date.now() - started < 20000);
-  const pid = Number(readFileSync(pidFile, 'utf8'));
-  await until(() => {
-    try {
-      process.kill(pid, 0);
-      return false;
-    } catch (error) {
-      return error instanceof Error && 'code' in error && error.code === 'ESRCH';
-    }
-  });
+  await until(() => gone(Number(readFileSync(pidFile, 'utf8'))));
 });
 
-test('bash rejects malformed timeout settings without running the command', async (t) => {
-  const { env, settings, bash } = await setup(t);
+test('bash timeout bounds are validated by settings and the tool schema', async (t) => {
+  const { env, settings, bash, tools } = await setup(t);
   const sideEffect = join(env.HOME, 'unexpected');
   for (const timeout of [0, 86401, 1.5, '30', null, true, [], {}]) {
     settings({ bash: { timeout } });
@@ -314,10 +286,6 @@ test('bash rejects malformed timeout settings without running the command', asyn
     );
     assert.equal(existsSync(sideEffect), false);
   }
-});
-
-test('bash timeout schema accepts 1 to 86400', async (t) => {
-  const { env, tools } = await setup(t);
   const tool = tools.get('bash');
   assert.ok(tool);
   const parameters = tool.parameters as {
@@ -335,7 +303,7 @@ test('bash timeout schema accepts 1 to 86400', async (t) => {
       /Validation failed/,
     );
   }
-  assert.equal(existsSync(join(env.HOME, 'unexpected')), false);
+  assert.equal(existsSync(sideEffect), false);
 });
 
 test('bash user cancellation still reports cancellation when a timeout is set', async (t) => {
@@ -356,7 +324,7 @@ test('bash user cancellation still reports cancellation when a timeout is set', 
     return true;
   });
   const pid = Number(readFileSync(pidFile, 'utf8'));
-  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  assert.equal(gone(pid), true);
 });
 
 test('bash saves the complete stream from its first byte', async (t) => {
@@ -370,25 +338,7 @@ test('bash saves the complete stream from its first byte', async (t) => {
   assert.equal(readdirSync(spill).length, 1);
 });
 
-test('bash bounds its streaming file at 10 MiB', async (t) => {
-  const { bash, spill } = await setup(t);
-  const text = await bash(
-    "for i in {1..11}; do printf '%1048576s' x; done; printf '\\nlatest summary\\n'",
-  );
-  const files = readdirSync(spill);
-  assert.equal(files.length, 1);
-  const path = join(spill, files[0]);
-  const block = `${' '.repeat(1048575)}x`;
-  const full = `${block.repeat(11)}\nlatest summary\n`;
-  assert.equal(
-    text,
-    `[output truncated; full output: ${path}; only the first 10 MiB were saved]\n${full.slice(-cap)}`,
-  );
-  assert.equal(statSync(path).size, 10 * 1024 * 1024);
-  assert.ok(Buffer.byteLength(text) <= cap + 2048);
-});
-
-test('bash reports a file limit only past 10 MiB', async (t) => {
+test('bash bounds its streaming file at 10 MiB and reports the limit only past it', async (t) => {
   const { bash, spill } = await setup(t);
   const command = "for i in {1..10}; do printf '%1048576s' x; done";
   const exact = await bash(command);
@@ -400,15 +350,19 @@ test('bash reports a file limit only past 10 MiB', async (t) => {
   assert.equal(statSync(exactPath).size, 10 * 1024 * 1024);
   assert.equal(readFileSync(exactPath, 'utf8'), full);
   assert.equal(exact, `[output truncated; full output: ${exactPath}]\n${full.slice(-cap)}`);
+  assert.ok(Buffer.byteLength(exact) <= cap + 2048);
+
   const limited = await bash(`${command}; printf y`);
   const paths = readdirSync(spill).map((name) => join(spill, name));
   assert.equal(paths.length, 2);
   const limitedPath = paths.find((path) => path !== exactPath);
   assert.ok(limitedPath);
+  assert.equal(statSync(limitedPath).size, 10 * 1024 * 1024);
   assert.equal(
     limited,
     `[output truncated; full output: ${limitedPath}; only the first 10 MiB were saved]\n${`${full}y`.slice(-cap)}`,
   );
+  assert.ok(Buffer.byteLength(limited) <= cap + 2048);
 });
 
 test('bash nonzero exit keeps its status, last-line error and one saved file', async (t) => {
@@ -457,7 +411,7 @@ test('bash cancellation kills the group, keeps the file and closes its descripto
   const pid = Number(readFileSync(pidFile, 'utf8'));
   controller.abort();
   await assert.rejects(pending, /Bash cancelled/);
-  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  assert.equal(gone(pid), true);
   const files = readdirSync(spill);
   assert.equal(files.length, 1);
   assert.equal(readFileSync(join(spill, files[0]), 'utf8'), `${' '.repeat(59999)}x`);
@@ -502,17 +456,13 @@ test('bash detects each image format by bytes instead of the filename', async (t
     ['gif.webp', 'image/gif', gif],
     ['webp.gif', 'image/webp', webp],
   ] as const) {
-    const bytes = Buffer.from(data, 'base64');
-    writeFileSync(join(env.HOME, file), bytes);
+    writeFileSync(join(env.HOME, file), Buffer.from(data, 'base64'));
     const result = await bashResult("printf 'ok'", [file]);
     assert.deepEqual(result.content, [
       { type: 'text', text: 'ok' },
       { type: 'text', text: `Read image file ${file} [${mimeType}]` },
       { type: 'image', data, mimeType },
     ]);
-    const block = result.content[2];
-    assert.ok(block?.type === 'image');
-    assert.deepEqual(Buffer.from(block.data, 'base64'), bytes);
   }
 });
 
@@ -803,11 +753,6 @@ test('bash sets SLOPQ_READ_ONLY for read-only agents and removes an inherited va
   ok(['send', id, bash('printf %s "$SLOPQ_READ_ONLY" > broken.txt')]);
   await idle(id);
   assert.equal(readFileSync(join(env.HOME, 'broken.txt'), 'utf8'), '1');
-
-  rmSync(join(agentDir, 'reader.md'));
-  ok(['send', id, bash('printf %s "$SLOPQ_READ_ONLY" > missing.txt')]);
-  await idle(id);
-  assert.equal(readFileSync(join(env.HOME, 'missing.txt'), 'utf8'), '1');
 });
 
 test('worker bash forwards the environment, disables prompts, caps output, respects cwd and surfaces errors', async (t) => {

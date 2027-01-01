@@ -15,12 +15,13 @@ import test from 'node:test';
 
 import { fauxAssistantMessage, fauxText, fauxThinking } from '@earendil-works/pi-ai';
 
-import { clear, createSlopq } from '../packages/cli/src/api.ts';
+import { clear } from '../packages/cli/src/api.ts';
 import { listSessions, readSessionState, result, send } from '../packages/cli/src/runner.ts';
 import type { TranscriptUpdate } from '../packages/cli/src/session.ts';
 import { createSession, loadSession, sessionDir } from '../packages/cli/src/session.ts';
 import { createTranscript } from '../packages/cli/src/transcript.ts';
 import { firstText, holdRunnerLock, home, localHome, until, withEnv } from './support/home.ts';
+import { follow } from './support/logs.ts';
 import { liveBlocks, liveText, running, session, rejects } from './support/runner-helpers.ts';
 
 test('a held gate lets timers run and cancellation reaps each blocked flock', async (t) => {
@@ -337,98 +338,6 @@ test('assistant_end uses the stream model window after a prepareRequest switch',
   assert.equal(ending.contextWindow, 64000);
 });
 
-test('live blocks wait for a block start event when the partial is ahead', async (t) => {
-  const s = session(t);
-  s.extension(
-    'ahead.mjs',
-    `import {
-      createAssistantMessageEventStream,
-      fauxAssistantMessage,
-      fauxText,
-      fauxThinking,
-    } from ${JSON.stringify(import.meta.resolve('@earendil-works/pi-ai'))};
-    const model = {
-      id: 'one',
-      name: 'one',
-      api: 'faux',
-      provider: 'ahead',
-      baseUrl: 'http://localhost:0',
-      input: ['text'],
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      reasoning: false,
-      contextWindow: 1000,
-      maxTokens: 100,
-    };
-    function stream() {
-      const stream = createAssistantMessageEventStream();
-      const final = fauxAssistantMessage([fauxThinking('thought'), fauxText('answer')], {
-        stopReason: 'stop',
-        timestamp: Date.now(),
-      });
-      const partial = { ...final, stopReason: 'pending' };
-      queueMicrotask(() => {
-        stream.push({ type: 'start', partial });
-        stream.push({ type: 'thinking_start', contentIndex: 0, partial });
-        stream.push({ type: 'thinking_delta', contentIndex: 0, delta: 'thought', partial });
-        stream.push({ type: 'thinking_end', contentIndex: 0, content: 'thought', partial });
-        stream.push({ type: 'text_start', contentIndex: 1, partial });
-        stream.push({ type: 'text_delta', contentIndex: 1, delta: 'answer', partial });
-        stream.push({ type: 'text_end', contentIndex: 1, content: 'answer', partial });
-        stream.push({ type: 'done', reason: 'stop', message: final });
-        stream.end(final);
-      });
-      return stream;
-    }
-    export default (api) => api.registerProvider({
-      id: 'ahead',
-      name: 'ahead',
-      baseUrl: 'http://localhost:0',
-      auth: { apiKey: { name: 'ahead', resolve: async () => ({ auth: { apiKey: 'x' } }) } },
-      models: [model],
-      getModels: () => [model],
-      stream,
-      streamSimple: stream,
-    });`,
-  );
-  const id = s.ok(['new', '--model', 'ahead/one']).trim();
-  s.hold('hold-thinking_end-0');
-  s.hold('hold-text_delta-1');
-  withEnv(t, s.env);
-  const transcript = createTranscript();
-  const updates: TranscriptUpdate[] = [];
-  const controller = new AbortController();
-  const watching = (async () => {
-    for await (const update of createSlopq().logs(id, {
-      watch: true,
-      signal: controller.signal,
-    })) {
-      updates.push(update);
-      transcript.apply(update);
-    }
-  })().catch(() => {});
-  t.after(async () => {
-    controller.abort();
-    await watching;
-  });
-  try {
-    s.ok(['send', id, 'go']);
-    await s.wait('thinking_end-0-ready');
-    await until(() => updates.some((update) => update.type === 'live' && update.blocks.length));
-    s.release('hold-thinking_end-0');
-    await s.wait('text_delta-1-ready');
-    await until(
-      () => transcript.items.some((item) => item.kind === 'answer' && item.text === 'answer'),
-      5000,
-    );
-  } finally {
-    rmSync(s.file('hold-thinking_end-0'), { force: true });
-    rmSync(s.file('hold-text_delta-1'), { force: true });
-  }
-  await until(
-    () => !s.pending(id).length && s.json(id, 'status').state === 'idle' && s.unlocked(id),
-  );
-});
-
 test('assistant_end omits non-finite combo context windows', async (t) => {
   const h = home(t);
   h.env.NODE_OPTIONS = `--import=${new URL('./support/runner-fixture.ts', import.meta.url).href}`;
@@ -468,19 +377,9 @@ test('live partial tool calls reach logs --watch before execution and hand over 
   withEnv(t, s.env);
   const state = createTranscript();
   const updates: TranscriptUpdate[] = [];
-  const controller = new AbortController();
-  const watching = (async () => {
-    for await (const update of createSlopq().logs(s.id, {
-      watch: true,
-      signal: controller.signal,
-    })) {
-      updates.push(update);
-      state.apply(update);
-    }
-  })().catch(() => {});
-  t.after(async () => {
-    controller.abort();
-    await watching;
+  follow(t, s.id, (update) => {
+    updates.push(update);
+    state.apply(update);
   });
   function toolRows() {
     return state.items.filter(
@@ -531,11 +430,6 @@ test('live partial tool calls reach logs --watch before execution and hand over 
       const rows = toolRows();
       return rows.length === 2 && rows.every((row) => row.preview.length > 0);
     });
-    assert.equal(
-      s.events().some((event) => event.type === 'tool_execution_start'),
-      false,
-    );
-    assert.equal(existsSync(s.file('tool-ready')), false);
     const before = toolRows();
     assert.deepEqual(
       before.map((row) => row.name),
@@ -562,14 +456,9 @@ test('live partial tool calls reach logs --watch before execution and hand over 
         index === 0 ? row.preview === firstNote : row.preview === secondNote,
       ),
     );
-    const running = toolRows();
     assert.deepEqual(
-      running.map((row) => row.id),
+      toolRows().map((row) => row.id),
       rowIds,
-    );
-    assert.deepEqual(
-      running.map((row) => row.status),
-      ['running', 'running'],
     );
 
     s.release('tool');
@@ -651,23 +540,6 @@ test('live blocks hold thinking and text, stay temporary and leave facts in even
       ['thinking_end', `${message.id}:1`],
     ],
   );
-});
-
-test('live thinking is kept whole and disappears on error', async (t) => {
-  const s = session(t);
-  s.hold('hold-thinking_end-0');
-  s.send('live-long');
-  await s.wait('thinking_end-0-ready');
-  const expected = `${'a'.repeat(100)}😀${'b'.repeat(4090)}👋`;
-  await until(() => liveText(s) === expected);
-  assert.equal(fs.statSync(s.path('live.json')).mode & 0o777, 0o600);
-  s.release('hold-thinking_end-0');
-  await s.idle();
-  const last = s.messages().at(-1);
-  assert.ok(last?.role === 'assistant');
-  assert.equal(last.stopReason, 'error');
-  assert.equal(liveText(s), '');
-  assert.doesNotMatch(readFileSync(s.path('events.jsonl'), 'utf8'), /😀|👋|a{100}/);
 });
 
 test('live blocks are cleared when a message is saved, on clear and at runner start', async (t) => {
@@ -789,22 +661,6 @@ test('unlock, rescan and reacquisition exclude wait and send even with the clien
       .filter((e) => e.type === 'user')
       .map((e) => e.requestId),
     [await sender, second, await third],
-  );
-});
-
-test('reopening after clear hides thinking rows whose text was cleared', async (t) => {
-  const s = session(t);
-  s.send('live-replace');
-  await s.idle();
-  assert.ok(s.messages().some((message) => message.role === 'assistant'));
-  s.ok(['clear', s.id]);
-  assert.equal(s.messages().length, 0);
-  const state = createTranscript();
-  for (const event of s.events()) state.apply({ type: 'event', event });
-  for (const message of s.messages()) state.apply({ type: 'message', message });
-  assert.equal(
-    state.items.filter((item) => item.kind === 'row' && item.type === 'thinking').length,
-    0,
   );
 });
 

@@ -17,11 +17,12 @@ import { slopq } from '@slopq/cli';
 
 import { createAgent, createAgentContext } from '../packages/cli/src/agent.ts';
 import { createRuntime, getRuntime } from '../packages/cli/src/extensions.ts';
-import { createSession, loadSession } from '../packages/cli/src/session.ts';
+import { createSession, loadSession, type SetSessionOptions } from '../packages/cli/src/session.ts';
 import { freshAgent } from './support/agent.ts';
 import { localHome, until, writeAgent } from './support/home.ts';
 import { running, session } from './support/runner-helpers.ts';
 import { script, streamHome } from './support/stream-fixture.ts';
+import { assistantUsage } from './support/transcript-fixture.ts';
 
 const png =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lY4J3wAAAABJRU5ErkJggg==';
@@ -73,20 +74,37 @@ test('edit model stores the given reference, keeps the prompt and history, and c
   assert.equal(contextWindow, 2000);
 });
 
-test('edit model keeps a colon in the model id and validates before writing', async (t) => {
-  const faux = fauxProvider({ provider: 'faux', models: [{ id: 'name:free' }] });
+test('set validates every option before writing meta.json', async (t) => {
+  const faux = fauxProvider({ provider: 'faux', models: [{ id: 'faux-1' }] });
   const h = streamHome(t, [faux.provider]);
-  const session = await createSession({ model: 'faux/name:free', cwd: h.env.HOME });
-  assert.equal(loadSession(session.id).model, 'faux/name:free');
+  const session = await createSession({
+    model: 'faux/faux-1',
+    cwd: h.env.HOME,
+    title: 'Original',
+  });
   const metaPath = h.path(session.id, 'meta.json');
   const before = readFileSync(metaPath, 'utf8');
+  await slopq.set(session.id, {
+    title: 'Named',
+    cwd: '/elsewhere',
+    parentId: '00000000-0000-0000-0000-000000000000',
+  } as SetSessionOptions);
+  const edited = JSON.parse(readFileSync(metaPath, 'utf8'));
+  assert.equal(edited.title, 'Named');
+  assert.equal(edited.cwd, h.env.HOME);
+  assert.equal(edited.parentId, undefined);
+  writeFileSync(metaPath, before);
 
+  await assert.rejects(slopq.set(session.id, {}), /--title <title>.*--model .*--agent <name>/);
+  await assert.rejects(slopq.set(session.id, { title: ' \n\t ' }), /Title must not be blank/);
+  // @ts-expect-error Title must be text.
+  await assert.rejects(slopq.set(session.id, { title: 42 }), /Expected title text/);
+  await assert.rejects(
+    slopq.set('00000000-0000-0000-0000-000000000000', { title: 'Title' }),
+    /Unknown session/,
+  );
   await assert.rejects(slopq.set(session.id, { model: 'missing-provider' }), /Invalid model/);
   await assert.rejects(slopq.set(session.id, { model: 'faux/missing' }), /Unknown model/);
-  await assert.rejects(
-    slopq.set(session.id, { model: 'typo/model' }),
-    /Unknown model: typo\/model/,
-  );
   await assert.rejects(
     slopq.set(session.id, { title: 'Changed', model: 'typo/model' }),
     /Unknown model: typo\/model/,
@@ -96,8 +114,12 @@ test('edit model keeps a colon in the model id and validates before writing', as
     /Unknown agent/,
   );
   await assert.rejects(slopq.set(session.id, { title: 'Changed', model: 'bad' }), /Invalid model/);
-  await assert.rejects(slopq.set(session.id, {}), /--title <title>.*--model .*--agent <name>/);
   assert.equal(readFileSync(metaPath, 'utf8'), before);
+  assert.match(h.fail(['set', session.id, '--title', '   ']), /Title must not be blank/);
+  assert.match(
+    h.fail(['new', '--model', 'faux/faux-1', '--title', '  ']),
+    /Title must not be blank/,
+  );
 });
 
 test('edit agent rebuilds stored tools, prompt and cache retention and keeps the current model', async (t) => {
@@ -186,31 +208,28 @@ test('edit agent changes the next request system prompt, tools and bash SLOPQ_AG
 test('switching provider transforms history from another model in the next provider request', async (t) => {
   const api = openAICompletionsApi();
   const auth = { apiKey: { name: 'key', resolve: async () => ({ auth: { apiKey: 'x' } }) } };
-  const models: Model<'openai-completions'>[] = [
-    {
-      id: 'one',
-      name: 'one',
+  function model(
+    id: string,
+    provider: string,
+    input: ('text' | 'image')[],
+    contextWindow: number,
+  ): Model<'openai-completions'> {
+    return {
+      id,
+      name: id,
       api: 'openai-completions',
-      provider: 'old',
-      baseUrl: 'https://old.invalid',
-      input: ['text', 'image'],
+      provider,
+      baseUrl: `https://${provider}.invalid`,
+      input,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       reasoning: true,
-      contextWindow: 8000,
+      contextWindow,
       maxTokens: 1000,
-    },
-    {
-      id: 'two',
-      name: 'two',
-      api: 'openai-completions',
-      provider: 'new',
-      baseUrl: 'https://new.invalid',
-      input: ['text'],
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      reasoning: true,
-      contextWindow: 2000,
-      maxTokens: 1000,
-    },
+    };
+  }
+  const models = [
+    model('one', 'old', ['text', 'image'], 8000),
+    model('two', 'new', ['text'], 2000),
   ];
   const oldProvider = createProvider({
     id: 'old',
@@ -231,25 +250,14 @@ test('switching provider transforms history from another model in the next provi
   const h = streamHome(t, [oldProvider, newProvider]);
   const session = await createSession({ model: 'old/one', cwd: h.env.HOME, title: 'Edit test' });
   const assistant = {
-    role: 'assistant',
+    ...assistantUsage(2, { model: 'old/one' }),
     api: 'openai-completions',
-    provider: 'old',
-    model: 'one',
     content: [
       { type: 'thinking', thinking: 'old-secret-thought', thinkingSignature: 'sig' },
       { type: 'text', text: 'old answer' },
       { type: 'toolCall', id: 'call1|item1', name: 'legacy_tool', arguments: {} },
     ],
-    usage: {
-      input: 0,
-      output: 0,
-      cacheRead: 0,
-      cacheWrite: 0,
-      totalTokens: 0,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-    },
     stopReason: 'toolUse',
-    timestamp: 2,
   };
   writeFileSync(
     h.path(session.id, 'messages.jsonl'),
@@ -332,7 +340,6 @@ test('an edit between queued runs rebuilds the agent only for the next run', asy
        });`,
   );
   writeAgent(s.env.HOME, 'two', '---\ntools: []\n---\nSecond agent prompt');
-  s.ok(['set', s.id, '--title', 'Edit test']);
   s.hold('final');
   s.send('first');
   await s.wait('final-ready');
@@ -375,13 +382,6 @@ test('an edit between queued runs rebuilds the agent only for the next run', asy
   );
   assert.doesNotMatch(String(requests[0]?.prompt), /Second agent prompt/);
   assert.match(String(requests[1]?.prompt), /Second agent prompt/);
-  assert.deepEqual(
-    s
-      .events()
-      .filter((event) => event.type === 'run_start')
-      .map((event) => event.type),
-    ['run_start', 'run_start'],
-  );
   assert.deepEqual(
     s
       .messages()

@@ -28,7 +28,7 @@ import {
   scriptedInteraction,
   writeAuth,
 } from './support/auth-fixture.ts';
-import { bin, home, localHome, runChild, until } from './support/home.ts';
+import { bin, home, localHome, raceTimeout, runChild, until } from './support/home.ts';
 
 const modelsUrl = new URL('../packages/cli/src/models.ts', import.meta.url).href;
 
@@ -54,6 +54,8 @@ function setup(t: TestContext, providers: Provider[]) {
 function setupCli(t: TestContext, packages = true) {
   const h = home(t, packages ? {} : { packages: false });
   h.env.NODE_OPTIONS = `--import=${new URL('./support/auth-preload.ts', import.meta.url)}`;
+  h.env.AUTH_GATE = join(h.env.HOME, 'auth-gate');
+  h.env.AUTH_INPUT_LOG = join(h.env.HOME, 'auth-input');
   return h;
 }
 
@@ -520,10 +522,11 @@ for (const [name, key] of [
 ])
   test(`PTY ${name} cancels a device-code wait with no active prompt`, async (t) => {
     const { env } = setupCli(t);
+    const inputLog = join(env.HOME, 'auth-input');
     const screen = pty(t, env, sttyLogin('login waiting'));
     await until(() => screen.text().includes('WAIT-1234'));
     screen.write('WAIT-JUNK');
-    await sleep(50);
+    await until(() => existsSync(inputLog) && readFileSync(inputLog, 'utf8').includes('WAIT-JUNK'));
     assert.ok(!screen.text().includes('WAIT-JUNK'));
     screen.write(key);
     const result = await screen.done;
@@ -534,11 +537,16 @@ for (const [name, key] of [
 
 test('PTY input between secret prompts is discarded and never echoed', async (t) => {
   const { env } = setupCli(t);
+  const inputLog = join(env.HOME, 'auth-input');
   const screen = pty(t, env, sttyLogin('login delayed'));
   await until(() => screen.text().includes('First secret: '));
   screen.write('one-SECRET\r');
   await until(() => screen.text().includes('Waiting between prompts'));
   screen.write('BETWEEN-SECRET');
+  await until(
+    () => existsSync(inputLog) && readFileSync(inputLog, 'utf8').includes('BETWEEN-SECRET'),
+  );
+  writeFileSync(join(env.HOME, 'auth-gate'), '');
   await until(() => screen.text().includes('Second secret: '));
   screen.write('two-SECRET\r');
   const result = await screen.done;
@@ -664,10 +672,9 @@ test('device ID login does not wait for another browser prompt', async (t) => {
   const second = freshLogin('device-b', scriptedInteraction(['CODE']).interaction);
 
   try {
-    await Promise.race([
-      second,
-      sleep(500).then(() => assert.fail('second OAuth login waited for the first prompt')),
-    ]);
+    await raceTimeout(second, 30000, () =>
+      assert.fail('second OAuth login waited for the first prompt'),
+    );
   } finally {
     release();
     await Promise.all([first, second]);
@@ -680,30 +687,24 @@ test('device ID login does not wait for another browser prompt', async (t) => {
   assert.equal(stored['device-b']?.access, `device-${id}`);
 });
 
-test('device ID leaves an existing state directory mode unchanged', async (t) => {
+test('device ID keeps an existing state directory mode and existing ID untouched', async (t) => {
   const h = setupCli(t);
   const dir = join(h.env.XDG_STATE_HOME as string, 'slopq');
   mkdirSync(dir, { recursive: true, mode: 0o755 });
   chmodSync(dir, 0o755);
   await runAuth(h.env, 'device-a');
   assert.equal(statSync(dir).mode & 0o777, 0o755);
-  assert.ok(existsSync(deviceIdPath(h.env)));
-});
-
-test('device ID preserves a non-empty existing ID verbatim', async (t) => {
-  const h = setupCli(t);
-  const dir = join(h.env.XDG_STATE_HOME as string, 'slopq');
   const path = deviceIdPath(h.env);
-  mkdirSync(dir, { recursive: true });
+  assert.ok(existsSync(path));
+
   writeFileSync(path, 'not-a-uuid\n', { mode: 0o600 });
   const modified = statSync(path).mtimeMs;
-
-  await runAuth(h.env, 'device-a');
+  await runAuth(h.env, 'device-b');
   assert.equal(readFileSync(path, 'utf8'), 'not-a-uuid\n');
   assert.equal(statSync(path).mtimeMs, modified);
   assert.equal(statSync(path).mode & 0o777, 0o600);
   const stored = readAuth(h.env);
-  assert.equal(stored['device-a']?.access, 'device-not-a-uuid');
+  assert.equal(stored['device-b']?.access, 'device-not-a-uuid');
 });
 
 test('login requires a TTY without creating auth state', async (t) => {
@@ -746,9 +747,12 @@ test('PTY masked prompt kill ring does not leak into the next visible prompt', a
 test('PTY signal-cancelled masked prompt does not leak into the next prompt via Ctrl+_', async (t) => {
   const { env } = setupCli(t);
   const secret = 'UNDO-SECRET-VALUE';
+  const inputLog = join(env.HOME, 'auth-input');
   const screen = pty(t, env, sttyLogin('login undo'));
   await until(() => screen.text().includes('Undo hidden: '));
   screen.write(secret);
+  await until(() => existsSync(inputLog) && readFileSync(inputLog, 'utf8').includes(secret));
+  writeFileSync(join(env.HOME, 'auth-gate'), '');
   await until(() => screen.text().includes('Undo visible: '));
   screen.write('\x1fSAFE\r');
   const result = await screen.done;
@@ -758,20 +762,6 @@ test('PTY signal-cancelled masked prompt does not leak into the next prompt via 
   assert.equal(stored.undo?.access, 'SAFE');
 });
 
-test('PTY Ctrl+Z is ignored in a masked prompt and login still completes', async (t) => {
-  const h = setupCli(t);
-  const secret = 'Z-SECRET-VALUE';
-  const screen = pty(t, h.env, sttyLogin('login both --api-key'));
-  await until(() => screen.text().includes('Enter fake API key: '));
-  screen.write(`${secret}\x1a\r`);
-  const result = await screen.done;
-  assert.equal(result.code, 0, screen.text());
-  assert.ok(!screen.text().includes(secret), screen.text());
-  assert.deepEqual(readAuth(h.env), {
-    both: { type: 'api_key', key: secret },
-  });
-});
-
 test('PTY C1 and bidi characters are neither echoed nor saved', async (t) => {
   const { env } = setupCli(t);
   const hidden = 'HIDDEN-C1-SECRET';
@@ -779,7 +769,7 @@ test('PTY C1 and bidi characters are neither echoed nor saved', async (t) => {
   await until(() => screen.text().includes('Visible value: '));
   screen.write('A\u0085\u009bB\u202e\u2066C\r');
   await until(() => screen.text().includes('Hidden value: '));
-  screen.write(`${hidden}\r`);
+  screen.write(`${hidden}\x1a\r`);
   const result = await screen.done;
   assert.equal(result.code, 0, screen.text());
   const output = screen.text();

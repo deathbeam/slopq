@@ -17,7 +17,7 @@ import { home } from './home.ts';
 
 export const cap = 50 * 1024;
 export const imageLimit = 4.5 * 1024 * 1024;
-export const marker = '[output truncated]';
+const marker = '[output truncated]';
 export const suffix = `\n${marker}`;
 
 export function toolHome(t: TestContext) {

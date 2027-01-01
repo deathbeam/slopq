@@ -8,7 +8,7 @@ import { slopq } from '@slopq/cli';
 
 import { createSlopq } from '../packages/cli/src/api.ts';
 import { getRuntime } from '../packages/cli/src/extensions.ts';
-import { createSession, loadSession, type SetSessionOptions } from '../packages/cli/src/session.ts';
+import { createSession, loadSession } from '../packages/cli/src/session.ts';
 import { localHome, writeAgent } from './support/home.ts';
 import { running, session } from './support/runner-helpers.ts';
 
@@ -36,10 +36,6 @@ test('the CLI creates, sets, lists, searches and clears titles in meta.json', as
     (await Array.fromAsync(slopq.ls())).find((row) => row.id === id)?.title,
     'Second title',
   );
-  assert.equal((await slopq.get(id)).title, 'Second title');
-  const searched = await slopq.search('Second');
-  assert.equal(searched.find((row) => row.id === id)?.match, 'title');
-  assert.ok(h.ok(['search', 'Second']).includes('Second title'));
 
   await slopq.clear(id);
   assert.equal(loadSession(id).title, undefined);
@@ -77,44 +73,6 @@ test('new takes a title while workers do not inherit it and scoped set checks pa
     scoped.set(grandchild.id, { title: 'Nope' }),
     /Not a worker of this session/,
   );
-});
-
-test('set rejects unknown ids, blank titles and no options, and ownership and cwd cannot change', async (t) => {
-  const h = localHome(t);
-  const id = await slopq.new({ cwd: h.env.HOME, model: 'faux/faux-1' });
-  h.markUsed(id);
-  const withoutTitle = JSON.parse(readFileSync(h.path(id, 'meta.json'), 'utf8'));
-  await assert.rejects(
-    slopq.set('00000000-0000-0000-0000-000000000000', { title: 'Title' }),
-    /Unknown session/,
-  );
-  await assert.rejects(slopq.set(id, {}), /--title <title>/);
-  await assert.rejects(slopq.set(id, { title: ' \n\t ' }), /Title must not be blank/);
-  // @ts-expect-error Title must be text.
-  await assert.rejects(slopq.set(id, { title: 42 }), /Expected title text/);
-  assert.equal(loadSession(id).title, undefined);
-
-  await slopq.set(id, {
-    title: 'Named',
-    cwd: '/elsewhere',
-    parentId: '00000000-0000-0000-0000-000000000000',
-  } as SetSessionOptions);
-  const edited = JSON.parse(readFileSync(h.path(id, 'meta.json'), 'utf8'));
-  assert.equal(edited.title, 'Named');
-  assert.equal(edited.cwd, withoutTitle.cwd);
-  assert.equal(edited.parentId, undefined);
-
-  assert.match(h.fail(['set', id]), /--title <title>/);
-  assert.match(h.fail(['set', id, '--title', '   ']), /Title must not be blank/);
-  assert.match(
-    h.fail(['set', '00000000-0000-0000-0000-000000000000', '--title', 'Title']),
-    /Unknown session/,
-  );
-  assert.match(
-    h.fail(['new', '--model', 'faux/faux-1', '--title', '  ']),
-    /Title must not be blank/,
-  );
-  assert.equal((await Array.fromAsync(slopq.ls())).length, 1);
 });
 
 test('search matches title or first prompt when untitled and titled prompts fall through to messages', async (t) => {

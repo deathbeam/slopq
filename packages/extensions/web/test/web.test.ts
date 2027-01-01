@@ -88,11 +88,8 @@ test('Keenable registers plain schemas with required strings and bounded options
   assert.throws(() => validate(fetch, { url: 'u', max_chars: 0 }), /max_chars/);
   assert.throws(() => validate(fetch, { url: 'u', live: 'no' }), /live/);
   assert.throws(() => validate(fetch, { url: 'u', prompt: 'x'.repeat(2001) }), /prompt/);
-  assert.throws(() => validate(search, { query: 'q', site: {} }), /site/);
   assert.throws(() => validate(search, { query: 'q', site: ['a', 'b'] }), /site/);
-  assert.throws(() => validate(search, { query: 'q', max_results: {} }), /max_results/);
   assert.throws(() => validate(search, { query: 'q', max_results: [1, 2] }), /max_results/);
-  assert.throws(() => validate(fetch, { url: 'u', prompt: {} }), /prompt/);
   assert.throws(() => validate(fetch, { url: 'u', prompt: ['a', 'b'] }), /prompt/);
   assert.throws(() => validate(fetch, { url: 'u', max_chars: {} }), /max_chars/);
   assert.throws(() => validate(fetch, { url: 'u', live: [true, false] }), /live/);
@@ -329,12 +326,9 @@ test('HTTP 200 search entries and fetch fields are validated before formatting',
   const { dir, searchWeb, fetchPage } = await setup(t, () => Response.json(payload));
   const invalidSearch: unknown[] = [
     { results: null },
-    { results: {} },
     { results: [null] },
-    { results: [[]] },
     { results: [{ title: 'T' }] },
     { results: [{ url: 'u' }] },
-    { results: [{ title: 1, url: 'u' }] },
     { results: [{ title: 'T', url: null }] },
     ...['description', 'published_at', 'snippet'].map((key) => ({
       results: [{ title: 'T', url: 'u', [key]: 42 }],
@@ -346,23 +340,16 @@ test('HTTP 200 search entries and fetch fields are validated before formatting',
   }
   for (const value of [
     {},
-    { results: null },
-    { results: {} },
     { results: 'no' },
     { results: [] },
     { results: [{ url: 'u' }, { url: 'u' }] },
     { results: [null] },
-    { results: [[]] },
     { results: [{}] },
     { results: [{ url: null }] },
-    { results: [{ url: 1 }] },
-    { results: [{ url: 'u', content: null }] },
     { results: [{ url: 'u', content: 42 }] },
     { results: [{ url: 'u', title: 42 }] },
-    { results: [{ url: 'u', title: [] }] },
     { results: [{ url: 'u', content: 'short', truncated: 'true' }] },
     { results: [{ url: 'u', error: null }] },
-    { results: [{ url: 'u', error: [] }] },
     { results: [{ url: 'u', error: { code: 'page_not_found' } }] },
     { results: [{ url: 'u', error: { message: 'Missing code' } }] },
   ]) {

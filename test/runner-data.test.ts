@@ -59,50 +59,28 @@ test('saved session data persists per key across processes and preserves meta fi
   assert.equal(output.trim(), `mistral-affinity ${JSON.stringify(structured)}`);
 });
 
-test('one-off session data is process-local and never persisted', async (t) => {
+test('session data without a saved directory or ID stays process-local and is never persisted', async (t) => {
   const h = home(t);
   withEnv(t, h.env);
   sessionData(undefined).set('mistral', 'local-one');
   assert.equal(sessionData(undefined).get('mistral'), 'local-one');
-  sessionData(undefined).set('opencode', 'local-two');
-  assert.equal(sessionData(undefined).get('opencode'), 'local-two');
-  assert.equal(sessionData('external-session').get('mistral'), undefined);
+  const ids = ['external-session', '00000000-0000-0000-0000-000000000000'];
+  const opened = [sessionData(ids[0]), sessionData(ids[0])];
+  opened[0].set('opened', 'shared');
+  assert.equal(opened[1].get('opened'), 'shared');
+  for (const id of ids) {
+    sessionData(id).set('mistral', `${id}-affinity`);
+    assert.equal(sessionData(id).get('mistral'), `${id}-affinity`);
+  }
+  assert.equal(sessionData('11111111-1111-4111-8111-111111111111').get('mistral'), undefined);
   assert.equal(existsSync(h.env.XDG_STATE_HOME), false);
   const source = new URL('../packages/cli/src/session.ts', import.meta.url).href;
   const output = await runChild(
     h.env,
     `import { sessionData } from ${JSON.stringify(source)};
-     console.log(sessionData(undefined).get('mistral') ?? 'fresh-process');`,
+     console.log(sessionData(undefined).get('mistral') ?? 'fresh', sessionData(${JSON.stringify(ids[1])}).get('mistral') ?? 'fresh');`,
   );
-  assert.equal(output.trim(), 'fresh-process');
-  assert.equal(existsSync(h.env.XDG_STATE_HOME), false);
-});
-
-test('session IDs without a saved directory stay process-local without touching state', async (t) => {
-  const h = home(t);
-  withEnv(t, h.env);
-  const missing = '00000000-0000-0000-0000-000000000000';
-  const other = '11111111-1111-4111-8111-111111111111';
-  const opened = [sessionData('external-session'), sessionData('external-session')];
-  assert.equal(opened[0].get('opened'), undefined);
-  opened[0].set('opened', 'shared');
-  assert.equal(opened[1].get('opened'), 'shared');
-  for (const id of ['external-session', missing]) {
-    sessionData(id).set('mistral', `${id}-affinity`);
-    assert.equal(sessionData(id).get('mistral'), `${id}-affinity`);
-  }
-  assert.equal(sessionData(other).get('mistral'), undefined);
-  assert.equal(sessionData('other-external').get('mistral'), undefined);
-  assert.equal(existsSync(h.env.XDG_STATE_HOME), false);
-  const source = new URL('../packages/cli/src/session.ts', import.meta.url).href;
-  for (const id of ['external-session', missing]) {
-    const output = await runChild(
-      h.env,
-      `import { sessionData } from ${JSON.stringify(source)};
-       console.log(sessionData(${JSON.stringify(id)}).get('mistral') ?? 'fresh');`,
-    );
-    assert.equal(output.trim(), 'fresh');
-  }
+  assert.equal(output.trim(), 'fresh fresh');
   assert.equal(existsSync(h.env.XDG_STATE_HOME), false);
 });
 

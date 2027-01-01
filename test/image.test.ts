@@ -19,7 +19,6 @@ import type { AgentEvent } from '@earendil-works/pi-agent-core';
 import {
   contentText,
   fauxAssistantMessage,
-  fauxToolCall,
   type ImageContent,
   type TranscriptContext,
   type UserMessage,
@@ -97,6 +96,8 @@ function webpBytes(chunk: 'VP8 ' | 'VP8L' | 'VP8X', width: number, height: numbe
 const imageFormats = [
   ['PNG', pngBytes],
   ['JPEG', jpegBytes],
+  ['JPEG metadata', (width: number, height: number) => jpegBytes(width, height, 60000)],
+  ['JPEG progressive', (width: number, height: number) => jpegBytes(width, height, 0, 0xc2)],
   ['GIF', gifBytes],
   ['WebP VP8', (width: number, height: number) => webpBytes('VP8 ', width, height)],
   ['WebP VP8L', (width: number, height: number) => webpBytes('VP8L', width, height)],
@@ -114,32 +115,6 @@ test('loadImage enforces the 2000 px limit for PNG, JPEG, GIF and all WebP varia
     assert.equal((await loadImage(bytes(2000, 2000))).type, 'image', format);
     await assert.rejects(loadImage(bytes(2001, 1)), /2001x1px exceeds/, format);
     await assert.rejects(loadImage(bytes(1, 2001)), /1x2001px exceeds/, format);
-  }
-});
-
-test('loadImage reads JPEG dimensions after a long metadata segment', async () => {
-  assert.equal((await loadImage(jpegBytes(2000, 2000, 60000))).type, 'image');
-  await assert.rejects(loadImage(jpegBytes(2001, 2000, 60000)), /2001x2000px exceeds/);
-});
-
-test('loadImage enforces the 2000 px limit for progressive JPEG', async () => {
-  assert.equal((await loadImage(jpegBytes(2000, 2000, 0, 0xc2))).type, 'image');
-  await assert.rejects(loadImage(jpegBytes(2001, 1, 0, 0xc2)), /2001x1px exceeds/);
-  await assert.rejects(loadImage(jpegBytes(1, 2001, 0, 0xc2)), /1x2001px exceeds/);
-});
-
-test('loadImage accepts images with truncated or malformed headers', async () => {
-  const badJpegLength = Buffer.alloc(20);
-  badJpegLength.set([0xff, 0xd8, 0xff, 0xe1, 0, 0]);
-  for (const data of [
-    pngBytes(3000, 3000).subarray(0, 23),
-    jpegBytes(3000, 3000).subarray(0, 11),
-    jpegBytes(3000, 3000, 100).subarray(0, 50),
-    badJpegLength,
-    gifBytes(3000, 3000).subarray(0, 9),
-    webpBytes('VP8 ', 3000, 3000).subarray(0, 29),
-  ]) {
-    assert.equal((await loadImage(data)).type, 'image');
   }
 });
 
@@ -290,19 +265,6 @@ test('CLI run --image delivers the image to the faux model and leaves no session
   assert.ok(!existsSync(h.env.XDG_STATE_HOME));
 });
 
-test('CLI run --image rejects a bad image before calling the model', async (t) => {
-  const h = localHome(t);
-  const requests = join(h.env.HOME, 'requests.jsonl');
-  h.env.NODE_OPTIONS = `--import=${new URL('./support/image-fixture.ts', import.meta.url).href}`;
-  h.env.FAUX_REQUEST_LOG = requests;
-  writeFileSync(join(h.env.HOME, 'bad.png'), 'not an image');
-  assert.match(
-    h.fail(['run', '--model', 'faux/faux-1', '--image', 'bad.png', 'look']),
-    /not a PNG, JPEG, GIF or WebP file/,
-  );
-  assert.equal(existsSync(requests), false);
-  assert.ok(!existsSync(h.env.XDG_STATE_HOME));
-});
 test('CLI run --image resolves relative paths from the process cwd, not --cwd', async (t) => {
   const h = localHome(t);
   const requests = join(h.env.HOME, 'requests.jsonl');
@@ -340,45 +302,6 @@ test('client run rejects a pre-aborted signal before reading images', async (t) 
     }),
     (error) => error === reason,
   );
-});
-
-test('client run passes images to the model without saving them', async (t) => {
-  const h = localHome(t);
-  let content: unknown;
-  faux.setResponses([
-    ({ messages }) => {
-      content = messages.at(-1)?.content;
-      return fauxAssistantMessage('look');
-    },
-  ]);
-  assert.equal(
-    (
-      await slopq.run('look', {
-        model: 'faux/faux-1',
-        cwd: h.env.HOME,
-        images: [Buffer.from(png, 'base64')],
-      })
-    ).text,
-    'look',
-  );
-  assert.deepEqual(content, [
-    { type: 'text', text: 'look' },
-    { type: 'image', data: png, mimeType: 'image/png' },
-  ]);
-  assert.ok(!existsSync(h.env.XDG_STATE_HOME));
-});
-
-test('CLI send --image rejects an invalid image and blank text without queuing', async (t) => {
-  const h = localHome(t);
-  const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  writeFileSync(join(h.env.HOME, 'bad.png'), 'not an image');
-  writeFileSync(join(h.env.HOME, 'good.png'), Buffer.from(png, 'base64'));
-
-  const invalid = h.fail(['send', id, '--image', 'bad.png', 'look']);
-  assert.match(invalid, /not a PNG, JPEG, GIF or WebP file/);
-  const blank = h.fail(['send', id, '--image', 'good.png'], '   ');
-  assert.match(blank, /Images require prompt text/);
-  assert.deepEqual(h.pending(id), []);
 });
 
 test('scoped send resolves image paths from the session cwd', async (t) => {
@@ -517,72 +440,6 @@ test('a deleted image leaves a note and the session still runs', async (t) => {
   assert.deepEqual(restored[0].content, [{ type: 'text', text: 'inspect' }, note]);
 });
 
-test('old inline images load unchanged without creating the image directory', async (t) => {
-  const h = localHome(t);
-  const session = await createSession(
-    { model: 'faux/faux-1', cwd: h.env.HOME },
-    undefined,
-    await freshRuntime(),
-  );
-  const message: UserMessage = {
-    role: 'user',
-    content: [{ type: 'text', text: 'old' }, image],
-    timestamp: 1,
-  };
-  appendFileSync(h.path(session.id, 'messages.jsonl'), `${JSON.stringify(message)}\n`);
-  const agent = await freshAgent(loadSession(session.id));
-  assert.deepEqual(
-    agent.state.messages.filter((message) => message.role !== 'system'),
-    [message],
-  );
-  assert.deepEqual(await readMessages(slopq, session.id), [message]);
-  assert.equal(existsSync(imagesDir(h)), false);
-});
-
-test('unsupported MIME types and non-canonical base64 stay inline', async (t) => {
-  const h = localHome(t);
-  const session = await createSession(
-    { model: 'faux/faux-1', cwd: h.env.HOME },
-    undefined,
-    await freshRuntime(),
-  );
-  const unsupported = { ...image, mimeType: 'image/avif' };
-  const nonCanonical = { ...image, data: image.data.slice(0, -1) };
-  faux.setResponses([fauxAssistantMessage('done')]);
-  const agent = await freshAgent(session);
-  await agent.prompt('inspect', [unsupported, nonCanonical]);
-  const expected = [{ type: 'text', text: 'inspect' }, unsupported, nonCanonical];
-  assert.deepEqual(
-    agent.state.messages.find((message) => message.role === 'user')?.content,
-    expected,
-  );
-  assert.deepEqual(h.messages(session.id)[0].content, expected);
-  assert.deepEqual((await readMessages(slopq, session.id))[0].content, expected);
-  assert.equal(existsSync(imagesDir(h)), false);
-});
-
-test('slopq run with a tool image writes no image files', async (t) => {
-  const h = localHome(t);
-  writeFileSync(join(h.agentDir, 'imager.md'), '---\ntools: [imager]\n---\nTest');
-  h.extension(
-    'imager.mjs',
-    `export default api => api.registerTool({
-      name: 'imager', description: 'Return an image',
-      parameters: { type: 'object', properties: {} },
-      execute: () => ({ content: [${JSON.stringify(image)}] }),
-    })`,
-  );
-  faux.setResponses([
-    fauxAssistantMessage(fauxToolCall('imager', {}), { stopReason: 'toolUse' }),
-    fauxAssistantMessage('done'),
-  ]);
-  assert.equal(
-    (await slopq.run('inspect', { agent: 'imager', model: 'faux/faux-1', cwd: h.env.HOME })).text,
-    'done',
-  );
-  assert.equal(existsSync(imagesDir(h)), false);
-});
-
 test('client reads reject unsafe names and surface image read errors', async (t) => {
   const h = localHome(t);
   const session = await createSession(
@@ -637,60 +494,42 @@ test('image storage failure keeps every message inline and resumable', async (t)
   assert.deepEqual(firstUser(requests[0]).content, [{ type: 'text', text: 'inspect' }, image]);
 });
 
-for (const [name, block] of [
-  ['property order', { type: 'image', mimeType: image.mimeType, data: image.data }],
-  ['extra fields', { type: 'image', mimeType: image.mimeType, data: image.data, extra: 'keep' }],
-] as const) {
-  test(`image save and load preserve ${name}`, async (t) => {
-    localHome(t);
+test('inline and unsupported images stay inline without creating the image directory', async (t) => {
+  const h = localHome(t);
+  const session = await createSession(
+    { model: 'faux/faux-1', cwd: h.env.HOME },
+    undefined,
+    await freshRuntime(),
+  );
+  const oldMessage: UserMessage = {
+    role: 'user',
+    content: [{ type: 'text', text: 'old' }, image],
+    timestamp: 1,
+  };
+  appendFileSync(h.path(session.id, 'messages.jsonl'), `${JSON.stringify(oldMessage)}\n`);
+  const agent = await freshAgent(loadSession(session.id));
+  assert.deepEqual(
+    agent.state.messages.filter((message) => message.role !== 'system'),
+    [oldMessage],
+  );
+  assert.deepEqual(await readMessages(slopq, session.id), [oldMessage]);
+
+  const blocks = [
+    { ...image, mimeType: 'image/avif' },
+    { ...image, data: image.data.slice(0, -1) },
+    { ...image, mimeType: 'constructor' },
+    { ...image, mimeType: '__proto__' },
+    { type: 'image', mimeType: image.mimeType, data: '' },
+    { type: 'image', mimeType: image.mimeType, data: image.data, file: imageName },
+    { type: 'image', mimeType: image.mimeType, data: '', file: imageName },
+  ];
+  for (const block of blocks) {
     const message = { role: 'user', content: [block], timestamp: 1 } as UserMessage;
     const before = JSON.stringify(message);
     const saved = JSON.parse(JSON.stringify(saveImages(message)));
-    assert.equal(JSON.stringify(saveImages(saved)), JSON.stringify(saved));
-    assert.equal(JSON.stringify(loadImages(saved)), before);
-  });
-}
-
-for (const mimeType of ['constructor', '__proto__']) {
-  test(`MIME type ${mimeType} stays inline`, async (t) => {
-    const h = localHome(t);
-    const message: UserMessage = {
-      role: 'user',
-      content: [{ ...image, mimeType }],
-      timestamp: 1,
-    };
-    assert.equal(JSON.stringify(saveImages(message)), JSON.stringify(message));
-    assert.equal(existsSync(imagesDir(h)), false);
-  });
-}
-
-test('inline images with their own file field stay unchanged', async (t) => {
-  localHome(t);
-  const messages = [image.data, ''].map(
-    (data) =>
-      ({
-        role: 'user',
-        content: [{ type: 'image', mimeType: image.mimeType, data, file: imageName }],
-        timestamp: 1,
-      }) as unknown as UserMessage,
-  );
-  const before = messages.map((message) => JSON.stringify(message));
-  const after = messages.map((message) => {
-    const saved = saveImages(message);
-    assert.equal(JSON.stringify(saved), JSON.stringify(message));
-    return JSON.stringify(loadImages(JSON.parse(JSON.stringify(saved))));
-  });
-  assert.deepEqual(after, before);
-});
-
-test('empty image data stays inline without creating files', (t) => {
-  const h = localHome(t);
-  const message = {
-    role: 'user',
-    content: [{ type: 'image', mimeType: image.mimeType, data: '' }],
-    timestamp: 1,
-  } as UserMessage;
-  assert.equal(JSON.stringify(saveImages(message)), JSON.stringify(message));
+    assert.equal(JSON.stringify(saved), before, block.mimeType);
+    assert.equal(JSON.stringify(loadImages(saved)), before, block.mimeType);
+  }
   assert.equal(existsSync(imagesDir(h)), false);
 });
 

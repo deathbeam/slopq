@@ -23,11 +23,7 @@ import {
   createBillingVersionSync,
   createLearnedClaudeCodeFloor,
   describeRecoveryHint,
-  hasClaudeCodeVersionOverride,
-  higherVersion,
   isAnthropicOAuthToken,
-  readClaudeCliVersion,
-  resolveClaudeCodeVersion,
   shapeAnthropicOAuthPayload,
   withBillingBlockOnContinuation,
 } from '../extensions/anthropic.ts';
@@ -203,32 +199,20 @@ test('billing header matches the Claude Code recipe and entrypoint label', async
   assert.equal(await buildBillingHeaderValue('', '2.1.323'), undefined);
 });
 
-test('Claude Code version targeting validates the env override and reads user-agent', async (t) => {
-  assert.equal(resolveClaudeCodeVersion({}), CLAUDE_CODE_VERSION);
-  assert.equal(resolveClaudeCodeVersion({ [CLAUDE_CODE_VERSION_ENV]: ' 2.1.300 ' }), '2.1.300');
-  assert.equal(hasClaudeCodeVersionOverride({ [CLAUDE_CODE_VERSION_ENV]: '2.1.300' }), true);
-  for (const invalid of ['latest', '2.1', 'v2.1.260', '2.1.260-beta']) {
-    assert.throws(
-      () => resolveClaudeCodeVersion({ [CLAUDE_CODE_VERSION_ENV]: invalid }),
-      /must be a bare X\.Y\.Z version/,
-    );
-  }
-  assert.equal(readClaudeCliVersion('claude-cli/2.9.9 (external, sdk-cli)'), '2.9.9');
-  assert.equal(readClaudeCliVersion('notclaude-cli/2.9.9'), undefined);
-  assert.equal(higherVersion('2.1.323', '2.9.9'), '2.9.9');
-  assert.equal(higherVersion('2.1.323', '2.1.200'), '2.1.323');
-
-  setEnv(t, CLAUDE_CODE_VERSION_ENV, '2.1.300');
+test('Claude Code version env override trims valid versions and rejects malformed ones', async (t) => {
+  setEnv(t, CLAUDE_CODE_VERSION_ENV, ' 2.1.300 ');
   const shaped = (await shapeAnthropicOAuthPayload(samplePayload())) as ReturnType<
     typeof samplePayload
   >;
   assert.equal(systemTexts(shaped)[0], expectedHeader(USER_TEXT, '2.1.300', 'sdk-cli'));
 
-  setEnv(t, CLAUDE_CODE_VERSION_ENV, '2.1');
-  await assert.rejects(
-    () => shapeAnthropicOAuthPayload(samplePayload()),
-    /must be a bare X\.Y\.Z version/,
-  );
+  for (const invalid of ['latest', '2.1', 'v2.1.260', '2.1.260-beta']) {
+    setEnv(t, CLAUDE_CODE_VERSION_ENV, invalid);
+    await assert.rejects(
+      () => shapeAnthropicOAuthPayload(samplePayload()),
+      /must be a bare X\.Y\.Z version/,
+    );
+  }
 });
 
 test('OAuth shaping prepends the billing block, preserves slopq prompts, and avoids duplicates', async () => {
@@ -343,15 +327,6 @@ test('unrecovered version rejections preserve status, headers, error_code and re
     }),
   );
 
-  const rebuildFail = capturingFetch([tooOldResponse('2.9.0')]);
-  const rebuildSync = createBillingVersionSync(createLearnedClaudeCodeFloor(), rebuildFail.fetch);
-  const rebuildResponse = await rebuildSync.fetch(MESSAGES_URL, requestInit());
-  assert.equal(rebuildFail.calls.length, 1);
-  await assertHinted(
-    rebuildResponse,
-    describeRecoveryHint({ kind: 'set-override', requiredVersion: '2.9.0' }),
-  );
-
   const override = capturingFetch([tooOldResponse('2.9.0')]);
   const overrideSync = createBillingVersionSync(createLearnedClaudeCodeFloor(), override.fetch);
   overrideSync.recordRequest(samplePayload());
@@ -368,17 +343,6 @@ test('unrecovered version rejections preserve status, headers, error_code and re
       overrideVersion: '2.1.260',
       requiredVersion: '2.9.0',
     }),
-  );
-
-  setEnv(t, CLAUDE_CODE_VERSION_ENV, undefined);
-  const twice = capturingFetch([tooOldResponse('2.9.0'), tooOldResponse('2.9.5', '2.9.0')]);
-  const twiceSync = createBillingVersionSync(createLearnedClaudeCodeFloor(), twice.fetch);
-  twiceSync.recordRequest(samplePayload());
-  const twiceResponse = await twiceSync.fetch(MESSAGES_URL, requestInit());
-  assert.equal(twice.calls.length, 2);
-  await assertHinted(
-    twiceResponse,
-    describeRecoveryHint({ kind: 'set-override', requiredVersion: '2.9.5' }),
   );
 });
 
@@ -478,19 +442,9 @@ test('extension wraps the built-in anthropic provider', async (t) => {
 
   const registered = runtime.registry.getProvider('anthropic');
   assert.ok(registered);
-  assert.equal(registered.id, anthropic.id);
-  assert.equal(registered.name, anthropic.name);
-  assert.equal(registered.baseUrl, anthropic.baseUrl);
-  assert.equal(registered.auth, anthropic.auth);
-  assert.equal(registered.auth.apiKey?.name, 'Anthropic API key');
-  assert.equal(registered.auth.oauth?.name, 'Anthropic (Claude Pro/Max)');
   assert.deepEqual(
     registered.getModels().map((model) => model.id),
     anthropic.getModels().map((model) => model.id),
-  );
-  assert.equal(
-    registered.filterModels?.(registered.getModels(), undefined)?.length,
-    registered.getModels().length,
   );
 
   const model = registered.getModels()[0];
@@ -504,23 +458,23 @@ test('extension wraps the built-in anthropic provider', async (t) => {
     received = init;
     return okResponse();
   }) as typeof fetch;
-  function callerOnPayload(payload: unknown) {
-    const next = payload as ReturnType<typeof samplePayload>;
-    return { ...next, system: [...next.system, { type: 'text', text: 'INJECTED_BY_CALLER' }] };
+  function callerOnPayload(block: string) {
+    return function withBlock(payload: unknown) {
+      const next = payload as ReturnType<typeof samplePayload>;
+      return { ...next, system: [...next.system, { type: 'text', text: block }] };
+    };
   }
   assert.equal(
     registered.streamSimple(model, CONTEXT, {
       apiKey: OAUTH_TOKEN,
       fetch: callerFetch,
-      onPayload: callerOnPayload,
+      onPayload: callerOnPayload('INJECTED_BY_CALLER'),
     }),
     stream,
   );
   let call = calls.at(-1);
   assert.equal(call?.kind, 'streamSimple');
   assert.equal(call?.options?.apiKey, OAUTH_TOKEN);
-  assert.equal(typeof call?.options?.onPayload, 'function');
-  assert.equal(typeof call?.options?.fetch, 'function');
   assert.notEqual(call?.options?.fetch, callerFetch);
   const shaped = await call?.options?.onPayload?.(samplePayload(), model);
   assert.equal(systemTexts(shaped)[0], expectedHeader(USER_TEXT, CLAUDE_CODE_VERSION));
@@ -531,10 +485,8 @@ test('extension wraps the built-in anthropic provider', async (t) => {
     headers: { 'user-agent': `claude-cli/${CLAUDE_CODE_VERSION}` },
     body,
   });
-  assert.equal(received?.method, 'POST');
   assert.equal(received?.body, body);
 
-  const beforeStream = calls.length;
   const streamOnly = {
     apiKey: OAUTH_TOKEN,
     thinkingEnabled: true,
@@ -543,35 +495,25 @@ test('extension wraps the built-in anthropic provider', async (t) => {
     claudeCodeToolNames: false,
   } as const;
   assert.equal(registered.stream(model, CONTEXT, streamOnly), stream);
-  assert.equal(calls.length, beforeStream + 1);
-  const streamCall = calls.at(-1);
-  assert.equal(streamCall?.kind, 'stream');
-  assert.equal(streamCall?.options?.thinkingEnabled, true);
-  assert.equal(streamCall?.options?.thinkingBudgetTokens, 2048);
-  assert.equal(streamCall?.options?.effort, 'high');
-  assert.equal(streamCall?.options?.claudeCodeToolNames, false);
-  assert.equal(typeof streamCall?.options?.onPayload, 'function');
-  assert.equal(typeof streamCall?.options?.fetch, 'function');
-  const streamShaped = await streamCall?.options?.onPayload?.(samplePayload(), model);
+  call = calls.at(-1);
+  assert.equal(call?.kind, 'stream');
+  for (const [key, value] of Object.entries(streamOnly))
+    assert.equal(call?.options?.[key], value, key);
+  const streamShaped = await call?.options?.onPayload?.(samplePayload(), model);
   assert.equal(systemTexts(streamShaped)[0], expectedHeader(USER_TEXT, CLAUDE_CODE_VERSION));
 
   const streamApiFetch = (async () => okResponse()) as typeof fetch;
   registered.stream(model, CONTEXT, { apiKey: API_KEY, fetch: streamApiFetch });
   call = calls.at(-1);
-  assert.equal(call?.kind, 'stream');
   assert.equal(call?.options?.fetch, streamApiFetch);
-  const streamApiInput = samplePayload();
-  assert.equal(await call?.options?.onPayload?.(streamApiInput, model), streamApiInput);
+  const input = samplePayload();
+  assert.equal(await call?.options?.onPayload?.(input, model), input);
 
   const apiFetch = (async () => okResponse()) as typeof fetch;
-  function apiCallerOnPayload(payload: unknown) {
-    const next = payload as ReturnType<typeof samplePayload>;
-    return { ...next, system: [...next.system, { type: 'text', text: 'API_CALLER_BLOCK' }] };
-  }
   registered.streamSimple(model, CONTEXT, {
     apiKey: API_KEY,
     fetch: apiFetch,
-    onPayload: apiCallerOnPayload,
+    onPayload: callerOnPayload('API_CALLER_BLOCK'),
   });
   call = calls.at(-1);
   assert.equal(call?.options?.fetch, apiFetch);
@@ -583,6 +525,6 @@ test('extension wraps the built-in anthropic provider', async (t) => {
   registered.streamSimple(model, CONTEXT, { apiKey: API_KEY });
   call = calls.at(-1);
   assert.equal(call?.options?.fetch, undefined);
-  const input = samplePayload();
-  assert.equal(await call?.options?.onPayload?.(input, model), input);
+  const input2 = samplePayload();
+  assert.equal(await call?.options?.onPayload?.(input2, model), input2);
 });

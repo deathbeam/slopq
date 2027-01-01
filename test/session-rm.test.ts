@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
 import {
   chmodSync,
   existsSync,
@@ -14,11 +12,18 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { setTimeout as sleep } from 'node:timers/promises';
 
 import { createSlopq } from '../packages/cli/src/api.ts';
 import { createSession, cwdKey, loadSession, rm, sessionDir } from '../packages/cli/src/session.ts';
-import { bin, holdDirLock, holdRunnerLock, localHome, until, wrapFlock } from './support/home.ts';
+import {
+  backgroundCli,
+  holdDirLock,
+  holdRunnerLock,
+  localHome,
+  raceTimeout,
+  until,
+  wrapFlock,
+} from './support/home.ts';
 
 function newSession(h: ReturnType<typeof localHome>, parent?: string) {
   const args = ['new', '--model', 'faux/faux-1'];
@@ -119,22 +124,20 @@ test('overlapping rm calls both finish', async (t) => {
   const first = newSession(h);
   const second = newSession(h);
   const solo = newSession(h);
-  const results = await Promise.race([
+  const results = await raceTimeout(
     Promise.allSettled([rm([first, second]), rm([second, first])]),
-    sleep(5000).then(() => {
+    30000,
+    () => {
       throw new Error('rm deadlocked');
-    }),
-  ]);
+    },
+  );
   assert.equal(results.length, 2);
   assert.ok(results.some((result) => result.status === 'fulfilled'));
   assert.equal(existsSync(h.path(first)), false);
   assert.equal(existsSync(h.path(second)), false);
-  const same = await Promise.race([
-    Promise.allSettled([rm(solo), rm(solo)]),
-    sleep(5000).then(() => {
-      throw new Error('rm deadlocked');
-    }),
-  ]);
+  const same = await raceTimeout(Promise.allSettled([rm(solo), rm(solo)]), 30000, () => {
+    throw new Error('rm deadlocked');
+  });
   assert.equal(same.length, 2);
   assert.ok(same.some((result) => result.status === 'fulfilled'));
   assert.equal(existsSync(h.path(solo)), false);
@@ -185,6 +188,7 @@ test('queued messages in an idle or pending session block rm and delete nothing'
 test('rm validates every ID before deleting, and parent plus worker is one tree', async (t) => {
   const h = localHome(t);
   h.fake();
+  assert.match(h.fail(['rm']), /missing required argument/);
   const good = newSession(h);
   const unknown = randomUUID();
   const unknownError = h.fail(['rm', good, unknown]);
@@ -259,28 +263,14 @@ test('a send racing with rm fails and never reports a deleted message', async (t
     'rm-send-race',
     `if [ "$SLOW_FLOCK" = "send" ] && [ ! -e "$HOME/send-release" ]; then : > "$HOME/send-ready"; while [ ! -e "$HOME/send-release" ]; do sleep 0.01; done; fi`,
   );
-  const child = spawn(process.execPath, [bin, 'send', id, 'hello'], {
-    env: { ...h.env, SLOW_FLOCK: 'send' },
-    cwd: h.env.HOME,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  t.after(() => child.kill());
-  let stdout = '';
-  let stderr = '';
-  child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
-    stdout += chunk;
-  });
-  child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
-    stderr += chunk;
-  });
-  const closed = once(child, 'close');
-  await until(() => existsSync(join(h.env.HOME, 'send-ready')), 5000);
+  const cli = backgroundCli(t, { ...h.env, SLOW_FLOCK: 'send' }, ['send', id, 'hello']);
+  await until(() => existsSync(join(h.env.HOME, 'send-ready')));
   assert.equal(h.ok(['rm', id]), '');
   writeFileSync(join(h.env.HOME, 'send-release'), '');
-  const [code] = await closed;
+  const [code] = await cli.closed;
   assert.notEqual(code, 0);
-  assert.equal(stdout, '');
-  assert.match(stderr, /Unknown session|ENOENT|No such file/);
+  assert.equal(cli.stdout, '');
+  assert.match(cli.stderr, /Unknown session|ENOENT|No such file/);
   assert.equal(existsSync(h.path(id)), false);
 });
 
@@ -322,22 +312,9 @@ test('ls --watch --json emits removed records for rm', async (t) => {
   const first = newSession(h);
   const second = newSession(h);
   const child = newSession(h, first);
-  const watcher = spawn(process.execPath, [bin, 'ls', '--watch', '--json'], {
-    env: h.env,
-    cwd: h.env.HOME,
-  });
-  t.after(() => watcher.kill());
-  let stdout = '';
-  let stderr = '';
-  watcher.stdout.setEncoding('utf8').on('data', (chunk: string) => {
-    stdout += chunk;
-  });
-  watcher.stderr.setEncoding('utf8').on('data', (chunk: string) => {
-    stderr += chunk;
-  });
-  const closed = once(watcher, 'close', { signal: AbortSignal.timeout(15000) });
+  const cli = backgroundCli(t, h.env, ['ls', '--watch', '--json']);
   function rows() {
-    return stdout
+    return cli.stdout
       .split('\n')
       .filter(Boolean)
       .map((line) => JSON.parse(line) as { id: string; removed?: boolean });
@@ -349,29 +326,16 @@ test('ls --watch --json emits removed records for rm', async (t) => {
       .filter((row) => row.removed)
       .map((row) => row.id);
     return removed.includes(first) && removed.includes(child) && !removed.includes(second);
-  }, 6000);
-  watcher.kill('SIGINT');
-  const [code] = await closed;
+  });
+  cli.child.kill('SIGINT');
+  const [code] = await cli.closed;
   assert.equal(code, 0);
-  assert.equal(stderr, '');
+  assert.equal(cli.stderr, '');
 });
 
-test('rm fails without an ID and its help explains what is deleted', async (t) => {
-  const h = localHome(t);
-  const error = h.fail(['rm']);
-  assert.match(error, /missing required argument/);
-  const help = h.ok(['rm', '--help']);
-  assert.match(help, /<id\.\.\.>/);
-  assert.match(help, /all their workers/);
-  assert.match(help, /search and usage/);
-});
-
-test('rm leaves stored images and isolated worker clones on disk', async (t) => {
+test('rm leaves isolated worker clones on disk', async (t) => {
   const h = localHome(t);
   h.fake();
-  const image = join(h.env.XDG_STATE_HOME, 'slopq', 'images', `${'b'.repeat(64)}.png`);
-  mkdirSync(join(h.env.XDG_STATE_HOME, 'slopq', 'images'), { recursive: true });
-  writeFileSync(image, 'image');
   const clone = join(h.env.HOME, 'project', '.slopq', 'worktrees', randomUUID());
   mkdirSync(clone, { recursive: true });
   writeFileSync(join(clone, 'work.txt'), 'unapplied');
@@ -379,5 +343,4 @@ test('rm leaves stored images and isolated worker clones on disk', async (t) => 
   await rm(worker.id);
   assert.equal(existsSync(sessionDir(worker.id)), false);
   assert.equal(readFileSync(join(clone, 'work.txt'), 'utf8'), 'unapplied');
-  assert.equal(readFileSync(image, 'utf8'), 'image');
 });

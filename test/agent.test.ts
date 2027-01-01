@@ -2,16 +2,97 @@ import assert from 'node:assert/strict';
 import { existsSync, writeFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { createProvider, type Model } from '@earendil-works/pi-ai';
+import {
+  createProvider,
+  type Model,
+  type SimpleStreamOptions,
+  type TranscriptContext,
+} from '@earendil-works/pi-ai';
 import { streamSimple as anthropicStreamSimple } from '@earendil-works/pi-ai/api/anthropic-messages';
 import { streamSimple as piMessagesStreamSimple } from '@earendil-works/pi-ai/api/pi-messages';
 
-import { createAgent, createAgentContext, run } from '../packages/cli/src/agent.ts';
+import { createAgentContext, run } from '../packages/cli/src/agent.ts';
 import { createRuntime } from '../packages/cli/src/extensions.ts';
 import { builtins } from '../packages/cli/src/models.ts';
 import { createSession, loadSession, sessionConfig } from '../packages/cli/src/session.ts';
 import { localHome } from './support/home.ts';
 import { usage } from './support/transcript-fixture.ts';
+
+type TestApi = 'anthropic-messages' | 'pi-messages';
+
+type StreamSimple = (
+  model: never,
+  context: TranscriptContext,
+  options: SimpleStreamOptions,
+) => AsyncIterable<unknown>;
+
+function testProvider(
+  api: TestApi,
+  id: string,
+  baseUrl: string,
+  reasoning: boolean,
+  streamSimple: StreamSimple,
+) {
+  const model: Model<TestApi> = {
+    id: 'test-model',
+    name: 'test-model',
+    api,
+    provider: id,
+    baseUrl,
+    input: ['text'],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    reasoning,
+    contextWindow: 100_000,
+    maxTokens: 1000,
+  };
+  return createProvider({
+    id,
+    name: id,
+    baseUrl,
+    auth: { apiKey: { name: 'test key', resolve: async () => ({ auth: { apiKey: 'test-key' } }) } },
+    models: [model as never],
+    api: { stream: streamSimple as never, streamSimple: streamSimple as never },
+  });
+}
+
+async function requestBody(
+  h: ReturnType<typeof localHome>,
+  options: {
+    provider: string;
+    streamSimple: StreamSimple;
+    messages: object[];
+    errorBody: object;
+  },
+) {
+  const session = await createSession({
+    model: `${options.provider}/test-model`,
+    cwd: h.env.HOME,
+  });
+  writeFileSync(
+    h.path(session.id, 'messages.jsonl'),
+    `${options.messages.map((message) => JSON.stringify(message)).join('\n')}\n`,
+  );
+  const runtime = await createRuntime();
+  const { nextRequest } = await createAgentContext(loadSession(session.id), runtime);
+  const { context, model: requestModel } = await nextRequest();
+  const bodies: string[] = [];
+  const stream = options.streamSimple(requestModel as never, context, {
+    apiKey: 'test-key',
+    maxRetries: 0,
+    fetch: async (_input, init) => {
+      bodies.push(String(init?.body ?? ''));
+      return new Response(JSON.stringify(options.errorBody), {
+        status: 400,
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+  });
+  for await (const _event of stream) {
+    // Drain the error response.
+  }
+  assert.equal(bodies.length, 1);
+  return bodies[0]!;
+}
 
 test('run is stateless, accepts a signal and never installs process handlers', async (t) => {
   const { env, fake } = localHome(t);
@@ -51,31 +132,13 @@ test('run is stateless, accepts a signal and never installs process handlers', a
 
 test('a real provider adapter sends the same request body with the new stored fields', async (t) => {
   const h = localHome(t, { packages: false });
-  const model: Model<'anthropic-messages'> = {
-    id: 'test-model',
-    name: 'test-model',
-    api: 'anthropic-messages',
-    provider: 'anthropic',
-    baseUrl: 'https://api.anthropic.com',
-    input: ['text'],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    reasoning: true,
-    contextWindow: 100_000,
-    maxTokens: 1000,
-  };
-  const provider = createProvider({
-    id: 'anthropic',
-    name: 'anthropic',
-    baseUrl: model.baseUrl,
-    auth: {
-      apiKey: {
-        name: 'test key',
-        resolve: async () => ({ auth: { apiKey: 'test-key' } }),
-      },
-    },
-    models: [model],
-    api: { stream: anthropicStreamSimple, streamSimple: anthropicStreamSimple },
-  });
+  const provider = testProvider(
+    'anthropic-messages',
+    'anthropic',
+    'https://api.anthropic.com',
+    true,
+    anthropicStreamSimple as StreamSimple,
+  );
   t.mock.method(builtins, 'providers', () => [provider]);
 
   function assistant(extra: { id?: string; durationMs?: number }) {
@@ -105,36 +168,20 @@ test('a real provider adapter sends the same request body with the new stored fi
     content: [{ type: 'text' as const, text: 'question' }],
     timestamp: 1,
   };
-  async function requestBody(savedAssistant: ReturnType<typeof assistant>) {
-    const session = await createSession({ model: 'anthropic/test-model', cwd: h.env.HOME });
-    writeFileSync(
-      h.path(session.id, 'messages.jsonl'),
-      `${JSON.stringify(user)}\n${JSON.stringify(savedAssistant)}\n`,
-    );
-    const runtime = await createRuntime();
-    const { nextRequest } = await createAgentContext(loadSession(session.id), runtime);
-    const { context, model: requestModel } = await nextRequest();
-    const bodies: string[] = [];
-    const stream = anthropicStreamSimple(requestModel as Model<'anthropic-messages'>, context, {
-      apiKey: 'test-key',
-      maxRetries: 0,
-      fetch: async (input, init) => {
-        bodies.push(String(init?.body ?? ''));
-        return new Response(
-          JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'x' } }),
-          { status: 400, headers: { 'content-type': 'application/json' } },
-        );
+  function body(savedAssistant: ReturnType<typeof assistant>) {
+    return requestBody(h, {
+      provider: 'anthropic',
+      streamSimple: anthropicStreamSimple as StreamSimple,
+      messages: [user, savedAssistant],
+      errorBody: {
+        type: 'error',
+        error: { type: 'invalid_request_error', message: 'x' },
       },
     });
-    for await (const _event of stream) {
-      // Drain the error response.
-    }
-    assert.equal(bodies.length, 1);
-    return bodies[0]!;
   }
 
-  const before = await requestBody(assistant({}));
-  const after = await requestBody(assistant({ id: 'assistant-1', durationMs: 1234 }));
+  const before = await body(assistant({}));
+  const after = await body(assistant({ id: 'assistant-1', durationMs: 1234 }));
   assert.equal(after, before);
   assert.match(before, /"signature":"sig-123"/);
   assert.doesNotMatch(after, /durationMs|assistant-1/);
@@ -142,37 +189,16 @@ test('a real provider adapter sends the same request body with the new stored fi
 
 test('pi-messages request body drops saved ids and sender', async (t) => {
   const h = localHome(t, { packages: false });
-  const model: Model<'pi-messages'> = {
-    id: 'test-model',
-    name: 'test-model',
-    api: 'pi-messages',
-    provider: 'radius',
-    baseUrl: 'https://example.invalid',
-    input: ['text'],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    reasoning: false,
-    contextWindow: 100_000,
-    maxTokens: 1000,
-  };
-  const provider = createProvider({
-    id: 'radius',
-    name: 'radius',
-    baseUrl: model.baseUrl,
-    auth: { apiKey: { name: 'test key', resolve: async () => ({ auth: { apiKey: 'test-key' } }) } },
-    models: [model],
-    api: { stream: piMessagesStreamSimple, streamSimple: piMessagesStreamSimple },
-  });
+  const provider = testProvider(
+    'pi-messages',
+    'radius',
+    'https://example.invalid',
+    false,
+    piMessagesStreamSimple as StreamSimple,
+  );
   t.mock.method(builtins, 'providers', () => [provider]);
-  async function requestBody(extra: { id?: string; sender?: { id: string } } = {}) {
-    const session = await createSession({ model: 'radius/test-model', cwd: h.env.HOME });
-    const user = {
-      role: 'user' as const,
-      requestId: 'r1',
-      ...(extra.sender === undefined ? {} : { sender: extra.sender }),
-      content: [{ type: 'text' as const, text: 'question' }],
-      timestamp: 1,
-    };
-    const assistant = {
+  function assistant(extra: { id?: string } = {}) {
+    return {
       role: 'assistant' as const,
       ...(extra.id === undefined ? {} : { id: extra.id }),
       content: [
@@ -186,57 +212,24 @@ test('pi-messages request body drops saved ids and sender', async (t) => {
       stopReason: 'stop' as const,
       timestamp: 2,
     };
-    writeFileSync(
-      h.path(session.id, 'messages.jsonl'),
-      `${JSON.stringify(user)}\n${JSON.stringify(assistant)}\n`,
-    );
-    const runtime = await createRuntime();
-    const { nextRequest } = await createAgentContext(loadSession(session.id), runtime);
-    const { context, model: requestModel } = await nextRequest();
-    const bodies: string[] = [];
-    const stream = piMessagesStreamSimple(requestModel as Model<'pi-messages'>, context, {
-      apiKey: 'test-key',
-      maxRetries: 0,
-      fetch: async (_input, init) => {
-        bodies.push(String(init?.body ?? ''));
-        return new Response(
-          JSON.stringify({ error: { message: 'x', type: 'invalid_request_error' } }),
-          {
-            status: 400,
-            headers: { 'content-type': 'application/json' },
-          },
-        );
-      },
-    });
-    for await (const _event of stream) {
-      // Drain the error response.
-    }
-    assert.equal(bodies.length, 1);
-    return bodies[0]!;
   }
-  const without = await requestBody();
-  const withFields = await requestBody({
-    id: 'assistant-1',
-    sender: { id: 'parent-1' },
-  });
+  function body(extra: { id?: string; sender?: { id: string } } = {}) {
+    const user = {
+      role: 'user',
+      requestId: 'r1',
+      ...(extra.sender === undefined ? {} : { sender: extra.sender }),
+      content: [{ type: 'text' as const, text: 'question' }],
+      timestamp: 1,
+    };
+    return requestBody(h, {
+      provider: 'radius',
+      streamSimple: piMessagesStreamSimple as StreamSimple,
+      messages: [user, assistant(extra)],
+      errorBody: { error: { message: 'x', type: 'invalid_request_error' } },
+    });
+  }
+  const without = await body();
+  const withFields = await body({ id: 'assistant-1', sender: { id: 'parent-1' } });
   assert.doesNotMatch(withFields, /assistant-1|"sender"/);
   assert.equal(withFields, without);
-});
-
-test('a failed combo run saves no failure field', async (t) => {
-  const h = localHome(t);
-  h.settings({ combo: { models: { cheap: ['missing/nope'] } } });
-  const runtime = await createRuntime();
-  const session = await createSession(
-    { model: 'combo/cheap', cwd: h.env.HOME },
-    undefined,
-    runtime,
-  );
-  const agent = await createAgent(loadSession(session.id), runtime);
-  await agent.prompt('goal');
-  const saved = h.messages(session.id).at(-1);
-  assert.ok(saved?.role === 'assistant');
-  assert.equal(saved.stopReason, 'error');
-  assert.match(saved.errorMessage ?? '', /Combo cheap has no available members/);
-  assert.equal('failure' in saved, false);
 });

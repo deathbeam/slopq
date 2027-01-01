@@ -235,7 +235,7 @@ test('fork rejects busy, killed and torn sources without changing them', async (
   assert.equal(readFileSync(status, 'utf8'), unchanged.status);
 });
 
-test('a session cancelled during a tool call can be forked and its fork gets an answer', async (t) => {
+test('cancelled and failed sessions can be forked to idle sessions that get an answer', async (t) => {
   const s = runnerSession(t);
   withEnv(t, s.env);
   s.hold('tool');
@@ -255,37 +255,11 @@ test('a session cancelled during a tool call can be forked and its fork gets an 
   s.ok(['send', fork, 'after cancel']);
   assert.equal(await s.start('wait', fork), '');
   assert.equal(await s.start('result', fork), 'after cancel');
-});
 
-test('a failed model call can be forked and its fork gets an answer', async (t) => {
-  const s = runnerSession(t);
-  withEnv(t, s.env);
-  s.fake([fauxAssistantMessage('partial', { stopReason: 'error', errorMessage: 'model failed' })]);
-  s.send('fail');
-  await s.idle();
-  assert.deepEqual(s.status(), { state: 'idle' });
-
-  const fork = s.ok(['fork', s.id]).trim();
-  assert.notEqual(fork, s.id);
-  assert.deepEqual(s.json(fork, 'status'), { state: 'idle' });
-  await checkForkShows(t, s.env, s.ok, fork, 'fail');
-
-  s.fake([fauxAssistantMessage('recovered')]);
-  s.ok(['send', fork, 'try again']);
-  assert.equal(await s.start('wait', fork), '');
-  assert.equal(await s.start('result', fork), 'recovered');
-});
-
-test('a source in status error forks to an idle session', async (t) => {
-  const s = runnerSession(t);
-  withEnv(t, s.env);
-  s.send('first');
-  await s.idle();
+  // A source status of error still forks to an idle session.
   writeFileSync(s.path('status.json'), JSON.stringify({ state: 'error', message: 'failed' }));
-
-  const fork = s.ok(['fork', s.id]).trim();
-  assert.deepEqual(s.json(fork, 'status'), { state: 'idle' });
-  await checkForkShows(t, s.env, s.ok, fork, 'first');
+  const fromError = s.ok(['fork', s.id]).trim();
+  assert.deepEqual(s.json(fromError, 'status'), { state: 'idle' });
 });
 
 test('fork CLI prints only the new session id', async (t) => {

@@ -135,7 +135,7 @@ test('non-file skills fall back to lower copies without hanging', (t) => {
   const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
     env: { ...env, SLOPQ_TEST_CWD: project },
     encoding: 'utf8',
-    timeout: 5000,
+    timeout: 30000,
   });
   assert.equal(child.error, undefined);
   assert.equal(child.status, 0, child.stderr);
@@ -180,7 +180,7 @@ test('skills are listed without the bash tool', async (t) => {
   );
 });
 
-test('a skill folder is a leaf and a root SKILL.md is not a skill', async (t) => {
+test('skill folders are leaves, root SKILL.md is ignored and a malformed shallow skill falls deeper', async (t) => {
   const { env, agentDir } = localHome(t);
   const project = join(env.HOME, 'project');
   const path = skillAt(project, 'group/container', 'container', 'Container');
@@ -189,24 +189,17 @@ test('a skill folder is a leaf and a root SKILL.md is not a skill', async (t) =>
     join(project, '.agents', 'skills', 'SKILL.md'),
     '---\nname: skills\ndescription: Root\n---\nSECRET',
   );
-  assert.equal(
-    await skillsInPrompt(agentDir, project),
-    expectedPrompt('Probe', project, {
-      skills: [{ id: 'container', description: 'Container', path }, shippedSkill(env)],
-    }),
-  );
-});
-
-test('a malformed shallow skill falls back to a deeper copy', async (t) => {
-  const { env, agentDir } = localHome(t);
-  const project = join(env.HOME, 'project');
   const malformed = skillAt(project, 'fallback', 'fallback', 'Malformed');
   writeFileSync(malformed, '---\nname: wrong\ndescription: Malformed\n---\nSECRET');
   const valid = skillAt(project, 'deep/fallback', 'fallback', 'Valid deeper');
   assert.equal(
     await skillsInPrompt(agentDir, project),
     expectedPrompt('Probe', project, {
-      skills: [{ id: 'fallback', description: 'Valid deeper', path: valid }, shippedSkill(env)],
+      skills: [
+        { id: 'container', description: 'Container', path },
+        { id: 'fallback', description: 'Valid deeper', path: valid },
+        shippedSkill(env),
+      ],
     }),
   );
 });

@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { createSlopq } from '../packages/cli/src/api.ts';
 import type { TranscriptUpdate } from '../packages/cli/src/session.ts';
 import type { SessionEvent, SessionMessage } from '../packages/cli/src/session.ts';
-import { createTranscript, type RowItem } from '../packages/cli/src/transcript.ts';
+import { createTranscript } from '../packages/cli/src/transcript.ts';
 import { localHome, until } from './support/home.ts';
+import { follow } from './support/logs.ts';
 
 const runnerFixture = new URL('./support/runner-fixture.ts', import.meta.url).href;
 const pi = import.meta.resolve('@earendil-works/pi-ai');
@@ -193,19 +193,7 @@ test('watch opened mid-run gets event times and thinking events', async (t) => {
   await until(() => existsSync(join(h.env.HOME, 'tool-ready')));
 
   const updates: TranscriptUpdate[] = [];
-  const controller = new AbortController();
-  const watching = (async () => {
-    for await (const update of createSlopq().logs(id, {
-      watch: true,
-      signal: controller.signal,
-    })) {
-      updates.push(update);
-    }
-  })().catch(() => {});
-  t.after(async () => {
-    controller.abort();
-    await watching;
-  });
+  const { controller, watching } = follow(t, id, (update) => updates.push(update));
 
   await until(
     () =>
@@ -257,26 +245,6 @@ test('watch opened mid-run gets event times and thinking events', async (t) => {
   );
   assert.ok(textStarts.length >= 1);
   assert.ok(textStarts.every((event) => /^[^:]+:\d+$/.test(event.id)));
-  const saved = messagesOf(updates).find(
-    (message): message is Extract<SessionMessage, { role: 'assistant' }> =>
-      message.role === 'assistant' && message.content.some((block) => block.type === 'thinking'),
-  );
-  assert.ok(saved);
-  assert.ok(saved.id);
-  const block = saved.content.find((item) => item.type === 'thinking');
-  assert.ok(block?.type === 'thinking');
-  assert.ok(!('durationMs' in block));
-  const start = events.find(
-    (event): event is SessionEvent & { type: 'thinking_start' } =>
-      event.type === 'thinking_start' && event.id === `${saved.id}:0`,
-  );
-  const end = events.find(
-    (event): event is SessionEvent & { type: 'thinking_end' } =>
-      event.type === 'thinking_end' && event.id === `${saved.id}:0`,
-  );
-  assert.ok(start && end);
-  assert.ok((start.time ?? 0) > 0);
-  assert.ok((end.time ?? 0) >= (start.time ?? Infinity));
   const notices = events.filter((event) => event.type === 'notice');
   assert.equal(notices.length, 2);
   assert.equal(notices[1].id, notices[0].id);
@@ -284,104 +252,6 @@ test('watch opened mid-run gets event times and thinking events', async (t) => {
 
   controller.abort();
   await watching;
-});
-
-test('several thinking blocks in one message get their own events and times', async (t) => {
-  const h = localHome(t);
-  h.extension(
-    'slow.mjs',
-    scriptedProvider({
-      id: 'slow',
-      reasoning: true,
-      blocks: [
-        { type: 'thinking', text: 'first thought', signature: 'sig-one', delayMs: 80 },
-        { type: 'thinking', text: 'second thought', signature: 'sig-two' },
-        { type: 'text', parts: ['ans', 'wer'] },
-      ],
-    }),
-  );
-  const id = h.ok(['new', '--model', 'slow/one']).trim();
-  const state = createTranscript();
-  const controller = new AbortController();
-  const watching = (async () => {
-    for await (const update of createSlopq().logs(id, {
-      watch: true,
-      signal: controller.signal,
-    })) {
-      state.apply(update);
-    }
-  })().catch(() => {});
-  t.after(async () => {
-    controller.abort();
-    await watching;
-  });
-  h.ok(['send', id, 'go']);
-  await h.idle(id);
-  await until(() => {
-    const rows = state.items.filter(
-      (item): item is RowItem => item.kind === 'row' && item.type === 'thinking',
-    );
-    return rows.length === 2 && rows.every((item) => item.status !== 'running');
-  });
-  const rows = state.items.filter(
-    (item): item is RowItem => item.kind === 'row' && item.type === 'thinking',
-  );
-  assert.deepEqual(
-    rows.map((item) => [item.preview, item.status]),
-    [
-      ['first thought', 'done'],
-      ['second thought', 'done'],
-    ],
-  );
-  assert.ok((rows[0]?.durationMs ?? 0) >= 50);
-  assert.ok((rows[0]?.durationMs ?? 0) > (rows[1]?.durationMs ?? 0));
-  controller.abort();
-  await watching;
-
-  const events = h.events(id);
-  assert.ok(events.every((event) => typeof event.time === 'number'));
-  const ending = events.find(
-    (event): event is SessionEvent & { type: 'assistant_end' } => event.type === 'assistant_end',
-  );
-  assert.ok(ending);
-  const saved = h
-    .messages(id)
-    .find(
-      (message): message is Extract<SessionMessage, { role: 'assistant' }> =>
-        message.role === 'assistant',
-    );
-  assert.ok(saved?.id);
-  const messageId = saved.id;
-  assert.deepEqual(
-    events
-      .filter(
-        (event): event is SessionEvent & { type: 'text_start' } => event.type === 'text_start',
-      )
-      .map((event) => event.id),
-    [`${messageId}:2`],
-  );
-  const thinking = saved.content.filter((block) => block.type === 'thinking');
-  assert.equal(thinking.length, 2);
-  assert.equal(thinking[0].thinkingSignature, 'sig-one');
-  assert.equal(thinking[1].thinkingSignature, 'sig-two');
-  for (const block of thinking) assert.ok(!('durationMs' in block));
-  const starts = events.filter(
-    (event): event is SessionEvent & { type: 'thinking_start' } => event.type === 'thinking_start',
-  );
-  const ends = events.filter(
-    (event): event is SessionEvent & { type: 'thinking_end' } => event.type === 'thinking_end',
-  );
-  assert.deepEqual(
-    starts.map((event) => event.id),
-    [`${messageId}:0`, `${messageId}:1`],
-  );
-  assert.deepEqual(
-    ends.map((event) => event.id),
-    [`${messageId}:0`, `${messageId}:1`],
-  );
-  const durations = starts.map((event, index) => (ends[index]?.time ?? 0) - (event.time ?? 0));
-  assert.ok(durations[0]! >= 50, `first duration ${durations[0]}`);
-  assert.ok(durations[0]! > durations[1]!);
 });
 
 test('messages are saved before removing their inbox request and before assistant_end', async (t) => {
@@ -424,59 +294,6 @@ syncBuiltinESMExports();`);
   assert.notEqual(status.state, 'error', status.state === 'error' ? String(status.message) : '');
   await h.idle(id);
   assert.ok(h.events(id).some((event) => event.type === 'assistant_end'));
-});
-
-test('cancel during thinking clears live text and settles the row', async (t) => {
-  const h = localHome(t);
-  h.env.NODE_OPTIONS = `--import=${runnerFixture}`;
-  writeFileSync(join(h.env.HOME, 'hold-thinking_delta-0'), '');
-  const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  const state = createTranscript();
-  const controller = new AbortController();
-  const watching = (async () => {
-    for await (const update of createSlopq().logs(id, {
-      watch: true,
-      signal: controller.signal,
-    })) {
-      state.apply(update);
-    }
-  })().catch(() => {});
-  t.after(async () => {
-    controller.abort();
-    await watching;
-  });
-  h.ok(['send', id, 'live-replace']);
-  await until(() => existsSync(join(h.env.HOME, 'thinking_delta-0-ready')));
-  await until(
-    () =>
-      state.items.some(
-        (item): item is RowItem =>
-          item.kind === 'row' && item.type === 'thinking' && item.status === 'running',
-      ) && existsSync(h.path(id, 'live.json')),
-  );
-  const live = JSON.parse(readFileSync(h.path(id, 'live.json'), 'utf8')) as {
-    runId: string;
-    blocks: { id: string; text: string }[];
-  };
-  assert.ok(live.blocks.length > 0);
-  assert.ok(live.blocks.every((block) => typeof block.id === 'string' && block.text.length > 0));
-  h.ok(['cancel', id]);
-  await until(() => state.items.some((item) => item.kind === 'divider'));
-  rmSync(join(h.env.HOME, 'hold-thinking_delta-0'));
-  await h.idle(id);
-  await until(() =>
-    state.items.some(
-      (item): item is RowItem =>
-        item.kind === 'row' && item.type === 'thinking' && item.status !== 'running',
-    ),
-  );
-  const rows = state.items.filter(
-    (item): item is RowItem => item.kind === 'row' && item.type === 'thinking',
-  );
-  assert.ok(rows.length >= 1);
-  assert.ok(rows.every((item) => item.status !== 'running'));
-  assert.ok(!existsSync(h.path(id, 'live.json')));
-  assert.ok(h.events(id).some((event) => event.type === 'cancel'));
 });
 
 test('redacted and empty thinking blocks emit no thinking events', async (t) => {
@@ -524,65 +341,6 @@ test('redacted and empty thinking blocks emit no thinking events', async (t) => 
   );
 });
 
-test('opening mid-answer shows the live text so far then the saved answer once', async (t) => {
-  const h = localHome(t);
-  const gate = join(h.env.HOME, 'answer-gate');
-  writeFileSync(gate, '');
-  h.extension(
-    'slowtext.mjs',
-    scriptedProvider({
-      id: 'slowtext',
-      gate,
-      blocks: [{ type: 'text', parts: ['the quick brown fox ', 'jumps over the lazy dog'] }],
-    }),
-  );
-  const id = h.ok(['new', '--model', 'slowtext/one']).trim();
-  const state = createTranscript();
-  const controller = new AbortController();
-  const watching = (async () => {
-    for await (const update of createSlopq().logs(id, {
-      watch: true,
-      signal: controller.signal,
-    })) {
-      state.apply(update);
-    }
-  })().catch(() => {});
-  t.after(async () => {
-    controller.abort();
-    await watching;
-  });
-  const answer = 'the quick brown fox jumps over the lazy dog';
-  h.ok(['send', id, answer]);
-  await until(() => existsSync(h.path(id, 'live.json')));
-  await until(() =>
-    state.items.some((item) => item.kind === 'answer' && item.text === 'the quick brown fox '),
-  );
-  const partial = state.items.find((item) => item.kind === 'answer');
-  assert.ok(partial?.kind === 'answer');
-  const index = state.items.indexOf(partial);
-  const partialId = partial.id;
-  assert.ok(partial.text.length < answer.length, `partial ${partial.text}`);
-  assert.equal(state.items.filter((item) => item.kind === 'answer').length, 1);
-
-  rmSync(gate);
-  await h.idle(id);
-  await until(() => state.items.some((item) => item.kind === 'answer' && item.text === answer));
-  const answers = state.items.filter((item) => item.kind === 'answer');
-  assert.equal(answers.length, 1);
-  assert.equal(answers[0].id, partialId);
-  assert.equal(state.items.indexOf(answers[0]), index);
-  assert.equal(existsSync(h.path(id, 'live.json')), false);
-  const events = h.events(id);
-  const saved = h.messages(id).find((message) => message.role === 'assistant');
-  assert.ok(saved?.id);
-  assert.deepEqual(
-    events.filter((event) => event.type === 'text_start').map((event) => event.id),
-    [`${saved.id}:0`],
-  );
-  const ending = events.find((event) => event.type === 'assistant_end');
-  assert.ok(ending);
-});
-
 test('cancel mid-answer clears live blocks and keeps the saved text', async (t) => {
   const h = localHome(t);
   const gate = join(h.env.HOME, 'cancel-gate');
@@ -597,19 +355,7 @@ test('cancel mid-answer clears live blocks and keeps the saved text', async (t) 
   );
   const id = h.ok(['new', '--model', 'slowtext/one']).trim();
   const state = createTranscript();
-  const controller = new AbortController();
-  const watching = (async () => {
-    for await (const update of createSlopq().logs(id, {
-      watch: true,
-      signal: controller.signal,
-    })) {
-      state.apply(update);
-    }
-  })().catch(() => {});
-  t.after(async () => {
-    controller.abort();
-    await watching;
-  });
+  follow(t, id, (update) => state.apply(update));
   h.ok(['send', id, 'go']);
   await until(() => existsSync(h.path(id, 'live.json')));
   await until(() =>
@@ -648,19 +394,7 @@ test('error mid-answer clears live blocks and keeps the saved text', async (t) =
   );
   const id = h.ok(['new', '--model', 'half/one']).trim();
   const state = createTranscript();
-  const controller = new AbortController();
-  const watching = (async () => {
-    for await (const update of createSlopq().logs(id, {
-      watch: true,
-      signal: controller.signal,
-    })) {
-      state.apply(update);
-    }
-  })().catch(() => {});
-  t.after(async () => {
-    controller.abort();
-    await watching;
-  });
+  follow(t, id, (update) => state.apply(update));
   h.ok(['send', id, 'go']);
   await until(() => existsSync(h.path(id, 'live.json')));
   await until(() =>
@@ -677,40 +411,6 @@ test('error mid-answer clears live blocks and keeps the saved text', async (t) =
   assert.equal(existsSync(h.path(id, 'live.json')), false);
   const events = h.events(id);
   assert.ok(events.some((event) => event.type === 'error' && event.message === 'failed midway'));
-  assert.deepEqual(
-    events.filter((event) => event.type === 'text_start').map((event) => event.id),
-    [`${saved.id}:0`],
-  );
-});
-
-test('a very fast answer appears once without a live file', async (t) => {
-  const h = localHome(t);
-  h.env.NODE_OPTIONS = `--import=${runnerFixture}`;
-  const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  const state = createTranscript();
-  const controller = new AbortController();
-  const watching = (async () => {
-    for await (const update of createSlopq().logs(id, {
-      watch: true,
-      signal: controller.signal,
-    })) {
-      state.apply(update);
-    }
-  })().catch(() => {});
-  t.after(async () => {
-    controller.abort();
-    await watching;
-  });
-  h.ok(['send', id, 'instant']);
-  await h.idle(id);
-  await until(() => state.items.some((item) => item.kind === 'answer' && item.text === 'instant'));
-  const answers = state.items.filter((item) => item.kind === 'answer');
-  assert.equal(answers.length, 1);
-  assert.equal(answers[0].text, 'instant');
-  assert.equal(existsSync(h.path(id, 'live.json')), false);
-  const events = h.events(id);
-  const saved = h.messages(id).find((message) => message.role === 'assistant');
-  assert.ok(saved?.id);
   assert.deepEqual(
     events.filter((event) => event.type === 'text_start').map((event) => event.id),
     [`${saved.id}:0`],

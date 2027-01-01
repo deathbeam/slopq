@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import type { TestContext } from 'node:test';
 import { promisify } from 'node:util';
 
+import { listSessions } from '../../packages/cli/src/runner.ts';
 import type { SessionStatus } from '../../packages/cli/src/session.ts';
 import { bin, home, until } from './home.ts';
 
@@ -46,6 +47,10 @@ export function session(t: TestContext, agent = 'default') {
     release: (name: string) => rmSync(file(name)),
     wait: (name: string) => until(() => existsSync(file(name))),
   };
+}
+
+export async function stateOf(id: string) {
+  return (await listSessions()).find((row) => row.id === id)?.state;
 }
 
 export function running(status: SessionStatus) {

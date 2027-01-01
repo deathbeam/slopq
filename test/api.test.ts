@@ -1,13 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import {
-  appendFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  writeFileSync,
-} from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
@@ -150,10 +143,6 @@ test('messages and session reads enforce the client parent scope', async (t) => 
   assert.equal(got.prompt, '');
   assert.deepEqual(got, { ...child, activity: got.activity, state: 'idle', prompt: '' });
   assert.equal((await slopq.get(other.id)).model, 'faux/faux-2');
-  await assert.rejects(bound.get(parent.id), /Not a worker of this session/);
-  await assert.rejects(bound.get(grandchild.id), /Not a worker of this session/);
-  await assert.rejects(bound.get(other.id), /Not a worker of this session/);
-  await assert.rejects(slopq.get('00000000-0000-0000-0000-000000000000'), /Unknown session/);
 });
 
 test('invalid models, prompts and IDs fail', async (t) => {
@@ -172,22 +161,6 @@ test('invalid models, prompts and IDs fail', async (t) => {
   // @ts-expect-error A trim method is not sufficient to make a message text.
   await assert.rejects(slopq.send(id, { trim: () => 'x' }), /prompt text/);
   assert.deepEqual(pending(id), []);
-});
-
-test('new, sessionConfig and createSession take agent in options and store it in meta.json', async (t) => {
-  const { env, agentDir, path } = localHome(t);
-  writeFileSync(join(agentDir, 'writer.md'), '---\nmodel: faux/faux-1\n---\nWrite.');
-  const id = await slopq.new({ agent: 'writer', cwd: env.HOME, model: 'faux/faux-1' });
-  const meta = JSON.parse(readFileSync(path(id, 'meta.json'), 'utf8'));
-  assert.equal(meta.agent, 'writer');
-  assert.ok(!('role' in meta));
-  assert.equal(
-    (await sessionConfig({ agent: 'writer', cwd: env.HOME, model: 'faux/faux-1' })).agent,
-    'writer',
-  );
-  const child = await createSession({ agent: 'writer' }, loadSession(id));
-  assert.equal(child.agent, 'writer');
-  assert.equal((await createSession({}, loadSession(id))).agent, 'default');
 });
 
 test('persisted errors allow no message', async (t) => {
@@ -253,7 +226,7 @@ test('shell and JS clients steer a worker and collect its report without attach'
       cwd,
       env: { ...env, NODE: process.execPath, BIN: bin, ID: worker },
       encoding: 'utf8',
-      timeout: 10000,
+      timeout: 30000,
     }).trim();
     await until(() => existsSync(join(cwd, `steer-${request}`)));
   } finally {

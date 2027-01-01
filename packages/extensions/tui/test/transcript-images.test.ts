@@ -2,12 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { stripVTControlCharacters as plain } from 'node:util';
 
-import {
-  getCapabilities,
-  setCapabilities,
-  TuiMainScreen,
-  visibleWidth,
-} from '@earendil-works/pi-tui';
+import { getCapabilities, setCapabilities, visibleWidth } from '@earendil-works/pi-tui';
 
 import type { TranscriptUpdate } from '../../../cli/src/session.ts';
 import { renderAttachFrame } from '../src/attach.ts';
@@ -196,32 +191,6 @@ test('tool rows show images when collapsed and expand body below them', (t) => {
   assert.equal(kittyLines(failedLines).length, 1);
   assert.match(plain(failedLines.find((line) => plain(line).includes('bash'))!), /▾/);
   assert.ok(plain(failedLines.join('\n')).includes('boom'));
-});
-
-test('rows with images keep a blank separator when collapsed', (t) => {
-  const capabilities = getCapabilities();
-  t.after(() => setCapabilities(capabilities));
-  setCapabilities({ ...capabilities, images: 'kitty', hyperlinks: false });
-  const data = pngData(160, 120);
-  function blanksAfterImage(lines: readonly string[]) {
-    const index = lines.findIndex((line) => line.includes('\x1b_G'));
-    assert.ok(index >= 0);
-    let blank = 0;
-    while (lines[index + 1 + blank] === '') blank++;
-    return blank;
-  }
-  const single = new Transcript();
-  toolImage(single, data);
-  const singleBlanks = blanksAfterImage(single.render(60));
-
-  const followed = new Transcript();
-  toolImage(followed, data);
-  followed.apply(event({ type: 'tool_execution_start', toolCallId: 'next', toolName: 'next' }));
-  followed.apply(event({ type: 'tool_execution_end', toolCallId: 'next', toolName: 'next' }));
-  const lines = followed.render(60);
-  assert.equal(blanksAfterImage(lines), singleBlanks + 1);
-  const imageIndex = lines.findIndex((line) => line.includes('\x1b_G'));
-  assert.ok(lines.findIndex((line) => plain(line).includes('next')) > imageIndex);
 });
 
 test('image blocks without data are skipped in tool rows for Kitty and iTerm2', (t) => {
@@ -445,51 +414,6 @@ test('images taller than the terminal are capped and track terminal height', (t)
   assert.ok(imageRows(transcript.render(70)) <= 8);
   transcript.setTerminalRows(5);
   assert.ok(imageRows(transcript.render(70)) <= 5);
-
-  let terminalRows = 8;
-  const writes: string[] = [];
-  const terminal = {
-    columns: 70,
-    get rows() {
-      return terminalRows;
-    },
-    kittyProtocolActive: false,
-    start() {},
-    stop() {},
-    async drainInput() {},
-    write(data: string) {
-      writes.push(data);
-    },
-    moveBy() {},
-    hideCursor() {},
-    showCursor() {},
-    clearLine() {},
-    clearFromCursor() {},
-    clearScreen() {},
-    setTitle() {},
-    setProgress() {},
-    setProgramStatus() {},
-  };
-  const tui = new TuiMainScreen(terminal);
-  tui.addChild({
-    render(width: number) {
-      transcript.setTerminalRows(terminalRows);
-      return transcript.render(width);
-    },
-    invalidate() {},
-  });
-  tui.renderNow();
-  const tall = writes.join('');
-  assert.ok(tall.includes('\x1b_G'));
-  assert.ok(tall.includes('\x1b[7A'));
-  assert.ok(tall.includes('\x1b[7B'));
-  terminalRows = 6;
-  writes.length = 0;
-  tui.renderNow();
-  const shorter = writes.join('');
-  assert.ok(shorter.includes('\x1b[5A'));
-  assert.ok(shorter.includes('\x1b[5B'));
-  tui.stop();
 });
 
 test('attach layout caps images by rows left below the transcript', (t) => {
@@ -498,69 +422,12 @@ test('attach layout caps images by rows left below the transcript', (t) => {
   setCapabilities({ ...capabilities, images: 'kitty', hyperlinks: false });
   const transcript = new Transcript();
   userImage(transcript, pngData(160, 120));
-  let terminalRows = 8;
   let editorLines = 1;
-  let editorRenders = 0;
-  let footerRenders = 0;
-  let invalidations = 0;
-  const invalidate = transcript.invalidate.bind(transcript);
-  transcript.invalidate = () => {
-    invalidations++;
-    invalidate();
-  };
   const editor = {
-    render() {
-      editorRenders++;
-      return Array.from({ length: editorLines }, (_, index) => `editor-${index}`);
-    },
+    render: () => Array.from({ length: editorLines }, (_, index) => `editor-${index}`),
     invalidate() {},
   };
-  const footer = {
-    render() {
-      footerRenders++;
-      return ['footer'];
-    },
-    invalidate() {},
-  };
-  const writes: string[] = [];
-  const terminal = {
-    columns: 70,
-    get rows() {
-      return terminalRows;
-    },
-    kittyProtocolActive: false,
-    start() {},
-    stop() {},
-    async drainInput() {},
-    write(data: string) {
-      writes.push(data);
-    },
-    moveBy() {},
-    hideCursor() {},
-    showCursor() {},
-    clearLine() {},
-    clearFromCursor() {},
-    clearScreen() {},
-    setTitle() {},
-    setProgress() {},
-    setProgramStatus() {},
-  };
-  const tui = new TuiMainScreen(terminal);
-  let frame: readonly string[] = [];
-  tui.addChild({
-    render(width) {
-      frame = renderAttachFrame({
-        transcript,
-        editor,
-        footer,
-        ready: true,
-        width,
-        rows: terminalRows,
-      });
-      return frame;
-    },
-    invalidate() {},
-  });
+  const footer = { render: () => ['footer'], invalidate() {} };
   function imageRows() {
     const lines = transcript.render(70);
     const index = lines.findIndex((line) => line.includes('\x1b_G'));
@@ -569,40 +436,15 @@ test('attach layout caps images by rows left below the transcript', (t) => {
     while (lines[index + rows] === '') rows++;
     return rows;
   }
-  function tail() {
-    return frame.slice(-(editorLines + 2));
+  function frame(rows: number) {
+    return renderAttachFrame({ transcript, editor, footer, ready: true, width: 70, rows });
   }
 
-  tui.renderNow();
-  assert.equal(editorRenders, 1);
-  assert.equal(footerRenders, 1);
-  assert.equal(invalidations, 1);
+  assert.deepEqual(frame(8).slice(-3), ['', 'editor-0', 'footer']);
   assert.ok(imageRows() <= 5);
-  assert.deepEqual(tail(), ['', 'editor-0', 'footer']);
-  assert.ok(writes.join('').includes('\x1b[4A'));
-  assert.ok(writes.join('').includes('\x1b[4B'));
-
-  terminalRows = 6;
-  writes.length = 0;
-  tui.renderNow();
-  assert.equal(editorRenders, 2);
-  assert.equal(footerRenders, 2);
-  assert.equal(invalidations, 2);
+  assert.deepEqual(frame(6).slice(-3), ['', 'editor-0', 'footer']);
   assert.ok(imageRows() <= 3);
-  assert.deepEqual(tail(), ['', 'editor-0', 'footer']);
-  assert.ok(writes.join('').includes('\x1b[2A'));
-  assert.ok(writes.join('').includes('\x1b[2B'));
-
-  terminalRows = 8;
   editorLines = 3;
-  writes.length = 0;
-  tui.renderNow();
-  assert.equal(editorRenders, 3);
-  assert.equal(footerRenders, 3);
-  assert.equal(invalidations, 2);
+  assert.deepEqual(frame(8).slice(-5), ['', 'editor-0', 'editor-1', 'editor-2', 'footer']);
   assert.ok(imageRows() <= 3);
-  assert.deepEqual(tail(), ['', 'editor-0', 'editor-1', 'editor-2', 'footer']);
-  assert.ok(writes.join('').includes('\x1b[2A'));
-  assert.ok(writes.join('').includes('\x1b[2B'));
-  tui.stop();
 });

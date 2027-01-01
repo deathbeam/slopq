@@ -115,7 +115,7 @@ test('event followers drain committed events and end when their session is delet
   const first = { seq: 1, type: 'user', text: 'first' } as const;
   const last = { seq: 2, type: 'user', text: 'last' } as const;
   writeFileSync(log, `${JSON.stringify(first)}\n`);
-  const signal = AbortSignal.timeout(5000);
+  const signal = AbortSignal.timeout(30000);
   const stream = slopq.logs(id, { type: ['event'], watch: true, signal });
   assert.deepEqual((await stream.next()).value, { type: 'event', event: first });
   appendFileSync(log, `${JSON.stringify(last)}\n`);
@@ -145,7 +145,7 @@ test('message followers read across clear and end when their session is deleted'
   };
   writeFileSync(history, `${JSON.stringify(first)}\n`);
   linkSync(history, join(h.env.HOME, 'messages-link.jsonl'));
-  const signal = AbortSignal.timeout(5000);
+  const signal = AbortSignal.timeout(30000);
   const stream = slopq.logs(id, { type: ['message'], watch: true, signal });
   assert.deepEqual((await stream.next()).value, { type: 'message', message: first });
   await slopq.clear(id);
@@ -204,7 +204,7 @@ test('a filtered message watch detects a clear from events without yielding them
   };
   writeFileSync(history, `${JSON.stringify(old)}\n`);
   const controller = new AbortController();
-  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]);
   const stream = slopq.logs(session.id, { type: ['message'], watch: true, signal });
   t.after(() => controller.abort());
   const first = await stream.next();

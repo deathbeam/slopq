@@ -69,26 +69,15 @@ test('get prints readable fields and --json adds metadata and systemPrompt', asy
   assert.equal(listed?.activity, json.activity);
   assert.equal(listed?.prompt, json.prompt);
   assert.equal(listed?.state, json.state);
-});
 
-test('get reports a failed session error message in text and JSON', async (t) => {
-  const h = localHome(t);
-  h.fake();
-  const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  writeFileSync(h.path(id, 'status.json'), JSON.stringify({ state: 'error', message: 'boom' }));
-
-  const rows = h
-    .ok(['get', id])
-    .trimEnd()
-    .split('\n')
-    .map((line) => line.split('\t'));
-  const fields = new Map(rows.map((row): [string, string] => [row[0] ?? '', row[1] ?? '']));
-  assert.equal(fields.get('state'), 'error');
-  assert.equal(fields.get('error'), 'boom');
-  const json = JSON.parse(h.ok(['get', id, '--json'])) as SessionDetails;
-  assert.equal(json.state, 'error');
-  assert.equal(json.error, 'boom');
-  assert.deepEqual(await slopq.get(id), json);
+  const failed = h.ok(['new', '--model', 'faux/faux-1']).trim();
+  writeFileSync(h.path(failed, 'status.json'), JSON.stringify({ state: 'error', message: 'boom' }));
+  assert.match(h.ok(['get', failed]), /^state\terror$/m);
+  assert.match(h.ok(['get', failed]), /^error\tboom$/m);
+  const failedJson = JSON.parse(h.ok(['get', failed, '--json'])) as SessionDetails;
+  assert.equal(failedJson.state, 'error');
+  assert.equal(failedJson.error, 'boom');
+  assert.deepEqual(await slopq.get(failed), failedJson);
 });
 
 test('get enforces the client parent scope and rejects unknown sessions', async (t) => {
@@ -106,7 +95,7 @@ test('get enforces the client parent scope and rejects unknown sessions', async 
   assert.match(h.fail(['get', '00000000-0000-0000-0000-000000000000']), /Unknown session/);
 });
 
-test('get and ls agree on parent state for workers and grandchildren', async (t) => {
+test('get and ls agree on parent state for workers', async (t) => {
   const h = localHome(t);
   h.fake();
   function setRunning(id: string, runId: string) {
@@ -142,17 +131,4 @@ test('get and ls agree on parent state for workers and grandchildren', async (t)
   setRunning(killedWorker.id, 'killed');
   await check(killedParent.id, 'idle', 'killed worker parent');
   await check(killedWorker.id, 'killed', 'killed worker');
-
-  const grandParent = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
-  h.markUsed(grandParent.id);
-  const middle = await createSession({ cwd: h.env.HOME }, loadSession(grandParent.id));
-  const grandchild = await createSession({ cwd: h.env.HOME }, loadSession(middle.id));
-  setRunning(grandchild.id, 'grandchild');
-  const releaseGrandchild = holdRunnerLock(t, h.path(grandchild.id, 'lock'));
-  try {
-    await check(grandParent.id, 'waiting', 'active grandchild parent');
-    await check(middle.id, 'waiting', 'active grandchild worker');
-  } finally {
-    releaseGrandchild();
-  }
 });

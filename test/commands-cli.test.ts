@@ -150,14 +150,6 @@ test('prompt keeps skills when the bash tool is missing', (t) => {
   assert.match(h.ok(['prompt', '--agent', 'worker', '--cwd', cwd]), /<name>demo<\/name>/);
   const id = h.ok(['new', '--agent', 'worker', '--cwd', cwd, '--model', 'faux/faux-1']).trim();
   assert.match(h.json(id, 'meta').systemPrompt, /available_skills/);
-  localProvider(
-    h,
-    `getCurrentSystemPrompt(messages).includes('<name>demo</name>') ? 'skills' : 'no-skills'`,
-  );
-  assert.equal(
-    h.ok(['run', 'hello', '--agent', 'worker', '--cwd', cwd, '--model', 'local/one']),
-    'skills\n',
-  );
 });
 
 test('new prints only the session id in the shell', (t) => {
@@ -286,51 +278,36 @@ test('prompt prints the composed prompt without a model or session', async (t) =
   assert.match(fail(['prompt', '--agent', 'missing', '--cwd', cwd]), /Unknown agent: missing/);
 });
 
-test('invalid models and removed --thinking fail before creating state', async (t) => {
-  const { env, agentDir, fail } = home(t);
+test('invalid options, models, agents and paths fail before creating state', async (t) => {
+  const { env, agentDir, fail, ok } = home(t);
   writeFileSync(join(agentDir, 'bad-model.md'), '---\nmodel: missing-provider\n---\nTest');
+  writeFileSync(join(agentDir, 'bad.md'), '---\ntools: bash\n---\nTest');
   for (const [args, message] of [
     [['new', '--agent', 'bad-model'], /Invalid model/],
-    [['new', '--thinking', 'high', '--model', 'faux/faux-1'], /unknown option '--thinking'/],
     [['new', '--model', 'missing-provider'], /^slopq: Invalid model/],
-    [
-      ['run', '--thinking', 'high', '--model', 'faux/faux-1', 'text'],
-      /unknown option '--thinking'/,
-    ],
+    [['new', '--thinking', 'high', '--model', 'faux/faux-1'], /unknown option '--thinking'/],
+    [['new', '--agent', '../bad', '--model', 'faux/faux-1'], /^slopq: /],
+    [['new', '--agent', 'bad', '--model', 'faux/faux-1'], /^slopq: /],
+    [['new', '--agent', 'missing', '--model', 'faux/faux-1'], /^slopq: /],
+    [['new', '--cwd', 'missing', '--model', 'faux/faux-1'], /^slopq: /],
+    [['wait', '00000000-0000-0000-0000-000000000000'], /^slopq: /],
+    [['result', '00000000-0000-0000-0000-000000000000'], /^slopq: /],
+    [['compact', '00000000-0000-0000-0000-000000000000'], /^slopq: /],
+    [['run', 'no model'], /^slopq: /],
   ] as const) {
-    assert.match(fail(args), message);
+    assert.match(fail(args), message, args.join(' '));
   }
+  assert.equal(ok(['ls']), '');
   assert.ok(!existsSync(env.XDG_STATE_HOME));
-});
-
-test('run rejects removed --thinking without waiting for open stdin', async (t) => {
-  const { env } = home(t);
+  // An unknown option fails before reading open stdin.
   const child = spawn(
     process.execPath,
     [bin, 'run', '--thinking', 'huge', '--model', 'faux/faux-1', 'text'],
     { env },
   );
   t.after(() => child.kill());
-  const [code] = await once(child, 'exit', { signal: AbortSignal.timeout(10000) });
+  const [code] = await once(child, 'exit', { signal: AbortSignal.timeout(30000) });
   assert.equal(code, 1);
-});
-
-test('invalid paths, agents and unknown sessions fail without creating sessions', async (t) => {
-  const { fail, ok, agentDir } = home(t);
-  writeFileSync(join(agentDir, 'bad.md'), '---\ntools: bash\n---\nTest');
-  for (const args of [
-    ['new', '--agent', '../bad', '--model', 'faux/faux-1'],
-    ['new', '--agent', 'bad', '--model', 'faux/faux-1'],
-    ['new', '--agent', 'missing', '--model', 'faux/faux-1'],
-    ['new', '--cwd', 'missing', '--model', 'faux/faux-1'],
-    ['wait', '00000000-0000-0000-0000-000000000000'],
-    ['result', '00000000-0000-0000-0000-000000000000'],
-    ['compact', '00000000-0000-0000-0000-000000000000'],
-    ['run', 'no model'],
-  ]) {
-    assert.match(fail(args), /^slopq: /);
-  }
-  assert.equal(ok(['ls']), '');
 });
 
 test('attach without an ID selects the newest top-level session in the current directory', async (t) => {
@@ -446,16 +423,6 @@ test('attach requires a terminal on stdin and stdout and points to raw log comma
     /^slopq: Unknown session: 00000000-0000-0000-0000-000000000000\n$/,
   );
   assert.match(fail(['attach', '../bad']), /^slopq: Invalid session ID\n$/);
-});
-
-test('--dir is rejected as an unknown option', async (t) => {
-  const { fail } = home(t);
-  for (const args of [
-    ['new', '--dir', 'config', '--model', 'faux/faux-1'],
-    ['run', '--dir', 'config', '--model', 'faux/faux-1'],
-  ]) {
-    assert.match(fail(args), /unknown option '--dir'/);
-  }
 });
 
 test('commands exit quietly when the stdout reader closes the pipe', async (t) => {

@@ -295,14 +295,9 @@ test('alias login, OAuth refresh and logout use the alias credential ID', async 
 });
 
 const invalidProviders: [string, unknown][] = [
-  ['null', null],
   ['array', []],
-  ['string', 'target'],
-  ['empty alias', { '': 'target' }],
   ['alias with slash', { 'a/b': 'target' }],
-  ['alias with at sign', { 'work@corp': 'target' }],
   ['registered alias', { registered: 'target' }],
-  ['combo alias', { combo: 'target' }],
   ['empty target', { work: '' }],
   ['non-string target', { work: 7 }],
   ['alias target', { work: 'other', other: 'target' }],

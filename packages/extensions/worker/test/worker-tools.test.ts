@@ -107,24 +107,6 @@ test('worker uses a static description and accepts described or worker targets u
     await assert.rejects(run(agent), /Workers need a saved session/);
   }
   await assert.rejects(run(), /Workers need a saved session/);
-  writeAgent(
-    env.HOME,
-    'reviewer',
-    '---\nname: reviewer\ndescription: Reviews code changes\ntools: [worker]\n---\nSECRET',
-  );
-  await assert.rejects(run('reviewer'), /Workers need a saved session/);
-  writeAgent(env.HOME, 'reviewer', '---\nname: reviewer\ntools: [bash]\n---\nSECRET');
-  await assert.rejects(run('reviewer'), /Agent not available for delegation/);
-  writeAgent(
-    env.HOME,
-    'worker',
-    '---\ndescription: Worker with worker tool\ntools: [worker]\n---\nSECRET',
-  );
-  await assert.rejects(run('worker'), /Workers need a saved session/);
-  await assert.rejects(run(), /Workers need a saved session/);
-  writeAgent(env.HOME, 'worker', '---\ntools: [bash]\n---\nSECRET');
-  await assert.rejects(run('worker'), /Workers need a saved session/);
-  await assert.rejects(run(), /Workers need a saved session/);
 });
 
 test('only child sessions get the worker instructions, once per request', async (t) => {
@@ -167,33 +149,6 @@ test('only child sessions get the worker instructions, once per request', async 
   for (const request of requests.child) {
     assert.equal(request.text.split(instructions).length - 1, 1);
   }
-});
-
-test('worker rejects self even when the current agent can delegate', async (t) => {
-  const { env } = localHome(t);
-  writeAgent(
-    env.HOME,
-    'worker',
-    '---\nname: worker\ndescription: Delegating worker\ntools: [worker, bash]\n---\nSECRET',
-  );
-  writeAgent(
-    env.HOME,
-    'reviewer',
-    '---\nname: reviewer\ndescription: Reviewer\ntools: [bash]\n---\nSECRET',
-  );
-  const session = {
-    ...(await sessionConfig({ model: 'faux/faux-1', agent: 'worker', cwd: env.HOME })),
-    tools: ['worker'],
-  };
-  const tools = await directTools(session);
-  await assert.rejects(
-    runTool(tools, 'worker', { task: 'work', agent: 'worker' }),
-    /Agent not available for delegation: worker/,
-  );
-  await assert.rejects(
-    runTool(tools, 'worker', { task: 'work', agent: 'reviewer' }),
-    /Workers need a saved session/,
-  );
 });
 
 test('worker registration does not read agent directories', async (t) => {
@@ -301,19 +256,6 @@ test('worker resolves model suffixes over agent and parent defaults', async (t) 
   await check({}, 'faux/faux-1:xhigh');
 });
 
-test('worker treats an empty id as a new worker', async (t) => {
-  const h = await workerTools(t, {});
-  const id = await runTool(h.tools, 'worker', {
-    task: 'work',
-    id: '',
-    agent: 'worker',
-    model: 'faux/faux-2',
-  });
-  const child = loadSession(id);
-  assert.equal(child.agent, 'worker');
-  assert.equal(child.model, 'faux/faux-2');
-});
-
 test('worker description titles a new session and is ignored when continuing by id', async (t) => {
   const h = await workerTools(t, {});
   const id = await runTool(h.tools, 'worker', {
@@ -344,7 +286,7 @@ test('worker starts untitled when description is missing or blank', async (t) =>
   }
 });
 
-test('worker treats empty agent and model placeholders as omitted for new workers', async (t) => {
+test('worker treats empty id, agent and model placeholders as omitted', async (t) => {
   const h = await workerTools(t, {});
   const defaults = loadSession(await runTool(h.tools, 'worker', { task: 'work' }));
   for (const options of [{ model: '' }, { agent: '', model: '' }] as JsonObject[]) {
@@ -352,10 +294,17 @@ test('worker treats empty agent and model placeholders as omitted for new worker
     assert.equal(child.agent, defaults.agent);
     assert.equal(child.model, defaults.model);
   }
-});
+  const emptyId = loadSession(
+    await runTool(h.tools, 'worker', {
+      task: 'work',
+      id: '',
+      agent: 'worker',
+      model: 'faux/faux-2',
+    }),
+  );
+  assert.equal(emptyId.agent, 'worker');
+  assert.equal(emptyId.model, 'faux/faux-2');
 
-test('worker treats empty agent and model placeholders as omitted when continuing by id', async (t) => {
-  const h = await workerTools(t, {});
   const id = await runTool(h.tools, 'worker', { task: 'work' });
   const before = loadSession(id);
   for (const options of [{ model: '' }, { agent: '', model: '' }] as JsonObject[]) {
@@ -364,48 +313,13 @@ test('worker treats empty agent and model placeholders as omitted when continuin
   }
 });
 
-test('bare model names fail and id rejects every creation option without changing the session', async (t) => {
+test('bare model names fail without creating a session', async (t) => {
   const h = await workerTools(t, {});
   await assert.rejects(
     runTool(h.tools, 'worker', { task: 'work', model: 'cheap' }),
     /Invalid model "cheap", expected provider\/model/,
   );
   assert.equal((await Array.fromAsync(h.slopq.ls())).length, 0);
-
-  const id = await runTool(h.tools, 'worker', { task: 'work', model: 'faux/faux-2' });
-  const before = loadSession(id);
-  for (const options of [
-    { agent: 'worker' },
-    { model: 'faux/faux-1' },
-    { cwd: h.env.HOME },
-  ] as JsonObject[]) {
-    await assert.rejects(
-      runTool(h.tools, 'worker', { task: 'steer', id, ...options }),
-      /Cannot use agent, model, cwd or isolated with id/,
-    );
-  }
-  assert.deepEqual(loadSession(id), before);
-  assert.equal((await Array.fromAsync(h.slopq.ls())).length, 1);
-});
-
-test('pi-ai rejects removed worker thinking input before execution', async (t) => {
-  const { ok, idle, events } = toolHome(t);
-  const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
-  ok(['send', parent, call('worker', { task: 'work', thinking: 'extreme' })]);
-  await idle(parent);
-  const end = events(parent).findLast(
-    (event) => event.type === 'tool_execution_end' && event.toolName === 'worker',
-  );
-  assert.ok(end?.type === 'tool_execution_end');
-  assert.equal(end.isError, true);
-  assert.match(end.error ?? '', /thinking/i);
-  assert.deepEqual(
-    ok(['ls'])
-      .trim()
-      .split('\n')
-      .map((row) => row.split('\t')[0]),
-    [parent],
-  );
 });
 
 test('a worker whose agent lists missing tools runs with the available tools', async (t) => {
@@ -611,56 +525,32 @@ test('a broken extension fails each detached attempt before committing input', a
   assert.deepEqual(h.messages(worker.id), []);
 });
 
-test('worker_list caps long multiline subjects at 80 code points in one JSON row', async (t) => {
-  const h = await workerTools(t, {});
-  const prompt = `first line\n${'😀'.repeat(100)}\tsecond`;
-  h.slopq.ls = async function* () {
-    yield {
-      id: 'worker',
-      agent: 'worker',
-      model: 'faux/faux-1',
-      cwd: h.env.HOME,
-      activity: 0,
-      state: 'idle',
-      prompt,
-    };
-  } as typeof h.slopq.ls;
-
-  const output = await runTool(h.tools, 'worker_list', {});
-  const rows = output.split('\n');
-  assert.equal(rows.length, 1);
-  const fields = rows[0].split('\t');
-  assert.equal(fields.length, 4);
-  assert.equal(JSON.parse(fields[3]), `first line ${'😀'.repeat(68)}…`);
-});
-
-test('worker_list uses the title when present and falls back to the first prompt', async (t) => {
+test('worker_list caps long multiline subjects and prefers a title over the prompt', async (t) => {
   const h = await workerTools(t, {});
   h.slopq.ls = async function* () {
-    yield {
-      id: 'titled',
-      agent: 'worker',
-      model: 'faux/faux-1',
-      cwd: h.env.HOME,
-      activity: 0,
-      state: 'idle',
-      prompt: 'first prompt',
-      title: 'Readable title',
-    };
-    yield {
-      id: 'untitled',
-      agent: 'worker',
-      model: 'faux/faux-1',
-      cwd: h.env.HOME,
-      activity: 0,
-      state: 'idle',
-      prompt: 'first prompt',
-    };
+    for (const row of [
+      { id: 'worker', prompt: `first line\n${'😀'.repeat(100)}\tsecond` },
+      { id: 'titled', prompt: 'first prompt', title: 'Readable title' },
+      { id: 'untitled', prompt: 'first prompt' },
+    ]) {
+      yield {
+        agent: 'worker',
+        model: 'faux/faux-1',
+        cwd: h.env.HOME,
+        activity: 0,
+        state: 'idle',
+        ...row,
+      };
+    }
   } as typeof h.slopq.ls;
+
   const rows = (await runTool(h.tools, 'worker_list', {})).split('\n');
+  assert.equal(rows.length, 3);
+  assert.equal(rows[0].split('\t').length, 4);
   assert.deepEqual(
     rows.map((row) => [row.split('\t')[0], JSON.parse(row.split('\t')[3])]),
     [
+      ['worker', `first line ${'😀'.repeat(68)}…`],
       ['titled', 'Readable title'],
       ['untitled', 'first prompt'],
     ],

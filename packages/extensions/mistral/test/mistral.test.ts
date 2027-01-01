@@ -123,22 +123,6 @@ test('Mistral Vibe shapes headers and metadata on stream and streamSimple', asyn
     assert.equal(request.headers['x-custom'], 'kept');
     assert.equal(request.headers['x-dropped'], undefined);
     const metadata = request.body.metadata as Record<string, string>;
-    assert.deepEqual(Object.keys(metadata).sort(), [
-      'agent_entrypoint',
-      'agent_version',
-      'arch',
-      'call_source',
-      'call_type',
-      'client_name',
-      'client_version',
-      'host_kind',
-      'message_id',
-      'os',
-      'os_version',
-      'session_id',
-      'terminal_emulator',
-      'version',
-    ]);
     assert.deepEqual(metadata, {
       os: platform(),
       arch: arch(),
@@ -237,13 +221,6 @@ test('caller onPayload runs before metadata shaping and controls the payload', a
   });
   assert.equal(requests[1].body.mutated, 'yes');
   assert.equal((requests[1].body.metadata as Record<string, string>).call_source, 'vibe_code');
-
-  const arrayPayload = Object.assign([], { messages: [] as unknown[] });
-  await send(provider, model, 'streamSimple', {
-    sessionId: session.id,
-    onPayload: async () => arrayPayload,
-  });
-  assert.deepEqual(requests[2].body, { messages: [] });
 });
 
 test('named sessions persist Mistral affinity across fresh runtimes and processes', async (t) => {

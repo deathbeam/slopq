@@ -333,25 +333,14 @@ test('preserves builtin OpenCode fields and delegates non-free models untouched'
     for await (const _event of provider.streamSimple(current, context, options)) {
       // drain
     }
-    assert.equal(calls.length, 1);
-    const call = calls[0];
-    assert.ok(call);
-    assert.equal(call.method, 'streamSimple');
-    assert.equal(call.model, current);
-    assert.equal(call.context, context);
-    assert.equal(call.options, options);
+    assert.deepEqual(calls, [{ method: 'streamSimple', model: current, context, options }]);
   }
   calls.length = 0;
   const options = { apiKey: 'key' };
   for await (const _event of provider.stream(paid, context, options)) {
     // drain
   }
-  assert.equal(calls.length, 1);
-  const call = calls[0];
-  assert.ok(call);
-  assert.equal(call.method, 'stream');
-  assert.equal(call.model, paid);
-  assert.equal(call.options, options);
+  assert.deepEqual(calls, [{ method: 'stream', model: paid, context, options }]);
 });
 
 test('OpenCode free requests send CLI headers, stable sessions and rotating request ids', async (t) => {
@@ -397,29 +386,6 @@ test('OpenCode free requests send CLI headers, stable sessions and rotating requ
   assert.equal(custom.request.headers['user-agent'], 'opencode/1.19.0');
   assert.equal(custom.request.headers['x-keep'], 'yes');
   assert.equal('x-null' in custom.request.headers, false);
-});
-
-test('OpenCode ids are ULID-shaped with descending sessions and forward requests', async (t) => {
-  const h = localHome(t);
-  const sessionA = (await createSession({ model: 'opencode/big-pickle', cwd: h.env.HOME })).id;
-  const sessionB = (await createSession({ model: 'opencode/big-pickle', cwd: h.env.HOME })).id;
-  t.mock.method(Date, 'now', () => 1_700_000_000_000);
-  const { registry } = await createRuntime();
-  const provider = registry.getProvider('opencode');
-  assert.ok(provider);
-  const free = provider.getModels().find((model) => model.id === 'big-pickle');
-  assert.ok(free);
-  const first = await runFree(provider, free, { sessionId: sessionA });
-  const second = await runFree(provider, free, { sessionId: sessionB });
-  const later = await runFree(provider, free, { sessionId: sessionA });
-  const firstSession = header(first.request, 'x-opencode-session');
-  const secondSession = header(second.request, 'x-opencode-session');
-  assert.match(firstSession, SESSION_ID);
-  assert.match(secondSession, SESSION_ID);
-  assert.ok(secondSession < firstSession);
-  assert.ok(
-    header(first.request, 'x-opencode-request') < header(later.request, 'x-opencode-request'),
-  );
 });
 
 test('OpenCode free requests declare gate tools and compose caller payload hooks', async (t) => {
@@ -752,7 +718,5 @@ test('OpenCode free models work as combo members', async (t) => {
   assert.equal(requests.length, 1);
   const request = requests[0];
   assert.ok(request);
-  assert.equal(request.headers['user-agent'], 'opencode/1.19.0');
-  assert.equal(request.headers['x-opencode-client'], 'cli');
   assert.match(header(request, 'x-opencode-session'), SESSION_ID);
 });

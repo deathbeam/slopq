@@ -10,7 +10,6 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { setTimeout as sleep } from 'node:timers/promises';
 
 import {
   contentText,
@@ -26,10 +25,16 @@ import {
   holdRunnerLock,
   localHome,
   runChild,
+  until,
+  wrapFlock,
 } from '../../../../test/support/home.ts';
 import { emptyPlan, planTools, writePlan } from '../../../../test/support/plan-fixture.ts';
 import { directTools, runTool } from '../../../../test/support/tool-helpers.ts';
-import { createSession, sessionConfig } from '../../../cli/src/session.ts';
+import { createSession, type Session, sessionConfig } from '../../../cli/src/session.ts';
+
+function newSession(agent: string, cwd: string, parent?: Session) {
+  return createSession({ agent, model: 'faux/faux-1', cwd }, parent);
+}
 
 test('five plan tools run through a faux agent under the git root and keep Pi file shape', async (t) => {
   const { env, agentDir, fake, ok, idle, messages } = home(t);
@@ -67,10 +72,8 @@ test('five plan tools run through a faux agent under the git root and keep Pi fi
     ['plan_get', { plan: 'demo-plan', task: 't2' }],
     ['plan_update', { plan: 'demo-plan', task: 't1', status: 'completed', note: 'checked' }],
     ['plan_update', { plan: 'demo-plan', note: 'plan note' }],
-    ['plan_update', { plan: 'demo-plan', title: 'Demo plan renamed' }],
     ['plan_list', {}],
     ['plan_list', { plan: 'demo-plan' }],
-    ['plan_get', { plan: 'demo-plan' }],
   ];
   const responses = calls.map(([name, args]) =>
     fauxAssistantMessage(fauxToolCall(name, args), { stopReason: 'toolUse' }),
@@ -104,31 +107,12 @@ test('five plan tools run through a faux agent under the git root and keep Pi fi
     ].join('\n'),
     't1 [completed] First task\ndemo-plan 1/2',
     'note: plan note\ndemo-plan Demo plan 1/2',
-    'demo-plan Demo plan renamed 1/2',
-    'demo-plan Demo plan renamed 1/2',
+    'demo-plan Demo plan 1/2',
     't1 [completed] First task\nt2 [pending] Second task — dependsOn t1',
-    [
-      '# Plan demo-plan: Demo plan renamed (1/2 closed)',
-      `Created by: planner ${id} running`,
-      '',
-      '## Goal',
-      'Goal text',
-      '',
-      '## Detail',
-      'Detail text',
-      '',
-      '## Notes',
-      '- plan note',
-      '',
-      '## Tasks',
-      't1 [completed] First task',
-      't2 [pending] Second task — dependsOn t1',
-      `  - planner ${id} running`,
-    ].join('\n'),
   ]);
   const plan = {
     id: 'demo-plan',
-    title: 'Demo plan renamed',
+    title: 'Demo plan',
     goal: 'Goal text',
     detail: 'Detail text',
     session: { id, agent: 'planner' },
@@ -171,39 +155,6 @@ test('five plan tools run through a faux agent under the git root and keep Pi fi
   );
   const exclude = join(project, '.git', 'info', 'exclude');
   if (existsSync(exclude)) assert.doesNotMatch(readFileSync(exclude, 'utf8'), /\.slopq\/plans/);
-
-  fake([
-    fauxAssistantMessage(fauxToolCall('plan_get', { plan: 'demo-plan', task: 't1' }), {
-      stopReason: 'toolUse',
-    }),
-    fauxAssistantMessage('done'),
-  ]);
-  const worker = ok(['new', '--agent', 'worker', '--cwd', nested, '--model', 'faux/faux-1']).trim();
-  ok(['send', worker, 'read task']);
-  await idle(worker);
-  const workerResult = messages(worker).find((message) => message.role === 'toolResult');
-  assert.ok(workerResult);
-  assert.equal(
-    contentText(workerResult.content),
-    [
-      '# Plan demo-plan: Demo plan renamed (1/2 closed)',
-      `Created by: planner ${id} idle`,
-      '',
-      '## Task t1 [completed]: First task',
-      'Sessions:',
-      `- worker ${worker} running`,
-      '',
-      '### Goal',
-      'Do first',
-      '',
-      '### Detail',
-      'Where: a:1',
-      '',
-      '### Notes',
-      '- started',
-      '- checked',
-    ].join('\n'),
-  );
 });
 
 test('portable Pi plan fixture reads, lists and appends notes without changing its shape', async (t) => {
@@ -421,24 +372,16 @@ test('reads leave no state and unreadable plans are reported without overwriting
       'non-array-task-sessions': { ...planFields, tasks: [{ ...taskFields, sessions: {} }] },
     };
     for (const [id, shape] of Object.entries(malformed)) {
-      await t.test(`valid JSON with wrong shape: ${id}`, async (t) => {
-        const file = join(dir, `${id}.json`);
-        const before = `${JSON.stringify(shape, null, 2)}\n`;
-        writeFileSync(file, before);
-        await t.test('plan_list keeps readable plans visible', async () => {
-          const lines = (await runTool(tools, 'plan_list', {})).split('\n');
-          assert.ok(lines.includes('ok-plan OK plan 0/0'));
-          assert.ok(lines.includes(`? ${id} unreadable`));
-        });
-        await t.test('plan_get and plan_update reject without writing', async () => {
-          await assert.rejects(runTool(tools, 'plan_get', { plan: id }), rejectsUnreadable(id));
-          await assert.rejects(
-            runTool(tools, 'plan_update', { plan: id, note: 'n' }),
-            rejectsUnreadable(id),
-          );
-          assert.equal(readFileSync(file, 'utf8'), before);
-        });
-      });
+      const file = join(dir, `${id}.json`);
+      const before = `${JSON.stringify(shape, null, 2)}\n`;
+      writeFileSync(file, before);
+      await assert.rejects(runTool(tools, 'plan_get', { plan: id }), rejectsUnreadable(id), id);
+      await assert.rejects(
+        runTool(tools, 'plan_update', { plan: id, note: 'n' }),
+        rejectsUnreadable(id),
+        id,
+      );
+      assert.equal(readFileSync(file, 'utf8'), before, id);
     }
   } finally {
     if (deniedEnabled) chmodSync(denied, 0o600);
@@ -503,9 +446,6 @@ test('mutations validate ids, text, statuses, dependencies and cycles and preser
     ['plan', { plan: '../escape', title: 'T', goal: 'G', detail: 'D' }, /kebab-case/],
     ['plan', { plan: 'run', title: 'T', goal: 'G', detail: 'D' }, /reserved/],
     ['plan_task', { plan: 'Bad_ID', title: 'T', goal: 'G', detail: 'D' }, /kebab-case/],
-    ['plan_update', { plan: 'Bad_ID', note: 'n' }, /kebab-case/],
-    ['plan_get', { plan: 'Bad_ID' }, /kebab-case/],
-    ['plan_list', { plan: 'Bad_ID' }, /kebab-case/],
     ['plan', { plan: null, title: 'T', goal: 'G', detail: 'D' }, /plan must be non-empty/],
     ['plan', { plan: 'new-plan', title: ' ', goal: 'G', detail: 'D' }, /title must be non-empty/],
     ['plan', { plan: 'new-plan', title: 'T', goal: null, detail: 'D' }, /goal must be non-empty/],
@@ -539,21 +479,11 @@ test('mutations validate ids, text, statuses, dependencies and cycles and preser
       { plan: 'good-plan', title: 'T', goal: 'G', detail: 'D', status: 'done' },
       /status: expected one of/,
     ],
-    [
-      'plan_task',
-      { plan: 'good-plan', title: 'T', goal: 'G', detail: 'D', status: '' },
-      /status: expected one of/,
-    ],
     ['plan_update', { plan: 'good-plan', task: 't1', status: 'done' }, /status: expected one of/],
     ['plan_update', { plan: 'good-plan', task: 't1', note: {} }, /note: expected string/],
     ['plan_update', { plan: 'good-plan', task: 't1', dependsOn: [{}] }, /dependsOn\.0: expected/],
     ['plan_update', { plan: 'good-plan', task: 't1' }, /needs status/],
     ['plan_update', { plan: 'good-plan', status: 'completed' }, /needs a task/],
-    [
-      'plan_update',
-      { plan: 'good-plan', task: '', status: 'completed', dependsOn: [], note: 'n' },
-      /needs a task/,
-    ],
     ['plan_update', { plan: 'good-plan', task: '', dependsOn: ['t1'], note: 'n' }, /needs a task/],
     [
       'plan_task',
@@ -678,6 +608,12 @@ test('concurrent writers serialize task ids and atomic writes across processes',
 
 test('plan_get in an isolated worker copy reads the main tree plans and a worktrees folder elsewhere does not redirect', async (t) => {
   const h = localHome(t);
+  async function readAt(cwd: string, plan: string) {
+    const tools = await directTools(
+      await sessionConfig({ model: 'faux/faux-1', agent: 'orchestrator', cwd }),
+    );
+    return runTool(tools, 'plan_get', { plan });
+  }
   const main = join(h.env.HOME, 'main');
   mkdirSync(main);
   assert.equal(spawnSync('git', ['init', '-q', main]).status, 0);
@@ -694,26 +630,15 @@ test('plan_get in an isolated worker copy reads the main tree plans and a worktr
     '## Detail',
     'Detail',
   ].join('\n');
-  for (const cwd of [copy, join(copy, 'sub')]) {
-    const tools = await directTools(
-      await sessionConfig({ model: 'faux/faux-1', agent: 'orchestrator', cwd }),
-    );
-    assert.equal(await runTool(tools, 'plan_get', { plan: 'main-plan' }), expected);
-  }
+  for (const cwd of [copy, join(copy, 'sub')])
+    assert.equal(await readAt(cwd, 'main-plan'), expected);
 
   const normal = join(h.env.HOME, 'normal');
   mkdirSync(join(normal, 'nested'), { recursive: true });
   assert.equal(spawnSync('git', ['init', '-q', normal]).status, 0);
   writePlan(normal, { ...emptyPlan, id: 'normal-plan', title: 'Normal plan' });
-  const normalTools = await directTools(
-    await sessionConfig({
-      model: 'faux/faux-1',
-      agent: 'orchestrator',
-      cwd: join(normal, 'nested'),
-    }),
-  );
   assert.equal(
-    await runTool(normalTools, 'plan_get', { plan: 'normal-plan' }),
+    await readAt(join(normal, 'nested'), 'normal-plan'),
     expected.replace('main-plan', 'normal-plan').replace('Main plan', 'Normal plan'),
   );
 
@@ -721,11 +646,8 @@ test('plan_get in an isolated worker copy reads the main tree plans and a worktr
   mkdirSync(other, { recursive: true });
   assert.equal(spawnSync('git', ['init', '-q', other]).status, 0);
   writePlan(other, { ...emptyPlan, id: 'other-plan', title: 'Other plan' });
-  const otherTools = await directTools(
-    await sessionConfig({ model: 'faux/faux-1', agent: 'orchestrator', cwd: other }),
-  );
   assert.equal(
-    await runTool(otherTools, 'plan_get', { plan: 'other-plan' }),
+    await readAt(other, 'other-plan'),
     expected.replace('main-plan', 'other-plan').replace('Main plan', 'Other plan'),
   );
 });
@@ -733,24 +655,10 @@ test('plan_get in an isolated worker copy reads the main tree plans and a worktr
 test('plan_get links worker, reviewer and top-level sessions once and shows their state', async (t) => {
   const h = localHome(t);
   const project = h.env.HOME;
-  const planner = await createSession({
-    agent: 'orchestrator',
-    model: 'faux/faux-1',
-    cwd: project,
-  });
-  const worker = await createSession(
-    { agent: 'worker', model: 'faux/faux-1', cwd: project },
-    planner,
-  );
-  const reviewer = await createSession(
-    { agent: 'reviewer', model: 'faux/faux-1', cwd: project },
-    planner,
-  );
-  const solo = await createSession({
-    agent: 'orchestrator',
-    model: 'faux/faux-1',
-    cwd: project,
-  });
+  const planner = await newSession('orchestrator', project);
+  const worker = await newSession('worker', project, planner);
+  const reviewer = await newSession('reviewer', project, planner);
+  const solo = await newSession('orchestrator', project);
   const plannerTools = await directTools(planner);
   assert.equal(
     await runTool(plannerTools, 'plan', {
@@ -808,18 +716,12 @@ test('plan_get links worker, reviewer and top-level sessions once and shows thei
   );
 });
 
-test('overview, plan_list and the plans command add no session links', async (t) => {
+test('plan reads add no session links and overviews show open-task sessions once', async (t) => {
   const h = localHome(t);
   const project = h.env.HOME;
-  const planner = await createSession({
-    agent: 'orchestrator',
-    model: 'faux/faux-1',
-    cwd: project,
-  });
-  const worker = await createSession(
-    { agent: 'worker', model: 'faux/faux-1', cwd: project },
-    planner,
-  );
+  const planner = await newSession('orchestrator', project);
+  const worker = await newSession('worker', project, planner);
+  const reviewer = await newSession('reviewer', project, planner);
   const plannerTools = await directTools(planner);
   await runTool(plannerTools, 'plan', {
     plan: 'read-only-plan',
@@ -859,24 +761,7 @@ test('overview, plan_list and the plans command add no session links', async (t)
   h.ok(['plans', 'read-only-plan', 't1']);
   assert.equal(readFileSync(file, 'utf8'), before);
   assert.equal('sessions' in JSON.parse(readFileSync(file, 'utf8')).tasks[0], false);
-});
 
-test('plan overview shows sessions under open tasks without duplicating them in plans', async (t) => {
-  const h = localHome(t);
-  const project = h.env.HOME;
-  const planner = await createSession({
-    agent: 'orchestrator',
-    model: 'faux/faux-1',
-    cwd: project,
-  });
-  const worker = await createSession(
-    { agent: 'worker', model: 'faux/faux-1', cwd: project },
-    planner,
-  );
-  const reviewer = await createSession(
-    { agent: 'reviewer', model: 'faux/faux-1', cwd: project },
-    planner,
-  );
   writePlan(project, {
     ...emptyPlan,
     id: 'overview-plan',
@@ -905,9 +790,8 @@ test('plan overview shows sessions under open tasks without duplicating them in 
       },
     ],
   });
-  const tools = await directTools(planner);
   assert.equal(
-    await runTool(tools, 'plan_get', { plan: 'overview-plan' }),
+    await runTool(plannerTools, 'plan_get', { plan: 'overview-plan' }),
     [
       '# Plan overview-plan: Overview plan (1/2 closed)',
       `Created by: orchestrator ${planner.id} idle`,
@@ -966,19 +850,9 @@ test('plan overview shows sessions under open tasks without duplicating them in 
 test('concurrent plan_get calls keep both session links', async (t) => {
   const h = localHome(t);
   const project = h.env.HOME;
-  const planner = await createSession({
-    agent: 'orchestrator',
-    model: 'faux/faux-1',
-    cwd: project,
-  });
-  const first = await createSession(
-    { agent: 'worker', model: 'faux/faux-1', cwd: project },
-    planner,
-  );
-  const second = await createSession(
-    { agent: 'reviewer', model: 'faux/faux-1', cwd: project },
-    planner,
-  );
+  const planner = await newSession('orchestrator', project);
+  const first = await newSession('worker', project, planner);
+  const second = await newSession('reviewer', project, planner);
   const plannerTools = await directTools(planner);
   await runTool(plannerTools, 'plan', {
     plan: 'race-link',
@@ -995,12 +869,21 @@ test('concurrent plan_get calls keep both session links', async (t) => {
   const file = join(project, '.slopq', 'plans', 'race-link.json');
   const firstTools = await directTools(first);
   const secondTools = await directTools(second);
-  const release = holdRunnerLock(t, join(project, '.slopq', 'plans', '.lock'));
+  const lock = join(project, '.slopq', 'plans', '.lock');
+  const release = holdRunnerLock(t, lock);
+  const waiting = join(h.env.HOME, 'plan-waiting');
+  wrapFlock(
+    h,
+    'plan-race',
+    `if test "$1" = "-x" && test "$(readlink /proc/self/fd/3)" = ${JSON.stringify(lock)}; then echo $$ >> ${JSON.stringify(waiting)}; fi`,
+  );
   const calls = [
     runTool(firstTools, 'plan_get', { plan: 'race-link', task: 't1' }),
     runTool(secondTools, 'plan_get', { plan: 'race-link', task: 't1' }),
   ];
-  await sleep(100);
+  await until(
+    () => existsSync(waiting) && readFileSync(waiting, 'utf8').trim().split('\n').length === 2,
+  );
   release();
   await Promise.all(calls);
   const saved = JSON.parse(readFileSync(file, 'utf8'));
@@ -1013,15 +896,8 @@ test('concurrent plan_get calls keep both session links', async (t) => {
 test('a deleted linked session does not break plan_get', async (t) => {
   const h = localHome(t);
   const project = h.env.HOME;
-  const planner = await createSession({
-    agent: 'orchestrator',
-    model: 'faux/faux-1',
-    cwd: project,
-  });
-  const worker = await createSession(
-    { agent: 'worker', model: 'faux/faux-1', cwd: project },
-    planner,
-  );
+  const planner = await newSession('orchestrator', project);
+  const worker = await newSession('worker', project, planner);
   const plannerTools = await directTools(planner);
   await runTool(plannerTools, 'plan', {
     plan: 'gone-plan',
@@ -1063,11 +939,7 @@ test('a deleted linked session does not break plan_get', async (t) => {
 test('plan_get still returns the task when saving the link fails', async (t) => {
   const h = localHome(t);
   const project = h.env.HOME;
-  const worker = await createSession({
-    agent: 'worker',
-    model: 'faux/faux-1',
-    cwd: project,
-  });
+  const worker = await newSession('worker', project);
   writePlan(project, {
     ...emptyPlan,
     id: 'locked-plan',

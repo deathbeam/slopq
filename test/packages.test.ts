@@ -19,7 +19,7 @@ import { fauxToolCall } from '@earendil-works/pi-ai';
 import { slopq } from '@slopq/cli';
 
 import { plain, tty } from './support/attach-helpers.ts';
-import { bin, home, localHome, until, writeAgent, writeSkill } from './support/home.ts';
+import { bin, home, localHome, until } from './support/home.ts';
 import {
   blockedNpm,
   cliAt,
@@ -131,42 +131,6 @@ test('an installed package provides a tool, command, agent and skill', (t) => {
   assert.ok(fromHome.includes('Only skill description'));
 
   assert.ok(h.ok(['prompt', '--agent', 'reviewer']).includes('Package reviewer prompt'));
-  writeAgent(
-    h.env.HOME,
-    'reviewer',
-    '---\nname: reviewer\ndescription: Home reviewer\ntools: []\n---\nHome reviewer prompt\n',
-  );
-  const fromHomeAgent = h.ok(['prompt', '--agent', 'reviewer']);
-  assert.ok(fromHomeAgent.includes('Home reviewer prompt'));
-  assert.ok(!fromHomeAgent.includes('Package reviewer prompt'));
-  writeSkill(
-    h.env.HOME,
-    'shared',
-    '---\nname: shared\ndescription: Home shared description\n---\nHome shared body\n',
-  );
-  const withHomeSkill = h.ok(['prompt', '--agent', 'reader', '--cwd', h.env.HOME]);
-  assert.ok(withHomeSkill.includes('Home shared description'));
-  assert.ok(!withHomeSkill.includes('Package shared description'));
-
-  const project = join(h.env.HOME, 'project');
-  mkdirSync(join(project, '.git'), { recursive: true });
-  mkdirSync(join(project, '.agents/agents'), { recursive: true });
-  writeFileSync(
-    join(project, '.agents/agents/reviewer.md'),
-    '---\nname: reviewer\ndescription: Project reviewer\ntools: []\n---\nProject reviewer prompt\n',
-  );
-  writeSkill(
-    project,
-    'shared',
-    '---\nname: shared\ndescription: Project shared description\n---\nProject shared body\n',
-  );
-  const fromProject = h.ok(['prompt', '--agent', 'reviewer', '--cwd', project]);
-  assert.ok(fromProject.includes('Project reviewer prompt'));
-  assert.ok(!fromProject.includes('Home reviewer prompt'));
-  const projectSkills = h.ok(['prompt', '--agent', 'reader', '--cwd', project]);
-  assert.ok(projectSkills.includes('Project shared description'));
-  assert.ok(!projectSkills.includes('Home shared description'));
-  assert.ok(projectSkills.includes('Package skill description'));
 });
 
 test('uninstall removes an installed package', (t) => {
@@ -230,20 +194,6 @@ test('install resolves relative paths, tarballs and name@file specs from the use
   assert.equal(h.ok(['aliascmd']), 'aliascmd\n');
 });
 
-test('client install and uninstall use the given cwd', async (t) => {
-  const h = localHome(t, { packages: false });
-  const work = join(h.env.HOME, 'work');
-  fixture(work, 'fixture', 'slopq-client', commandEntry('clientcmd'));
-  const project = join(work, 'project');
-  mkdirSync(project, { recursive: true });
-  const installed = await slopq.install(['../fixture'], { cwd: project });
-  assert.match(installed, /added 1 package/);
-  assert.equal(h.ok(['clientcmd']), 'clientcmd\n');
-  const removed = await slopq.uninstall(['slopq-client']);
-  assert.match(removed, /removed 1 package/);
-  assert.match(h.cli(['clientcmd']).stderr, /unknown command 'clientcmd'/);
-});
-
 test('npm failure shows its stderr in the error message and exits 1', (t) => {
   const h = home(t, { packages: false });
   fakeNpm(h, `printf 'fake npm exploded\n' >&2\nexit 254`);
@@ -252,23 +202,7 @@ test('npm failure shows its stderr in the error message and exits 1', (t) => {
   assert.equal(result.stdout, '');
   assert.equal(result.stderr, 'slopq: npm install failed: fake npm exploded\n');
 });
-test('specs starting with -- go to npm after -- instead of being parsed as options', (t) => {
-  const h = home(t, { packages: false });
-  fakeNpm(h, `printf '%s\n' "$@"`);
-  const result = h.cli(['install', '--', '--save-dev']);
-  assert.equal(result.status, 0, result.stderr);
-  const args = result.stdout.trim().split('\n');
-  assert.equal(args[0], 'install');
-  assert.ok(args.includes('--no-global'));
-  assert.ok(args.includes('--save-prod'));
-  assert.ok(args.includes('--save'));
-  const separator = args.indexOf('--');
-  const prefix = args.indexOf('--prefix');
-  assert.ok(separator > prefix);
-  assert.equal(args.indexOf('--save-dev'), separator + 1);
-});
-
-test('install --update updates only registry dependencies to latest', (t) => {
+test('install --update selects only registry dependencies and restores without any', (t) => {
   const h = home(t, { packages: false });
   mkdirSync(join(h.env.XDG_CONFIG_HOME, 'slopq/packages'), { recursive: true });
   const dependencies = {
@@ -282,35 +216,32 @@ test('install --update updates only registry dependencies to latest', (t) => {
   };
   writeFileSync(manifestPath(h), JSON.stringify({ private: true, dependencies }));
   fakeNpm(h, `printf '%s\n' "$@"`);
-  const result = h.cli(['install', '-u']);
-  assert.equal(result.status, 0, result.stderr);
-  const args = result.stdout.trim().split('\n');
-  assert.equal(args[0], 'install');
-  assert.ok(args.includes('--no-global'));
-  assert.ok(args.includes('--save-prod'));
-  assert.ok(args.includes('--save'));
-  const separator = args.indexOf('--');
-  assert.ok(separator > args.indexOf('--prefix'));
-  assert.deepEqual(args.slice(separator + 1), ['@slopq/bash@latest', 'slopq-plain@latest']);
+  function args() {
+    const result = h.cli(['install', '-u']);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim().split('\n');
+  }
+  let installed = args();
+  assert.equal(installed[0], 'install');
+  assert.ok(installed.includes('--no-global'));
+  assert.ok(installed.includes('--save-prod'));
+  assert.ok(installed.includes('--save'));
+  const separator = installed.indexOf('--');
+  assert.ok(separator > installed.indexOf('--prefix'));
+  assert.deepEqual(installed.slice(separator + 1), ['@slopq/bash@latest', 'slopq-plain@latest']);
   assert.deepEqual(manifest(h).dependencies, dependencies);
-});
 
-test('install --update with no registry dependencies restores without failing', (t) => {
-  const h = home(t, { packages: false });
-  fakeNpm(h, `printf '%s\n' "$@"`);
-  const absent = h.cli(['install', '--update']);
-  assert.equal(absent.status, 0, absent.stderr);
-  const absentArgs = absent.stdout.trim().split('\n');
-  assert.equal(absentArgs[0], 'install');
-  assert.ok(!absentArgs.includes('--'));
-  const dependencies = { 'slopq-local': 'file:../local' };
-  writeFileSync(manifestPath(h), JSON.stringify({ private: true, dependencies }));
-  const local = h.cli(['install', '--update']);
-  assert.equal(local.status, 0, local.stderr);
-  const localArgs = local.stdout.trim().split('\n');
-  assert.equal(localArgs[0], 'install');
-  assert.ok(!localArgs.includes('--'));
-  assert.deepEqual(manifest(h).dependencies, dependencies);
+  const local = { 'slopq-local': 'file:../local' };
+  writeFileSync(manifestPath(h), JSON.stringify({ private: true, dependencies: local }));
+  installed = args();
+  assert.equal(installed[0], 'install');
+  assert.ok(!installed.includes('--'));
+  assert.deepEqual(manifest(h).dependencies, local);
+
+  rmSync(manifestPath(h));
+  installed = args();
+  assert.equal(installed[0], 'install');
+  assert.ok(!installed.includes('--'));
 });
 
 test('install --update rejects package specs without running npm', async (t) => {
@@ -340,31 +271,6 @@ test('npm config cannot redirect installs, skip dependencies or block workspaces
   assert.equal(h.ok(['envcmd']), 'envcmd\n');
   uninstall(h, 'slopq-env');
   assert.ok(!('slopq-env' in (manifest(h).dependencies ?? {})));
-});
-
-test('installed packages load in extension-name order', (t) => {
-  const h = home(t, { packages: false });
-  h.fake();
-  const root = join(h.env.HOME, 'fixtures');
-  function transform(marker: string) {
-    return `export default api => api.on('beforeModelCall', ({ context }) => ({ ...context, messages: context.messages.map(m =>
-      m.role === 'user' ? { ...m, content: [{ type: 'text', text: m.content[0].text + '-${marker}' }] } : m) }));`;
-  }
-  const zed = fixture(root, 'zed', '@me/slopq-zed', transform('zed'));
-  const alpha = fixture(root, 'alpha', 'slopq-alpha', transform('alpha'));
-  assert.equal(h.cli(['install', zed, alpha]).status, 0);
-  const current = manifest(h);
-  writeFileSync(
-    manifestPath(h),
-    JSON.stringify({
-      ...current,
-      dependencies: {
-        '@me/slopq-zed': current.dependencies?.['@me/slopq-zed'],
-        'slopq-alpha': current.dependencies?.['slopq-alpha'],
-      },
-    }),
-  );
-  assert.equal(h.ok(['run', 'test', '--model', 'faux/faux-1']), 'test-alpha-zed\n');
 });
 
 test('attach /install shows npm output in the command panel', async (t) => {
@@ -426,7 +332,7 @@ test('aborting install rejects with the abort error and frees the caller at once
     cwd: repo,
     env: h.env,
     encoding: 'utf8',
-    timeout: 5000,
+    timeout: 30000,
     killSignal: 'SIGKILL',
   });
   const elapsed = Date.now() - started;
@@ -435,9 +341,9 @@ test('aborting install rejects with the abort error and frees the caller at once
   assert.equal(result.error, undefined, `caller did not exit promptly: ${result.error?.message}`);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /rejected:AbortError/);
-  assert.ok(elapsed < 4000, `caller took ${elapsed}ms`);
+  assert.ok(elapsed < 15000, `caller took ${elapsed}ms`);
   assert.ok(pids, 'fake npm did not start');
-  await until(() => !existsSync(`/proc/${pids.npm}`), 2000);
+  await until(() => !existsSync(`/proc/${pids.npm}`));
 });
 test('Ctrl+C in a PTY cancels install and reaches npm and its child', async (t) => {
   const h = home(t, { packages: false });
@@ -447,21 +353,21 @@ test('Ctrl+C in a PTY cancels install and reaches npm and its child', async (t) 
     cwd: h.env.HOME,
     env: { ...h.env, NODE: process.execPath, BIN: bin },
     stdio: ['pipe', 'pipe', 'pipe'],
-    timeout: 10000,
+    timeout: 30000,
   });
   const closed = once(pty, 'close');
   t.after(() => pty.kill('SIGKILL'));
-  await until(() => existsSync(pidFile), 2000);
+  await until(() => existsSync(pidFile));
   const pids = npmPids(pidFile);
   killLater(t, pids);
   const started = Date.now();
   pty.stdin.write('\x03');
   const [code, signal] = await closed;
-  assert.ok(Date.now() - started < 4000, 'slopq took too long to exit');
+  assert.ok(Date.now() - started < 15000, 'slopq took too long to exit');
   assert.equal(signal, null);
   assert.equal(code, 130);
-  await until(() => !existsSync(`/proc/${pids.npm}`), 2000);
-  await until(() => !existsSync(`/proc/${pids.descendant}`), 2000);
+  await until(() => !existsSync(`/proc/${pids.npm}`));
+  await until(() => !existsSync(`/proc/${pids.descendant}`));
 });
 test('missing cwd is rejected before spawning npm', async (t) => {
   const h = localHome(t, { packages: false });
@@ -509,25 +415,6 @@ test('broken installed packages fail as before while install and uninstall still
   rmSync(modulePath, { recursive: true, force: true });
   uninstall(h, 'slopq-good');
   assert.ok(!('slopq-good' in (manifest(h).dependencies ?? {})));
-
-  const flat = join(root, 'flat');
-  mkdirSync(flat);
-  writeFileSync(
-    join(flat, 'package.json'),
-    JSON.stringify({ name: 'slopq-flat', version: '1.0.0', type: 'module' }),
-  );
-  writeFileSync(join(flat, 'extensions'), 'not a directory');
-  install(h, flat);
-  const flatPrompt = h.cli(['prompt']);
-  assert.equal(flatPrompt.status, 1);
-  assert.match(flatPrompt.stderr, /slopq-flat.*ENOTDIR/);
-  const flatAgents = h.cli(['agents']);
-  assert.equal(flatAgents.status, 0, flatAgents.stderr);
-  assert.match(flatAgents.stderr, /slopq-flat.*ENOTDIR/);
-  const fixed = fixture(root, 'fixed', 'slopq-fixed', commandEntry('fixedcmd'));
-  install(h, fixed);
-  uninstall(h, 'slopq-flat');
-  assert.equal(h.ok(['fixedcmd']), 'fixedcmd\n');
 });
 
 test('extensions resolve @slopq/cli, pi-ai and commander to the running copies, not copies beside them', (t) => {

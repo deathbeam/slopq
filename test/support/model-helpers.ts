@@ -6,7 +6,7 @@ import type { Api, Model } from '@earendil-works/pi-ai';
 import { createRuntime } from '../../packages/cli/src/extensions.ts';
 import { type ListModelsOptions, listModels } from '../../packages/cli/src/models.ts';
 
-export type FetchHandler = (
+type FetchHandler = (
   url: string,
   init: { headers: Record<string, string>; signal?: AbortSignal },
 ) => Response | Promise<Response>;

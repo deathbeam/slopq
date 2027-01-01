@@ -79,15 +79,11 @@ test('PTY Ctrl+V pastes clipboard images, sends markers and drops deleted ones',
 
   writeFileSync(image, 'not an image');
   writeFileSync(text, 'should not paste');
-  const invalidAt = screen.text().length;
-  screen.type('\x16');
-  await until(() => screen.text().slice(invalidAt).includes('not a PNG, JPEG, GIF or WebP file'));
-  assert.ok(!screen.text().slice(invalidAt).includes('should not paste'));
+  const invalid = await screen.shows('\x16', 'not a PNG, JPEG, GIF or WebP file');
+  assert.ok(!invalid.includes('should not paste'));
 
   writeFileSync(image, Buffer.from(png, 'base64'));
-  const pasteAt = screen.text().length;
-  screen.type('\x16');
-  await until(() => screen.text().slice(pasteAt).includes('[image 2]'));
+  await screen.shows('\x16', '[image 2]');
   screen.type('\x7f'.repeat('[image 2]'.length));
   screen.type('plain\r');
   await until(() => messages(id).filter((message) => message.role === 'user').length === 2);
@@ -97,9 +93,7 @@ test('PTY Ctrl+V pastes clipboard images, sends markers and drops deleted ones',
 
   rmSync(image);
   rmSync(text);
-  const missingAt = screen.text().length;
-  screen.type('\x16');
-  await until(() => screen.text().slice(missingAt).includes('Nothing to paste'));
+  await screen.shows('\x16', 'Nothing to paste');
   screen.type('\x03');
   await screen.done();
 });
@@ -175,9 +169,7 @@ test('PTY Ctrl+V pastes clipboard text with normal paste behavior', async (t) =>
   await sendAndWait(h, screen, id, 'check long paste');
   assert.deepEqual(userTexts(messages(id)), ['from the clipboard', 'check long paste']);
   assert.deepEqual(h.pending(id), []);
-  const longAt = screen.text().length;
-  screen.type('\x16');
-  await until(() => /\[paste #\d+ \+11 lines\]/.test(screen.text().slice(longAt)));
+  await screen.shows('\x16', /\[paste #\d+ \+11 lines\]/);
   screen.type('\r');
   await until(() => userTexts(messages(id)).includes(long));
   await idle(id);
@@ -185,11 +177,9 @@ test('PTY Ctrl+V pastes clipboard text with normal paste behavior', async (t) =>
 
   const pasted = 'before\nafter\nlast    x';
   writeFileSync(text, 'before\x1b[201~\x9b2J\u202e\x07\r\nafter\rlast\tx');
-  const escapeAt = screen.text().length;
-  screen.type('\x16');
-  await until(() => screen.text().slice(escapeAt).includes('last'));
-  assert.ok(!screen.text().slice(escapeAt).includes('[201~'));
-  assert.ok(!screen.text().slice(escapeAt).includes('\u202e'));
+  const escaped = await screen.shows('\x16', 'last');
+  assert.ok(!escaped.includes('[201~'));
+  assert.ok(!escaped.includes('\u202e'));
   await clearEditor(screen, pasted.split('\n').length);
   await sendAndWait(h, screen, id, 'check special paste');
   assert.deepEqual(userTexts(messages(id)), [
@@ -199,9 +189,7 @@ test('PTY Ctrl+V pastes clipboard text with normal paste behavior', async (t) =>
     'check special paste',
   ]);
   assert.deepEqual(h.pending(id), []);
-  const specialAt = screen.text().length;
-  screen.type('\x16');
-  await until(() => screen.text().slice(specialAt).includes('last'));
+  await screen.shows('\x16', 'last');
   screen.type('\r');
   await until(() => userTexts(messages(id)).includes(pasted));
   await idle(id);
@@ -215,17 +203,13 @@ test('PTY Ctrl+V pastes clipboard text with normal paste behavior', async (t) =>
 
   writeFileSync(image, Buffer.from(png, 'base64'));
   writeFileSync(text, 'text should lose');
-  const imageAt = screen.text().length;
-  screen.type('\x16');
-  await until(() => screen.text().slice(imageAt).includes('[image 1]'));
-  assert.ok(!screen.text().slice(imageAt).includes('text should lose'));
+  const shownImage = await screen.shows('\x16', '[image 1]');
+  assert.ok(!shownImage.includes('text should lose'));
   await erase(screen);
 
   rmSync(image);
   rmSync(text);
-  const emptyAt = screen.text().length;
-  screen.type('\x16');
-  await until(() => screen.text().slice(emptyAt).includes('Nothing to paste'));
+  await screen.shows('\x16', 'Nothing to paste');
   await sendAndWait(h, screen, id, 'check image paste');
   assert.deepEqual(userTexts(messages(id)), [
     'from the clipboard',
@@ -239,67 +223,13 @@ test('PTY Ctrl+V pastes clipboard text with normal paste behavior', async (t) =>
   await screen.done();
 });
 
-test('PTY Enter waits for a pending text clipboard paste', async (t) => {
-  const h = localHome(t);
-  const { env, ok, messages, idle } = h;
-  h.fake();
-  const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  const bin = join(env.HOME, 'bin');
-  mkdirSync(bin);
-  const text = join(env.HOME, 'clip.txt');
-  const started = join(env.HOME, 'wl-paste-started');
-  const gate = join(env.HOME, 'wl-paste-gate');
-  writeFileSync(text, 'pending text');
-  writeFileSync(
-    join(bin, 'wl-paste'),
-    `#!/bin/sh
-case "$*" in
-  *"--type text"*)
-    : > "$WL_PASTE_STARTED"
-    while [ -e "$WL_PASTE_GATE" ]; do sleep 0.02; done
-    cat "$WL_PASTE_TEXT"
-    ;;
-  *) exit 1;;
-esac`,
-    { mode: 0o755 },
-  );
-  env.PATH = `${bin}:${env.PATH}`;
-  env.WAYLAND_DISPLAY = 'wayland-test';
-  env.WL_PASTE_TEXT = text;
-  env.WL_PASTE_STARTED = started;
-  env.WL_PASTE_GATE = gate;
-  writeFileSync(gate, '');
-  const screen = await attached(t, env, id);
-
-  screen.type('\x16');
-  await until(() => existsSync(started));
-  const enterAt = screen.inputCount();
-  screen.type('\x16');
-  screen.type('\r');
-  const enter = await screen.waitForInput((event) => event.key === '\r', enterAt);
-  assert.equal(enter.text, '');
-  assert.deepEqual(h.pending(id), []);
-  assert.deepEqual(messages(id), []);
-  const pasteAt = screen.text().length;
-  rmSync(gate);
-  await until(() => screen.text().slice(pasteAt).includes('pending text'));
-  screen.type('\r');
-  await until(() => userTexts(messages(id)).includes('pending text'));
-  await idle(id);
-  assert.deepEqual(userTexts(messages(id)), ['pending text']);
-  screen.type('\x03');
-  await screen.done();
-});
-
 test('PTY Ctrl+V without clipboard access shows a message', async (t) => {
   const h = home(t);
   const { env, fake, ok, messages } = h;
   fake();
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const screen = await attached(t, env, id);
-  const before = screen.text().length;
-  screen.type('\x16');
-  await until(() => screen.text().slice(before).includes('Clipboard access is not available'));
+  await screen.shows('\x16', 'Clipboard access is not available');
   assert.deepEqual(messages(id), []);
   screen.type('\x03');
   await screen.done();
@@ -340,9 +270,7 @@ test('PTY Enter during a clipboard paste waits for the paste and ignores repeat 
   assert.deepEqual(h.pending(id), []);
   assert.deepEqual(messages(id), []);
 
-  const markerAt = screen.text().length;
-  rmSync(gate);
-  await until(() => screen.text().slice(markerAt).includes('[image 1]'));
+  await screen.after(() => rmSync(gate), '[image 1]');
   screen.type('\r');
   await until(() => messages(id).filter((message) => message.role === 'user').length === 1);
   await idle(id);

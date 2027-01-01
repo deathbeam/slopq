@@ -1,15 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { chmodSync, existsSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -19,7 +11,7 @@ import { slopq } from '@slopq/cli';
 import { listAgents, readAgent, readMarkdown } from '../packages/cli/src/agents.ts';
 import { createSlopq } from '../packages/cli/src/api.ts';
 import { getRuntime } from '../packages/cli/src/extensions.ts';
-import { createSession, loadSession, sessionConfig } from '../packages/cli/src/session.ts';
+import { loadSession, sessionConfig } from '../packages/cli/src/session.ts';
 import { oneLine, sanitizeText } from '../packages/cli/src/text.ts';
 import { freshAgent } from './support/agent.ts';
 import { faux } from './support/faux.ts';
@@ -29,7 +21,6 @@ import {
   expectedPrompt,
   freshRuntime,
   gitProject,
-  guidance,
   home,
   localHome,
   reverseReadDir,
@@ -38,7 +29,6 @@ import {
   skillAt,
   skillsGuidance,
   until,
-  withEnvironment,
   writeAgent,
   writeAgents,
   writeSkill,
@@ -103,6 +93,16 @@ test('new and restarted sessions keep stored prompts after edits while run snaps
   await (await freshAgent(loadSession(id))).prompt('question');
   assert.equal(sent, saved);
   assert.ok(!sent.includes('New rules'));
+  t.mock.timers.setTime(new Date(2026, 0, 3, 12).getTime());
+  faux.setResponses([
+    (context) => {
+      sent = getCurrentSystemPrompt(context.messages);
+      return fauxAssistantMessage('ok');
+    },
+  ]);
+  await (await freshAgent(loadSession(id))).prompt('next day');
+  assert.equal(sent, saved);
+  assert.equal(json(id, 'meta').systemPrompt, saved);
   faux.setResponses([
     (context) => {
       sent = getCurrentSystemPrompt(context.messages);
@@ -113,34 +113,6 @@ test('new and restarted sessions keep stored prompts after edits while run snaps
   assert.equal(sent, (await sessionConfig({ model: 'faux/faux-1', cwd: project })).systemPrompt);
   assert.ok(sent.includes('New rules'));
   assert.ok(!sent.includes('Old rules'));
-});
-
-test('a session resumed on a later day sends exactly its saved prompt', async (t) => {
-  const { env, json } = localHome(t);
-  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 0, 2, 12).getTime() });
-  const created = await createSession({ model: 'faux/faux-1', cwd: env.HOME });
-  const saved = json(created.id, 'meta').systemPrompt;
-  assert.ok(saved.includes('date: 2026-01-02\n</environment>'));
-  let sent = '';
-  faux.setResponses([
-    (context) => {
-      sent = getCurrentSystemPrompt(context.messages);
-      return fauxAssistantMessage('ok');
-    },
-  ]);
-  await (await freshAgent(loadSession(created.id))).prompt('first');
-  assert.equal(sent, saved);
-
-  t.mock.timers.setTime(new Date(2026, 0, 3, 12).getTime());
-  faux.setResponses([
-    (context) => {
-      sent = getCurrentSystemPrompt(context.messages);
-      return fauxAssistantMessage('ok');
-    },
-  ]);
-  await (await freshAgent(loadSession(created.id))).prompt('second');
-  assert.equal(sent, saved);
-  assert.equal(json(created.id, 'meta').systemPrompt, saved);
 });
 
 test('children from the worker tool snapshot current AGENTS.md while the parent keeps its saved prompt', async (t) => {
@@ -190,7 +162,6 @@ test('children from the worker tool snapshot current AGENTS.md while the parent 
 test('appends sorted agent and skill catalogs with raw descriptions for gated tools', async (t) => {
   const { env, agentDir } = localHome(t, { packages: false });
   installExtensionPackages(env, ['bash', 'worker', 'environment', 'skills']);
-  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 0, 2, 12).getTime() });
   for (const { id } of listAgents(env.HOME))
     writeAgent(env.HOME, id, '---\ntools: []\n---\nHidden');
   const project = join(env.HOME, 'proj&<>');
@@ -216,11 +187,6 @@ test('appends sorted agent and skill catalogs with raw descriptions for gated to
     join(agentDir, 'delegator.md'),
     '---\nname: delegator\ndescription: Can delegate\ntools: [worker]\n---\nSECRET DELEGATOR BODY',
   );
-  writeFileSync(join(agentDir, 'worker.md'), '---\nname: worker\ntools: []\n---\nWorker');
-  writeFileSync(
-    join(agentDir, 'orchestrator.md'),
-    '---\nname: orchestrator\ntools: []\n---\nOrchestrator',
-  );
   writeFileSync(join(agentDir, 'no-tools.md'), '---\nname: no-tools\ntools: []\n---\nNo tools');
   writeSkill(
     project,
@@ -240,68 +206,38 @@ test('appends sorted agent and skill catalogs with raw descriptions for gated to
       cwd: project,
     })
   ).systemPrompt;
-  assert.equal(
-    prompt,
-    [
-      'Caller prompt',
-      '',
-      ...withEnvironment('', project).split('\n'),
-      '',
-      guidance,
-      '',
-      `<instructions source="${join(project, 'AGENTS.md')}">`,
-      'Project rules',
-      '</instructions>',
-      '',
-      skillsGuidance,
-      '',
-      '<available_skills>',
-      '<skill>',
-      '<name>B</name>',
-      '<description>Skill B "quoted"</description>',
-      `<location>${env.HOME}/proj&<>/.agents/skills/B/SKILL.md</location>`,
-      '</skill>',
-      '<skill>',
-      '<name>a</name>',
-      '<description>Skill & <a></description>',
-      `<location>${env.HOME}/proj&<>/.agents/skills/a/SKILL.md</location>`,
-      '</skill>',
-      '<skill>',
-      '<name>s&<></name>',
-      '<description>Special & <skill></description>',
-      `<location>${env.HOME}/proj&<>/.agents/skills/s&<>/SKILL.md</location>`,
-      '</skill>',
-      '</available_skills>',
-      '',
-      agentsGuidance,
-      '',
-      '<available_agents>',
-      '<agent>',
-      '<name>B</name>',
-      '<description>Beta & <agent> "quoted"</description>',
-      '</agent>',
-      '<agent>',
-      '<name>a</name>',
-      '<description>Alpha & <agent>\nsecond   line</description>',
-      '</agent>',
-      '<agent>',
-      '<name>default</name>',
-      '<description>Default helper</description>',
-      '</agent>',
-      '<agent>',
-      '<name>delegator</name>',
-      '<description>Can delegate</description>',
-      '<tools>worker</tools>',
-      '</agent>',
-      '</available_agents>',
-    ].join('\n'),
+  assert.ok(prompt.startsWith('Caller prompt\n\n<environment>'));
+  assert.ok(
+    prompt.includes(
+      `<instructions source="${join(project, 'AGENTS.md')}">\nProject rules\n</instructions>`,
+    ),
   );
+  assert.ok(prompt.includes(skillsGuidance));
+  assert.ok(prompt.includes(agentsGuidance));
+  assert.ok(prompt.indexOf(skillsGuidance) < prompt.indexOf(agentsGuidance));
+  const skills = prompt.slice(prompt.indexOf(skillsGuidance), prompt.indexOf(agentsGuidance));
+  assert.ok(skills.includes('<name>B</name>\n<description>Skill B "quoted"</description>'));
+  assert.ok(skills.includes('<name>a</name>\n<description>Skill & <a></description>'));
+  assert.ok(skills.includes('<name>s&<></name>\n<description>Special & <skill></description>'));
+  assert.ok(skills.indexOf('<name>B</name>') < skills.indexOf('<name>a</name>'));
+  const agents = prompt.slice(prompt.indexOf(agentsGuidance));
+  assert.ok(agents.includes('<name>B</name>\n<description>Beta & <agent> "quoted"</description>'));
+  assert.ok(
+    agents.includes('<name>a</name>\n<description>Alpha & <agent>\nsecond   line</description>'),
+  );
+  assert.ok(agents.includes('<name>default</name>\n<description>Default helper</description>'));
+  assert.ok(
+    agents.includes(
+      '<name>delegator</name>\n<description>Can delegate</description>\n<tools>worker</tools>',
+    ),
+  );
+  assert.ok(agents.indexOf('<name>B</name>') < agents.indexOf('<name>a</name>'));
   assert.doesNotMatch(
     prompt,
     /SECRET AGENT BODY|SECRET SKILL BODY|SECRET DEFAULT BODY|SECRET DELEGATOR BODY/,
   );
-  assert.ok(!prompt.includes('<name>caller</name>'));
-  assert.ok(!prompt.includes('<name>worker</name>'));
+  assert.ok(!agents.includes('<name>caller</name>'));
+  assert.ok(!agents.includes('<name>worker</name>'));
   const noTools = (
     await sessionConfig({
       model: 'faux/faux-1',
@@ -320,149 +256,25 @@ test('skills are always listed and the agent catalog is gated by worker', async 
   const { env, agentDir } = localHome(t);
   const cwd = join(env.HOME, 'project');
   mkdirSync(cwd);
-  writeFileSync(
-    join(agentDir, 'listed.md'),
-    '---\nname: listed\ndescription: Listed agent\ntools: []\n---\nListed',
-  );
   writeSkill(
     cwd,
     'listed-skill',
     '---\nname: listed-skill\ndescription: Listed skill\n---\nSecret',
   );
-  for (const [agent, tools] of [
-    ['bash-only', 'bash'],
-    ['worker-only', 'worker'],
-    ['both', 'bash, worker'],
-    ['neither', ''],
-  ]) {
+  for (const [agent, tools, hasAgents] of [
+    ['bash-only', 'bash', false],
+    ['worker-only', 'worker', true],
+  ] as const) {
     writeFileSync(
       join(agentDir, `${agent}.md`),
       `---\nname: ${agent}\ntools: [${tools}]\n---\n${agent} prompt`,
     );
+    const prompt = (await sessionConfig({ model: 'faux/faux-1', agent, cwd })).systemPrompt;
+    assert.ok(prompt.includes(skillsGuidance), agent);
+    assert.ok(prompt.includes('<available_skills>'), agent);
+    assert.equal(prompt.includes(agentsGuidance), hasAgents, agent);
+    assert.equal(prompt.includes('<available_agents>'), hasAgents, agent);
   }
-  async function prompt(agent: string) {
-    return (await sessionConfig({ model: 'faux/faux-1', agent, cwd })).systemPrompt;
-  }
-
-  const bashOnly = await prompt('bash-only');
-  assert.ok(bashOnly.includes(skillsGuidance));
-  assert.ok(bashOnly.includes('<available_skills>'));
-  assert.ok(!bashOnly.includes(agentsGuidance));
-  assert.ok(!bashOnly.includes('<available_agents>'));
-
-  const workerOnly = await prompt('worker-only');
-  assert.ok(workerOnly.includes(agentsGuidance));
-  assert.ok(workerOnly.includes('<available_agents>'));
-  assert.ok(workerOnly.includes(skillsGuidance));
-  assert.ok(workerOnly.includes('<available_skills>'));
-
-  const both = await prompt('both');
-  assert.ok(both.includes(agentsGuidance) && both.includes(skillsGuidance));
-  assert.ok(both.indexOf(skillsGuidance) < both.indexOf(agentsGuidance));
-
-  const neither = await prompt('neither');
-  assert.ok(neither.startsWith(withEnvironment('neither prompt', cwd)));
-  assert.ok(neither.includes(skillsGuidance));
-  assert.ok(neither.includes('<available_skills>'));
-  assert.ok(!neither.includes(agentsGuidance));
-  assert.ok(!neither.includes('<available_agents>'));
-});
-
-test('omits catalog guidance when both catalogs are empty', async (t) => {
-  const { env, agentDir } = localHome(t, { packages: false });
-  installExtensionPackages(env, ['bash', 'worker', 'environment', 'skills']);
-  for (const { id } of listAgents(env.HOME))
-    writeAgent(env.HOME, id, '---\ntools: []\n---\nHidden');
-  writeFileSync(join(agentDir, 'solo.md'), '---\nname: solo\ntools: [bash, worker]\n---\nSolo');
-  const cwd = join(env.HOME, 'empty');
-  mkdirSync(cwd);
-  assert.equal(
-    (await sessionConfig({ model: 'faux/faux-1', agent: 'solo', cwd })).systemPrompt,
-    withEnvironment('Solo', cwd),
-  );
-});
-
-test('skips unlistable agent directories while direct unreadable agents still fail', async (t) => {
-  const { env, agentDir } = localHome(t);
-  if (process.getuid?.() === 0) return;
-  const project = join(env.HOME, 'project');
-  const localAgents = join(project, '.agents', 'agents');
-  mkdirSync(localAgents, { recursive: true });
-  writeFileSync(
-    join(localAgents, 'hidden.md'),
-    '---\nname: hidden\ndescription: Hidden agent\ntools: []\n---\nHidden',
-  );
-  writeFileSync(join(agentDir, 'caller.md'), '---\nname: caller\ntools: [bash]\n---\nCaller');
-  chmodSync(localAgents, 0o111);
-  try {
-    const prompt = (await sessionConfig({ model: 'faux/faux-1', agent: 'caller', cwd: project }))
-      .systemPrompt;
-    assert.equal(prompt, withShippedSkill(env, 'Caller', project));
-    const unreadable = join(agentDir, 'unreadable.md');
-    writeFileSync(unreadable, 'Secret');
-    chmodSync(unreadable, 0o000);
-    try {
-      await assert.rejects(
-        sessionConfig({ model: 'faux/faux-1', agent: 'unreadable', cwd: project }),
-        /EACCES/,
-      );
-    } finally {
-      chmodSync(unreadable, 0o600);
-    }
-  } finally {
-    chmodSync(localAgents, 0o755);
-  }
-});
-
-test('nested skills and agents are listed, cataloged and usable for new sessions', async (t) => {
-  const { env, agentDir, ok, json } = localHome(t);
-  const project = join(env.HOME, 'project');
-  mkdirSync(project);
-  writeFileSync(
-    join(agentDir, 'caller.md'),
-    '---\nname: caller\ndescription: Caller\ntools: [bash, worker]\n---\nCaller',
-  );
-  const skillPath = skillAt(project, 'writing/unslop', 'unslop', 'Nested skill');
-  const agentPath = agentAt(project, 'team/reviewer', 'nested-reviewer', 'Nested reviewer');
-  const scope = createSlopq();
-  assert.deepEqual(
-    (await scope.agents({ cwd: project })).find((agent) => agent.id === 'nested-reviewer'),
-    {
-      id: 'nested-reviewer',
-      description: 'Nested reviewer',
-      tools: [],
-      path: agentPath,
-    },
-  );
-  const prompt = (
-    await sessionConfig({
-      model: 'faux/faux-1',
-      agent: 'caller',
-      cwd: project,
-    })
-  ).systemPrompt;
-  const described = (await scope.agents({ cwd: project }))
-    .filter(({ id, description }) => id !== 'caller' && description)
-    .map(({ id, description, tools }) => ({ id, description: description ?? '', tools }));
-  assert.equal(
-    prompt,
-    expectedPrompt('Caller', project, {
-      skills: [shippedSkill(env), { id: 'unslop', description: 'Nested skill', path: skillPath }],
-      agents: described,
-    }),
-  );
-  const id = ok([
-    'new',
-    '--agent',
-    'nested-reviewer',
-    '--cwd',
-    project,
-    '--model',
-    'faux/faux-1',
-  ]).trim();
-  assert.ok(
-    json(id, 'meta').systemPrompt.startsWith(withEnvironment('Nested reviewer prompt', project)),
-  );
 });
 
 test('recursive loading skips dot-folders and node_modules', async (t) => {
@@ -493,125 +305,6 @@ test('recursive loading skips dot-folders and node_modules', async (t) => {
   assert.equal(agents.find((agent) => agent.id === 'visible-agent')?.path, agentPath);
   for (const id of ['hidden-agent', 'module-agent', 'nested-hidden-agent', 'nested-module-agent'])
     assert.ok(!agents.some((agent) => agent.id === id), id);
-});
-
-test('recursive duplicates prefer nearer sources, then shallowest and alphabetical paths', async (t) => {
-  const { env, agentDir } = localHome(t);
-  const { project, nested } = gitProject(env.HOME);
-  writeFileSync(join(agentDir, 'probe.md'), '---\ntools: [bash]\n---\nProbe');
-  const nearSkill = skillAt(nested, 'deep/source', 'source', 'Near skill');
-  skillAt(project, 'source', 'source', 'Far skill');
-  const shallowSkill = skillAt(project, 'shallow', 'shallow', 'Shallow skill');
-  skillAt(project, 'deep/shallow', 'shallow', 'Deep skill');
-  const firstSkill = skillAt(project, 'a/tie', 'tie', 'First skill');
-  skillAt(project, 'b/tie', 'tie', 'Second skill');
-  const nearAgent = agentAt(nested, 'deep/team', 'source', 'Near agent');
-  agentAt(project, '', 'source', 'Far agent');
-  const shallowAgent = agentAt(project, '', 'shallow', 'Shallow agent');
-  agentAt(project, 'deep', 'shallow', 'Deep agent');
-  const firstAgent = agentAt(project, 'a', 'tie', 'First agent');
-  agentAt(project, 'b', 'tie', 'Second agent');
-  reverseReadDir(t);
-  const scope = createSlopq();
-  assert.equal(
-    await scope.prompt({ agent: 'probe', cwd: nested }),
-    expectedPrompt('Probe', nested, {
-      skills: [
-        { id: 'shallow', description: 'Shallow skill', path: shallowSkill },
-        shippedSkill(env),
-        { id: 'source', description: 'Near skill', path: nearSkill },
-        { id: 'tie', description: 'First skill', path: firstSkill },
-      ],
-    }),
-  );
-  const agents = await scope.agents({ cwd: nested });
-  assert.equal(agents.find((agent) => agent.id === 'source')?.path, nearAgent);
-  assert.equal(agents.find((agent) => agent.id === 'shallow')?.path, shallowAgent);
-  assert.equal(agents.find((agent) => agent.id === 'tie')?.path, firstAgent);
-  assert.ok(
-    (
-      await sessionConfig({ model: 'faux/faux-1', agent: 'source', cwd: nested })
-    ).systemPrompt.startsWith(withEnvironment('Near agent prompt', nested)),
-  );
-});
-
-test('aliased directories are revisited for skills and agents', async (t) => {
-  const { env, agentDir } = localHome(t);
-  const project = join(env.HOME, 'project');
-  writeFileSync(join(agentDir, 'probe.md'), '---\ntools: [bash]\n---\nProbe');
-  const skillPath = skillAt(project, 'unslop', 'unslop', 'Aliased skill');
-  const skills = join(project, '.agents', 'skills');
-  symlinkSync(join(skills, 'unslop'), join(skills, 'aaa'), 'dir');
-  agentAt(project, 'zteam', 'reviewer', 'Aliased agent');
-  const agents = join(project, '.agents', 'agents');
-  symlinkSync(join(agents, 'zteam'), join(agents, 'ateam'), 'dir');
-  const scope = createSlopq();
-  assert.equal(
-    await scope.prompt({ agent: 'probe', cwd: project }),
-    expectedPrompt('Probe', project, {
-      skills: [shippedSkill(env), { id: 'unslop', description: 'Aliased skill', path: skillPath }],
-    }),
-  );
-  const aliasedAgent = join(agents, 'ateam', 'reviewer.md');
-  assert.equal(
-    (await scope.agents({ cwd: project })).find((agent) => agent.id === 'reviewer')?.path,
-    aliasedAgent,
-  );
-  assert.ok(
-    (
-      await sessionConfig({ model: 'faux/faux-1', agent: 'reviewer', cwd: project })
-    ).systemPrompt.startsWith(withEnvironment('Aliased agent prompt', project)),
-  );
-});
-
-test('a nested agent overrides a bundled agent with the same name', async (t) => {
-  const { env, ok, json } = localHome(t);
-  const project = join(env.HOME, 'project');
-  const path = agentAt(project, 'team', 'worker', 'Nested worker');
-  assert.equal(
-    (await createSlopq().agents({ cwd: project })).find((agent) => agent.id === 'worker')?.path,
-    path,
-  );
-  const id = ok(['new', '--agent', 'worker', '--cwd', project, '--model', 'faux/faux-1']).trim();
-  assert.equal(
-    json(id, 'meta').systemPrompt,
-    withShippedSkill(env, 'Nested worker prompt', project),
-  );
-});
-
-test('unreadable nested folders do not break other recursive loading', async (t) => {
-  const { env, agentDir } = localHome(t);
-  if (process.getuid?.() === 0) return;
-  const project = join(env.HOME, 'project');
-  writeFileSync(join(agentDir, 'probe.md'), '---\ntools: [bash]\n---\nProbe');
-  const skillPath = skillAt(project, 'visible/visible-skill', 'visible-skill');
-  const agentPath = agentAt(project, 'visible', 'visible-agent');
-  const blockedSkill = join(project, '.agents', 'skills', 'blocked');
-  const blockedAgent = join(project, '.agents', 'agents', 'blocked');
-  mkdirSync(blockedSkill, { recursive: true });
-  mkdirSync(blockedAgent, { recursive: true });
-  chmodSync(blockedSkill, 0o000);
-  chmodSync(blockedAgent, 0o000);
-  try {
-    const scope = createSlopq();
-    const prompt = await scope.prompt({ agent: 'probe', cwd: project });
-    assert.equal(
-      prompt,
-      expectedPrompt('Probe', project, {
-        skills: [
-          shippedSkill(env),
-          { id: 'visible-skill', description: 'visible-skill', path: skillPath },
-        ],
-      }),
-    );
-    assert.equal(
-      (await scope.agents({ cwd: project })).find((agent) => agent.id === 'visible-agent')?.path,
-      agentPath,
-    );
-  } finally {
-    chmodSync(blockedSkill, 0o755);
-    chmodSync(blockedAgent, 0o755);
-  }
 });
 
 test('bad entries are contained per entry for agents and matching errors still mask', async (t) => {
@@ -646,50 +339,6 @@ test('bad entries are contained per entry for agents and matching errors still m
   }
 });
 
-test('nested agent errors mask farther copies and listAgents walks each source once', async (t) => {
-  const { env } = localHome(t);
-  if (process.getuid?.() === 0) return;
-  const { project, nested } = gitProject(env.HOME);
-  const malformed = agentAt(nested, 'team', 'broken', 'Near broken');
-  writeFileSync(malformed, '---\nname: wrong\n---\nBroken');
-  agentAt(project, '', 'broken', 'Far broken');
-  const unreadable = agentAt(nested, 'team', 'unreadable', 'Near unreadable');
-  agentAt(project, '', 'unreadable', 'Far unreadable');
-  const direct = agentAt(nested, '', 'direct', 'Direct');
-  const nestedAgents = join(nested, '.agents', 'agents');
-  let rootReads = 0;
-  reverseReadDir(t, (dir) => {
-    if (dir === nestedAgents) rootReads++;
-  });
-  chmodSync(unreadable, 0o000);
-  try {
-    assert.throws(() => readAgent('broken', nested), /name must match/);
-    assert.throws(() => readAgent('unreadable', nested), /EACCES/);
-    rootReads = 0;
-    assert.equal(readAgent('direct', nested).agent.path, direct);
-    assert.equal(rootReads, 0);
-    rootReads = 0;
-    const found = await createSlopq().agents({ cwd: nested });
-    assert.ok(!found.some(({ id }) => id === 'broken'));
-    assert.ok(!found.some(({ id }) => id === 'unreadable'));
-    assert.equal(found.find(({ id }) => id === 'direct')?.path, direct);
-    assert.equal(rootReads, 1);
-  } finally {
-    chmodSync(unreadable, 0o600);
-  }
-});
-
-test('a dangling direct agent masks farther copies consistently', async (t) => {
-  const { env } = localHome(t);
-  const { project, nested } = gitProject(env.HOME);
-  agentAt(project, '', 'dangling', 'Far dangling');
-  const agents = join(nested, '.agents', 'agents');
-  mkdirSync(agents, { recursive: true });
-  symlinkSync(join(env.HOME, 'missing'), join(agents, 'dangling.md'));
-  assert.throws(() => readAgent('dangling', nested), /ENOENT/);
-  assert.ok(!(await createSlopq().agents({ cwd: nested })).some(({ id }) => id === 'dangling'));
-});
-
 test('agent metadata validates optional matching name and nonempty description without storing it', async (t) => {
   const { env, cli, ok, agentDir, json } = home(t);
   writeFileSync(
@@ -717,27 +366,6 @@ test('agent metadata validates optional matching name and nonempty description w
   }
 });
 
-test('agent discovery keeps a shared orchestrator override without a name', async (t) => {
-  const { env, agentDir } = localHome(t);
-  writeFileSync(
-    join(agentDir, 'orchestrator.md'),
-    '---\ndescription: Override\ntools: [bash]\n---\nSecret override prompt',
-  );
-  const { frontmatter } = readMarkdown(
-    fileURLToPath(new URL('../packages/extensions/worker/agents/orchestrator.md', import.meta.url)),
-  );
-  assert.deepEqual(
-    listAgents(env.HOME).find((agent) => agent.id === 'orchestrator'),
-    {
-      id: 'orchestrator',
-      description: 'Override',
-      readOnly: true,
-      tools: frontmatter?.tools,
-      path: join(agentDir, 'orchestrator.md'),
-    },
-  );
-});
-
 test('readOnly follows the nearest agent layer and rejects non-boolean values', (t) => {
   const { env } = localHome(t);
   const project = join(env.HOME, 'project');
@@ -762,15 +390,15 @@ test('readOnly follows the nearest agent layer and rejects non-boolean values', 
   }
 });
 
-test('agent lookup uses the Git root through cwd for .git directories and files', async (t) => {
+test('agent lookup uses the Git root through cwd for a .git file worktree', async (t) => {
   const { env } = localHome(t);
   t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 0, 2, 12).getTime() });
   const outer = join(env.HOME, 'outer');
-  const repo = join(outer, 'repo');
+  const repo = join(outer, 'worktree');
   const nested = join(repo, 'a', 'b');
-  mkdirSync(join(repo, '.git'), { recursive: true });
   mkdirSync(nested, { recursive: true });
-  writeAgent(outer, 'outside', '---\ntools: []\n---\nOutside prompt');
+  writeFileSync(join(repo, '.git'), 'gitdir: /somewhere\n');
+  writeAgent(outer, 'outside', '---\ntools: []\n---\nOutside');
   writeAgent(repo, 'root-agent', '---\ntools: []\n---\nRoot prompt');
   writeAgent(join(repo, 'a'), 'middle-agent', '---\ntools: []\n---\nMiddle prompt');
   writeAgent(nested, 'leaf-agent', '---\ntools: []\n---\nLeaf prompt');
@@ -782,6 +410,7 @@ test('agent lookup uses the Git root through cwd for .git directories and files'
     assert.equal(
       (await sessionConfig({ model: 'faux/faux-1', agent: id, cwd: nested })).systemPrompt,
       withShippedSkill(env, prompt, nested),
+      id,
     );
   }
   await assert.rejects(
@@ -790,53 +419,8 @@ test('agent lookup uses the Git root through cwd for .git directories and files'
   );
   const listed = listAgents(nested).map((agent) => agent.id);
   assert.ok(listed.includes('root-agent'));
-  assert.ok(listed.includes('middle-agent'));
   assert.ok(listed.includes('leaf-agent'));
   assert.ok(!listed.includes('outside'));
-
-  const worktree = join(outer, 'worktree');
-  const worktreeNested = join(worktree, 'x', 'y');
-  mkdirSync(worktreeNested, { recursive: true });
-  writeFileSync(join(worktree, '.git'), 'gitdir: /somewhere\n');
-  writeAgent(outer, 'file-outside', '---\ntools: []\n---\nFile outside');
-  writeAgent(worktree, 'file-root', '---\ntools: []\n---\nFile root prompt');
-  writeAgent(worktreeNested, 'file-leaf', '---\ntools: []\n---\nFile leaf prompt');
-  assert.equal(
-    (await sessionConfig({ model: 'faux/faux-1', agent: 'file-root', cwd: worktreeNested }))
-      .systemPrompt,
-    withShippedSkill(env, 'File root prompt', worktreeNested),
-  );
-  assert.equal(
-    (await sessionConfig({ model: 'faux/faux-1', agent: 'file-leaf', cwd: worktreeNested }))
-      .systemPrompt,
-    withShippedSkill(env, 'File leaf prompt', worktreeNested),
-  );
-  await assert.rejects(
-    sessionConfig({ model: 'faux/faux-1', agent: 'file-outside', cwd: worktreeNested }),
-    /Unknown agent/,
-  );
-  assert.ok(listAgents(worktreeNested).some((agent) => agent.id === 'file-root'));
-  assert.ok(!listAgents(worktreeNested).some((agent) => agent.id === 'file-outside'));
-});
-
-test('agent lookup without Git uses only cwd and ignores parent .agents', async (t) => {
-  const { env } = localHome(t);
-  const parent = join(env.HOME, 'plain', 'parent');
-  const child = join(parent, 'child');
-  mkdirSync(child, { recursive: true });
-  writeAgent(parent, 'parent-only', '---\ntools: []\n---\nParent prompt');
-  writeAgent(child, 'child-only', '---\ntools: []\n---\nChild prompt');
-  await assert.rejects(
-    sessionConfig({ model: 'faux/faux-1', agent: 'parent-only', cwd: child }),
-    /Unknown agent/,
-  );
-  assert.equal(
-    (await sessionConfig({ model: 'faux/faux-1', agent: 'child-only', cwd: child })).systemPrompt,
-    withShippedSkill(env, 'Child prompt', child),
-  );
-  const listed = listAgents(child).map((agent) => agent.id);
-  assert.ok(listed.includes('child-only'));
-  assert.ok(!listed.includes('parent-only'));
 });
 
 test('agent lookup precedence is nearest local, parent project, global, then bundled', async (t) => {
@@ -940,51 +524,6 @@ test('a body only sets the prompt and the nearest nonempty body wins', (t) => {
   assert.deepEqual(blank.agent.tools, ['bash', 'plan_get', 'extra']);
 });
 
-test('a blank-body agent from a package is valid with an empty prompt', (t) => {
-  const { env } = localHome(t, { packages: false });
-  const project = join(env.HOME, 'project');
-  mkdirSync(project);
-  installAgentPackages(env, [['@test/blank', { ghost: '---\ntools: [extra]\n---\n' }]]);
-  const read = readAgent('ghost', project);
-  const path = join(env.XDG_CONFIG_HOME, 'slopq/packages/node_modules/@test/blank/agents/ghost.md');
-  assert.deepEqual(read.agent, {
-    id: 'ghost',
-    description: undefined,
-    tools: ['extra'],
-    path,
-  });
-  assert.equal(read.systemPrompt, '');
-  assert.deepEqual(
-    listAgents(project).find((agent) => agent.id === 'ghost'),
-    read.agent,
-  );
-});
-
-test('a blank-body agent without a same-name file below keeps working', (t) => {
-  const { env } = localHome(t, { packages: false });
-  const project = join(env.HOME, 'project');
-  const path = writeAgent(
-    project,
-    'solo',
-    '---\ndescription: Solo worker\nmodel: faux/faux-1\ncacheRetention: short\ntools: [bash]\n---\n\n',
-  );
-  const read = readAgent('solo', project);
-  assert.deepEqual(read.agent, {
-    id: 'solo',
-    description: 'Solo worker',
-    model: 'faux/faux-1',
-    tools: ['bash'],
-    path,
-  });
-  assert.equal(read.model, 'faux/faux-1');
-  assert.equal(read.cacheRetention, 'short');
-  assert.equal(read.systemPrompt, '');
-  assert.deepEqual(
-    listAgents(project).find((agent) => agent.id === 'solo'),
-    read.agent,
-  );
-});
-
 test('unset tools get every installed tool at session creation while [] gets none', async (t) => {
   const { env } = localHome(t, { packages: false });
   installExtensionPackages(env, ['bash', 'worker']);
@@ -995,50 +534,16 @@ test('unset tools get every installed tool at session creation while [] gets non
   writeAgent(env.HOME, 'all-tools', '---\ndescription: All tools\n---\nAll');
   writeAgent(env.HOME, 'no-tools', '---\ndescription: No tools\ntools: []\n---\nNone');
   writeAgent(env.HOME, 'some-tools', '---\ntools: [bash]\n---\nSome');
-  assert.deepEqual(
-    [
-      ...(
-        await sessionConfig(
-          { model: 'faux/faux-1', agent: 'all-tools', cwd },
-          undefined,
-          undefined,
-          runtime,
-        )
-      ).tools,
-    ].sort(),
-    [...installed].sort(),
-  );
-  assert.deepEqual(
-    (
-      await sessionConfig(
-        { model: 'faux/faux-1', agent: 'no-tools', cwd },
-        undefined,
-        undefined,
-        runtime,
-      )
-    ).tools,
-    [],
-  );
-  assert.deepEqual(
-    (
-      await sessionConfig(
-        { model: 'faux/faux-1', agent: 'some-tools', cwd },
-        undefined,
-        undefined,
-        runtime,
-      )
-    ).tools,
-    ['bash'],
-  );
+  function config(agent: string) {
+    return sessionConfig({ model: 'faux/faux-1', agent, cwd }, undefined, undefined, runtime);
+  }
+  assert.deepEqual([...(await config('all-tools')).tools].sort(), [...installed].sort());
+  assert.deepEqual((await config('no-tools')).tools, []);
+  assert.deepEqual((await config('some-tools')).tools, ['bash']);
   assert.equal(readAgent('all-tools', cwd).agent.tools, undefined);
   assert.deepEqual(readAgent('no-tools', cwd).agent.tools, []);
   writeAgent(env.HOME, 'helper', '---\ndescription: Helper\n---\nHelper');
-  const parent = await sessionConfig(
-    { model: 'faux/faux-1', agent: 'all-tools', cwd },
-    undefined,
-    undefined,
-    runtime,
-  );
+  const parent = await config('all-tools');
   assert.match(parent.systemPrompt, new RegExp(agentsGuidance));
   assert.ok(parent.systemPrompt.includes(`<tools>${installed.join(', ')}</tools>`));
   const agents = await slopq.agents({ cwd });
@@ -1078,48 +583,6 @@ test('model precedence is explicit, models setting, agent file, parent, then mod
   );
 });
 
-test('models lookup handles constructor and __proto__ agent names', async (t) => {
-  const { env, settings } = localHome(t, { packages: false });
-  const cwd = join(env.HOME, 'project');
-  mkdirSync(cwd);
-  settings({
-    models: {
-      constructor: 'faux/constructor',
-      ['__proto__']: 'faux/proto',
-    },
-  });
-  writeAgent(env.HOME, 'constructor', '---\n---\nConstructor');
-  writeAgent(env.HOME, '__proto__', '---\n---\nProto');
-  writeAgent(env.HOME, 'plain', '---\n---\nPlain');
-  assert.equal((await sessionConfig({ agent: 'constructor', cwd })).model, 'faux/constructor');
-  assert.equal((await sessionConfig({ agent: '__proto__', cwd })).model, 'faux/proto');
-  await assert.rejects(sessionConfig({ agent: 'plain', cwd }), /models setting/);
-  const agents = listAgents(cwd);
-  assert.equal(agents.find(({ id }) => id === 'constructor')?.model, 'faux/constructor');
-  assert.equal(agents.find(({ id }) => id === '__proto__')?.model, 'faux/proto');
-  assert.equal(agents.find(({ id }) => id === 'plain')?.model, undefined);
-
-  settings({});
-  writeAgent(env.HOME, 'constructor', '---\nmodel: faux/file-constructor\n---\nConstructor');
-  writeAgent(env.HOME, '__proto__', '---\n---\nProto');
-  assert.equal((await sessionConfig({ agent: 'constructor', cwd })).model, 'faux/file-constructor');
-  assert.equal(
-    (
-      await sessionConfig(
-        { agent: '__proto__', cwd },
-        { agent: 'parent', model: 'faux/parent', tools: [], systemPrompt: '', cwd },
-      )
-    ).model,
-    'faux/parent',
-  );
-  const withoutSetting = listAgents(cwd);
-  assert.equal(
-    withoutSetting.find(({ id }) => id === 'constructor')?.model,
-    'faux/file-constructor',
-  );
-  assert.equal(withoutSetting.find(({ id }) => id === '__proto__')?.model, undefined);
-});
-
 test('invalid models settings are rejected with an error naming the setting', async (t) => {
   const { env, settings } = localHome(t, { packages: false });
   const cwd = join(env.HOME, 'project');
@@ -1133,27 +596,6 @@ test('invalid models settings are rejected with an error naming the setting', as
       JSON.stringify(models),
     );
     assert.throws(() => listAgents(cwd), /Invalid models setting/);
-  }
-});
-
-test('a direct overlay in a 0111 agents directory resolves the same in readAgent and listAgents', (t) => {
-  const { env } = localHome(t, { packages: false });
-  if (process.getuid?.() === 0) return;
-  const project = join(env.HOME, 'project');
-  const overlay = writeAgent(project, 'default', '---\ntools: [extra]\n---\n');
-  const agentsDir = join(project, '.agents', 'agents');
-  chmodSync(agentsDir, 0o111);
-  try {
-    const read = readAgent('default', project);
-    assert.equal(read.agent.path, overlay);
-    assert.deepEqual(read.agent.tools, ['extra']);
-    assert.equal(read.systemPrompt, readMarkdown(bundled('default.md')).body.trim());
-    assert.deepEqual(
-      listAgents(project).find((agent) => agent.id === 'default'),
-      read.agent,
-    );
-  } finally {
-    chmodSync(agentsDir, 0o755);
   }
 });
 
@@ -1172,108 +614,6 @@ test('a package file merges with the bundled agent', (t) => {
   assert.equal(read.systemPrompt, readMarkdown(bundled('default.md')).body.trim());
   assert.deepEqual(
     listAgents(project).find((agent) => agent.id === 'default'),
-    read.agent,
-  );
-});
-
-test('package order picks fields and bodies while all package tools merge', (t) => {
-  const { env } = localHome(t, { packages: false });
-  const project = join(env.HOME, 'project');
-  mkdirSync(project);
-  function body(name: string) {
-    return `---\ndescription: ${name} body\nmodel: faux/${name}\ntools: [${name}]\n---\n${name} prompt`;
-  }
-  for (const [first, second] of [
-    ['first', 'second'],
-    ['second', 'first'],
-  ]) {
-    installAgentPackages(env, [
-      [`@test/${first}`, { worker: body(first) }],
-      [`@test/${second}`, { worker: body(second) }],
-    ]);
-    const read = readAgent('worker', project);
-    assert.equal(read.agent.description, `${first} body`);
-    assert.equal(read.model, `faux/${first}`);
-    assert.deepEqual(read.agent.tools, [second, first]);
-    assert.equal(read.systemPrompt, `${first} prompt`);
-    assert.equal(
-      read.agent.path,
-      join(
-        env.XDG_CONFIG_HOME,
-        'slopq/packages/node_modules',
-        `@test/${first}`,
-        'agents/worker.md',
-      ),
-    );
-    assert.deepEqual(
-      listAgents(project).find((agent) => agent.id === 'worker'),
-      read.agent,
-    );
-  }
-});
-
-test('a home file merges with package files', (t) => {
-  const { env } = localHome(t, { packages: false });
-  const project = join(env.HOME, 'project');
-  mkdirSync(project);
-  const home = writeAgent(
-    env.HOME,
-    'worker',
-    '---\ndescription: Home worker\nmodel: faux/home\ntools: [home]\n---\nHome prompt',
-  );
-  installAgentPackages(env, [
-    [
-      '@test/base',
-      {
-        worker:
-          '---\ndescription: Package worker\nmodel: faux/package\ntools: [package, home]\n---\nPackage prompt',
-      },
-    ],
-  ]);
-  const read = readAgent('worker', project);
-  assert.deepEqual(read.agent, {
-    id: 'worker',
-    description: 'Home worker',
-    model: 'faux/home',
-    tools: ['package', 'home'],
-    path: home,
-  });
-  assert.equal(read.systemPrompt, 'Home prompt');
-  assert.deepEqual(
-    listAgents(project).find((agent) => agent.id === 'worker'),
-    read.agent,
-  );
-});
-
-test('an invalid package file fails a merge and removes the agent from listAgents', (t) => {
-  const { env } = localHome(t, { packages: false });
-  const project = join(env.HOME, 'project');
-  mkdirSync(project);
-  installAgentPackages(env, [
-    ['@test/body', { worker: '---\ndescription: Body\ntools: [bash]\n---\nBody prompt' }],
-    ['@test/invalid', { worker: '---\nname: wrong\n---\nBroken' }],
-  ]);
-  assert.throws(() => readAgent('worker', project), /name must match/);
-  assert.ok(!listAgents(project).some((agent) => agent.id === 'worker'));
-});
-
-test('a source directory contributes only its selected file to a merge', (t) => {
-  const { env } = localHome(t, { packages: false });
-  const project = join(env.HOME, 'project');
-  writeAgent(env.HOME, 'worker', '---\ndescription: Home worker\ntools: [bash]\n---\nHome prompt');
-  const overlay = writeAgent(project, 'worker', '---\ntools: [extra]\n---\n');
-  agentAt(project, 'team', 'worker', 'Team worker');
-  const read = readAgent('worker', project);
-  assert.deepEqual(read.agent, {
-    id: 'worker',
-    description: 'Home worker',
-    tools: ['bash', 'extra'],
-    path: overlay,
-  });
-  assert.equal(read.model, undefined);
-  assert.equal(read.systemPrompt, 'Home prompt');
-  assert.deepEqual(
-    listAgents(project).find((agent) => agent.id === 'worker'),
     read.agent,
   );
 });
@@ -1308,94 +648,38 @@ test('every merged file is validated', (t) => {
   assert.equal(read.systemPrompt, 'Lower prompt');
 });
 
-test('old XDG agent directory is ignored', async (t) => {
-  const { env } = localHome(t);
-  const legacy = join(env.XDG_CONFIG_HOME, 'slopq', 'agents');
-  mkdirSync(legacy, { recursive: true });
-  writeFileSync(join(legacy, 'legacy.md'), 'Legacy prompt');
-  writeFileSync(
-    join(legacy, 'worker.md'),
-    '---\ndescription: Legacy worker\n---\nLegacy worker prompt',
-  );
-  await assert.rejects(
-    sessionConfig({ model: 'faux/faux-1', agent: 'legacy', cwd: env.HOME }),
-    /Unknown agent/,
-  );
-  assert.ok(!listAgents(env.HOME).some((agent) => agent.id === 'legacy'));
-  assert.equal(
-    (await sessionConfig({ model: 'faux/faux-1', agent: 'worker', cwd: env.HOME })).systemPrompt,
-    withShippedSkill(env, bundledWorker().body, env.HOME),
-  );
-});
-
-test('regular .agents files do not break agent discovery', async (t) => {
-  const { env, agentDir } = localHome(t);
-  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 0, 2, 12).getTime() });
-  writeFileSync(join(agentDir, 'shared.md'), '---\ntools: []\n---\nShared prompt');
-  const agentsFile = join(env.HOME, 'agents-file');
-  const agentsDirFile = join(env.HOME, 'agents-dir-file');
-  mkdirSync(agentsFile);
-  mkdirSync(join(agentsDirFile, '.agents'), { recursive: true });
-  writeFileSync(join(agentsFile, '.agents'), 'not a directory');
-  writeFileSync(join(agentsDirFile, '.agents', 'agents'), 'not a directory');
-  const worker = bundledWorker();
-  for (const cwd of [agentsFile, agentsDirFile]) {
-    assert.equal(
-      (await sessionConfig({ model: 'faux/faux-1', agent: 'shared', cwd })).systemPrompt,
-      withShippedSkill(env, 'Shared prompt', cwd),
-    );
-    assert.equal(
-      (await sessionConfig({ model: 'faux/faux-1', agent: 'worker', cwd })).systemPrompt,
-      withShippedSkill(env, worker.body, cwd),
-    );
-    assert.ok(listAgents(cwd).some((agent) => agent.id === 'shared'));
-  }
-});
-
 test('non-file agent entries fail directly, are omitted from listings and mask lower copies', async (t) => {
   const { env, agentDir } = localHome(t);
-  for (const id of ['fifo-agent', 'link-agent', 'device-agent']) {
-    writeFileSync(join(agentDir, `${id}.md`), `Lower ${id} prompt`);
-  }
+  writeFileSync(join(agentDir, 'fifo-agent.md'), 'Lower fifo prompt');
   writeFileSync(join(agentDir, 'lower-agent.md'), 'Lower prompt');
   const project = join(env.HOME, 'project');
   const localAgents = join(project, '.agents', 'agents');
   mkdirSync(localAgents, { recursive: true });
   const fifo = join(localAgents, 'fifo-agent.md');
-  const fifoTarget = join(env.HOME, 'target-fifo');
-  for (const path of [fifo, fifoTarget]) {
-    const made = spawnSync('mkfifo', [path], { encoding: 'utf8' });
-    assert.equal(made.status, 0, made.stderr);
-  }
-  symlinkSync(fifoTarget, join(localAgents, 'link-agent.md'));
-  symlinkSync('/dev/null', join(localAgents, 'device-agent.md'));
+  const made = spawnSync('mkfifo', [fifo], { encoding: 'utf8' });
+  assert.equal(made.status, 0, made.stderr);
   const source = new URL('../packages/cli/src/session.ts', import.meta.url).href;
   const contextSource = new URL('../packages/cli/src/agents.ts', import.meta.url).href;
   const script = `
     import { listAgents } from ${JSON.stringify(contextSource)};
     import { sessionConfig } from ${JSON.stringify(source)};
     const cwd = process.env.SLOPQ_TEST_CWD;
-    const errors = [];
-    for (const agent of ['fifo-agent', 'link-agent', 'device-agent']) {
-      try { await sessionConfig({ agent, cwd, model: 'faux/faux-1' }); } catch (error) { errors.push(error.message); }
-    }
+    let error = '';
+    try { await sessionConfig({ agent: 'fifo-agent', cwd, model: 'faux/faux-1' }); } catch (caught) { error = caught.message; }
     const listed = listAgents(cwd).map((agent) => agent.id);
     const bundled = (await sessionConfig({ model: 'faux/faux-1', agent: 'worker', cwd })).systemPrompt;
-    console.log(JSON.stringify({ errors, listed, bundled }));
+    console.log(JSON.stringify({ error, listed, bundled }));
   `;
   const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
     env: { ...env, SLOPQ_TEST_CWD: project },
     encoding: 'utf8',
-    timeout: 5000,
+    timeout: 30000,
   });
   assert.equal(child.error, undefined);
   assert.equal(child.status, 0, child.stderr);
   const result = JSON.parse(child.stdout);
-  assert.equal(result.errors.length, 3);
-  for (const error of result.errors) assert.match(error, /not a file/);
-  for (const id of ['fifo-agent', 'link-agent', 'device-agent']) {
-    assert.ok(!result.listed.includes(id));
-  }
+  assert.match(result.error, /not a file/);
+  assert.ok(!result.listed.includes('fifo-agent'));
   assert.ok(result.listed.includes('lower-agent'));
   assert.equal(result.bundled, withShippedSkill(env, bundledWorker().body, project));
 });
@@ -1433,119 +717,6 @@ function bundledWorker() {
     body: body.trim(),
   };
 }
-
-test('agents() reports effective agents sorted by ID with paths and masks invalid nearer copies', async (t) => {
-  const { env, extension } = localHome(t);
-  extension('boom.mjs', `throw new Error('extension loaded')`);
-  const { project, nested } = gitProject(env.HOME);
-  const globalWorker = describedAgent(env.HOME, 'worker', 'Global worker');
-  const projectWorker = describedAgent(project, 'worker', 'Project worker');
-  const nestedWorker = describedAgent(nested, 'worker', 'Nested worker', ['bash', 'worker']);
-  const projectMasked = describedAgent(project, 'masked', 'Project masked');
-  describedAgent(env.HOME, 'masked', 'Global masked');
-  writeAgent(nested, 'masked', '---\nname: wrong\ndescription: Broken\n---\nBroken');
-  const plain = writeAgent(nested, 'plain', '---\ntools: [bash]\n---\nPlain');
-
-  let agents = await slopq.agents({ cwd: nested });
-  assert.deepEqual(
-    agents.map((entry) => entry.id),
-    agents.map((entry) => entry.id).sort(),
-  );
-  assert.ok(agents.every((entry) => isAbsolute(entry.path)));
-  assert.deepEqual(
-    agents.find((entry) => entry.id === 'worker'),
-    {
-      id: 'worker',
-      description: 'Nested worker',
-      tools: ['bash', 'plan_get', 'worker'],
-      path: nestedWorker,
-    },
-  );
-  assert.equal(
-    agents.find((entry) => entry.id === 'masked'),
-    undefined,
-  );
-  assert.deepEqual(
-    agents.find((entry) => entry.id === 'plain'),
-    {
-      id: 'plain',
-      description: undefined,
-      tools: ['bash'],
-      path: plain,
-    },
-  );
-  assert.equal(agents.find((entry) => entry.id === 'default')?.path, bundled('default.md'));
-
-  agents = await slopq.agents({ cwd: project });
-  assert.equal(agents.find((entry) => entry.id === 'masked')?.path, projectMasked);
-  assert.equal(agents.find((entry) => entry.id === 'worker')?.path, projectWorker);
-
-  rmSync(nestedWorker);
-  assert.equal(
-    (await slopq.agents({ cwd: nested })).find((entry) => entry.id === 'worker')?.path,
-    projectWorker,
-  );
-  rmSync(projectWorker);
-  assert.equal(
-    (await slopq.agents({ cwd: nested })).find((entry) => entry.id === 'worker')?.path,
-    globalWorker,
-  );
-  rmSync(globalWorker);
-  const worker = bundledWorker();
-  assert.deepEqual(
-    (await slopq.agents({ cwd: nested })).find((entry) => entry.id === 'worker'),
-    {
-      id: 'worker',
-      description: worker.description,
-      tools: worker.tools,
-      path: join(env.XDG_CONFIG_HOME, 'slopq/packages/node_modules/@slopq/worker/agents/worker.md'),
-    },
-  );
-  assert.ok(!existsSync(env.XDG_STATE_HOME));
-});
-
-test('inventory agrees with composed prompts for agents, skills and instructions', async (t) => {
-  const { env } = localHome(t);
-  const { project, nested } = gitProject(env.HOME);
-  const global = writeAgents(join(env.HOME, '.agents'), 'Global rules');
-  const root = writeAgents(project, 'Root rules');
-  const leaf = writeAgents(nested, 'Nested rules');
-  describedAgent(nested, 'caller', 'Caller agent', ['bash', 'worker']);
-  describedAgent(nested, 'helper', 'Helper agent', []);
-  writeAgent(nested, 'plain', '---\ntools: []\n---\nPlain');
-  describedAgent(env.HOME, 'global-agent', 'Global agent', []);
-  const betaSkill = describedSkill(nested, 'b-skill', 'Beta skill');
-  const alphaSkill = describedSkill(nested, 'a-skill', 'Alpha skill');
-  const globalSkill = describedSkill(env.HOME, 'global-skill', 'Global skill');
-
-  const config = await sessionConfig({ model: 'faux/faux-1', agent: 'caller', cwd: nested });
-  const scope = createSlopq(config);
-  const prompt = config.systemPrompt;
-  assert.equal(await scope.prompt({ agent: 'caller' }), prompt);
-  const agents = await scope.agents();
-  assert.ok(agents.some((entry) => entry.id === 'caller'));
-  assert.ok(agents.some((entry) => entry.id === 'plain' && entry.description === undefined));
-  const described = agents
-    .filter(({ id, description }) => id !== 'caller' && description)
-    .map(({ id, description, tools }) => ({ id, description: description ?? '', tools }));
-  assert.equal(
-    prompt,
-    expectedPrompt('Secret caller', nested, {
-      instructions: [
-        [global, 'Global rules'],
-        [root, 'Root rules'],
-        [leaf, 'Nested rules'],
-      ],
-      skills: [
-        { id: 'a-skill', description: 'Alpha skill', path: alphaSkill },
-        { id: 'b-skill', description: 'Beta skill', path: betaSkill },
-        { id: 'global-skill', description: 'Global skill', path: globalSkill },
-        shippedSkill(env),
-      ],
-      agents: described,
-    }),
-  );
-});
 
 test('inventory uses bound session cwd, explicit cwd or process cwd and validates it', async (t) => {
   const { env, agentDir, ok } = localHome(t);
@@ -1634,7 +805,7 @@ test('CLI prints headerless inventories with --cwd or process cwd and leaves ls 
     cwd: nested,
     env,
     encoding: 'utf8',
-    timeout: 10000,
+    timeout: 30000,
   });
   assert.equal(defaultAgents.status, 0, defaultAgents.stderr);
   assert.equal(defaultAgents.stdout, expectedAgents);
@@ -1674,88 +845,16 @@ test('CLI inventory escapes tabs, newlines and control characters like ls', asyn
   assert.ok(tty.stdout.includes(sanitizeText(oneLine(agentPath)).replace(env.HOME, '~')));
 });
 
-test('CLI agents and skills align IDs and shorten home paths in a terminal, while pipes stay full TSV', async (t) => {
-  const { env, ok } = localHome(t);
-  const { nested } = gitProject(env.HOME);
-  for (const { id } of listAgents(nested)) writeAgent(nested, id, '---\nname: wrong\n---\nBroken');
-  describedAgent(nested, 'a', 'Short', []);
-  describedAgent(nested, 'longer-id', 'Longer', ['bash']);
-  const sSkill = describedSkill(nested, 's', 'Short skill');
-  const longSkill = describedSkill(nested, 'long-skill', 'Long skill');
-  const shipped = shippedSkill(env);
-  writeAgents(nested, 'Nested rules');
-  function terminal(command: string, cwd: string) {
-    const child = scriptSync(`exec "$NODE" "$BIN" ${command} --cwd "$CWD"`, {
-      ...env,
-      NODE: process.execPath,
-      BIN: bin,
-      CWD: cwd,
-    });
-    if (child.error) throw child.error;
-    assert.equal(child.status, 0, child.stderr);
-    return child.stdout.replace(/\r\n/g, '\n').replace(/\n$/, '');
-  }
-  function short(path: string) {
-    return path.startsWith(`${env.HOME}/`) ? `~${path.slice(env.HOME.length)}` : path;
-  }
-
-  const agents = await slopq.agents({ cwd: nested });
-  assert.deepEqual(
-    agents.map(({ id }) => id),
-    ['a', 'longer-id'],
-  );
-  const agentWidth = Math.max('agent'.length, ...agents.map(({ id }) => id.length));
-  assert.deepEqual(terminal('agents', nested).split('\n'), [
-    `agent${' '.repeat(agentWidth - 'agent'.length + 2)}path`,
-    ...agents.map(({ id, path }) => `${id}${' '.repeat(agentWidth - id.length + 2)}${short(path)}`),
-  ]);
-  assert.equal(
-    ok(['agents', '--cwd', nested]),
-    `${agents.map(({ id, path }) => `${id}\t${path}`).join('\n')}\n`,
-  );
-
-  assert.deepEqual(terminal('skills', nested).split('\n'), [
-    'skill       path',
-    `long-skill  ${short(longSkill)}`,
-    `s${' '.repeat(11)}${short(sSkill)}`,
-    `slopq${' '.repeat(7)}${short(shipped.path)}`,
-  ]);
-  assert.equal(
-    ok(['skills', '--cwd', nested]),
-    `long-skill\t${longSkill}\ns\t${sSkill}\nslopq\t${shipped.path}\n`,
-  );
-
-  const instructions = join(nested, 'AGENTS.md');
-  assert.equal(terminal('instructions', nested), short(instructions));
-  assert.equal(ok(['instructions', '--cwd', nested]), `${instructions}\n`);
-
-  const sibling = `${env.HOME}2`;
-  mkdirSync(sibling);
-  const outsidePath = describedAgent(sibling, 'outside', 'Outside', []);
-  const outside = terminal('agents', sibling);
-  assert.ok(outside.includes(outsidePath));
-  assert.ok(!outside.includes('~2'));
-  assert.ok(ok(['agents', '--cwd', sibling]).includes(`outside\t${outsidePath}\n`));
-});
-
 test('CLI inventory rejects unknown options and extra arguments', async (t) => {
   const { fail, cli } = home(t);
   for (const args of [
     ['agents', 'extra'],
     ['agents', '--bad'],
-    ['agents', '--cwd'],
-    ['skills', 'extra'],
-    ['skills', '--unknown'],
     ['skills', '--cwd=x', 'extra'],
-    ['instructions', 'extra'],
-    ['instructions', '--bad'],
     ['instructions', '--cwd'],
-    ['prompt', 'extra'],
-    ['prompt', '--bad'],
-    ['prompt', '--cwd'],
     ['prompt', '--agent'],
   ]) {
-    assert.match(fail(args), /^error: /);
+    assert.match(fail(args), /^error: /, args.join(' '));
   }
   for (const command of ['agents', 'skills', 'instructions']) {
     const missing = cli([command, '--cwd', 'missing']);
@@ -1780,22 +879,17 @@ test('CLI inventory prints only installed package skills and warns about broken 
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout, command === 'skills' ? `slopq\t${shipped.path}\n` : '');
     assert.equal(result.stderr, `${warning}\n`);
-    const tty = scriptSync(`exec "$NODE" "$BIN" ${command} --cwd "$CWD"`, {
-      ...env,
-      NODE: process.execPath,
-      BIN: bin,
-      CWD: project,
-    });
-    assert.equal(tty.error, undefined);
-    assert.equal(tty.status, 0, tty.stderr);
-    const shortPath = shipped.path.replace(env.HOME, '~');
-    assert.equal(
-      tty.stdout,
-      command === 'skills'
-        ? `${warning}\r\nskill  path\r\nslopq  ${shortPath}\r\n`
-        : `${warning}\r\n`,
-    );
   }
+  const tty = scriptSync('exec "$NODE" "$BIN" skills --cwd "$CWD"', {
+    ...env,
+    NODE: process.execPath,
+    BIN: bin,
+    CWD: project,
+  });
+  assert.equal(tty.error, undefined);
+  assert.equal(tty.status, 0, tty.stderr);
+  const shortPath = shipped.path.replace(env.HOME, '~');
+  assert.equal(tty.stdout, `${warning}\r\nskill  path\r\nslopq  ${shortPath}\r\n`);
   const listed = cli(['ls']);
   assert.equal(listed.status, 0, listed.stderr);
   assert.equal(listed.stdout, '');

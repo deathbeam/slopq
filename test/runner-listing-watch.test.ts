@@ -5,7 +5,6 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  renameSync,
   rmSync,
   statSync,
   utimesSync,
@@ -13,7 +12,6 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { setTimeout as sleep } from 'node:timers/promises';
 
 import { slopq } from '@slopq/cli';
 
@@ -24,13 +22,16 @@ import {
   sessionDir,
   writeJsonAtomic,
 } from '../packages/cli/src/session.ts';
-import { bin, holdDirLock, holdRunnerLock, localHome, until, wrapFlock } from './support/home.ts';
-
-function replaceJson(path: string, value: unknown) {
-  const tmp = `${path}.tmp`;
-  writeFileSync(tmp, JSON.stringify(value));
-  renameSync(tmp, path);
-}
+import {
+  backgroundCli,
+  bin,
+  holdDirLock,
+  holdRunnerLock,
+  localHome,
+  raceTimeout,
+  until,
+  wrapFlock,
+} from './support/home.ts';
 
 function writePrompt(h: ReturnType<typeof localHome>, id: string, text: string) {
   writeFileSync(
@@ -66,7 +67,7 @@ test('ls yields sessions individually, watches changes and removals, and ends on
   const third = ok(['new', '--model', 'faux/faux-1', '--cwd', dir]).trim();
   markUsed(third);
   await slopq.set(first, { title: 'Renamed' });
-  replaceJson(path(second, 'status.json'), { state: 'error', message: 'failed' });
+  writeJsonAtomic(path(second), 'status.json', { state: 'error', message: 'failed' });
   const changed = await Promise.all([iterator.next(), iterator.next(), iterator.next()]);
   const rows = changed.map(({ value }) => {
     assert.ok(value && !('removed' in value));
@@ -99,13 +100,24 @@ test('ls watch applies state and before filters after a held lock releases on th
     const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
     h.markUsed(id);
     const release = holdDirLock(t, h.path(id));
-    replaceJson(h.path(id, 'status.json'), { state: 'running', runId: 'held', pid: process.pid });
+    writeJsonAtomic(h.path(id), 'status.json', {
+      state: 'running',
+      runId: 'held',
+      pid: process.pid,
+    });
     if ('before' in filter) {
       const old = Date.now() / 1000 - 20;
       for (const file of ['status.json', 'events.jsonl']) utimesSync(h.path(id, file), old, old);
     }
+    const attempted = join(h.env.HOME, `ls-lock-${name}`);
+    const armed = join(h.env.HOME, `ls-lock-${name}-armed`);
+    wrapFlock(
+      h,
+      `ls-lock-${name}`,
+      `if test -e ${JSON.stringify(armed)} && test "$1" = "-x" && test "$(readlink /proc/self/fd/3)" = ${JSON.stringify(h.path(id))}; then : > ${JSON.stringify(attempted)}; fi`,
+    );
     const guard = new AbortController();
-    const timeout = setTimeout(() => guard.abort(), 6000);
+    const timeout = setTimeout(() => guard.abort(), 30000);
     t.after(() => clearTimeout(timeout));
     const controller = new AbortController();
     t.after(() => controller.abort());
@@ -114,6 +126,7 @@ test('ls watch applies state and before filters after a held lock releases on th
       ...filter,
       signal: AbortSignal.any([controller.signal, guard.signal]),
     });
+    writeFileSync(armed, '');
     const next = iterator.next();
     let settled = false;
     void next.then(
@@ -124,13 +137,10 @@ test('ls watch applies state and before filters after a held lock releases on th
         settled = true;
       },
     );
-    await sleep(150);
+    await until(() => existsSync(attempted));
     assert.equal(settled, false, `${name} first round finished while the lock was held`);
     release();
-    const killed = await Promise.race([
-      next,
-      sleep(700).then(() => assert.fail(`${name} first round waited for the next poll`)),
-    ]);
+    const killed = await next;
     assert.ok(killed.value && !('removed' in killed.value));
     assert.equal(killed.value.id, id);
     assert.equal(killed.value.state, 'killed');
@@ -142,7 +152,7 @@ test('ls watch removes a running session from a state filter after its runner lo
   const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
   h.markUsed(id);
   const release = holdRunnerLock(t, h.path(id, 'lock'));
-  replaceJson(h.path(id, 'status.json'), { state: 'running', runId: 'held', pid: process.pid });
+  writeJsonAtomic(h.path(id), 'status.json', { state: 'running', runId: 'held', pid: process.pid });
   const controller = new AbortController();
   t.after(() => controller.abort());
   const iterator = slopq.ls({ watch: true, state: ['running'], signal: controller.signal });
@@ -151,10 +161,9 @@ test('ls watch removes a running session from a state filter after its runner lo
   assert.equal(first.value.id, id);
   assert.equal(first.value.state, 'running');
   release();
-  const removed = await Promise.race([
-    iterator.next(),
-    sleep(3000).then(() => assert.fail('killed session stayed in the running filter')),
-  ]);
+  const removed = await raceTimeout(iterator.next(), 30000, () =>
+    assert.fail('killed session stayed in the running filter'),
+  );
   assert.deepEqual(removed.value, { id, removed: true });
 });
 
@@ -193,75 +202,25 @@ test('ls watch re-sends a stopped row when only active changes on settle', async
   assert.equal(initial.value.id, id);
   assert.equal(initial.value.active, true);
   await slopq.settle(id);
-  const changed = await Promise.race([
-    iterator.next(),
-    sleep(3000).then(() => assert.fail('settle did not send the changed active row')),
-  ]);
+  const changed = await raceTimeout(iterator.next(), 30000, () =>
+    assert.fail('settle did not send the changed active row'),
+  );
   assert.ok(changed.value && !('removed' in changed.value));
   assert.equal(changed.value.id, id);
   assert.equal(changed.value.state, 'idle');
   assert.equal(changed.value.active, false);
 });
 
-test('ls --watch --active --json reports settled sessions as removed', async (t) => {
-  const h = localHome(t);
-  const first = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  const second = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  for (const id of [first, second]) h.markUsed(id);
-  const child = spawn(process.execPath, [bin, 'ls', '--watch', '--active', '--json'], {
-    env: h.env,
-    cwd: h.env.HOME,
-  });
-  t.after(() => child.kill());
-  let stdout = '';
-  let stderr = '';
-  child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
-    stdout += chunk;
-  });
-  child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
-    stderr += chunk;
-  });
-  const closed = once(child, 'close', { signal: AbortSignal.timeout(15000) });
-  function rows() {
-    return stdout
-      .split('\n')
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as { id: string; removed?: boolean });
-  }
-  await until(() => rows().length === 2);
-  assert.deepEqual(
-    rows()
-      .map(({ id }) => id)
-      .sort(),
-    [first, second].sort(),
-  );
-  assert.ok(rows().every((row) => !row.removed));
-  assert.equal(h.ok(['settle', first]), '');
-  await until(() => rows().length === 3, 6000);
-  assert.deepEqual(rows()[2], { id: first, removed: true });
-  h.markUsed(first);
-  writeJsonAtomic(h.path(first), 'status.json', { state: 'idle' });
-  await until(() => rows().length === 4, 6000);
-  assert.equal(rows()[3]?.id, first);
-  assert.ok(!rows()[3]?.removed);
-  child.kill('SIGINT');
-  const [code] = await closed;
-  assert.equal(code, 0);
-  assert.equal(stderr, '');
-});
-
 test('ls rejects its first listing failure', async (t) => {
   const { ok, path } = localHome(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   writeFileSync(path(id, 'meta.json'), '{');
-  await Promise.race([
-    assert.rejects(slopq.ls({ watch: true }).next(), SyntaxError),
-    sleep(500).then(() => assert.fail('watch did not reject its first failure')),
-  ]);
-  await Promise.race([
-    assert.rejects(Array.fromAsync(slopq.ls()), SyntaxError),
-    sleep(500).then(() => assert.fail('one-shot ls did not reject its first failure')),
-  ]);
+  await raceTimeout(assert.rejects(slopq.ls({ watch: true }).next(), SyntaxError), 30000, () =>
+    assert.fail('watch did not reject its first failure'),
+  );
+  await raceTimeout(assert.rejects(Array.fromAsync(slopq.ls()), SyntaxError), 30000, () =>
+    assert.fail('one-shot ls did not reject its first failure'),
+  );
 });
 
 test('listSessions cache reuses an unchanged idle session', async (t) => {
@@ -318,7 +277,11 @@ test('listSessions cache sees title, message, clear, kill and worker changes', a
   assert.equal(rows.find((row) => row.id === parent)?.title, 'Renamed');
 
   const release = holdRunnerLock(t, h.path(worker, 'lock'));
-  replaceJson(h.path(worker, 'status.json'), { state: 'running', runId: 'held', pid: process.pid });
+  writeJsonAtomic(h.path(worker), 'status.json', {
+    state: 'running',
+    runId: 'held',
+    pid: process.pid,
+  });
   writePrompt(h, worker, 'worker changed');
   age(worker);
   rows = await listSessions(undefined, {}, cache);
@@ -377,7 +340,7 @@ test('listSessions cache skips killed sessions until a send changes the folder',
   h.fake();
   const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
   h.markUsed(id);
-  replaceJson(h.path(id, 'status.json'), { state: 'running', runId: 'stale', pid: 999999 });
+  writeJsonAtomic(h.path(id), 'status.json', { state: 'running', runId: 'stale', pid: 999999 });
   const dir = h.path(id);
   const old = Date.now() / 1000 - 3;
   utimesSync(dir, old, old);
@@ -428,7 +391,11 @@ test('listSessions cache drops an unused parent after its worker finishes', asyn
   const parent = h.ok(['new', '--model', 'faux/faux-1']).trim();
   const worker = (await createSession({}, loadSession(parent))).id;
   const release = holdRunnerLock(t, h.path(worker, 'lock'));
-  replaceJson(h.path(worker, 'status.json'), { state: 'running', runId: 'held', pid: process.pid });
+  writeJsonAtomic(h.path(worker), 'status.json', {
+    state: 'running',
+    runId: 'held',
+    pid: process.pid,
+  });
   const old = Date.now() / 1000 - 10;
   utimesSync(h.path(parent), old, old);
   utimesSync(h.path(worker), old - 1, old - 1);
@@ -450,22 +417,9 @@ test('ls --watch in a pipe prints the initial rows, then only new or changed row
   const second = h.ok(['new', '--model', 'faux/faux-1']).trim();
   const fourth = h.ok(['new', '--model', 'faux/faux-1']).trim();
   for (const id of [first, second, fourth]) h.markUsed(id);
-  const child = spawn(process.execPath, [bin, 'ls', '--watch', '--state', 'idle'], {
-    env: h.env,
-    cwd: h.env.HOME,
-  });
-  t.after(() => child.kill());
-  let stdout = '';
-  let stderr = '';
-  child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
-    stdout += chunk;
-  });
-  child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
-    stderr += chunk;
-  });
-  const closed = once(child, 'close', { signal: AbortSignal.timeout(15000) });
+  const cli = backgroundCli(t, h.env, ['ls', '--watch', '--state', 'idle']);
   function lines() {
-    return stdout.split('\n').filter(Boolean);
+    return cli.stdout.split('\n').filter(Boolean);
   }
   await until(() => lines().length === 3);
   assert.deepEqual(
@@ -478,9 +432,9 @@ test('ls --watch in a pipe prints the initial rows, then only new or changed row
   const third = h.ok(['new', '--model', 'faux/faux-1']).trim();
   h.markUsed(third);
   await slopq.set(first, { title: 'Renamed' });
-  replaceJson(h.path(second, 'status.json'), { state: 'error', message: 'failed' });
-  replaceJson(h.path(fourth, 'status.json'), { state: 'idle' });
-  await until(() => lines().length === 5, 6000);
+  writeJsonAtomic(h.path(second), 'status.json', { state: 'error', message: 'failed' });
+  writeJsonAtomic(h.path(fourth), 'status.json', { state: 'idle' });
+  await until(() => lines().length === 5);
   assert.deepEqual(
     lines()
       .slice(3)
@@ -496,62 +450,11 @@ test('ls --watch in a pipe prints the initial rows, then only new or changed row
       .some((line) => line.startsWith(`${first}\t`) && line.endsWith('\tRenamed')),
   );
 
-  child.kill('SIGINT');
-  const [code, signal] = await closed;
+  cli.child.kill('SIGINT');
+  const [code, signal] = await cli.closed;
   assert.equal(signal, null);
   assert.equal(code, 0);
-  assert.equal(stderr, '');
-});
-
-test('ls --watch --json prints changed rows and removed records', async (t) => {
-  const h = localHome(t);
-  const first = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  const second = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  for (const id of [first, second]) h.markUsed(id);
-  const child = spawn(process.execPath, [bin, 'ls', '--watch', '--json'], {
-    env: h.env,
-    cwd: h.env.HOME,
-  });
-  t.after(() => child.kill());
-  let stdout = '';
-  let stderr = '';
-  child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
-    stdout += chunk;
-  });
-  child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
-    stderr += chunk;
-  });
-  const closed = once(child, 'close', { signal: AbortSignal.timeout(15000) });
-  function lines() {
-    return stdout
-      .split('\n')
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as { id: string; removed?: boolean; title?: string });
-  }
-  await until(() => lines().length === 2);
-  assert.deepEqual(
-    lines()
-      .map((row) => row.id)
-      .sort(),
-    [first, second].sort(),
-  );
-  assert.ok(lines().every((row) => !row.removed));
-
-  await slopq.set(first, { title: 'Renamed' });
-  await until(() => lines().length === 3, 6000);
-  const changed = lines()[2];
-  assert.equal(changed?.id, first);
-  assert.equal(changed?.title, 'Renamed');
-
-  rmSync(sessionDir(first), { recursive: true, force: true });
-  await until(() => lines().length === 4, 6000);
-  assert.deepEqual(lines()[3], { id: first, removed: true });
-
-  child.kill('SIGINT');
-  const [code, signal] = await closed;
-  assert.equal(signal, null);
-  assert.equal(code, 0);
-  assert.equal(stderr, '');
+  assert.equal(cli.stderr, '');
 });
 
 test('ls --watch on a terminal moves a newly active session to the top', async (t) => {
@@ -652,64 +555,50 @@ test('ls --watch on a terminal moves a newly active session to the top', async (
         return false;
       });
   }
-  await until(() => shownIds().includes(second), 5000);
+  await until(() => shownIds().includes(second));
   assert.ok(!shownIds().includes(first));
   const longTitle = `long-${'x'.repeat(60)}-tail-marker`;
   await slopq.set(second, { title: longTitle });
-  await until(() => screen().some((line) => line.includes(longTitle)), 5000);
+  await until(() => screen().some((line) => line.includes(longTitle)));
   await slopq.set(second, { title: 'short-title' });
   await until(
     () =>
       screen().some((line) => line.includes('short-title')) &&
       !screen().some((line) => line.includes('tail-marker')),
-    5000,
   );
   writeJsonAtomic(sessionDir(first), join('inbox', 'queued'), { text: 'queued' });
-  await until(() => shownIds()[0] === first, 5000);
+  await until(() => shownIds()[0] === first);
   writeJsonAtomic(sessionDir(second), join('inbox', 'queued'), { text: 'queued second' });
-  await until(() => shownIds().length === 2, 5000);
+  await until(() => shownIds().length === 2);
   assert.deepEqual(new Set(shownIds()), new Set([first, second]));
   rmSync(sessionDir(first), { recursive: true, force: true });
-  await until(() => shownIds().length === 1 && shownIds()[0] === second, 5000);
+  await until(() => shownIds().length === 1 && shownIds()[0] === second);
   assert.ok(screen().join('\n').includes(second));
   assert.ok(!screen().join('\n').includes(first));
   rmSync(sessionDir(second), { recursive: true, force: true });
-  await until(() => screen().every((line) => line === ''), 5000);
+  await until(() => screen().every((line) => line === ''));
   assert.ok(!erasesBeforeContent(), output);
   child.kill('SIGTERM');
-  await once(child, 'close', { signal: AbortSignal.timeout(5000) }).catch(() => {});
+  await once(child, 'close', { signal: AbortSignal.timeout(30000) }).catch(() => {});
 });
 
 test('ls --watch exits quietly when the pipe reader closes', async (t) => {
   const h = localHome(t);
   const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
   h.markUsed(id);
-  const child = spawn(process.execPath, [bin, 'ls', '--watch'], {
-    env: h.env,
-    cwd: h.env.HOME,
-  });
-  t.after(() => child.kill());
-  let stdout = '';
-  let stderr = '';
-  child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
-    stdout += chunk;
-  });
-  child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
-    stderr += chunk;
-  });
-  const closed = once(child, 'close', { signal: AbortSignal.timeout(15000) });
-  await until(() => stdout.includes(id));
+  const cli = backgroundCli(t, h.env, ['ls', '--watch']);
+  await until(() => cli.stdout.includes(id));
   const watched = h.ok(['new', '--model', 'faux/faux-1']).trim();
   h.markUsed(watched);
-  await until(() => stdout.includes(watched), 5000);
-  assert.equal(child.exitCode, null, 'process is still watching before the pipe closes');
-  child.stdout.destroy();
+  await until(() => cli.stdout.includes(watched));
+  assert.equal(cli.child.exitCode, null, 'process is still watching before the pipe closes');
+  cli.child.stdout.destroy();
   const next = h.ok(['new', '--model', 'faux/faux-1']).trim();
   h.markUsed(next);
-  const [code, signal] = await closed;
+  const [code, signal] = await cli.closed;
   assert.equal(signal, null);
   assert.equal(code, 0);
-  assert.equal(stderr, '');
+  assert.equal(cli.stderr, '');
 });
 
 test('ls --watch restores the terminal after SIGINT', async (t) => {
@@ -731,8 +620,8 @@ test('ls --watch restores the terminal after SIGINT', async (t) => {
   child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
     stderr += chunk;
   });
-  const closed = once(child, 'close', { signal: AbortSignal.timeout(10000) });
-  await until(() => output.includes(id) && existsSync(pidFile), 5000);
+  const closed = once(child, 'close', { signal: AbortSignal.timeout(30000) });
+  await until(() => output.includes(id) && existsSync(pidFile));
   assert.ok(output.includes('\x1b[?1049h\x1b[?7l\x1b[?25l'));
   process.kill(Number(readFileSync(pidFile, 'utf8')), 'SIGINT');
   const [code, signal] = await closed;

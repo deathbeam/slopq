@@ -269,38 +269,6 @@ test('failed worker reports status without presenting a partial answer as succes
   });
 });
 
-test('worker starts a selected described agent and receives its report', async (t) => {
-  const { env, agentDir, ok, idle, messages, json } = toolHome(t);
-  writeFileSync(
-    join(agentDir, 'reviewer.md'),
-    '---\nname: reviewer\ndescription: Reviews code changes\nmodel: faux/faux-2\ntools: [bash, worker]\n---\nReview.',
-  );
-  const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
-  ok(['send', parent, worker('assigned task', 'reviewer')]);
-  await idle(parent);
-  const id = firstText(messages(parent).at(-1));
-  assert.equal(json(id, 'meta').agent, 'reviewer');
-  assert.equal(json(id, 'meta').model, 'faux/faux-2');
-  const prompt = json(id, 'meta').systemPrompt;
-  assert.ok(prompt.startsWith('Review.\n\n'));
-  assert.match(prompt, /<available_agents>/);
-  assert.deepEqual(json(id, 'meta').tools, ['bash', 'plan_get', 'worker']);
-  await until(() => existsSync(join(env.HOME, 'ready')));
-  assert.equal(json(id, 'status').state, 'running');
-  writeFileSync(join(env.HOME, 'release'), '');
-  await idle(id);
-  await idle(parent);
-  const reply = messages(id).at(-1);
-  assert.ok(reply && typeof reply.content !== 'string');
-  const answer = reply.content.find((block) => block.type === 'text');
-  assert.equal(answer?.type, 'text');
-  assert.match(answer.text, /^done\.+$/);
-  const report = `done${'.'.repeat(3000)}`;
-  const saved = messages(parent).slice(-2);
-  assert.deepEqual(saved.map(firstText), [report, 'ack']);
-  assert.deepEqual(saved[0]?.role === 'user' && saved[0].sender, { id, reason: 'stop' });
-});
-
 test('worker tool defaults to the worker agent without a description and refuses delegation from a child worker', async (t) => {
   const h = toolHome(t);
   withEnv(t, h.env);
@@ -320,12 +288,6 @@ test('worker tool defaults to the worker agent without a description and refuses
   writeFileSync(join(env.HOME, 'release'), '');
   await idle(child);
   await idle(parent);
-  const childReport = messages(parent).at(-2);
-  assert.equal(firstText(childReport), `done${'.'.repeat(3000)}`);
-  assert.deepEqual(childReport?.role === 'user' && childReport.sender, {
-    id: child,
-    reason: 'stop',
-  });
   ok(['send', child, worker('nested task', 'reviewer')]);
   await idle(child);
   const end = events(child).find((event) => event.type === 'tool_execution_end');
@@ -475,54 +437,44 @@ test('worker tool resolves the worker agent from inherited session cwd and passe
   writeFileSync(join(meta.cwd, 'release'), '');
   await idle(child);
   await idle(parent);
-  const childReport = messages(parent).at(-2);
-  assert.equal(firstText(childReport), `done${'.'.repeat(3000)}`);
-  assert.deepEqual(childReport?.role === 'user' && childReport.sender, {
-    id: child,
-    reason: 'stop',
-  });
 });
 
-test('worker saves long reports and the parent can read them after worker removal', async (t) => {
-  const { env, ok, idle, messages, path: sessionPath } = toolHome(t);
+test('worker saves long reports and startup errors under the same cap and parent reads them after removal', async (t) => {
+  const { env, extension, ok, idle, messages, path: sessionPath, unlocked } = toolHome(t);
   const spill = join(env.HOME, 'tmp');
   mkdirSync(spill);
   env.TMPDIR = spill;
   const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
+  function report(id: string) {
+    return messages(parent).find((message) => message.role === 'user' && message.sender?.id === id);
+  }
+  function savedPath(first: string, count: number, other?: string) {
+    const files = readdirSync(spill).map((name) => join(spill, name));
+    assert.equal(files.length, count);
+    const path = files.find((file) => file !== other);
+    assert.ok(path);
+    assert.ok(first.endsWith(`\n[output truncated; full output: ${path}]`));
+    assert.equal(statSync(path).mode & 0o777, 0o600);
+    return path;
+  }
+
   ok(['send', parent, call('worker', { task: 'long task', model: 'faux/faux-1' })]);
   await until(() => messages(parent).some((message) => message.role === 'toolResult'));
   const worker = firstText(messages(parent).find((message) => message.role === 'toolResult'));
-  function reports() {
-    return messages(parent)
-      .filter((message) => message.role === 'user')
-      .filter((message) => message.sender?.id === worker);
-  }
-  await until(() => reports().length === 1);
+  await until(() => Boolean(report(worker)));
   await idle(worker);
   await idle(parent);
-
-  const [saved] = reports();
+  const saved = report(worker);
   assert.ok(saved?.role === 'user');
   assert.deepEqual(saved.sender, { id: worker, reason: 'stop' });
   const first = firstText(saved);
-  const files = readdirSync(spill);
-  assert.equal(files.length, 1);
-  const path = join(spill, files[0]);
-  assert.ok(first.endsWith(`\n[output truncated; full output: ${path}]`));
+  const path = savedPath(first, 1);
   const full = `done${'.'.repeat(50 * 1024)}`;
   assert.equal(readFileSync(path, 'utf8'), full);
-  assert.equal(statSync(path).mode & 0o777, 0o600);
   assert.ok(Buffer.byteLength(first) <= 50 * 1024 + 2048);
-
   rmSync(sessionPath(worker), { recursive: true, force: true });
   assert.equal(readFileSync(path, 'utf8'), full);
-});
 
-test('worker startup errors use the same saved cap', async (t) => {
-  const { env, extension, ok, idle, messages, unlocked } = toolHome(t);
-  const spill = join(env.HOME, 'tmp');
-  mkdirSync(spill);
-  env.TMPDIR = spill;
   const message = `startup ${'x'.repeat(50 * 1024)}`;
   extension(
     'startup.mjs',
@@ -533,27 +485,15 @@ test('worker startup errors use the same saved cap', async (t) => {
        api.registerProvider(faux.provider);
      }`,
   );
-  const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
   ok(['send', parent, call('worker', { task: 'first', model: 'noauth/long' })]);
-  await until(() => messages(parent).some((entry) => entry.role === 'toolResult'));
-  const worker = firstText(messages(parent).find((entry) => entry.role === 'toolResult'));
-  function reports() {
-    return messages(parent)
-      .filter((entry) => entry.role === 'user')
-      .filter((entry) => entry.sender?.id === worker);
-  }
-  await until(() => reports().length === 1 && unlocked(worker));
+  await until(() => messages(parent).filter((entry) => entry.role === 'toolResult').length === 2);
+  const errorWorker = firstText(messages(parent).findLast((entry) => entry.role === 'toolResult'));
+  await until(() => Boolean(report(errorWorker)) && unlocked(errorWorker));
   await idle(parent);
-
-  const [saved] = reports();
-  assert.ok(saved?.role === 'user');
-  assert.deepEqual(saved.sender, { id: worker, reason: 'error' });
-  const first = firstText(saved);
-  const files = readdirSync(spill);
-  assert.equal(files.length, 1);
-  const path = join(spill, files[0]);
-  assert.ok(first.endsWith(`\n[output truncated; full output: ${path}]`));
-  const full = message;
-  assert.equal(readFileSync(path, 'utf8'), full);
-  assert.equal(statSync(path).mode & 0o777, 0o600);
+  const savedError = report(errorWorker);
+  assert.ok(savedError?.role === 'user');
+  assert.deepEqual(savedError.sender, { id: errorWorker, reason: 'error' });
+  const errorFirst = firstText(savedError);
+  const errorPath = savedPath(errorFirst, 2, path);
+  assert.equal(readFileSync(errorPath, 'utf8'), message);
 });

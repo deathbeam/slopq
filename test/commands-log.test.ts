@@ -14,26 +14,16 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 
 import type { SessionEvent, TranscriptUpdate } from '../packages/cli/src/session.ts';
-import { bin, home, scriptSync, until } from './support/home.ts';
+import { backgroundCli, bin, home, scriptSync, until } from './support/home.ts';
 
 function viewer(t: TestContext, env: ReturnType<typeof home>['env'], ...args: string[]) {
-  const child = spawn(process.execPath, [bin, ...args], { env, cwd: env.HOME, timeout: 15000 });
-  const closed = once(child, 'close');
-  t.after(() => child.kill());
-  let output = '',
-    errors = '';
-  child.stdout.setEncoding('utf8').on('data', (chunk) => {
-    output += chunk;
-  });
-  child.stderr.setEncoding('utf8').on('data', (chunk) => {
-    errors += chunk;
-  });
+  const cli = backgroundCli(t, env, args);
   return {
-    child,
-    text: () => output,
+    child: cli.child,
+    text: () => cli.stdout,
     async done() {
-      assert.deepEqual(await closed, [0, null], errors);
-      assert.equal(errors, '');
+      assert.deepEqual(await cli.closed, [0, null], cli.stderr);
+      assert.equal(cli.stderr, '');
     },
   };
 }
@@ -79,6 +69,11 @@ test('logs --type takes one value per flag before or after the ID and accumulate
     ok(['logs', id, '--type', 'event', '--type', 'message']),
     `${eventLine}${messageLine}`,
   );
+  assert.deepEqual(updates(ok(['logs', id, '--type', 'state'])), [
+    { type: 'state', state: 'idle' },
+  ]);
+  assert.deepEqual(updates(ok(['logs', id, '--type', 'queued'])), []);
+  assert.deepEqual(updates(ok(['logs', id, '--type', 'live'])), []);
   assert.match(fail(['logs', id, '--type', 'bogus']), /Allowed choices are/);
 });
 
@@ -133,41 +128,6 @@ test('logs --type event prints filtered NDJSON and follows without rewriting the
     ok(['logs', id, '--type', 'event']),
     wrapEvents(rawEvents(readFileSync(log, 'utf8'))),
   );
-});
-
-test('logs prints message text by default and strips image data from NDJSON', async (t) => {
-  const { env, ok, path } = home(t);
-  const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  const name = `${'a'.repeat(64)}.png`;
-  const bytes = Buffer.from('fake png bytes');
-  const images = join(env.XDG_STATE_HOME, 'slopq/images');
-  mkdirSync(images, { recursive: true });
-  writeFileSync(join(images, name), bytes);
-  const message = {
-    role: 'user',
-    requestId: 'req-1',
-    content: [
-      { type: 'text', text: 'look' },
-      { type: 'image', data: null, mimeType: 'image/png', file: name },
-    ],
-    timestamp: 1,
-  };
-  writeFileSync(path(id, 'messages.jsonl'), `${JSON.stringify(message)}\n`);
-  assert.equal(ok(['logs', id]), '[user]\nlook\n\n');
-  const output = ok(['logs', id, '--json']);
-  assert.ok(!output.includes(bytes.toString('base64')));
-  const [update] = updates(output);
-  assert.equal(update?.type, 'message');
-  if (update?.type !== 'message') assert.fail('missing message update');
-  const image = (
-    update.message.content as { type: string; data?: string | null; file?: string }[]
-  ).find((block) => block.type === 'image');
-  assert.ok(image);
-  assert.equal(image.data, null);
-  assert.equal(typeof image.file, 'string');
-  const typed = ok(['logs', id, '--type', 'message']);
-  assert.deepEqual(updates(typed), [update]);
-  assert.equal(ok(['logs', id]), '[user]\nlook\n\n');
 });
 
 test('logs prints only user and assistant text, skipping tool results, images and empty messages', async (t) => {
@@ -270,43 +230,43 @@ test('logs --watch follows new message text and skips other messages', async (t)
   follower.child.kill();
 });
 
-test('logs --json prints transcript updates, ends by default and watches with --watch', async (t) => {
+test('logs prints message text by default and --json prints stripped transcript updates and watches', async (t) => {
   const { env, ok, path } = home(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
+  const name = `${'a'.repeat(64)}.png`;
   const bytes = Buffer.from('fake png bytes');
-  const name = `${'c'.repeat(64)}.png`;
   const images = join(env.XDG_STATE_HOME, 'slopq/images');
   mkdirSync(images, { recursive: true });
   writeFileSync(join(images, name), bytes);
+  const message = {
+    role: 'user',
+    requestId: 'req-1',
+    content: [
+      { type: 'text', text: 'look' },
+      { type: 'image', data: null, mimeType: 'image/png', file: name },
+    ],
+    timestamp: 1,
+  };
   writeFileSync(
     path(id, 'events.jsonl'),
     `${JSON.stringify({ seq: 1, type: 'user', text: 'hello' })}\n`,
   );
-  writeFileSync(
-    path(id, 'messages.jsonl'),
-    `${JSON.stringify({
-      role: 'user',
-      requestId: 'req-1',
-      content: [
-        { type: 'text', text: 'look' },
-        { type: 'image', data: null, mimeType: 'image/png', file: name },
-      ],
-      timestamp: 1,
-    })}\n`,
-  );
+  writeFileSync(path(id, 'messages.jsonl'), `${JSON.stringify(message)}\n`);
+  assert.equal(ok(['logs', id]), '[user]\nlook\n\n');
   const output = ok(['logs', id, '--json']);
   assert.ok(!output.includes(bytes.toString('base64')));
   const list = updates(output);
   assert.equal(list.at(-1)?.type, 'state');
-  assert.ok(list.some((update) => update.type === 'event'));
-  const message = list.find((update) => update.type === 'message');
-  assert.ok(message?.type === 'message');
+  assert.ok(list.some((entry) => entry.type === 'event'));
+  const update = list.find((entry) => entry.type === 'message');
+  assert.ok(update?.type === 'message');
   const image = (
-    message.message.content as { type: string; data?: string | null; file?: string }[]
+    update.message.content as { type: string; data?: string | null; file?: string }[]
   ).find((block) => block.type === 'image');
   assert.ok(image);
   assert.equal(image.data, null);
   assert.equal(typeof image.file, 'string');
+  assert.deepEqual(updates(ok(['logs', id, '--type', 'message'])), [update]);
 
   const watcher = viewer(t, env, 'logs', id, '--json', '--watch');
   await until(() => watcher.text().trim().split('\n').length >= list.length);
@@ -317,34 +277,7 @@ test('logs --json prints transcript updates, ends by default and watches with --
   );
   await until(() => watcher.text().includes('"id":"live"'));
   assert.ok(watcher.text().trim().split('\n').length > before);
-  assert.ok(!watcher.text().includes(bytes.toString('base64')));
   watcher.child.kill();
-});
-
-test('logs --type filters updates, may repeat, and rejects unknown types', async (t) => {
-  const { ok, fail, path } = home(t);
-  const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  writeFileSync(path(id, 'events.jsonl'), `${JSON.stringify({ seq: 1, type: 'user' })}\n`);
-  writeFileSync(
-    path(id, 'messages.jsonl'),
-    `${JSON.stringify({ role: 'user', content: [{ type: 'text', text: 'hi' }], timestamp: 1 })}\n`,
-  );
-  const messagesOnly = updates(ok(['logs', id, '--type', 'message']));
-  assert.deepEqual(
-    messagesOnly.map((update) => update.type),
-    ['message'],
-  );
-  const both = updates(ok(['logs', id, '--type', 'event', '--type', 'message']));
-  assert.deepEqual(
-    both.map((update) => update.type),
-    ['event', 'message'],
-  );
-  assert.deepEqual(updates(ok(['logs', id, '--type', 'state'])), [
-    { type: 'state', state: 'idle' },
-  ]);
-  assert.deepEqual(updates(ok(['logs', id, '--type', 'queued'])), []);
-  assert.deepEqual(updates(ok(['logs', id, '--type', 'live'])), []);
-  assert.match(fail(['logs', id, '--type', 'bogus']), /bogus/);
 });
 
 test('logs --watch keeps reading after clear replaces the log', async (t) => {

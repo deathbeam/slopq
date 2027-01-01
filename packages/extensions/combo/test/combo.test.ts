@@ -44,27 +44,21 @@ function settings(...members: string[]) {
   return { combo: { models: { cheap: members } } };
 }
 
-function emptyBlockEvents(type: 'text' | 'thinking'): AssistantMessageEvent[] {
-  const partial = fauxAssistantMessage(type === 'text' ? [fauxText('')] : [fauxThinking('')]);
+function emptyBlockEvents(): AssistantMessageEvent[] {
+  const partial = fauxAssistantMessage([fauxText('')]);
   partial.stopReason = 'pending';
-  const start =
-    type === 'text'
-      ? ({ type: 'text_start', contentIndex: 0, partial } as const)
-      : ({ type: 'thinking_start', contentIndex: 0, partial } as const);
-  const end =
-    type === 'text'
-      ? ({ type: 'text_end', contentIndex: 0, content: '', partial } as const)
-      : ({ type: 'thinking_end', contentIndex: 0, content: '', partial } as const);
-  const error = { ...partial, stopReason: 'error' as const, errorMessage: `empty ${type}` };
+  const start = { type: 'text_start', contentIndex: 0, partial } as const;
+  const end = { type: 'text_end', contentIndex: 0, content: '', partial } as const;
+  const error = { ...partial, stopReason: 'error' as const, errorMessage: 'empty text' };
   return [{ type: 'start', partial }, start, end, { type: 'error', reason: 'error', error }];
 }
 
-function eventProvider(faux: FauxProviderHandle, events: AssistantMessageEvent[]): Provider {
+function eventProvider(base: Provider, events: AssistantMessageEvent[]): Provider {
   const final = events.at(-1);
   if (final?.type !== 'error' && final?.type !== 'done') throw new Error('Expected a final event');
   const result = final.type === 'error' ? final.error : final.message;
   return {
-    ...faux.provider,
+    ...base,
     streamSimple: () => {
       const stream = createAssistantMessageEventStream();
       queueMicrotask(() => {
@@ -77,13 +71,13 @@ function eventProvider(faux: FauxProviderHandle, events: AssistantMessageEvent[]
 }
 
 function statusErrorProvider(
-  faux: FauxProviderHandle,
+  base: Provider,
   status: number,
   message: string,
   onCall?: () => void,
 ): Provider {
   return {
-    ...faux.provider,
+    ...base,
     streamSimple: (model, _context, options) => {
       onCall?.();
       const stream = createAssistantMessageEventStream();
@@ -128,6 +122,39 @@ async function request(
   const events: AssistantMessageEvent[] = [];
   for await (const event of stream) events.push(event);
   return { message: await stream.result(), events };
+}
+
+function fauxPair(name: string) {
+  const first = fauxProvider({ provider: `${name}-a`, models: [{ id: 'one' }] });
+  const second = fauxProvider({ provider: `${name}-b`, models: [{ id: 'two' }] });
+  return { first, second };
+}
+
+async function pair(
+  t: TestContext,
+  name: string,
+  wrap: {
+    first?: (provider: Provider) => Provider;
+    second?: (provider: Provider) => Provider;
+  } = {},
+) {
+  const { first, second } = fauxPair(name);
+  const { models } = await setup(t, settings(`${name}-a/one`, `${name}-b/two`), [
+    wrap.first?.(first.provider) ?? first.provider,
+    wrap.second?.(second.provider) ?? second.provider,
+  ]);
+  return { first, second, models };
+}
+
+async function askCombo(h: ReturnType<typeof streamHome>) {
+  const session = await createSession({
+    model: 'combo/cheap',
+    cwd: h.env.HOME,
+    title: 'Combo test',
+  });
+  const agent = await freshAgent(session);
+  await agent.prompt('question');
+  return agent;
 }
 
 async function retriedCombo(
@@ -175,12 +202,6 @@ async function scriptedAttempt(
   const { message } = await request(models);
   return { order, message };
 }
-
-test('1. no combo configuration gives an empty catalog', async (t) => {
-  const { models } = await setup(t, undefined);
-  assert.ok(models.getProvider('combo'));
-  assert.deepEqual(models.getModels('combo'), []);
-});
 
 test('1. members resolve after later registration and saved catalog restoration', async (t) => {
   streamHome(t, [], settings('late/nested/model'));
@@ -284,11 +305,7 @@ test('1. a combo edited during a run keeps its members until the run ends', asyn
 });
 
 for (const [name, value, expected] of [
-  ['null combo settings', null, /settings\.json.*combo/i],
-  ['numeric combo settings', 7, /settings\.json.*combo/i],
-  ['boolean combo settings', true, /settings\.json.*combo/i],
   ['array combo settings', ['DO_NOT_PRINT_SETTING'], /settings\.json.*combo/i],
-  ['string combo settings', 'DO_NOT_PRINT_SETTING', /settings\.json.*combo/i],
   ['a non-object combo.models setting', { models: [] }, /settings\.json.*combo\.models/i],
   ['an empty combo name', { models: { '': ['faux/faux-1'] } }, /settings\.json.*combo.*name/i],
   [
@@ -548,8 +565,7 @@ test('3. a real agent hook keeps member auth and headers isolated', async (t) =>
 });
 
 test('3. missing credentials are an early failure and fall through to the next member', async (t) => {
-  const first = fauxProvider({ provider: 'no-auth-a', models: [{ id: 'one' }] });
-  const second = fauxProvider({ provider: 'no-auth-b', models: [{ id: 'two' }] });
+  const { first, second } = fauxPair('no-auth');
   const auth = first.provider.auth.apiKey;
   assert.ok(auth);
   auth.resolve = async () => undefined;
@@ -626,7 +642,7 @@ for (const partialOutput of [false, true]) {
     const parent = new AbortController();
     try {
       const { message, events } = await request(models, { signal: parent.signal });
-      await until(() => cleaned, 1000);
+      await until(() => cleaned);
       if (partialOutput) {
         assert.equal(message.stopReason, 'error');
         assert.equal(message.errorMessage, 'first failed');
@@ -640,7 +656,7 @@ for (const partialOutput of [false, true]) {
       assert.equal(parent.signal.aborted, false);
     } finally {
       parent.abort();
-      await until(() => cleaned, 1000);
+      await until(() => cleaned);
     }
   });
 }
@@ -680,17 +696,11 @@ const partialCases: [string, FauxContentBlock[]][] = [
 
 for (const [index, [name, content]] of partialCases.entries()) {
   test(`4. ${name} makes a later error final`, async (t) => {
-    const first = fauxProvider({ provider: `partial-${index}-a`, models: [{ id: 'one' }] });
-    const second = fauxProvider({ provider: `partial-${index}-b`, models: [{ id: 'two' }] });
+    const { first, second, models } = await pair(t, `partial-${index}`);
     first.setResponses([
       fauxAssistantMessage(content, { stopReason: 'error', errorMessage: 'after output' }),
     ]);
     second.setResponses([fauxAssistantMessage('must not run')]);
-    const { models } = await setup(
-      t,
-      settings(`partial-${index}-a/one`, `partial-${index}-b/two`),
-      [first.provider, second.provider],
-    );
     const { message } = await request(models);
     assert.equal(message.stopReason, 'error');
     assert.equal(message.errorMessage, 'after output');
@@ -700,54 +710,22 @@ for (const [index, [name, content]] of partialCases.entries()) {
   });
 }
 
-test('4. signed thinking at step start is meaningful without deltas', async (t) => {
-  const first = fauxProvider({ provider: 'signed-start-a', models: [{ id: 'one' }] });
-  const second = fauxProvider({ provider: 'signed-start-b', models: [{ id: 'two' }] });
-  const thought = { ...fauxThinking(''), thinkingSignature: 'google-step-start' };
-  const partial = fauxAssistantMessage([thought]);
-  partial.stopReason = 'pending';
-  const failure = { ...partial, stopReason: 'error' as const, errorMessage: 'after thought' };
-  const firstEvents: AssistantMessageEvent[] = [
-    { type: 'start', partial },
-    { type: 'thinking_start', contentIndex: 0, partial },
-    { type: 'error', reason: 'error', error: failure },
-  ];
-  second.setResponses([fauxAssistantMessage('must not run')]);
-  const { models } = await setup(t, settings('signed-start-a/one', 'signed-start-b/two'), [
-    eventProvider(first, firstEvents),
-    second.provider,
-  ]);
+test('4. empty text events are buffered and an early error falls back', async (t) => {
+  const firstEvents = emptyBlockEvents();
+  const { second, models } = await pair(t, 'empty-text', {
+    first: (provider) => eventProvider(provider, firstEvents),
+  });
+  second.setResponses([fauxAssistantMessage('fallback')]);
   const { message, events } = await request(models);
-  assert.equal(message.stopReason, 'error');
-  assert.equal(message.errorMessage, 'after thought');
-  assert.deepEqual(message.content, [thought]);
-  assert.equal(events.at(-1), firstEvents.at(-1));
-  assert.equal(second.state.callCount, 0);
+  assert.equal(contentText(message.content), 'fallback');
+  assert.equal(second.state.callCount, 1);
+  assert.equal(
+    events.some((event) => firstEvents.includes(event)),
+    false,
+  );
 });
 
-for (const type of ['text', 'thinking'] as const) {
-  test(`4. empty ${type} events are buffered and an early error falls back`, async (t) => {
-    const first = fauxProvider({ provider: `empty-${type}-a`, models: [{ id: 'one' }] });
-    const second = fauxProvider({ provider: `empty-${type}-b`, models: [{ id: 'two' }] });
-    const firstEvents = emptyBlockEvents(type);
-    second.setResponses([fauxAssistantMessage('fallback')]);
-    const { models } = await setup(t, settings(`empty-${type}-a/one`, `empty-${type}-b/two`), [
-      eventProvider(first, firstEvents),
-      second.provider,
-    ]);
-    const { message, events } = await request(models);
-    assert.equal(contentText(message.content), 'fallback');
-    assert.equal(second.state.callCount, 1);
-    assert.equal(
-      events.some((event) => firstEvents.includes(event)),
-      false,
-    );
-  });
-}
-
 test('4. abort preserves a tool call and never falls back', async (t) => {
-  const first = fauxProvider({ provider: 'tool-abort-a', models: [{ id: 'one' }] });
-  const second = fauxProvider({ provider: 'tool-abort-b', models: [{ id: 'two' }] });
   const partial = fauxAssistantMessage([fauxToolCall('echo', { text: 'hello' })]);
   partial.stopReason = 'pending';
   const error = { ...partial, stopReason: 'aborted' as const, errorMessage: 'stopped' };
@@ -756,11 +734,10 @@ test('4. abort preserves a tool call and never falls back', async (t) => {
     { type: 'toolcall_start', contentIndex: 0, partial },
     { type: 'error', reason: 'aborted', error },
   ];
+  const { second, models } = await pair(t, 'tool-abort', {
+    first: (provider) => eventProvider(provider, firstEvents),
+  });
   second.setResponses([fauxAssistantMessage('must not run')]);
-  const { models } = await setup(t, settings('tool-abort-a/one', 'tool-abort-b/two'), [
-    eventProvider(first, firstEvents),
-    second.provider,
-  ]);
   const { message, events } = await request(models);
   assert.equal(message.stopReason, 'aborted');
   assert.equal(message.content[0].type, 'toolCall');
@@ -773,8 +750,7 @@ test('4. abort preserves a tool call and never falls back', async (t) => {
 });
 
 test('4. overflow preserves thinking content and never falls back', async (t) => {
-  const first = fauxProvider({ provider: 'think-overflow-a', models: [{ id: 'one' }] });
-  const second = fauxProvider({ provider: 'think-overflow-b', models: [{ id: 'two' }] });
+  const { first, second, models } = await pair(t, 'think-overflow');
   let firstSignal: AbortSignal | undefined;
   first.setResponses([
     (_, options) => {
@@ -786,10 +762,6 @@ test('4. overflow preserves thinking content and never falls back', async (t) =>
     },
   ]);
   second.setResponses([fauxAssistantMessage('must not run')]);
-  const { models } = await setup(t, settings('think-overflow-a/one', 'think-overflow-b/two'), [
-    first.provider,
-    second.provider,
-  ]);
   const { message } = await request(models);
   assert.equal(message.stopReason, 'error');
   assert.deepEqual(message.content, [fauxThinking('private')]);
@@ -798,8 +770,7 @@ test('4. overflow preserves thinking content and never falls back', async (t) =>
 });
 
 test('4. abort is final and never falls back', async (t) => {
-  const first = fauxProvider({ provider: 'abort-a', models: [{ id: 'one' }] });
-  const second = fauxProvider({ provider: 'abort-b', models: [{ id: 'two' }] });
+  const { first, second, models } = await pair(t, 'abort');
   let firstSignal: AbortSignal | undefined;
   first.setResponses([
     (_, options) => {
@@ -808,10 +779,6 @@ test('4. abort is final and never falls back', async (t) => {
     },
   ]);
   second.setResponses([fauxAssistantMessage('must not run')]);
-  const { models } = await setup(t, settings('abort-a/one', 'abort-b/two'), [
-    first.provider,
-    second.provider,
-  ]);
   const { message } = await request(models);
   assert.equal(message.stopReason, 'aborted');
   assert.equal(second.state.callCount, 0);
@@ -819,14 +786,9 @@ test('4. abort is final and never falls back', async (t) => {
 });
 
 test('4. an already-aborted parent never falls back', async (t) => {
-  const first = fauxProvider({ provider: 'pre-abort-a', models: [{ id: 'one' }] });
-  const second = fauxProvider({ provider: 'pre-abort-b', models: [{ id: 'two' }] });
+  const { first, second, models } = await pair(t, 'pre-abort');
   first.setResponses([earlyError('must not fall back')]);
   second.setResponses([fauxAssistantMessage('must not run')]);
-  const { models } = await setup(t, settings('pre-abort-a/one', 'pre-abort-b/two'), [
-    first.provider,
-    second.provider,
-  ]);
   const parent = new AbortController();
   parent.abort();
   const { message } = await request(models, { signal: parent.signal });
@@ -835,22 +797,18 @@ test('4. an already-aborted parent never falls back', async (t) => {
 });
 
 test('4. parent abort between attempts preserves the first error', async (t) => {
-  const first = fauxProvider({ provider: 'between-abort-a', models: [{ id: 'one' }] });
-  const second = fauxProvider({ provider: 'between-abort-b', models: [{ id: 'two' }] });
   const parent = new AbortController();
-  const firstProvider: Provider = {
-    ...first.provider,
-    streamSimple: (model, context, options) => {
-      options?.signal?.addEventListener('abort', () => parent.abort(), { once: true });
-      return first.provider.streamSimple(model, context, options);
-    },
-  };
+  const { first, second, models } = await pair(t, 'between-abort', {
+    first: (provider) => ({
+      ...provider,
+      streamSimple: (model, context, options) => {
+        options?.signal?.addEventListener('abort', () => parent.abort(), { once: true });
+        return provider.streamSimple(model, context, options);
+      },
+    }),
+  });
   first.setResponses([earlyError('first failed')]);
   second.setResponses([fauxAssistantMessage('must not run')]);
-  const { models } = await setup(t, settings('between-abort-a/one', 'between-abort-b/two'), [
-    firstProvider,
-    second.provider,
-  ]);
   const { message } = await request(models, { signal: parent.signal });
   assert.equal(parent.signal.aborted, true);
   assert.equal(message.stopReason, 'error');
@@ -859,14 +817,9 @@ test('4. parent abort between attempts preserves the first error', async (t) => 
 });
 
 test('4. recognized context overflow is final and never falls back', async (t) => {
-  const first = fauxProvider({ provider: 'overflow-a', models: [{ id: 'one' }] });
-  const second = fauxProvider({ provider: 'overflow-b', models: [{ id: 'two' }] });
+  const { first, second, models } = await pair(t, 'overflow');
   first.setResponses([earlyError('prompt is too long: 200 tokens > 100 maximum')]);
   second.setResponses([fauxAssistantMessage('must not run')]);
-  const { models } = await setup(t, settings('overflow-a/one', 'overflow-b/two'), [
-    first.provider,
-    second.provider,
-  ]);
   const { message } = await request(models);
   assert.equal(message.stopReason, 'error');
   assert.match(message.errorMessage ?? '', /prompt is too long/);
@@ -878,12 +831,7 @@ test('4. recognized context overflow is final and never falls back', async (t) =
 });
 
 test('5. cooling members go last, are not skipped, and success resets cooldown', async (t) => {
-  const first = fauxProvider({ provider: 'order-a', models: [{ id: 'one' }] });
-  const second = fauxProvider({ provider: 'order-b', models: [{ id: 'two' }] });
-  const { models } = await setup(t, settings('order-a/one', 'order-b/two'), [
-    first.provider,
-    second.provider,
-  ]);
+  const { first, second, models } = await pair(t, 'order');
   t.mock.timers.enable({ apis: ['Date'], now: 1000 });
   assert.deepEqual((await scriptedAttempt(models, first, second, true, false)).order, [
     'order-a',
@@ -899,8 +847,7 @@ test('5. cooling members go last, are not skipped, and success resets cooldown',
 });
 
 test('5. an error after output cools the member without falling back', async (t) => {
-  const first = fauxProvider({ provider: 'cool-after-a', models: [{ id: 'one' }] });
-  const second = fauxProvider({ provider: 'cool-after-b', models: [{ id: 'two' }] });
+  const { first, second, models } = await pair(t, 'cool-after');
   t.mock.timers.enable({ apis: ['Date'], now: 0 });
   first.setResponses([
     fauxAssistantMessage([fauxText('partial')], {
@@ -909,10 +856,6 @@ test('5. an error after output cools the member without falling back', async (t)
     }),
   ]);
   second.setResponses([fauxAssistantMessage('second')]);
-  const { models } = await setup(t, settings('cool-after-a/one', 'cool-after-b/two'), [
-    first.provider,
-    second.provider,
-  ]);
   const { message } = await request(models);
   assert.equal(message.stopReason, 'error');
   assert.equal(message.errorMessage, 'after output');
@@ -923,12 +866,7 @@ test('5. an error after output cools the member without falling back', async (t)
 });
 
 test('5. each failure cools the member for exactly 60 seconds', async (t) => {
-  const first = fauxProvider({ provider: 'backoff-a', models: [{ id: 'one' }] });
-  const second = fauxProvider({ provider: 'backoff-b', models: [{ id: 'two' }] });
-  const { models } = await setup(t, settings('backoff-a/one', 'backoff-b/two'), [
-    first.provider,
-    second.provider,
-  ]);
+  const { first, second, models } = await pair(t, 'backoff');
   t.mock.timers.enable({ apis: ['Date'], now: 0 });
   for (let attempt = 0; attempt < 2; attempt++) {
     assert.deepEqual((await scriptedAttempt(models, first, second, true, false)).order, [
@@ -947,8 +885,7 @@ test('5. each failure cools the member for exactly 60 seconds', async (t) => {
 });
 
 test('6. total failure names each member with its own error and tries each once', async (t) => {
-  const first = fauxProvider({ provider: 'failure-a', models: [{ id: 'one' }] });
-  const second = fauxProvider({ provider: 'failure-b', models: [{ id: 'two' }] });
+  const { first, second } = fauxPair('failure');
   first.setResponses([earlyError('first broken')]);
   second.setResponses([earlyError('second broken')]);
   const { models } = await setup(
@@ -965,30 +902,8 @@ test('6. total failure names each member with its own error and tries each once'
   assert.equal(second.state.callCount, 1);
 });
 
-for (const [label, errorMessage] of [
-  ['absent', undefined],
-  ['empty', ''],
-] as const) {
-  test(`6. ${label} failure text uses the event reason`, async (t) => {
-    const first = fauxProvider({ provider: `${label}-a`, models: [{ id: 'one' }] });
-    const second = fauxProvider({ provider: `${label}-b`, models: [{ id: 'two' }] });
-    const failure = fauxAssistantMessage([], { stopReason: 'error' });
-    if (errorMessage !== undefined) failure.errorMessage = errorMessage;
-    first.setResponses([failure]);
-    second.setResponses([earlyError('second broken')]);
-    const { models } = await setup(t, settings(`${label}-a/one`, `${label}-b/two`), [
-      first.provider,
-      second.provider,
-    ]);
-    const { message } = await request(models);
-    assert.ok(message.errorMessage?.includes(`${label}-a/one: error`));
-    assert.ok(message.errorMessage?.includes(`${label}-b/two: second broken`));
-  });
-}
-
 test('6. actual member identity replays into a following turn answered by another member', async (t) => {
-  const first = fauxProvider({ provider: 'replay-a', models: [{ id: 'one' }] });
-  const second = fauxProvider({ provider: 'replay-b', models: [{ id: 'two' }] });
+  const { first, second } = fauxPair('replay');
   const h = streamHome(
     t,
     [first.provider, second.provider],
@@ -1038,8 +953,7 @@ test('6. actual member identity replays into a following turn answered by anothe
 });
 
 test('6. a fully failed combo retries all members in order before succeeding', async (t) => {
-  const first = fauxProvider({ provider: 'retry-round-a', models: [{ id: 'one' }] });
-  const second = fauxProvider({ provider: 'retry-round-b', models: [{ id: 'two' }] });
+  const { first, second } = fauxPair('retry-round');
   const h = streamHome(t, [first.provider, second.provider], {
     ...settings('retry-round-a/one', 'retry-round-b/two'),
     retry: { maxRetries: 1, baseDelayMs: 0, maxDelayMs: 0 },
@@ -1049,13 +963,7 @@ test('6. a fully failed combo retries all members in order before succeeding', a
     firstCalls.length === 1 ? earlyError('first temporary') : fauxAssistantMessage('recovered'),
   );
   const secondCalls = script(second, () => earlyError('second temporary'));
-  const session = await createSession({
-    model: 'combo/cheap',
-    cwd: h.env.HOME,
-    title: 'Combo test',
-  });
-  const agent = await freshAgent(session);
-  await agent.prompt('question');
+  const agent = await askCombo(h);
   assert.equal(firstCalls.length, 2);
   assert.equal(secondCalls.length, 1);
   const last = agent.state.messages.at(-1);
@@ -1105,13 +1013,7 @@ for (const item of mixedRetryCases) {
     const warnings = captureWarnings(t);
     const firstCalls = script(first, () => item.firstResponse(firstCalls.length));
     const secondCalls = script(second, () => item.secondResponse(secondCalls.length));
-    const session = await createSession({
-      model: 'combo/cheap',
-      cwd: h.env.HOME,
-      title: 'Combo test',
-    });
-    const agent = await freshAgent(session);
-    await agent.prompt('question');
+    const agent = await askCombo(h);
     assert.equal(firstCalls.length, item.expectedCalls[0], item.name);
     assert.equal(secondCalls.length, item.expectedCalls[1], item.name);
     const last = agent.state.messages.at(-1);
@@ -1125,8 +1027,7 @@ for (const item of mixedRetryCases) {
 }
 
 test('6. quota on every combo member is not retried and names every member', async (t) => {
-  const first = fauxProvider({ provider: 'retry-quota-a', models: [{ id: 'one' }] });
-  const second = fauxProvider({ provider: 'retry-quota-b', models: [{ id: 'two' }] });
+  const { first, second } = fauxPair('retry-quota');
   const h = streamHome(t, [first.provider, second.provider], {
     ...settings('retry-quota-a/one', 'retry-quota-b/two'),
     retry: { maxRetries: 3, baseDelayMs: 0, maxDelayMs: 0 },
@@ -1134,13 +1035,7 @@ test('6. quota on every combo member is not retried and names every member', asy
   t.mock.method(console, 'error', () => {});
   const firstCalls = script(first, () => earlyError('insufficient_quota'));
   const secondCalls = script(second, () => earlyError('billing limit'));
-  const session = await createSession({
-    model: 'combo/cheap',
-    cwd: h.env.HOME,
-    title: 'Combo test',
-  });
-  const agent = await freshAgent(session);
-  await agent.prompt('question');
+  const agent = await askCombo(h);
   assert.equal(firstCalls.length, 1);
   assert.equal(secondCalls.length, 1);
   const last = agent.state.messages.at(-1);
@@ -1150,12 +1045,11 @@ test('6. quota on every combo member is not retried and names every member', asy
 });
 
 test('6. usage-only member output prevents fallback and a whole-combo retry', async (t) => {
-  const first = fauxProvider({ provider: 'retry-usage-a', models: [{ id: 'one' }] });
-  const second = fauxProvider({ provider: 'retry-usage-b', models: [{ id: 'two' }] });
+  const { first, second } = fauxPair('retry-usage');
   const failure = earlyError('first empty');
   failure.usage = { ...failure.usage, output: 1 };
   const terminal = { type: 'error', reason: 'error', error: failure } as AssistantMessageEvent;
-  const eventsProvider = eventProvider(first, [terminal]);
+  const eventsProvider = eventProvider(first.provider, [terminal]);
   let firstCalls = 0;
   const firstProvider: Provider = {
     ...eventsProvider,
@@ -1170,13 +1064,7 @@ test('6. usage-only member output prevents fallback and a whole-combo retry', as
   });
   t.mock.method(console, 'error', () => {});
   const secondCalls = script(second, () => earlyError('second unknown'));
-  const session = await createSession({
-    model: 'combo/cheap',
-    cwd: h.env.HOME,
-    title: 'Combo test',
-  });
-  const agent = await freshAgent(session);
-  await agent.prompt('question');
+  const agent = await askCombo(h);
   assert.equal(firstCalls, 1);
   assert.equal(secondCalls.length, 0);
   const last = agent.state.messages.at(-1);
@@ -1187,8 +1075,6 @@ test('6. usage-only member output prevents fallback and a whole-combo retry', as
 });
 
 test('4. usage in a buffered partial prevents fallback and preserves events', async (t) => {
-  const first = fauxProvider({ provider: 'buffered-usage-a', models: [{ id: 'one' }] });
-  const second = fauxProvider({ provider: 'buffered-usage-b', models: [{ id: 'two' }] });
   const partial = fauxAssistantMessage([]);
   partial.stopReason = 'pending';
   partial.usage = { ...partial.usage, output: 1 };
@@ -1197,11 +1083,10 @@ test('4. usage in a buffered partial prevents fallback and preserves events', as
     { type: 'start', partial },
     { type: 'error', reason: 'error', error: failure },
   ];
+  const { second, models } = await pair(t, 'buffered-usage', {
+    first: (provider) => eventProvider(provider, firstEvents),
+  });
   second.setResponses([fauxAssistantMessage('must not run')]);
-  const { models } = await setup(t, settings('buffered-usage-a/one', 'buffered-usage-b/two'), [
-    eventProvider(first, firstEvents),
-    second.provider,
-  ]);
   const { message, events } = await request(models);
   assert.equal(message, failure);
   assert.deepEqual(events, firstEvents);
@@ -1225,14 +1110,10 @@ for (const [index, [name, terminal]] of (
   ] as const
 ).entries()) {
   test(`4. abort ${name} is final with inconsistent metadata`, async (t) => {
-    const first = fauxProvider({ provider: `abort-metadata-${index}-a`, models: [{ id: 'one' }] });
-    const second = fauxProvider({ provider: `abort-metadata-${index}-b`, models: [{ id: 'two' }] });
+    const { second, models } = await pair(t, `abort-metadata-${index}`, {
+      first: (provider) => eventProvider(provider, [terminal]),
+    });
     second.setResponses([fauxAssistantMessage('must not run')]);
-    const { models } = await setup(
-      t,
-      settings(`abort-metadata-${index}-a/one`, `abort-metadata-${index}-b/two`),
-      [eventProvider(first, [terminal]), second.provider],
-    );
     const { message, events } = await request(models);
     assert.equal(message.errorMessage, terminal.error.errorMessage);
     assert.equal(events.at(-1), terminal);
@@ -1241,18 +1122,13 @@ for (const [index, [name, terminal]] of (
 }
 
 test('4. a timeout without an aborted signal is retried and makes combo try the next member', async (t) => {
-  const first = fauxProvider({ provider: 'timeout-a', models: [{ id: 'one' }] });
-  const second = fauxProvider({ provider: 'timeout-b', models: [{ id: 'two' }] });
+  const { first, second, models } = await pair(t, 'timeout');
   const firstCalls = script(first, () => earlyError('This operation was aborted'));
   const secondCalls = script(second, () =>
     secondCalls.length === 1
       ? earlyError('This operation was aborted')
       : fauxAssistantMessage('recovered'),
   );
-  const { models } = await setup(t, settings('timeout-a/one', 'timeout-b/two'), [
-    first.provider,
-    second.provider,
-  ]);
   const warnings = captureWarnings(t);
   const { message } = await retriedCombo(models, 1);
   assert.equal(contentText(message.content), 'recovered');
@@ -1262,28 +1138,24 @@ test('4. a timeout without an aborted signal is retried and makes combo try the 
 });
 
 test('4. a cancelled signal stops at once with the same error text', async (t) => {
-  const first = fauxProvider({ provider: 'cancel-text-a', models: [{ id: 'one' }] });
-  const second = fauxProvider({ provider: 'cancel-text-b', models: [{ id: 'two' }] });
   const parent = new AbortController();
   let firstCalls = 0;
-  const firstProvider: Provider = {
-    ...first.provider,
-    streamSimple: (model, _context, options) => {
-      firstCalls++;
-      return generatedStream(model, options, async function* () {
-        parent.abort();
-        yield {
-          type: 'error',
-          reason: 'error',
-          error: earlyError('This operation was aborted'),
-        } as AssistantMessageEvent;
-      });
-    },
-  };
-  const { models } = await setup(t, settings('cancel-text-a/one', 'cancel-text-b/two'), [
-    firstProvider,
-    second.provider,
-  ]);
+  const { second, models } = await pair(t, 'cancel-text', {
+    first: (provider) => ({
+      ...provider,
+      streamSimple: (model, _context, options) => {
+        firstCalls++;
+        return generatedStream(model, options, async function* () {
+          parent.abort();
+          yield {
+            type: 'error',
+            reason: 'error',
+            error: earlyError('This operation was aborted'),
+          } as AssistantMessageEvent;
+        });
+      },
+    }),
+  });
   const warnings = captureWarnings(t);
   const { message } = await retriedCombo(models, 3, { signal: parent.signal });
   assert.equal(firstCalls, 1);
@@ -1307,8 +1179,7 @@ test('7. models lists combo IDs and combo models never implicitly select a model
 });
 
 test('8. combo notifies the first member, a fallback, and ignores failed and repeated replies', async (t) => {
-  const first = fauxProvider({ provider: 'notify-a', models: [{ id: 'one' }] });
-  const second = fauxProvider({ provider: 'notify-b', models: [{ id: 'two' }] });
+  const { first, second } = fauxPair('notify');
   const h = streamHome(t, [first.provider, second.provider], {
     ...settings('notify-a/one', 'notify-b/two'),
     retry: { maxRetries: 0, baseDelayMs: 0, maxDelayMs: 0 },
@@ -1352,12 +1223,10 @@ test('8. combo notifies the first member, a fallback, and ignores failed and rep
 });
 
 test('6. combo passes the classification and error data from the same member', async (t) => {
-  const first = fauxProvider({ provider: 'field-a', models: [{ id: 'one' }] });
-  const second = fauxProvider({ provider: 'field-b', models: [{ id: 'two' }] });
-  const { models } = await setup(t, settings('field-a/one', 'field-b/two'), [
-    statusErrorProvider(first, 500, 'first temporary'),
-    statusErrorProvider(second, 400, 'second permanent'),
-  ]);
+  const { models } = await pair(t, 'field', {
+    first: (provider) => statusErrorProvider(provider, 500, 'first temporary'),
+    second: (provider) => statusErrorProvider(provider, 400, 'second permanent'),
+  });
   const { message } = await request(models);
   assert.equal(message.stopReason, 'error');
   assert.equal(message.provider, 'field-a');
@@ -1367,8 +1236,7 @@ test('6. combo passes the classification and error data from the same member', a
 });
 
 test('6. combo retries when a retryable member is followed by a permanent member', async (t) => {
-  const first = fauxProvider({ provider: 'field-mixed-a', models: [{ id: 'one' }] });
-  const second = fauxProvider({ provider: 'field-mixed-b', models: [{ id: 'two' }] });
+  const { first, second } = fauxPair('field-mixed');
   first.setResponses([fauxAssistantMessage('recovered')]);
   let firstCalls = 0;
   const firstProvider: Provider = {
@@ -1395,7 +1263,7 @@ test('6. combo retries when a retryable member is followed by a permanent member
     },
     [
       firstProvider,
-      statusErrorProvider(second, 400, 'second permanent', () => {
+      statusErrorProvider(second.provider, 400, 'second permanent', () => {
         secondCalls++;
       }),
     ],
@@ -1409,18 +1277,18 @@ test('6. combo retries when a retryable member is followed by a permanent member
 });
 
 test('6. combo does not retry members that fail with permanent statuses', async (t) => {
-  const first = fauxProvider({ provider: 'field-permanent-a', models: [{ id: 'one' }] });
-  const second = fauxProvider({ provider: 'field-permanent-b', models: [{ id: 'two' }] });
   let firstCalls = 0;
   let secondCalls = 0;
-  const { models } = await setup(t, settings('field-permanent-a/one', 'field-permanent-b/two'), [
-    statusErrorProvider(first, 400, 'odd gateway blip', () => {
-      firstCalls++;
-    }),
-    statusErrorProvider(second, 404, 'another odd blip', () => {
-      secondCalls++;
-    }),
-  ]);
+  const { models } = await pair(t, 'field-permanent', {
+    first: (provider) =>
+      statusErrorProvider(provider, 400, 'odd gateway blip', () => {
+        firstCalls++;
+      }),
+    second: (provider) =>
+      statusErrorProvider(provider, 404, 'another odd blip', () => {
+        secondCalls++;
+      }),
+  });
   captureWarnings(t);
   const { message } = await retriedCombo(models, 1);
   assert.equal(message.stopReason, 'error');

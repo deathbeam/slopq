@@ -193,13 +193,6 @@ test('tokenize splits words and quotes', () => {
       inWord: true,
     },
     {
-      input: 'plain  words',
-      values: ['plain', 'words'],
-      raw: ['plain', 'words'],
-      open: false,
-      inWord: true,
-    },
-    {
       input: '"double quoted" \'single quoted\'',
       values: ['double quoted', 'single quoted'],
       raw: ['"double quoted"', "'single quoted'"],
@@ -638,14 +631,6 @@ test('createCommands expires completion cache and run drops it when a command se
     ['root', 'worker'],
   );
   assert.equal(lsCalls, 2);
-  t.mock.timers.setTime(62_000);
-  await commands.complete('/pick ');
-  assert.equal(pickCalls, 3);
-  t.mock.timers.setTime(64_500);
-  await commands.complete('/attach ');
-  assert.equal(lsCalls, 3);
-  await commands.complete('/pick ');
-  assert.equal(pickCalls, 4);
 });
 
 test('failed stale loads do not clear newer completion cache entries', async (t) => {

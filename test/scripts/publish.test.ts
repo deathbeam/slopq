@@ -409,20 +409,27 @@ test('treats cannot publish over as a skip and keeps going', async (t) => {
   assert.equal(f.registry()['@slopq/web'], undefined);
 });
 
-test('named packages publish only themselves', async (t) => {
+test('named packages publish only themselves and prereleases use the next tag', async (t) => {
   const f = await fixture(t);
+  setVersion(f.cwd, 'packages/extensions/web', '0.2.0-beta.1');
   const result = await f.run(['@slopq/web', '@slopq/bash']);
   assert.equal(result.status, 0, result.stderr);
+  const publishes = f.log().filter((entry) => entry.cmd === 'publish');
   assert.deepEqual(
-    f
-      .log()
-      .filter((entry) => entry.cmd === 'publish')
-      .map((entry) => [entry.name, entry.path]),
+    publishes.map((entry) => [entry.name, entry.path]),
     [
       ['@slopq/web', './dist/web'],
       ['@slopq/bash', './dist/bash'],
     ],
   );
+  const web = publishes.find((entry) => entry.name === '@slopq/web');
+  const bash = publishes.find((entry) => entry.name === '@slopq/bash');
+  assert.ok(web);
+  assert.ok(bash);
+  assert.equal(web.tag, 'next');
+  assert.ok(web.args?.includes('--tag'));
+  assert.equal(bash.tag, undefined);
+  assert.ok(!bash.args?.includes('--tag'));
   assert.deepEqual(Object.keys(f.registry()).sort(), ['@slopq/bash', '@slopq/web']);
 });
 
@@ -439,22 +446,6 @@ test('unknown package or option fails without publishing', async (t) => {
   }
   assert.deepEqual(f.log(), []);
   assert.deepEqual(f.registry(), {});
-});
-
-test('prerelease versions publish with the next tag', async (t) => {
-  const f = await fixture(t);
-  setVersion(f.cwd, 'packages/extensions/web', '0.2.0-beta.1');
-  const result = await f.run(['@slopq/web', '@slopq/bash']);
-  assert.equal(result.status, 0, result.stderr);
-  const publishes = f.log().filter((entry) => entry.cmd === 'publish');
-  const web = publishes.find((entry) => entry.name === '@slopq/web');
-  const bash = publishes.find((entry) => entry.name === '@slopq/bash');
-  assert.ok(web);
-  assert.ok(bash);
-  assert.equal(web.tag, 'next');
-  assert.ok(web.args?.includes('--tag'));
-  assert.equal(bash.tag, undefined);
-  assert.ok(!bash.args?.includes('--tag'));
 });
 
 test('trusted publishing in CI skips whoami and the token userconfig', async (t) => {

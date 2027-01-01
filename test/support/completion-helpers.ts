@@ -1,10 +1,9 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import type { attached } from './attach-helpers.ts';
 import { type home, until } from './home.ts';
 
-export type EditorInputEvent = {
+type EditorInputEvent = {
   seq: number;
   key: string;
   text: string;
@@ -14,7 +13,7 @@ export type EditorInputEvent = {
   menu: boolean;
 };
 
-export type EditorRequest = { text: string; line: number; col: number };
+type EditorIdleEvent = { seq: number; menu: boolean };
 
 export function editorInput(h: ReturnType<typeof home>, extra = '') {
   const path = join(h.env.HOME, 'editor-input.jsonl');
@@ -49,9 +48,7 @@ export function editorInput(h: ReturnType<typeof home>, extra = '') {
     Editor.prototype.runAutocompleteRequest = async function (
       requestId, controller, snapshotText, snapshotLine, snapshotCol, options
     ) {
-      record(process.env.EDITOR_REQUEST_LOG, {
-        text: snapshotText, line: snapshotLine, col: snapshotCol,
-      });
+      record(process.env.EDITOR_REQUEST_LOG, { text: snapshotText });
       return originalRunAutocompleteRequest.call(
         this, requestId, controller, snapshotText, snapshotLine, snapshotCol, options
       );
@@ -72,22 +69,13 @@ export function editorInput(h: ReturnType<typeof home>, extra = '') {
       (async () => {
         while (this.autocompleteDebounceTimer) await sleep(10);
         await this.autocompleteRequestTask;
-        record(process.env.EDITOR_IDLE_LOG, {
-          seq,
-          key: data,
-          text: this.getText(),
-          line: this.state.cursorLine,
-          col: this.state.cursorCol,
-          token: this.autocompleteStartToken,
-          menu: this.isShowingAutocomplete(),
-        });
+        record(process.env.EDITOR_IDLE_LOG, { seq, menu: this.isShowingAutocomplete() });
       })();
       return result;
     };
     ${extra}`);
   return {
-    events,
-    requests: () => readLines<EditorRequest>(requestPath),
+    requests: () => readLines<{ text: string }>(requestPath),
     async waitFor(predicate: (event: EditorInputEvent) => boolean, after = 0) {
       let match: EditorInputEvent | undefined;
       await until(() => {
@@ -99,12 +87,12 @@ export function editorInput(h: ReturnType<typeof home>, extra = '') {
     },
     lastSeq: () => events().at(-1)?.seq ?? 0,
     async waitIdle(after = 0) {
-      let match: EditorInputEvent | undefined;
+      let match: EditorIdleEvent | undefined;
       await until(() => {
         const last = events().at(-1);
         match =
           last && last.seq > after
-            ? readLines<EditorInputEvent>(idlePath).find((event) => event.seq === last.seq)
+            ? readLines<EditorIdleEvent>(idlePath).find((event) => event.seq === last.seq)
             : undefined;
         return match !== undefined;
       });
@@ -112,20 +100,4 @@ export function editorInput(h: ReturnType<typeof home>, extra = '') {
       return match;
     },
   };
-}
-
-export async function runs(
-  screen: Awaited<ReturnType<typeof attached>>,
-  editor: ReturnType<typeof editorInput>,
-  text: string,
-  output: string,
-) {
-  const before = screen.text().length;
-  const seq = editor.lastSeq();
-  screen.type(text);
-  await until(() => screen.text().slice(before).includes(text.trimEnd()));
-  // Complete input and literal `--` open no menu, so wait for completion to settle before Enter.
-  await editor.waitIdle(seq);
-  screen.type('\r');
-  await until(() => screen.text().slice(before).includes(output));
 }

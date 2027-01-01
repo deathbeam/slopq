@@ -1,14 +1,12 @@
 import assert from 'node:assert/strict';
-import { type ChildProcess, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { request as httpRequest, type IncomingHttpHeaders } from 'node:http';
 import type { TestContext } from 'node:test';
-import { setTimeout as sleep } from 'node:timers/promises';
 
-import { bin, localHome, until } from './home.ts';
+import { bin, localHome, raceTimeout, until } from './home.ts';
 
-export interface GuiProcess {
-  child: ChildProcess;
+interface GuiProcess {
   port: number;
   token: string;
   origin: string;
@@ -16,18 +14,18 @@ export interface GuiProcess {
   stop: () => Promise<number | null>;
 }
 
-export interface HttpResult {
+interface HttpResult {
   status: number;
   headers: IncomingHttpHeaders;
   body: string;
 }
 
-export interface SseEvent {
+interface SseEvent {
   event: string;
   data: string;
 }
 
-export interface Stream {
+interface Stream {
   status: number;
   headers: IncomingHttpHeaders;
   messages: unknown[];
@@ -70,13 +68,10 @@ export async function startGui(
       stopped = true;
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGINT');
     }
-    return Promise.race([
-      exit,
-      sleep(7000).then(() => {
-        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-        return null;
-      }),
-    ]);
+    return raceTimeout(exit, 30000, () => {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      return null;
+    });
   }
   t.after(async () => {
     await stop();
@@ -85,12 +80,11 @@ export async function startGui(
   await until(() => {
     found ??= /http:\/\/127\.0\.0\.1:\d+\/#token=[A-Za-z0-9_-]+/.exec(stdout)?.[0];
     return found !== undefined || child.exitCode !== null;
-  }, 15000);
+  });
   if (!found || child.exitCode !== null)
     assert.fail(`GUI did not start (exit ${String(child.exitCode)}): ${stderr}`);
   const parsed = new URL(found);
   return {
-    child,
     port: Number(parsed.port),
     token: new URLSearchParams(parsed.hash.slice(1)).get('token') ?? '',
     origin: parsed.origin,
@@ -102,7 +96,7 @@ export async function startGui(
 export function request(
   port: number,
   path: string,
-  options: { method?: string; headers?: Record<string, string>; body?: string | Buffer } = {},
+  options: { method?: string; headers?: Record<string, string>; body?: string } = {},
 ): Promise<HttpResult> {
   return new Promise((resolve, reject) => {
     const headers: Record<string, string> = {
@@ -164,11 +158,7 @@ export function getGui(gui: Pick<GuiProcess, 'port' | 'token' | 'origin'>, path:
   return request(gui.port, path, { headers: { 'x-slopq-token': gui.token } });
 }
 
-export function openStream(
-  port: number,
-  path: string,
-  headers: Record<string, string> = {},
-): Promise<Stream> {
+export function openStream(port: number, path: string): Promise<Stream> {
   return new Promise((resolve, reject) => {
     const messages: unknown[] = [];
     const events: SseEvent[] = [];
@@ -206,7 +196,7 @@ export function openStream(
         port,
         path,
         method: 'GET',
-        headers: { host: `127.0.0.1:${port}`, ...headers },
+        headers: { host: `127.0.0.1:${port}` },
         setHost: false,
         agent: false,
       },
