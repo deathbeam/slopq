@@ -14,6 +14,8 @@ node packages/cli/bin/slopq.ts --help           # run from source, no build step
 
 A change is done when `npm run check` and `npm test` both pass. Do not format or order code by hand. Run `npm run fix`, then fix only what it still reports.
 
+In an isolated clone, run `npm ci` first. Without its own `node_modules`, `@slopq/cli` resolves to the parent checkout, so the tests run that code instead of yours.
+
 ## Where code goes
 
 - `packages/cli/src/` is the runtime: sessions, runner, agent loop, client. `packages/cli/agents/` holds the bundled `default` agent. `slopq` bundles no extensions. Each extension package under `packages/extensions/<name>/` is `@slopq/<name>` and holds `extensions/<name>.ts`, plus optional `src/`, `agents/`, `skills/` and `test/`. Put new tools and role agents in an extension package.
@@ -66,9 +68,13 @@ A change is done when `npm run check` and `npm test` both pass. Do not format or
 
 - Tests run offline: use the faux provider and mocked `fetch`.
 - Give each test a temporary `HOME` and XDG directories, so it never reads real credentials or sessions.
-- Test through the CLI or client where possible. A bug fix starts with a test that fails without it.
-- Test behavior that can break, not that a named file, export or string exists. Cover a mechanism once with a fixture, not once per shipped agent, skill or package.
+- Test behavior that can break, not that a named file, export or string exists. Test each behavior once, through the client where possible; the CLI, terminal and GUI each get one check that they reach it, and a shipped mechanism gets one fixture, not one per shipped agent, skill or package. Before adding a test, name the production line that only it catches. A bug fix starts with a test that fails without it.
 - Read shipped prompts and docs from their source file when a test needs them; do not assert their wording.
+- Before deleting a test, break the production line it guards and watch another test fail.
+- Wait with `until` for the state the next step needs; an earlier side effect is a race. A slash command changes files and prints output before submit is enabled again, and Enter is ignored until then, so `await screen.ready()` before typing the next one.
+- Use `writeJsonAtomic` for session JSON that another process reads during the test.
+- `screen.text()` and `screen.frame()` are recordings in which a repainted row can appear twice: assert that text appears, not how often.
+- After changing `test/support/` or a terminal test, also run `taskset -c 0-3 npm test`: CI has 4 cores, and timing bugs show up only under some loads.
 - Core and script tests live under `test/`; each extension's tests live in its package's `test/` directory. Test files mirror the source path (`packages/extensions/tui/src/attach.ts` -> `packages/extensions/tui/test/attach-lifecycle.test.ts`); split a large one as `<source>-<topic>.test.ts`. Shared helpers live in `test/support/`.
 
 ## Docs
