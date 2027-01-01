@@ -133,6 +133,7 @@ for (const name of ['with space', 'quote"dir', "it's", 'back\\slash'])
     const known = new Set([id]);
     const screen = await attached(t, env, id);
     await screen.shows('/new --cwd ', `${name}/`);
+    await screen.shows('\x1b[B', `${name}/`);
     screen.type('\t');
     const before = screen.text().length;
     screen.type('ch');
@@ -145,7 +146,7 @@ for (const name of ['with space', 'quote"dir', "it's", 'back\\slash'])
     await screen.done();
   });
 
-test('PTY directory completion preserves plain listing behavior', async (t) => {
+test('PTY directory completion hides dotfolders in plain listing', async (t) => {
   const h = home(t);
   const { env, fake, ok } = h;
   fake();
@@ -159,15 +160,15 @@ test('PTY directory completion preserves plain listing behavior', async (t) => {
   const before = screen.text().length;
   await screen.shows('/new --cwd ', 'alpha/');
   const output = screen.text().slice(before);
-  const labels = ['.git/', '.hidden/', 'alpha/', 'Beta/', 'link/'].sort((a, b) =>
-    a.localeCompare(b),
-  );
+  const labels = ['alpha/', 'Beta/', 'link/'].sort((a, b) => a.localeCompare(b));
   let position = -1;
   for (const label of labels) {
     const next = output.indexOf(label);
     assert.ok(next > position, `${label} missing or out of order in ${output}`);
     position = next;
   }
+  assert.ok(!output.includes('.git/'));
+  assert.ok(!output.includes('.hidden/'));
   assert.ok(!output.includes('plain-file'));
   await erase(screen);
   await screen.shows('/new --cwd B', 'Beta/');

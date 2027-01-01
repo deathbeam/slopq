@@ -1,12 +1,54 @@
 import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { readdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 
 import { MODEL_THINKING_LEVELS } from '@earendil-works/pi-ai/providers/model-schema';
 
+interface FolderSession {
+  cwd: string;
+  activity: number;
+  parentId?: string;
+}
+
 function xdg(variable: string, fallback: string) {
   const path = process.env[variable];
   return join(path && isAbsolute(path) ? path : join(homedir(), fallback), 'slopq');
+}
+
+async function listSubfolders(directory: string, prefix: string): Promise<string[]> {
+  const wanted = prefix.toLowerCase();
+  const entries = await readdir(directory, { withFileTypes: true });
+  const names: string[] = [];
+  for (const entry of entries) {
+    if (!entry.name.toLowerCase().startsWith(wanted)) continue;
+    if (!entry.isDirectory()) {
+      if (!entry.isSymbolicLink()) continue;
+      try {
+        if (!(await stat(join(directory, entry.name))).isDirectory()) continue;
+      } catch {
+        continue;
+      }
+    }
+    names.push(entry.name);
+  }
+  return names.sort((left, right) => left.localeCompare(right));
+}
+
+function recentFolders(sessions: Iterable<FolderSession>, query: string) {
+  const latest = new Map<string, number>();
+  for (const session of sessions) {
+    if (!session.cwd || session.parentId) continue;
+    latest.set(session.cwd, Math.max(latest.get(session.cwd) ?? -Infinity, session.activity));
+  }
+  const needle = query.toLowerCase();
+  return [...latest]
+    .filter(([path]) => path.toLowerCase().includes(needle))
+    .sort(
+      ([leftPath, leftTime], [rightPath, rightTime]) =>
+        rightTime - leftTime || leftPath.localeCompare(rightPath),
+    )
+    .map(([path]) => path);
 }
 
 export function isMissing(error: unknown) {
@@ -33,6 +75,11 @@ export function requireDirectory(path: unknown) {
   return resolved;
 }
 
+/** True when `text` is a typed folder path rather than a plain folder name. */
+export function isFolderPath(text: string) {
+  return text.startsWith('~') || text.startsWith('$') || text.includes('/');
+}
+
 /** Resolves `path` from `cwd`, expanding a leading `~` with the home directory. */
 export function resolvePath(cwd: string, path: string) {
   if (!path) return path;
@@ -40,6 +87,27 @@ export function resolvePath(cwd: string, path: string) {
   if (path === '~') return home;
   if (path.startsWith('~/')) return join(home, path.slice(2));
   return resolve(cwd, path);
+}
+
+/**
+ * Suggests folder paths for `text`.
+ * Path form (`~`, `$` or `/`) lists matching subfolders and never reads sessions;
+ * it rejects when the resolved folder cannot be listed. Any other text returns
+ * matching recent root-session folders only, newest first.
+ * `resolveFolder` receives the typed base path, including its trailing slash, for path form only.
+ */
+export async function suggestFolders(
+  text: string,
+  sessions: () => Iterable<FolderSession> | Promise<Iterable<FolderSession>>,
+  resolveFolder: (base: string) => string,
+): Promise<string[]> {
+  if (!isFolderPath(text)) return recentFolders(await sessions(), text);
+  const slash = text.lastIndexOf('/');
+  const base = slash < 0 ? `${text}/` : text.slice(0, slash + 1);
+  const prefix = slash < 0 ? '' : text.slice(slash + 1);
+  const names = await listSubfolders(resolveFolder(base), prefix);
+  const hidden = prefix.startsWith('.');
+  return names.filter((name) => hidden || !name.startsWith('.')).map((name) => `${base}${name}/`);
 }
 
 export function readSettings(): Record<string, unknown> {

@@ -1,11 +1,7 @@
-import { statSync } from 'node:fs';
-import { readdir } from 'node:fs/promises';
-import { join } from 'node:path';
-
 import type { Models } from '@earendil-works/pi-ai';
 import { Argument, Command, Option } from 'commander';
 
-import { parseModel, resolvePath } from './config.ts';
+import { isFolderPath, parseModel, resolvePath, suggestFolders } from './config.ts';
 import type { CommandContext, RegisteredCommand } from './extensions.ts';
 import type { SessionSummary } from './session.ts';
 import { oneLine, sanitizeText, sessionSubject } from './text.ts';
@@ -164,6 +160,7 @@ async function suggestionItems(
     const { fuzzyFilter } = await import('@earendil-works/pi-tui');
     return fuzzyFilter([...items], query, (item) => completionValue(item.value));
   }
+  if (value && getCompletion(value) === 'directory') return [...items];
   return items.filter((item) => completionValue(item.value).startsWith(query));
 }
 
@@ -408,13 +405,16 @@ export function createCompleter(context: CommandContext, registry: Models) {
   function resetCache() {
     cache = { time: Date.now(), functionItems: new Map() };
   }
-  async function sessionCompletionItems(related = true): Promise<CompletionSuggestion[]> {
-    if (signal?.aborted) return [];
+  function sessionSummaries(): Promise<SessionSummary[]> {
     const current = cache;
-    let items = await (current.sessionItems ??= Array.fromAsync(slopq.ls({ signal })).catch(() => {
+    return (current.sessionItems ??= Array.fromAsync(slopq.ls({ signal })).catch(() => {
       current.sessionItems = undefined;
       return []; // An unreadable session must not end attach.
     }));
+  }
+  async function sessionCompletionItems(related = true): Promise<CompletionSuggestion[]> {
+    if (signal?.aborted) return [];
+    let items = await sessionSummaries();
     if (related) {
       const parent = session?.parentId ?? id;
       const family = new Set([id, parent]);
@@ -427,6 +427,13 @@ export function createCompleter(context: CommandContext, registry: Models) {
     }
     return items.map((item) =>
       displayItem(item.id, sessionSubject(item.title ?? item.prompt, 640)),
+    );
+  }
+  function suggestDirectory(text: string) {
+    return suggestFolders(
+      text,
+      () => (signal?.aborted ? [] : sessionSummaries()),
+      (base) => resolvePath(context.cwd, base),
     );
   }
   function agentCompletionItems() {
@@ -494,28 +501,31 @@ export function createCompleter(context: CommandContext, registry: Models) {
       case 'model':
         return modelCompletionItems();
       case 'directory': {
-        const slash = prefix.lastIndexOf('/');
-        const base = prefix.slice(0, slash + 1);
-        const partial = prefix.slice(slash + 1);
-        const directory = resolvePath(context.cwd, base || '.');
-        const entries = (await readdir(directory, { withFileTypes: true }))
-          .flatMap((entry) => {
-            if (!entry.name.toLowerCase().startsWith(partial.toLowerCase())) return [];
-            if (entry.isDirectory()) return [entry];
-            if (!entry.isSymbolicLink()) return [];
-            try {
-              return statSync(join(directory, entry.name)).isDirectory() ? [entry] : [];
-            } catch {
-              return [];
-            }
-          })
-          .sort((a, b) => a.name.localeCompare(b.name));
-        // A directory name without its trailing slash is already a valid value.
-        if (entries.some((entry) => `${base}${entry.name}/` === `${prefix}/`)) return undefined;
-        return entries.flatMap((entry) => {
-          const name = cleanText(entry.name);
-          const value = quoteWord(`${base}${name}/`);
-          return value === undefined ? [] : [displayItem(value, undefined, `${name}/`)];
+        const pathInput = isFolderPath(prefix);
+        let paths: string[];
+        if (pathInput) {
+          paths = await suggestDirectory(prefix);
+        } else {
+          try {
+            paths = (await suggestDirectory(`./${prefix}`)).map((path) => path.slice(2));
+          } catch {
+            paths = [];
+          }
+        }
+        // A complete folder name needs no menu, so skip recents and their session read.
+        if (paths.includes(`${prefix}/`)) return undefined;
+        if (!pathInput) {
+          const recent = await suggestDirectory(prefix);
+          const seen = new Set(recent.map((path) => resolvePath(context.cwd, path)));
+          paths = [...recent, ...paths.filter((path) => !seen.has(resolvePath(context.cwd, path)))];
+        }
+        return paths.flatMap((path) => {
+          const value = quoteWord(path);
+          const label =
+            path.length > 1 && path.endsWith('/')
+              ? path.slice(path.lastIndexOf('/', path.length - 2) + 1)
+              : path;
+          return value === undefined ? [] : [displayItem(value, undefined, label)];
         });
       }
     }

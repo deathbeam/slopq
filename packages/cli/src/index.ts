@@ -30,7 +30,14 @@ export {
 export type { CommandCompletion, CompletionSuggestion, Commands } from './commands.ts';
 export { createCommands } from './commands.ts';
 
-export { isMissing, parseModel, readSettings, requireDirectory, resolvePath } from './config.ts';
+export {
+  isMissing,
+  parseModel,
+  readSettings,
+  requireDirectory,
+  resolvePath,
+  suggestFolders,
+} from './config.ts';
 
 export type {
   BeforeModelCallContext,

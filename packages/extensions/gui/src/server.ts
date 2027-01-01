@@ -13,6 +13,7 @@ import {
   readStoredImage,
   requireDirectory,
   resolvePath,
+  suggestFolders,
   withoutImageData,
   type ExtensionAPI,
   type RegisteredCommand,
@@ -27,6 +28,7 @@ import { createSessionFeed, shortPrompt, type SessionRow } from './session-feed.
 
 const host = '127.0.0.1';
 const maxBodyBytes = 1024 * 1024;
+const maxFolderEntries = 100;
 // shortcut: 32 MiB caps one send request, raise it if larger multi-image messages are needed.
 const maxSendBodyBytes = 32 * 1024 * 1024;
 const imageRoutes = new Set(['/api/send', '/api/command']);
@@ -527,6 +529,18 @@ export async function runGui(options: GuiOptions): Promise<void> {
             description,
             ...(model === undefined ? {} : { model }),
           }),
+        );
+      } catch (error) {
+        operationError(error);
+      }
+    }),
+    '/api/folders': get(async (url) => {
+      const text = url.searchParams.get('text') ?? '';
+      if (text.length > 4096) throw statusError(400, 'text is too long');
+      try {
+        return (await suggestFolders(text, () => feed.rows(), resolvedFolder)).slice(
+          0,
+          maxFolderEntries,
         );
       } catch (error) {
         operationError(error);

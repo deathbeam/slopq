@@ -49,8 +49,20 @@ import { sessionUrl } from './url.ts';
 
 const md = createMarkdown(MarkdownIt);
 
+const MENU_LIST_ID = 'suggestion-menu';
+const MENU_OPTION_PREFIX = 'suggestion-option-';
+const MENU_MESSAGE_ID = 'suggestion-message';
 const PAGE_TRIGGER = 400;
 // shortcut: 200 items fill roughly 6,000px, which no real window reaches; raise pageSize if very tall viewports matter.
+
+const COMBOBOX_BASE = {
+  role: 'combobox',
+  'aria-autocomplete': 'list',
+  'aria-controls': MENU_LIST_ID,
+} as const;
+
+const CLOSED_COMBOBOX = { ...COMBOBOX_BASE, 'aria-expanded': 'false' } as const;
+const NO_SUGGESTIONS: readonly SuggestionItem[] = [];
 
 interface CompletionAnswer {
   sessionId: string;
@@ -59,10 +71,14 @@ interface CompletionAnswer {
   items: CompletionSuggestion[];
 }
 
-interface MenuItem {
+interface SuggestionItem {
   label: string;
-  description: string;
+  description?: string;
   value: string;
+}
+
+interface MenuItem extends SuggestionItem {
+  description: string;
   prefix: string | null;
 }
 
@@ -921,6 +937,152 @@ function readPastedImage(file: File): Promise<string> {
   });
 }
 
+function useSuggestionMenu({
+  items,
+  onAccept,
+  message,
+  highlightFirst = false,
+}: {
+  items: readonly SuggestionItem[];
+  onAccept: (index: number) => boolean | void;
+  message?: { text: string; error?: boolean };
+  highlightFirst?: boolean;
+}) {
+  const [closed, setClosed] = useState(false);
+  const [activeIndex, setActiveIndex] = useState<number | null>(highlightFirst ? 0 : null);
+  const initial = highlightFirst ? 0 : null;
+  const active =
+    activeIndex === null || items.length === 0 ? null : Math.min(activeIndex, items.length - 1);
+  const visible = !closed && (items.length > 0 || Boolean(message?.text));
+  useEffect(() => setActiveIndex(initial), [items, initial]);
+  useEffect(() => {
+    if (!visible || active === null) return;
+    document.getElementById(`${MENU_OPTION_PREFIX}${active}`)?.scrollIntoView({ block: 'nearest' });
+  }, [visible, active]);
+  function open() {
+    setClosed(false);
+    setActiveIndex(initial);
+  }
+  function close() {
+    setClosed(true);
+  }
+  function onKeyDown(event: KeyboardEvent): boolean {
+    if (!visible || event.isComposing) return false;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+      return true;
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (items.length === 0) return false;
+      event.preventDefault();
+      if (event.key === 'ArrowDown')
+        setActiveIndex(active === null ? 0 : (active + 1) % items.length);
+      else
+        setActiveIndex(
+          active === null ? items.length - 1 : (active - 1 + items.length) % items.length,
+        );
+      return true;
+    }
+    if (active === null) return false;
+    if (event.key === 'Enter') {
+      if (onAccept(active) === false) return false;
+      event.preventDefault();
+      return true;
+    }
+    if (event.key === 'Tab' && !event.shiftKey) {
+      event.preventDefault();
+      onAccept(active);
+      return true;
+    }
+    return false;
+  }
+  return {
+    aria: {
+      ...COMBOBOX_BASE,
+      'aria-expanded': visible ? 'true' : 'false',
+      'aria-activedescendant':
+        visible && active !== null ? `${MENU_OPTION_PREFIX}${active}` : undefined,
+      'aria-describedby': visible && message?.error ? MENU_MESSAGE_ID : undefined,
+    },
+    isOpen: visible,
+    onKeyDown,
+    open,
+    close,
+    menu: visible
+      ? html`<${SuggestionMenu}
+          items=${items}
+          active=${active}
+          onAccept=${onAccept}
+          onActive=${highlightFirst ? setActiveIndex : undefined}
+          message=${message}
+        />`
+      : null,
+  };
+}
+
+function SuggestionMenu({
+  items,
+  active,
+  onAccept,
+  onActive,
+  message,
+}: {
+  items: readonly SuggestionItem[];
+  active: number | null;
+  onAccept: (index: number) => boolean | void;
+  onActive?: (index: number) => void;
+  message?: { text: string; error?: boolean };
+}) {
+  return html`<div class="slash pixel-edge" aria-label="Suggestions">
+    <div class="pixel-inner">
+      <ul
+        class="slash-list"
+        id=${MENU_LIST_ID}
+        role="listbox"
+        aria-label="Suggestions"
+        tabIndex=${-1}
+      >
+        ${
+          message
+            ? html`<li
+                class=${`slash-empty${message.error ? ' field-error' : ''}`}
+                id=${MENU_MESSAGE_ID}
+                role=${message.error ? 'alert' : undefined}
+              >
+                ${message.text}
+              </li>`
+            : items.map(
+                (item, index) =>
+                  html`<${Line}
+                    tag="li"
+                    key=${`${index}:${item.value}`}
+                    id=${`${MENU_OPTION_PREFIX}${index}`}
+                    role="option"
+                    aria-selected=${index === active ? 'true' : 'false'}
+                    class=${`slash-row${index === active ? ' selected' : ''}`}
+                    onMouseDown=${(event: MouseEvent) => {
+                      event.preventDefault();
+                      onAccept(index);
+                    }}
+                    onMouseEnter=${onActive ? () => onActive(index) : undefined}
+                  >
+                    ${
+                      index === active
+                        ? html`<${Icon} name="arrow" class="slash-cursor" />`
+                        : html`<span class="slash-cursor" aria-hidden="true"></span>`
+                    }
+                    <span class="slash-name">${item.label}</span>
+                    <span class="slash-desc">${item.description ?? ''}</span>
+                  </${Line}>`,
+              )
+        }
+      </ul>
+    </div>
+  </div>`;
+}
+
 function Composer() {
   const selectedId = useStore(store, (state) => state.selectedId);
   const sessionState = useStore(store, (state) => selectedRow(state)?.state);
@@ -932,22 +1094,10 @@ function Composer() {
   const [answer, setAnswer] = useState<CompletionAnswer | null>(null);
   const [error, setError] = useState<DraftError | null>(null);
   const [sending, setSending] = useState(false);
-  const [menuClosed, setMenuClosed] = useState(false);
-  const [activeIndex, setActiveIndex] = useState(0);
+  const [focused, setFocused] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const blocked = !selectedId || disconnected || Boolean(sessionError);
-  useLayoutEffect(() => {
-    const value = drafts.get(selectedId) ?? '';
-    setTextValue(value);
-    setCursor(value.length);
-    setMenuClosed(false);
-    setActiveIndex(0);
-    setAnswer(null);
-  }, [selectedId]);
   const before = completionBefore(text, cursor);
-  useLayoutEffect(() => {
-    setActiveIndex(0);
-  }, [text, before]);
   useEffect(() => {
     if (!before || !selectedId) {
       setAnswer(null);
@@ -1006,50 +1156,61 @@ function Composer() {
   const commandName = commandInput ? text.slice(1, space < 0 ? undefined : space) : '';
   const shown = answer?.sessionId === selectedId && before !== null ? answer : null;
   const fresh = shown !== null && shown.before === before;
-  const commandItems =
-    commandInput && space < 0
-      ? commands
-          .filter((command) => command.name.toLowerCase().startsWith(commandName.toLowerCase()))
-          .map((command) => ({
-            label: `/${command.name}`,
-            description: command.description,
-            value: `/${command.name} `,
-            prefix: null,
-          }))
-      : [];
-  const completionItems = shown
-    ? shown.items.map((item) => ({
-        label: item.label ?? item.value,
-        description: item.description ?? '',
-        value: item.value,
-        prefix: shown.prefix,
-      }))
-    : [];
-  const menuItems = commandItems.length > 0 ? commandItems : completionItems;
-  const showMenu = menuItems.length > 0 && !menuClosed;
-  const active = Math.max(0, Math.min(activeIndex, menuItems.length - 1));
   const knownCommand = commandInput
     ? commands.find((command) => command.name === commandName)
     : undefined;
-  const showUsage = Boolean(knownCommand) && !showMenu;
-  useEffect(() => {
-    if (!showMenu) return;
-    document.getElementById(`command-option-${active}`)?.scrollIntoView({ block: 'nearest' });
-  }, [showMenu, active, text, shown]);
+  const menuItems = useMemo<readonly MenuItem[]>(() => {
+    if (commandInput && space < 0) {
+      const matches = commands
+        .filter((command) => command.name.toLowerCase().startsWith(commandName.toLowerCase()))
+        .map((command) => ({
+          label: `/${command.name}`,
+          description: command.description,
+          value: `/${command.name} `,
+          prefix: null,
+        }));
+      if (matches.length > 0) return matches;
+    }
+    return shown
+      ? shown.items.map((item) => ({
+          label: item.label ?? item.value,
+          description: item.description ?? '',
+          value: item.value,
+          prefix: shown.prefix,
+        }))
+      : [];
+  }, [commandInput, space, commandName, commands, shown, before, selectedId]);
+  const menu = useSuggestionMenu({
+    items: focused ? menuItems : NO_SUGGESTIONS,
+    onAccept: (index) => {
+      const item = menuItems[index];
+      return item ? accept(item) : false;
+    },
+    highlightFirst: true,
+  });
+  useLayoutEffect(() => {
+    const value = drafts.get(selectedId) ?? '';
+    setTextValue(value);
+    setCursor(value.length);
+    menu.open();
+    setAnswer(null);
+  }, [selectedId]);
+  const showUsage = Boolean(knownCommand) && !menu.menu;
   function accept(item: MenuItem) {
-    if (item.prefix !== null && !fresh) return;
+    if (item.prefix !== null && !fresh) return false;
     const input = inputRef.current;
-    if (!input) return;
+    if (!input) return true;
     if (item.prefix === null) {
       input.setRangeText(item.value, 0, input.value.length, 'end');
     } else {
-      if (!shown) return;
+      if (!shown) return false;
       const { start, end } = completionRange(input.value, shown.before, item.prefix, item.value);
       input.setRangeText(item.value, start, end, 'end');
     }
     input.dispatchEvent(new Event('input', { bubbles: true }));
-    setMenuClosed(true);
+    menu.close();
     input.focus();
+    return true;
   }
   function allowed(value: string): boolean {
     return !blocked && !sending && Boolean(value.trim());
@@ -1066,7 +1227,7 @@ function Composer() {
     setSending(true);
     if (isCommand) {
       setPanel({ kind: 'command', sessionId: id, command: value, pending: true, text: '' });
-      setMenuClosed(false);
+      menu.open();
     }
     clearDraft(id, value);
     try {
@@ -1121,7 +1282,7 @@ function Composer() {
     const input = event.currentTarget as HTMLTextAreaElement;
     setText(input.value);
     setCursor(input.selectionStart === input.selectionEnd ? input.selectionStart : null);
-    setMenuClosed(false);
+    menu.open();
   }
   function onSelect(event: Event) {
     const input = event.currentTarget as HTMLTextAreaElement;
@@ -1156,66 +1317,15 @@ function Composer() {
     insertPlaceholder(addImage(sessionImages, file));
   }
   function onKeyDown(event: KeyboardEvent) {
-    if (showMenu && !event.isComposing) {
-      const item = menuItems[active];
-      const accepts = item.prefix === null || fresh;
-      const inMenu =
-        event.key === 'ArrowDown' ||
-        event.key === 'ArrowUp' ||
-        event.key === 'Escape' ||
-        event.key === 'Tab' ||
-        (event.key === 'Enter' && accepts);
-      if (inMenu) {
-        event.preventDefault();
-        if (event.key === 'ArrowDown') setActiveIndex((active + 1) % menuItems.length);
-        else if (event.key === 'ArrowUp')
-          setActiveIndex((active - 1 + menuItems.length) % menuItems.length);
-        else if (event.key === 'Escape') setMenuClosed(true);
-        else if (event.key !== 'Tab' || accepts) accept(item);
-        return;
-      }
-    }
+    if (menu.onKeyDown(event)) return;
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
       void submit();
     }
   }
   return html`<div class="composer-wrap">
+    ${menu.menu}
     <${PanelHost} selectedId=${selectedId} />
-    ${
-      showMenu
-        ? html`<div class="slash pixel-edge" aria-label="Suggestions">
-            <div class="pixel-inner">
-              <ul class="slash-list" id="command-menu" role="listbox" aria-label="Suggestions">
-                ${menuItems.map(
-                  (item, index) =>
-                    html`<${Line}
-                      tag="li"
-                      key=${`${index}:${item.value}`}
-                      id=${`command-option-${index}`}
-                      role="option"
-                      aria-selected=${index === active ? 'true' : 'false'}
-                      class=${`slash-row${index === active ? ' selected' : ''}`}
-                      onMouseDown=${(event: MouseEvent) => {
-                        event.preventDefault();
-                        accept(item);
-                      }}
-                      onMouseEnter=${() => setActiveIndex(index)}
-                    >
-                      ${
-                        index === active
-                          ? html`<${Icon} name="arrow" class="slash-cursor" />`
-                          : html`<span class="slash-cursor" aria-hidden="true"></span>`
-                      }
-                      <span class="slash-name">${item.label}</span>
-                      <span class="slash-desc">${item.description}</span>
-                    </${Line}>`,
-                )}
-              </ul>
-            </div>
-          </div>`
-        : null
-    }
     <form
       class="composer pixel-edge"
       id="composer"
@@ -1244,15 +1354,13 @@ function Composer() {
             placeholder="What next?"
             value=${text}
             disabled=${blocked}
-            role="combobox"
-            aria-autocomplete="list"
-            aria-expanded=${showMenu ? 'true' : 'false'}
-            aria-controls="command-menu"
-            aria-activedescendant=${showMenu ? `command-option-${active}` : undefined}
+            ...${menu.aria}
             onInput=${onInput}
             onSelect=${onSelect}
             onKeyUp=${onSelect}
             onClick=${onSelect}
+            onFocus=${() => setFocused(true)}
+            onBlur=${() => setFocused(false)}
             onKeyDown=${onKeyDown}
             onPaste=${onPaste}
           ></textarea>
@@ -1351,27 +1459,113 @@ function PanelHost({ selectedId }: { selectedId: string | null }) {
 
 function NewPanel({ panel }: { panel: Extract<Panel, { kind: 'new' }> }) {
   const folderRef = useRef<HTMLInputElement>(null);
-  const modelRef = useRef<HTMLInputElement>(null);
+  const home = useStore(store, (state) => state.home);
   const [checked, setChecked] = useState(panel.cwd);
+  const [folder, setFolder] = useState(panel.cwd);
+  const [edited, setEdited] = useState(false);
+  const [field, setField] = useState<'folder' | 'model'>('folder');
+  const [folderResult, setFolderResult] = useState<{
+    key: string;
+    items: string[];
+    error: string;
+  } | null>(null);
+  const lastItemsRef = useRef<readonly SuggestionItem[] | null>(null);
   const [agents, setAgents] = useState<AgentInfo[] | null>(null);
   const [agentsCwd, setAgentsCwd] = useState<string | null>(null);
   const [agent, setAgent] = useState('');
-  const [models, setModels] = useState<string[]>([]);
+  const [models, setModels] = useState<string[] | null>(null);
+  const [model, setModel] = useState('');
   const [folderError, setFolderError] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const disconnected = useStore(store, (state) => state.disconnected);
+  const text = edited ? folder : '';
+  const currentResult = folderResult?.key === text ? folderResult : null;
+  const listError = currentResult?.error ?? '';
+  const currentItems = useMemo<SuggestionItem[] | null>(
+    () =>
+      currentResult && !currentResult.error
+        ? currentResult.items.map((path) => ({ label: shortPath(path, home), value: path }))
+        : null,
+    [currentResult, home],
+  );
+  if (currentItems) lastItemsRef.current = currentItems;
+  const folderItems = useMemo<readonly SuggestionItem[]>(
+    () => (listError ? [] : (currentItems ?? lastItemsRef.current ?? [])),
+    [listError, currentItems],
+  );
+  const modelItems = useMemo<SuggestionItem[]>(
+    () =>
+      models === null
+        ? []
+        : models
+            .filter((value) => value.toLowerCase().includes(model.trim().toLowerCase()))
+            .map((value) => ({ label: value, value })),
+    [models, model],
+  );
+  const menuItems = useMemo(
+    () => (field === 'model' ? modelItems : folderItems),
+    [field, modelItems, folderItems],
+  );
+  const message =
+    field === 'model'
+      ? models !== null && modelItems.length === 0
+        ? { text: 'No matching models' }
+        : undefined
+      : listError
+        ? { text: listError, error: true }
+        : currentResult && folderItems.length === 0
+          ? { text: 'No matching folders' }
+          : undefined;
+  const menu = useSuggestionMenu({ items: menuItems, onAccept: acceptMenuItem, message });
+  const listErrorShown = field === 'folder' && menu.isOpen && Boolean(listError);
+  const belowError = listErrorShown
+    ? folderError === listError
+      ? ''
+      : folderError
+    : listError || folderError;
+  const folderAria = {
+    ...(field === 'folder' ? menu.aria : CLOSED_COMBOBOX),
+    ...(belowError ? { 'aria-describedby': 'new-cwd-error' } : {}),
+  };
+  const modelAria = field === 'model' ? menu.aria : CLOSED_COMBOBOX;
   useEffect(() => {
     folderRef.current?.focus();
     folderRef.current?.select();
     function onKey(event: KeyboardEvent) {
-      if (event.key !== 'Escape') return;
+      if (event.defaultPrevented || event.key !== 'Escape') return;
       event.preventDefault();
       closePanel();
     }
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, []);
+  useEffect(() => {
+    let live = true;
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () => {
+        api<string[]>('GET', `/api/folders?text=${encodeURIComponent(text)}`, undefined, {
+          signal: controller.signal,
+        }).then(
+          (items) => {
+            if (!live) return;
+            setFolderResult({ key: text, items: Array.isArray(items) ? items : [], error: '' });
+          },
+          (caught) => {
+            if (!live || controller.signal.aborted) return;
+            setFolderResult({ key: text, items: [], error: messageOf(caught) });
+          },
+        );
+      },
+      edited ? 120 : 0,
+    );
+    return () => {
+      live = false;
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [text, edited]);
   useEffect(() => {
     let live = true;
     setFolderError('');
@@ -1389,7 +1583,7 @@ function NewPanel({ panel }: { panel: Extract<Panel, { kind: 'new' }> }) {
         setAgents([]);
         setAgentsCwd(checked);
         setAgent('');
-        setFolderError(messageOf(caught));
+        if (folderRef.current?.value.trim() === checked) setFolderError(messageOf(caught));
       },
     );
     return () => {
@@ -1399,25 +1593,82 @@ function NewPanel({ panel }: { panel: Extract<Panel, { kind: 'new' }> }) {
   useEffect(() => {
     let live = true;
     api<string[]>('GET', '/api/models').then(
-      (list) => live && setModels(list),
+      (list) => {
+        if (live) setModels(list);
+      },
       () => {},
     );
     return () => {
       live = false;
     };
   }, []);
+  function acceptFolderItem(item: SuggestionItem) {
+    setFolder(item.value);
+    setEdited(item.value.endsWith('/'));
+    setChecked(item.value.trim());
+    setError('');
+    folderRef.current?.focus();
+    if (item.value.endsWith('/')) menu.open();
+    else menu.close();
+  }
+  function acceptMenuItem(index: number) {
+    if (field === 'model') {
+      const item = modelItems[index];
+      if (!item) return;
+      setModel(item.value);
+      menu.close();
+      return;
+    }
+    const item = folderItems[index];
+    if (item) acceptFolderItem(item);
+  }
+  function openField(next: 'folder' | 'model') {
+    setField(next);
+    menu.open();
+  }
+  function onFolderInput(event: Event) {
+    setFolder((event.currentTarget as HTMLInputElement).value);
+    setEdited(true);
+    setFolderError('');
+    setError('');
+    openField('folder');
+  }
+  function onModelInput(event: Event) {
+    setModel((event.currentTarget as HTMLInputElement).value);
+    setError('');
+    openField('model');
+  }
+  function onFieldKeyDown(event: KeyboardEvent) {
+    if (event.isComposing) return;
+    if (menu.onKeyDown(event)) return;
+    if (
+      menu.isOpen &&
+      event.key === 'Tab' &&
+      !event.shiftKey &&
+      field === 'folder' &&
+      currentItems?.length === 1 &&
+      currentItems[0]!.value.endsWith('/')
+    ) {
+      event.preventDefault();
+      acceptFolderItem(currentItems[0]!);
+    }
+  }
   async function submit(event: Event) {
     event.preventDefault();
     if (busy || disconnected) return;
-    const folder = folderRef.current?.value.trim() ?? '';
-    const model = modelRef.current?.value.trim() ?? '';
+    const folderValue = folder.trim();
+    const modelValue = model.trim();
+    menu.close();
     setBusy(true);
     setError('');
     try {
-      let list = agentsCwd === folder ? agents : null;
+      let list = agentsCwd === folderValue ? agents : null;
       if (!list) {
         try {
-          list = await api<AgentInfo[]>('GET', `/api/agents?cwd=${encodeURIComponent(folder)}`);
+          list = await api<AgentInfo[]>(
+            'GET',
+            `/api/agents?cwd=${encodeURIComponent(folderValue)}`,
+          );
         } catch (caught) {
           setFolderError(messageOf(caught));
           setBusy(false);
@@ -1425,14 +1676,14 @@ function NewPanel({ panel }: { panel: Extract<Panel, { kind: 'new' }> }) {
           return;
         }
         setAgents(list);
-        setAgentsCwd(folder);
+        setAgentsCwd(folderValue);
       }
       const chosen = list.some((entry) => entry.id === agent) ? agent : list[0]?.id || '';
       setAgent(chosen);
       const result = await api<NewResponse>('POST', '/api/new', {
-        cwd: folder,
+        cwd: folderValue,
         agent: chosen,
-        ...(model ? { model } : {}),
+        ...(modelValue ? { model: modelValue } : {}),
       });
       applySessionEvent({ upsert: [result.row] });
       selectSession(result.id);
@@ -1444,82 +1695,92 @@ function NewPanel({ panel }: { panel: Extract<Panel, { kind: 'new' }> }) {
       folderRef.current?.focus();
     }
   }
-  return html`<${Panel}
-    id="new-panel"
-    title="New session"
-    busy=${busy}
-    buttons=${html`
-      <${Button} variant="quiet" id="new-dismiss" onClick=${closePanel}>Dismiss</${Button}>
-      <${Button}
-        variant="primary"
-        id="new-create"
-        type="submit"
-        form="new-form"
-        disabled=${busy || disconnected}
-      >
-        Create
-      </${Button}>
-    `}
-  >
-    <form
-      id="new-form"
-      class="panel-form"
-      onSubmit=${submit}
-      onKeyDown=${(event: KeyboardEvent) => {
-        if (event.key !== 'Enter' || (event.target as HTMLElement | null)?.tagName !== 'INPUT')
-          return;
-        event.preventDefault();
-        (event.currentTarget as HTMLFormElement).requestSubmit();
-      }}
+  return html`${menu.menu}<${Panel}
+      id="new-panel"
+      title="New session"
+      busy=${busy}
+      buttons=${html`
+        <${Button} variant="quiet" id="new-dismiss" onClick=${closePanel}>Dismiss</${Button}>
+        <${Button}
+          variant="primary"
+          id="new-create"
+          type="submit"
+          form="new-form"
+          disabled=${busy || disconnected}
+        >
+          Create
+        </${Button}>
+      `}
     >
-      <label for="new-cwd">Folder</label>
-      <input
-        id="new-cwd"
-        ref=${folderRef}
-        defaultValue=${panel.cwd}
-        autocomplete="off"
-        spellcheck=${false}
-        aria-invalid=${folderError ? 'true' : undefined}
-        aria-describedby=${folderError ? 'new-cwd-error' : undefined}
-        onChange=${(event: Event) => {
-          setChecked((event.currentTarget as HTMLInputElement).value.trim());
-          setError('');
+      <form
+        id="new-form"
+        class="panel-form"
+        onSubmit=${submit}
+        onKeyDown=${(event: KeyboardEvent) => {
+          if (
+            event.defaultPrevented ||
+            event.key !== 'Enter' ||
+            (event.target as HTMLElement | null)?.tagName !== 'INPUT'
+          )
+            return;
+          event.preventDefault();
+          (event.currentTarget as HTMLFormElement).requestSubmit();
         }}
-      />
-      ${
-        folderError
-          ? html`<p class="field-error" id="new-cwd-error" role="alert">${folderError}</p>`
-          : null
-      }
-      <label for="new-agent">Agent</label>
-      <select
-        id="new-agent"
-        value=${agent}
-        disabled=${disconnected || !agents?.length}
-        onChange=${(event: Event) => setAgent((event.currentTarget as HTMLSelectElement).value)}
       >
-        ${(agents ?? []).map(
-          (entry) =>
-            html`<option key=${entry.id} value=${entry.id} title=${entry.description || ''}>
-              ${entry.id}
-            </option>`,
-        )}
-      </select>
-      <label for="new-model">Model</label>
-      <input
-        id="new-model"
-        ref=${modelRef}
-        list="new-models"
-        autocomplete="off"
-        spellcheck=${false}
-        placeholder=${agents?.find((entry) => entry.id === agent)?.model || 'default'}
-      />
-      <datalist id="new-models">
-        ${models.map((model) => html`<option key=${model} value=${model}></option>`)}
-      </datalist>
-      ${error ? html`<p class="panel-error" id="new-error" role="alert">${error}</p>` : null}
-    </form>
-  </${Panel}>`;
+        <label for="new-cwd">Folder</label>
+        <input
+          id="new-cwd"
+          ref=${folderRef}
+          value=${folder}
+          autocomplete="off"
+          spellcheck=${false}
+          ...${folderAria}
+          aria-invalid=${listError || folderError ? 'true' : undefined}
+          onInput=${onFolderInput}
+          onFocus=${() => openField('folder')}
+          onClick=${() => openField('folder')}
+          onBlur=${(event: FocusEvent) => {
+            menu.close();
+            setChecked((event.currentTarget as HTMLInputElement).value.trim());
+          }}
+          onKeyDown=${onFieldKeyDown}
+        />
+        ${
+          belowError
+            ? html`<p class="field-error" id="new-cwd-error" role="alert">${belowError}</p>`
+            : null
+        }
+        <label for="new-agent">Agent</label>
+        <select
+          id="new-agent"
+          value=${agent}
+          disabled=${disconnected || !agents?.length}
+          onChange=${(event: Event) => setAgent((event.currentTarget as HTMLSelectElement).value)}
+        >
+          ${(agents ?? []).map(
+            (entry) =>
+              html`<option key=${entry.id} value=${entry.id} title=${entry.description || ''}>
+                ${entry.id}
+              </option>`,
+          )}
+        </select>
+        <label for="new-model">Model</label>
+        <input
+          id="new-model"
+          value=${model}
+          autocomplete="off"
+          spellcheck=${false}
+          placeholder=${agents?.find((entry) => entry.id === agent)?.model || 'default'}
+          ...${modelAria}
+          onInput=${onModelInput}
+          onFocus=${() => openField('model')}
+          onClick=${() => openField('model')}
+          onBlur=${() => menu.close()}
+          onKeyDown=${onFieldKeyDown}
+        />
+        ${error ? html`<p class="panel-error" id="new-error" role="alert">${error}</p>` : null}
+      </form>
+    </${Panel}>`;
 }
 
 export function Chat({ scrollRef }: { scrollRef: RefObject<HTMLElement | null> }) {

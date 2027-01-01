@@ -167,5 +167,11 @@ export async function createSessionFeed(options: {
     sessionClients.clear();
     await watchTask;
   }
-  return { start, addExtra, addClient: addSessionClient, stop };
+  return {
+    start,
+    addExtra,
+    addClient: addSessionClient,
+    rows: () => sessionRows.values(),
+    stop,
+  };
 }

@@ -7,6 +7,8 @@ import test from 'node:test';
 import type { Models } from '@earendil-works/pi-ai';
 import {
   createCommands,
+  resolvePath,
+  suggestFolders,
   withCompletion,
   type CommandContext,
   type Completion,
@@ -36,6 +38,20 @@ function deferred<T>() {
 function option(name: string, description: string, completion?: Completion) {
   const value = new Option(name, description);
   return completion ? withCompletion(value, completion) : value;
+}
+
+function summary(cwd: string, activity: number, parentId?: string): SessionSummary {
+  return {
+    id: `session-${cwd}-${activity}`,
+    ...(parentId === undefined ? {} : { parentId }),
+    agent: 'default',
+    model: 'm',
+    cwd,
+    activity,
+    state: 'idle',
+    prompt: 'prompt',
+    active: false,
+  };
 }
 
 function fixture(
@@ -300,7 +316,7 @@ test('shared completion uses session, agent, directory and provider sources', as
       id: 'parent',
       agent: 'default',
       model: 'm',
-      cwd,
+      cwd: '/recent/folder',
       activity: 1,
       state: 'idle',
       prompt: 'parent prompt',
@@ -311,7 +327,7 @@ test('shared completion uses session, agent, directory and provider sources', as
       parentId: 'parent',
       agent: 'default',
       model: 'm',
-      cwd,
+      cwd: '/recent/folder',
       activity: 2,
       state: 'idle',
       prompt: 'child prompt',
@@ -322,7 +338,7 @@ test('shared completion uses session, agent, directory and provider sources', as
       id: 'other',
       agent: 'default',
       model: 'm',
-      cwd,
+      cwd: '/recent/folder',
       activity: 3,
       state: 'idle',
       prompt: 'other prompt',
@@ -376,7 +392,7 @@ test('shared completion uses session, agent, directory and provider sources', as
   assert.ok(dirs && dirs !== 'fallback');
   assert.deepEqual(
     dirs.items.map((item) => item.label),
-    ['alpha/', 'Beta/', 'dir with space/'],
+    ['/recent/folder', 'alpha/', 'Beta/', 'dir with space/'],
   );
   assert.deepEqual(await completeText('/pick --cwd "dir'), {
     items: [{ value: '"dir with space/"', label: 'dir with space/' }],
@@ -729,4 +745,227 @@ test('failed stale loads do not clear newer completion cache entries', async (t)
     ['faux/one'],
   );
   assert.equal(modelCalls, 2);
+});
+
+test('shared folder suggestions return recent folders only and skip workers and duplicates', async (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'slopq-folders-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  for (const name of ['alpha', 'Beta', '.hidden', 'project']) mkdirSync(join(cwd, name));
+  const sessions = [
+    { cwd: '/home/me/b', activity: 10 },
+    { cwd: '/home/me/a', activity: 20 },
+    { cwd: '/home/me/b', activity: 30 },
+    { cwd: '/other', activity: 5 },
+    { cwd: join(cwd, 'project'), activity: 40 },
+    { cwd: '/home/me/worker', activity: 99, parentId: 'parent' },
+  ];
+  function resolveFolder(base: string) {
+    return resolvePath(cwd, base);
+  }
+  assert.deepEqual(await suggestFolders('', () => sessions, resolveFolder), [
+    join(cwd, 'project'),
+    '/home/me/b',
+    '/home/me/a',
+    '/other',
+  ]);
+  assert.deepEqual(
+    await suggestFolders('B', () => [{ cwd: '/home/me/b', activity: 30 }], resolveFolder),
+    ['/home/me/b'],
+  );
+  assert.deepEqual(await suggestFolders('OTHER', () => sessions, resolveFolder), ['/other']);
+  assert.deepEqual(await suggestFolders('.', () => sessions, resolveFolder), []);
+});
+
+test('shared folder suggestions keep the typed path base and skip sessions', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'slopq-home-'));
+  const cwd = mkdtempSync(join(tmpdir(), 'slopq-cwd-'));
+  t.after(() => {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true });
+  });
+  for (const name of ['git', 'garden', '.secret']) mkdirSync(join(home, name));
+  mkdirSync(join(cwd, 'src', 'config'), { recursive: true });
+  let sessionReads = 0;
+  function sessions(): never {
+    sessionReads++;
+    throw new Error('sessions should not be read');
+  }
+  function resolveFolder(base: string) {
+    return base.startsWith('$HOME/')
+      ? join(home, base.slice(6))
+      : base.startsWith('~/')
+        ? join(home, base.slice(2))
+        : resolvePath(cwd, base);
+  }
+  assert.deepEqual(await suggestFolders('~/gi', sessions, resolveFolder), ['~/git/']);
+  assert.deepEqual(await suggestFolders('~', sessions, resolveFolder), ['~/garden/', '~/git/']);
+  assert.deepEqual(await suggestFolders('~/.', sessions, resolveFolder), ['~/.secret/']);
+  assert.deepEqual(await suggestFolders('$HOME/gi', sessions, resolveFolder), ['$HOME/git/']);
+  assert.deepEqual(await suggestFolders('./src/co', sessions, resolveFolder), ['./src/config/']);
+  assert.deepEqual(await suggestFolders('./src', sessions, resolveFolder), ['./src/']);
+  assert.equal(sessionReads, 0);
+  await assert.rejects(suggestFolders('~/missing/', sessions, resolveFolder));
+});
+
+test('shared folder suggestions return recents when the current folder cannot be read', async () => {
+  const sessions = [
+    { cwd: '/home/me/beta', activity: 2 },
+    { cwd: '/home/me/alpha', activity: 1 },
+  ];
+  function denied(): string {
+    throw new Error('EACCES');
+  }
+  assert.deepEqual(await suggestFolders('', () => sessions, denied), [
+    '/home/me/beta',
+    '/home/me/alpha',
+  ]);
+  assert.deepEqual(
+    await suggestFolders(
+      'BETA',
+      () => sessions,
+      () => '/does-not-exist',
+    ),
+    ['/home/me/beta'],
+  );
+});
+
+test('directory completion offers recent folders, substring matches and quoting', async (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'folders-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  for (const name of ['alpha', 'Beta', 'project', 'src']) mkdirSync(join(cwd, name));
+  const { context, registry } = fixture(cwd, {
+    sessions: [
+      summary('/home/me/b', 10),
+      summary('/home/me/My Work', 30),
+      summary('/home/me/git/slopq', 5),
+      summary(join(cwd, 'project'), 20),
+      summary('/home/me/worker', 99, 'parent'),
+      summary('/home/me/b', 40),
+    ],
+  });
+  const { complete } = createCompleter(context, registry);
+  const commands = menu().commands;
+  assert.deepEqual(await complete('/pick --cwd ', commands), {
+    items: [
+      { value: '/home/me/b', label: '/home/me/b' },
+      { value: '"/home/me/My Work"', label: '/home/me/My Work' },
+      { value: join(cwd, 'project'), label: join(cwd, 'project') },
+      { value: '/home/me/git/slopq', label: '/home/me/git/slopq' },
+      { value: 'alpha/', label: 'alpha/' },
+      { value: 'Beta/', label: 'Beta/' },
+      { value: 'src/', label: 'src/' },
+    ],
+    prefix: '',
+  });
+  assert.deepEqual(await complete('/pick --cwd slop', commands), {
+    items: [{ value: '/home/me/git/slopq', label: '/home/me/git/slopq' }],
+    prefix: 'slop',
+  });
+  assert.deepEqual(await complete('/pick --cwd My', commands), {
+    items: [{ value: '"/home/me/My Work"', label: '/home/me/My Work' }],
+    prefix: 'My',
+  });
+  assert.deepEqual(await complete(`/pick --cwd ${cwd}/al`, commands), {
+    items: [{ value: `${cwd}/alpha/`, label: 'alpha/' }],
+    prefix: `${cwd}/al`,
+  });
+});
+
+test('directory completion skips sessions for path form and exact names', async (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'slopq-completion-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  for (const name of ['src', 'alpha']) mkdirSync(join(cwd, name));
+  const { context, registry } = fixture(cwd, {
+    sessions: [summary('/home/me/git/src-work', 10)],
+  });
+  let lsCalls = 0;
+  const slopq = {
+    ...context.slopq,
+    ls: () => {
+      lsCalls++;
+      throw new Error('sessions should not be read');
+    },
+  } as Slopq;
+  const { complete } = createCompleter({ ...context, slopq }, registry);
+  const commands = menu().commands;
+  assert.deepEqual(await complete(`/pick --cwd ${cwd}/al`, commands), {
+    items: [{ value: `${cwd}/alpha/`, label: 'alpha/' }],
+    prefix: `${cwd}/al`,
+  });
+  assert.equal(await complete('/pick --cwd src', commands), null);
+  assert.equal(await complete(`/pick --cwd ${cwd}/missing/child`, commands), null);
+  assert.equal(lsCalls, 0);
+});
+
+test('directory completion offers local subfolders when sessions cannot be read', async (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'slopq-completion-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(join(cwd, 'alpha'));
+  const { context, registry } = fixture(cwd);
+  const slopq = {
+    ...context.slopq,
+    ls: async function* () {
+      yield;
+      throw new Error('sessions are unreadable');
+    },
+  } as Slopq;
+  const { complete } = createCompleter({ ...context, slopq }, registry);
+  assert.deepEqual(await complete('/pick --cwd ', menu().commands), {
+    items: [{ value: 'alpha/', label: 'alpha/' }],
+    prefix: '',
+  });
+});
+
+test('directory completion shares the cached session listing with session completion', async (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'slopq-completion-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(join(cwd, 'alpha'));
+  const root = { ...summary('/home/me/recent', 10), id: 'root' };
+  let lsCalls = 0;
+  const { context, registry } = fixture(cwd, { sessionId: 'root' });
+  const slopq = {
+    ...context.slopq,
+    ls: async function* () {
+      lsCalls++;
+      yield root;
+    },
+  } as Slopq;
+  const pick: RegisteredCommand = {
+    name: 'pick',
+    source: '',
+    registrar(command) {
+      command.addOption(option('--cwd <path>', 'folder', 'directory')).action(() => {});
+    },
+  };
+  const commands = createCommands({ ...context, slopq, commands: [pick] }, registry, {
+    helpWidth: () => 80,
+  });
+  const dirs = await commands.complete('/pick --cwd ');
+  assert.ok(dirs && dirs !== 'fallback');
+  assert.deepEqual(
+    dirs.items.map((item) => item.value),
+    ['/home/me/recent', 'alpha/'],
+  );
+  assert.equal(lsCalls, 1);
+  const sessions = await commands.complete('/attach ');
+  assert.ok(sessions && sessions !== 'fallback');
+  assert.equal(sessions.items[0]?.value, 'root');
+  assert.equal(lsCalls, 1);
+});
+
+test('directory completion keeps a recent root folder before local subfolders', async (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'slopq-completion-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(join(cwd, 'alpha'));
+  const { context, registry } = fixture(cwd, {
+    sessions: [summary('/', 10)],
+  });
+  const { complete } = createCompleter(context, registry);
+  assert.deepEqual(await complete('/pick --cwd ', menu().commands), {
+    items: [
+      { value: '/', label: '/' },
+      { value: 'alpha/', label: 'alpha/' },
+    ],
+    prefix: '',
+  });
 });
