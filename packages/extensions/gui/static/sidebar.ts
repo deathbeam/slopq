@@ -25,7 +25,7 @@ import {
   store,
   useStore,
 } from './state.ts';
-import { Creature, Icon, Marker, html } from './ui.ts';
+import { Creature, Icon, Marker, MenuButton, html } from './ui.ts';
 import { sessionHash } from './url.ts';
 
 interface SearchState {
@@ -212,9 +212,9 @@ export function Sidebar() {
     return () => document.removeEventListener('keydown', onKey);
   }, [mobileOpen]);
   useEffect(() => {
-    const media = matchMedia('(min-width: 761px)');
+    const media = matchMedia('(max-width: 760px)');
     function onChange(event: MediaQueryListEvent) {
-      if (event.matches) closeMobile();
+      if (!event.matches) closeMobile();
     }
     media.addEventListener('change', onChange);
     return () => media.removeEventListener('change', onChange);
@@ -421,6 +421,7 @@ export function Sidebar() {
     aria-label="Sessions"
   >
     <div class="brand tree-row" style="--depth:0">
+      <${MenuButton} open=${mobileOpen} onClick=${closeMobile} />
       <span class="tree-marker"><${Icon} name="logo" /></span>
       <span class="tree-label">slopq</span>
     </div>

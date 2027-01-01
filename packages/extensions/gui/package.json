@@ -1,6 +1,6 @@
 {
   "name": "@slopq/gui",
-  "version": "0.0.9",
+  "version": "0.0.10",
   "description": "@slopq/cli extension that adds the gui command and browser UI for viewing and steering a session",
   "keywords": [
     "slopq-package"

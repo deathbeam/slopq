@@ -52,6 +52,12 @@ interface ImageGalleryProps {
   token: string;
 }
 
+interface MenuButtonProps {
+  id?: string;
+  open?: boolean;
+  onClick: () => void;
+}
+
 function cachedMarkup(kind: string, key: string, build: (key: string) => string) {
   const id = `${kind}:${key}`;
   let markup = markupCache.get(id);
@@ -86,6 +92,20 @@ export function Button({
 }: ButtonProps) {
   const className = ['btn', variant, extra].filter(Boolean).join(' ');
   return html`<button type=${type} class=${className} ...${props}>${children}</button>`;
+}
+
+export function MenuButton({ id, open = false, onClick }: MenuButtonProps) {
+  return html`<button
+    class="menu-btn"
+    id=${id}
+    type="button"
+    aria-label=${open ? 'Hide sessions' : 'Show sessions'}
+    aria-controls="sidebar"
+    aria-expanded=${open ? 'true' : 'false'}
+    onClick=${onClick}
+  >
+    <${Icon} name="menu" />
+  </button>`;
 }
 
 export function Marker({

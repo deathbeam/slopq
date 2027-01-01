@@ -37,13 +37,14 @@ import {
   disconnectedMessage,
   focusOpener,
   messageOf,
+  openMobile,
   selectSession,
   setPanel,
   store,
   token,
   useStore,
 } from './state.ts';
-import { Button, Creature, Icon, ImageGallery, Line, Marker, html } from './ui.ts';
+import { Button, Creature, Icon, ImageGallery, Line, Marker, MenuButton, html } from './ui.ts';
 import { sessionUrl } from './url.ts';
 
 const md = createMarkdown(MarkdownIt);
@@ -352,14 +353,13 @@ function RowBody({ row }: { row: RowItem }) {
   if (!body) return null;
   if (row.type !== 'tool') return body.text ? html`<${RowValue} text=${body.text} />` : null;
   const args = body.args ?? [];
-  const maxKey = Math.min(24, Math.max(0, ...args.map((part) => part.key.length)));
   return html`
     ${
       args.length === 1 ? html`<${RowValue} text=${args[0].text} format=${args[0].format} />` : null
     }
     ${
       args.length > 1
-        ? html`<div class="row-args" style=${`--arg-key:${maxKey}ch`}>
+        ? html`<div class="row-args">
             ${args.map(
               (part, index) =>
                 html`<div
@@ -684,10 +684,13 @@ function Transcript({
     function onResize() {
       if (viewRef.current.following) node!.scrollTop = node!.scrollHeight;
     }
-    window.addEventListener('resize', onResize);
+    const observer = new ResizeObserver(onResize);
+    observer.observe(node);
+    const composer = node.querySelector('.composer-wrap');
+    if (composer) observer.observe(composer);
     node.addEventListener('scroll', onScroll, { passive: true });
     return () => {
-      window.removeEventListener('resize', onResize);
+      observer.disconnect();
       node.removeEventListener('scroll', onScroll);
     };
   }, [scrollRef]);
@@ -806,21 +809,6 @@ function ContextMeter({ context, cache }: { context?: ContextUsage; cache?: Cach
   </div>`;
 }
 
-function MenuButton() {
-  const mobileOpen = useStore(store, (state) => state.mobileOpen);
-  return html`<button
-    class="menu-btn"
-    id="menu-btn"
-    type="button"
-    aria-label=${mobileOpen ? 'Hide sessions' : 'Show sessions'}
-    aria-controls="sidebar"
-    aria-expanded=${mobileOpen ? 'true' : 'false'}
-    onClick=${() => store.set((prev) => ({ ...prev, mobileOpen: !prev.mobileOpen }))}
-  >
-    <${Icon} name="menu" />
-  </button>`;
-}
-
 function CopyButton({
   value,
   label = 'Copy session ID',
@@ -876,7 +864,7 @@ function Header() {
   }, [hasTitle, title]);
   return html`<header class="topbar">
     <div class="topbar-inner">
-      <${MenuButton} />
+      <${MenuButton} id="menu-btn" onClick=${openMobile} />
       <${Creature} name=${agent} class="top" />
       <h1 id="session-title" class="session-title" title=${prompt || base}>${title}</h1>
       <span class="session-meta">
@@ -956,12 +944,6 @@ function Composer() {
     setActiveIndex(0);
     setAnswer(null);
   }, [selectedId]);
-  useLayoutEffect(() => {
-    const input = inputRef.current;
-    if (!input) return;
-    input.style.height = 'auto';
-    input.style.height = `${Math.max(28, Math.min(input.scrollHeight, 200))}px`;
-  }, [text]);
   const before = completionBefore(text, cursor);
   useLayoutEffect(() => {
     setActiveIndex(0);
@@ -1310,7 +1292,7 @@ function Empty() {
   const disconnected = useStore(store, (state) => state.disconnected);
   if (!bootError && (selectedId !== null || disconnected)) return null;
   return html`<div class="empty" id="empty">
-    <${MenuButton} />
+    <${MenuButton} id="menu-btn" onClick=${openMobile} />
     <h1>${bootError ? 'Cannot open the GUI' : 'No session selected'}</h1>
     ${bootError ? html`<p>${bootError}</p>` : null}
   </div>`;

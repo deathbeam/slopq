@@ -329,6 +329,10 @@ export function applySessionEvent(message: SessionsMessage) {
   if (replaced !== undefined) replaceLocation(replaced, null);
 }
 
+export function openMobile() {
+  store.set((prev) => (prev.mobileOpen ? prev : { ...prev, mobileOpen: true }));
+}
+
 export function closeMobile() {
   store.set((prev) => (prev.mobileOpen ? { ...prev, mobileOpen: false } : prev));
 }
