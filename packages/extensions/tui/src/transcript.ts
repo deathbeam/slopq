@@ -214,9 +214,9 @@ class View {
   }
 }
 
-function markdown(view: View, text: string, env: ViewEnv, report = false) {
-  const options = report ? { bgColor: env.theme.report.bg } : undefined;
-  view.markdown ??= new Markdown('', 0, 0, env.theme.markdown, options);
+function markdown(view: View, text: string, env: ViewEnv, bgColor?: Tone['bg']) {
+  const defaultStyle = bgColor ? { bgColor } : undefined;
+  view.markdown ??= new Markdown('', 0, 0, env.theme.markdown, defaultStyle);
   if (view.markdownText === text) return view.markdown;
   view.markdown.setText(text);
   view.markdownText = text;
@@ -384,10 +384,10 @@ function drawUser(view: View, item: UserItem, width: number, env: ViewEnv) {
     padTinted('', width, tone),
     padTinted(`${indent}${tone.fg(bold(name))}`, width, tone),
   ];
-  if (report) {
+  if (item.sender) {
     const right = tone.bg(' '.repeat(Math.max(0, width - indent.length - wrapWidth)));
     const left = tone.bg(indent);
-    for (const line of markdown(view, text.trimEnd(), env, true).render(wrapWidth))
+    for (const line of markdown(view, text.trimEnd(), env, tone.bg).render(wrapWidth))
       lines.push(left + line + right);
   } else {
     for (const line of wrapLines(text.replaceAll('\t', '  '), wrapWidth))

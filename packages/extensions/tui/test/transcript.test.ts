@@ -142,6 +142,37 @@ test('senders show their session agent name while pasted prefixes stay user text
   assert.doesNotMatch(output(transcript), /^ *> /m);
 });
 
+test('sender messages render Markdown in their tone while typed messages keep literal stars', () => {
+  const transcript = new Transcript((id) =>
+    id === 'parent-1' ? 'orchestrator' : id === 'worker-1' ? 'reviewer' : undefined,
+  );
+  const palette = Array.from({ length: 6 }, () => ({ r: 0, g: 0, b: 0 }));
+  palette[4] = { r: 124, g: 175, b: 194 };
+  palette[5] = { r: 186, g: 139, b: 175 };
+  transcript.theme.apply({ palette, background: { r: 24, g: 24, b: 24 } });
+  function background(value: string) {
+    return /^\x1b\[48;[0-9;]+m/.exec(value)![0];
+  }
+  const inputBg = background(transcript.theme.input.bg('x'));
+  const reportBg = background(transcript.theme.report.bg('x'));
+  assert.notEqual(inputBg, reportBg);
+  replay(
+    transcript,
+    ...user('**stars** parent', { id: 'parent-1' }),
+    ...user('**stars** report', { id: 'worker-1', reason: 'stop' }),
+    ...user('**stars**'),
+  );
+  const parent = lineWith(transcript, 'stars parent');
+  assert.ok(parent.includes('\x1b[1mstars\x1b[22m'));
+  assert.ok(parent.includes(inputBg));
+  const report = lineWith(transcript, 'stars report');
+  assert.ok(report.includes('\x1b[1mstars\x1b[22m'));
+  assert.ok(report.includes(reportBg));
+  const typed = lineWith(transcript, '**stars**');
+  assert.ok(typed.includes('**stars**'));
+  assert.ok(typed.includes(inputBg));
+});
+
 test('streamed Markdown, ANSI labels and errors are safe at narrow widths', () => {
   const transcript = new Transcript();
   replay(transcript, ...user('⚡ question\x1b]52;c;secret\x07'), {
