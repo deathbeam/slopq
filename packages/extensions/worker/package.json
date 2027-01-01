@@ -1,6 +1,6 @@
 {
   "name": "@slopq/worker",
-  "version": "0.0.8",
+  "version": "0.0.9",
   "description": "@slopq/cli extension that adds worker tools for delegating tasks to child sessions, the orchestrator, worker, explorer and reviewer agents, and the available-agents section",
   "keywords": [
     "slopq-package"
