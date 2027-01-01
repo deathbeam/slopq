@@ -46,7 +46,6 @@ import {
 import { displayPath, oneLine, sanitizeText, sessionSubject, table } from '../src/text.ts';
 import { shortenText } from '../src/transcript.ts';
 
-const activeStates = new Set(['running', 'pending', 'waiting']);
 const sessionColumns = ['id', 'agent', 'state', 'age', 'cwd', 'title'];
 const searchColumns = [...sessionColumns, 'excerpt'];
 
@@ -217,7 +216,6 @@ function searchGroups(results: readonly SearchResult[]) {
 async function watchSessions(
   context: CommandContext,
   filters: ListSessionsOptions,
-  active: boolean,
   signal: AbortSignal,
   json: boolean,
 ) {
@@ -228,8 +226,7 @@ async function watchSessions(
   let pending: NodeJS.Immediate | undefined;
   let drawn = '';
   function render() {
-    const sorted = [...sessions.values()].sort(compare);
-    const rows = active ? activeSessions(sorted) : sorted;
+    const rows = [...sessions.values()].sort(compare);
     if (json) {
       const next = new Map(rows.map((row) => [row.id, JSON.stringify(row)]));
       for (const row of rows) {
@@ -294,23 +291,6 @@ async function watchSessions(
   }
 }
 
-function activeSessions(sessions: readonly SessionSummary[]) {
-  const byId = new Map(sessions.map((session) => [session.id, session]));
-  let latest: SessionSummary | undefined;
-  for (let session of sessions) {
-    while (session.parentId !== undefined) {
-      const parent = byId.get(session.parentId);
-      if (!parent) break;
-      session = parent;
-    }
-    if (session.parentId === undefined) {
-      latest = session;
-      break;
-    }
-  }
-  return sessions.filter((session) => activeStates.has(session.state) || session === latest);
-}
-
 function sessionFilterOptions(command: Command, context: CommandContext, { active = false } = {}) {
   command
     .addOption(cwdOption(context, 'filter by exact working directory'))
@@ -323,8 +303,8 @@ function sessionFilterOptions(command: Command, context: CommandContext, { activ
     command.addOption(
       new Option(
         '--active',
-        'show all running, pending and waiting sessions, plus the latest top-level session by subtree activity',
-      ).conflicts('state'),
+        'show running, pending, or waiting sessions, plus unsettled stopped chats',
+      ),
     );
   return command
     .addOption(
@@ -413,6 +393,7 @@ async function main() {
     const environment = [
       ['SLOPQ_SESSION', "current session ID in an agent's bash"],
       ['SLOPQ_AGENT', "agent name in an agent's bash"],
+      ['SLOPQ_READ_ONLY', "1 in a read-only agent's bash"],
     ] as const;
     const examples = program.commands.flatMap((command) => getExamples(command) ?? []);
     function format(rows: readonly (readonly [string, string])[]) {
@@ -547,7 +528,7 @@ async function main() {
   });
 
   builtin('ls', (command, context) => {
-    withExamples(command, [['slopq ls --active', 'See what is running']])
+    withExamples(command, [['slopq ls --active', 'See active sessions']])
       .helpGroup('Sessions:')
       .description('List sessions');
     sessionFilterOptions(command, context, { active: true });
@@ -559,19 +540,18 @@ async function main() {
           'watch for new or changed sessions; in a pipe print only new or changed rows',
         ),
       );
-    command.action(async ({ active, after, before, json, watch, ...options }) => {
+    command.action(async ({ after, before, json, watch, ...options }) => {
       const filters = await sessionFilters(context, { after, before, ...options });
       if (!watch) {
         const sessions = await Array.fromAsync(context.slopq.ls(filters));
-        const rows = active ? activeSessions(sessions) : sessions;
         if (json) {
-          for (const row of rows) context.print(JSON.stringify(row));
+          for (const row of sessions) context.print(JSON.stringify(row));
           return;
         }
-        for (const row of sessionRows(rows)) context.print(row);
+        for (const row of sessionRows(sessions)) context.print(row);
         return;
       }
-      await withSignal((signal) => watchSessions(context, filters, active, signal, json));
+      await withSignal((signal) => watchSessions(context, filters, signal, json));
     });
   });
 
@@ -627,6 +607,17 @@ async function main() {
       .addArgument(sessionArgument(context, { variadic: true }))
       .addHelpText('after', 'Stored images and isolated worker worktrees stay on disk.')
       .action((ids: string[]) => context.slopq.rm(ids));
+  });
+
+  builtin('settle', (command, context) => {
+    command
+      .helpGroup('Sessions:')
+      .summary('Settle sessions')
+      .description(
+        'Mark stopped top-level sessions as handled so ls --active hides them until new activity',
+      )
+      .addArgument(sessionArgument(context, { variadic: true }))
+      .action((ids: string[]) => context.slopq.settle(ids));
   });
 
   builtin('get', (command, context) => {

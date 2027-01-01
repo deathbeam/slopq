@@ -195,6 +195,7 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
     'cancel',
     'clear',
     'rm',
+    'settle',
     'get',
     'set',
     'compact',
@@ -283,6 +284,7 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
     'cancel',
     'clear',
     'rm',
+    'settle',
     'get',
     'set',
     'logs',
@@ -316,7 +318,7 @@ test('CLI help creates no state and no command prints usage on stderr', async (t
   assert.match(commandsHelp, /^\s+help \[command\]\s+display help for command$/m);
   assert.equal(
     help.slice(examplesAt),
-    '\n\nExamples:\n  slopq run "Explain this project"           Ask once\n  git diff | slopq run "Review this change"  Ask about piped input\n  slopq send <id> "Fix the failing tests"    Send work to a session\n  slopq wait <id> && slopq result <id>       Wait and print the answer\n  slopq ls --active                          See what is running\n  slopq logs "$id" --type message            Print only messages as NDJSON\n  slopq gui                                  Open the GUI on the newest session\n  slopq gui "$id"                            Open the GUI on a session\n  slopq attach "$(slopq new)"                Start a chat\n  slopq attach                               Continue the last chat here\n',
+    '\n\nExamples:\n  slopq run "Explain this project"           Ask once\n  git diff | slopq run "Review this change"  Ask about piped input\n  slopq send <id> "Fix the failing tests"    Send work to a session\n  slopq wait <id> && slopq result <id>       Wait and print the answer\n  slopq ls --active                          See active sessions\n  slopq logs "$id" --type message            Print only messages as NDJSON\n  slopq gui                                  Open the GUI on the newest session\n  slopq gui "$id"                            Open the GUI on a session\n  slopq attach "$(slopq new)"                Start a chat\n  slopq attach                               Continue the last chat here\n',
   );
   assert.doesNotMatch(helpText(['run', '--help']), /Examples:|slopq ls --active/);
   const flat = help.replace(/\s+/g, ' ');

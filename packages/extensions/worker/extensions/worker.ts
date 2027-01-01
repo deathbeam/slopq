@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import {
   type AgentInfo,
   type ExtensionAPI,
+  readAgent,
   type SessionSummary,
   sessionSubject,
   slopq,
@@ -142,9 +143,16 @@ async function activeSessionsInTree(cwd: string, sessionId?: string, signal?: Ab
       : rows.filter((row) => row.id !== sessionId && row.parentId !== sessionId);
   if (!active.length) return [];
   const root = await treeRoot(cwd);
-  const shared: SessionSummary[] = [];
+  const shared: (SessionSummary & { readOnly: boolean })[] = [];
   for (const row of active) {
-    if ((await treeRoot(row.cwd)) === root) shared.push(row);
+    if ((await treeRoot(row.cwd)) !== root) continue;
+    let readOnly = false;
+    try {
+      readOnly = readAgent(row.agent, row.cwd).agent.readOnly === true;
+    } catch {
+      // An unreadable agent cannot prove the session is read-only, so treat it as writing.
+    }
+    shared.push({ ...row, readOnly });
   }
   return shared;
 }
@@ -326,7 +334,7 @@ export default function register(api: ExtensionAPI) {
         isolated: {
           type: 'boolean',
           description:
-            'Give the worker its own clone, with uncommitted changes but without ignored files. Use for parallel edits to the same files, or tests that need a stable tree. When another session is active in the same tree, starting without isolated fails. Pass isolated: false to share the tree.',
+            'Give the worker its own clone, with uncommitted changes but without ignored files. Use for parallel edits to the same files, or tests that need a stable tree. When another writing session is active in the same tree, starting a writing worker without isolated fails. Pass isolated: false to share the tree.',
         },
       },
       required: ['task', 'description'],
@@ -358,9 +366,10 @@ export default function register(api: ExtensionAPI) {
         throw new Error(`Agent not available for delegation: ${target}`);
       const shared =
         isolated !== true ? await activeSessionsInTree(cwd, ctx.session.id, signal) : [];
-      if (shared.length && isolated === undefined)
+      const blocking = candidate.readOnly ? [] : shared.filter((row) => !row.readOnly);
+      if (blocking.length && isolated === undefined)
         throw new Error(
-          `${sharedTreeText(shared)}\n\nPass isolated: true for a separate clone or isolated: false to share the tree.`,
+          `${sharedTreeText(blocking)}\n\nPass isolated: true for a separate clone or isolated: false to share the tree.`,
         );
       const copy = isolated ? await createCopy(cwd, signal) : undefined;
       let id: string;

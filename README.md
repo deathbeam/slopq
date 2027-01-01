@@ -96,6 +96,8 @@ come back later:
 
 ```sh
 slopq ls                    # list sessions
+slopq ls --active           # list running, pending, or waiting sessions and unsettled chats
+slopq settle "$id"          # hide one until it has new activity
 slopq ls --watch            # follow the list
 slopq search 'login bug'    # find one by its text
 slopq attach                # continue the last chat in this directory
@@ -159,7 +161,7 @@ the CLI includes the agent runtime, built-in model providers and the bundled `de
 
 ## recipes
 
-pick from running, pending and waiting sessions plus the latest top-level session:
+pick from running, pending, or waiting sessions and unsettled chats:
 
 ```sh
 # enter attaches; ctrl-r reviews the working tree in tuicr and sends it
@@ -212,8 +214,8 @@ done
 
 ## extend
 
-- agents are markdown files with a prompt and optional `tools`, `model` and `cacheRetention`, as in [agents](https://github.com/deathbeam/slopq/tree/main/packages/extensions/worker/agents)
-- agent files with the same name merge: `tools` lists add up, and other fields come from the nearest file that sets them. to give an agent fewer tools, use a new name
+- agents are markdown files with a prompt and optional `tools`, `model`, `cacheRetention` and `readOnly`, as in [agents](https://github.com/deathbeam/slopq/tree/main/packages/extensions/worker/agents)
+- agent files with the same name merge: `tools` lists add up, and other fields come from the nearest file that sets them
 - extension packages need an `extensions/` directory. `agents/` and `skills/` are optional, as in [extension packages](https://github.com/deathbeam/slopq/tree/main/packages/extensions)
 - to use a new tool, add it to an agent's `tools` list, or omit `tools` so the agent gets every installed tool
 

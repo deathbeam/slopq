@@ -66,10 +66,17 @@ test('sandbox confines optional paths and mounts protected directories last', as
   env.PATH = `${fakeBin}:${env.PATH}`;
   env.SHELL = '/bin/bash';
 
-  function run(cwd: string, agent: string | undefined, args: readonly string[] = []) {
+  function run(
+    cwd: string,
+    agent: string | undefined,
+    args: readonly string[] = [],
+    readOnly?: string,
+  ) {
     const childEnv: NodeJS.ProcessEnv = { ...env };
     if (agent === undefined) delete childEnv.SLOPQ_AGENT;
     else childEnv.SLOPQ_AGENT = agent;
+    if (readOnly === undefined) delete childEnv.SLOPQ_READ_ONLY;
+    else childEnv.SLOPQ_READ_ONLY = readOnly;
     const result = spawnSync('sandbox', args, { cwd, env: childEnv, encoding: 'utf8' });
     assert.equal(result.error, undefined);
     return {
@@ -95,8 +102,18 @@ test('sandbox confines optional paths and mounts protected directories last', as
 
   result = run(research, 'researcher', ['--allow', allowed, '--bind', work]);
   assert.equal(result.status, 0, result.stderr);
-  mountIndex(result.argv, '--ro-bind', research);
-  assert.equal(findMount(result.argv, '--bind', research), -1);
+  mountIndex(result.argv, '--bind', research);
+  assert.equal(findMount(result.argv, '--ro-bind', research), -1);
+
+  result = run(work, 'worker', [], '1');
+  assert.equal(result.status, 0, result.stderr);
+  mountIndex(result.argv, '--ro-bind', work);
+  assert.equal(findMount(result.argv, '--bind', work), -1);
+
+  result = run(work, 'reviewer', [], '0');
+  assert.equal(result.status, 0, result.stderr);
+  mountIndex(result.argv, '--bind', work);
+  assert.equal(findMount(result.argv, '--ro-bind', work), -1);
 
   for (const agent of ['worker', undefined] as const) {
     const mounted = run(unlisted, agent);
@@ -254,10 +271,17 @@ test('sandbox mounts an isolated clone writable except git config and hooks', as
   env.PATH = `${fakeBin}:${env.PATH}`;
   env.SHELL = '/bin/bash';
 
-  function run(cwd: string, agent: string | undefined, args: readonly string[] = []) {
+  function run(
+    cwd: string,
+    agent: string | undefined,
+    args: readonly string[] = [],
+    readOnly?: string,
+  ) {
     const childEnv: NodeJS.ProcessEnv = { ...env };
     if (agent === undefined) delete childEnv.SLOPQ_AGENT;
     else childEnv.SLOPQ_AGENT = agent;
+    if (readOnly === undefined) delete childEnv.SLOPQ_READ_ONLY;
+    else childEnv.SLOPQ_READ_ONLY = readOnly;
     const result = spawnSync('sandbox', args, { cwd, env: childEnv, encoding: 'utf8' });
     assert.equal(result.error, undefined);
     return {
@@ -299,7 +323,7 @@ test('sandbox mounts an isolated clone writable except git config and hooks', as
   bind = mountIndex(result.argv, '--bind', worktreeFile);
   assert.ok(mountIndex(result.argv, '--ro-bind-try', join(worktreeFile, '.git')) > bind);
 
-  result = run(clone, 'researcher');
+  result = run(clone, 'researcher', [], '1');
   assert.equal(result.status, 0, result.stderr);
   mountIndex(result.argv, '--ro-bind', clone);
   assert.equal(findMount(result.argv, '--bind', clone), -1);

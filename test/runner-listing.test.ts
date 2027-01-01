@@ -211,6 +211,228 @@ test('ls shows killed for a running status with no lock and does not create the 
   assert.ok(!existsSync(path(id, 'lock')));
 });
 
+test('ls --active lists working sessions and unsettled chats', async (t) => {
+  const { env, ok, path } = localHome(t);
+  const otherDir = join(env.HOME, 'other');
+  mkdirSync(otherDir);
+  const options = { cwd: env.HOME, model: 'faux/faux-1' };
+  const idle = await createUsedSession(options);
+  const errored = await createUsedSession(options);
+  writeFileSync(
+    path(errored.id, 'status.json'),
+    JSON.stringify({ state: 'error', message: 'failed' }),
+  );
+  const killed = await createUsedSession(options);
+  writeFileSync(
+    path(killed.id, 'status.json'),
+    JSON.stringify({ state: 'running', runId: 'stale', pid: 999999 }),
+  );
+  const running = await createUsedSession(options);
+  writeFileSync(
+    path(running.id, 'status.json'),
+    JSON.stringify({ state: 'running', runId: 'live', pid: process.pid }),
+  );
+  holdRunnerLock(t, path(running.id, 'lock'));
+  const pending = await createUsedSession(options);
+  writeFileSync(path(pending.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
+  const waiting = await createUsedSession(options);
+  const activeWorker = await createUsedSession({}, loadSession(waiting.id));
+  writeFileSync(
+    path(activeWorker.id, 'status.json'),
+    JSON.stringify({ state: 'running', runId: 'live', pid: process.pid }),
+  );
+  holdRunnerLock(t, path(activeWorker.id, 'lock'));
+  const idleWorker = await createUsedSession({}, loadSession(idle.id));
+  const settled = await createUsedSession(options);
+  await slopq.settle(settled.id);
+  const revived = await createUsedSession(options);
+  await slopq.settle(revived.id);
+  const revivedWorker = await createUsedSession({}, loadSession(revived.id));
+  writeFileSync(
+    path(revivedWorker.id, 'status.json'),
+    JSON.stringify({ state: 'running', runId: 'live', pid: process.pid }),
+  );
+  holdRunnerLock(t, path(revivedWorker.id, 'lock'));
+  const other = await createUsedSession({ cwd: otherDir, model: 'faux/faux-1' });
+  const neverPrompted = await createSession({ model: 'faux/faux-1' });
+  assert.ok(!('settled' in JSON.parse(readFileSync(path(idle.id, 'meta.json'), 'utf8'))));
+
+  const expected = [
+    idle.id,
+    errored.id,
+    killed.id,
+    running.id,
+    pending.id,
+    waiting.id,
+    activeWorker.id,
+    revived.id,
+    revivedWorker.id,
+    other.id,
+  ].sort();
+  function ids(rows: readonly { id: string }[]) {
+    return rows.map(({ id }) => id).sort();
+  }
+  function cliIds(...args: string[]) {
+    return ok(['ls', ...args])
+      .trimEnd()
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => line.split('\t')[0])
+      .sort();
+  }
+  assert.deepEqual(ids(await Array.fromAsync(slopq.ls({ active: true }))), expected);
+  assert.deepEqual(ids(await listSessions(undefined, { active: true })), expected);
+  assert.deepEqual(cliIds('--active'), expected);
+  const jsonRows = ok(['ls', '--active', '--json'])
+    .trimEnd()
+    .split('\n')
+    .map((line) => JSON.parse(line) as { id: string; state: string; prompt: string });
+  assert.deepEqual(jsonRows.map(({ id }) => id).sort(), expected);
+  assert.ok(
+    jsonRows.every((row) => typeof row.state === 'string' && typeof row.prompt === 'string'),
+  );
+  assert.deepEqual(cliIds('--active', '--state', 'error'), [errored.id]);
+  assert.deepEqual(
+    cliIds('--active', '--state', 'idle', 'error', 'killed'),
+    [idle.id, errored.id, killed.id, other.id].sort(),
+  );
+  assert.deepEqual(cliIds('--active', '--cwd', otherDir), [other.id]);
+  assert.deepEqual(
+    cliIds('--active', '--parent', waiting.id),
+    [waiting.id, activeWorker.id].sort(),
+  );
+  // Saved sessions without the mark stay readable and count as not settled.
+  assert.equal((await slopq.get(idle.id)).id, idle.id);
+  assert.ok(!expected.includes(settled.id));
+  assert.ok(!expected.includes(idleWorker.id));
+  assert.ok(!expected.includes(neverPrompted.id));
+  assert.match(ok(['ls', '--active']), new RegExp(revived.id));
+});
+
+test('settle hides stopped sessions until new activity, accepts many, and refuses active or worker sessions', async (t) => {
+  const { env, fail, json, ok, path } = localHome(t);
+  const first = await createUsedSession({ model: 'faux/faux-1' });
+  const second = await createUsedSession({ model: 'faux/faux-1' });
+  const old = Date.now() / 1000 - 60;
+  for (const name of ['status.json', 'events.jsonl']) {
+    utimesSync(path(first.id, name), old, old);
+    utimesSync(path(second.id, name), old, old);
+  }
+  async function active() {
+    return (await Array.fromAsync(slopq.ls({ active: true }))).map(({ id }) => id).sort();
+  }
+
+  await slopq.settle(first.id);
+  assert.deepEqual(await active(), [second.id]);
+  assert.equal(typeof json(first.id, 'meta').settled, 'number');
+  // Settling again keeps it hidden.
+  await slopq.settle(first.id);
+  assert.deepEqual(await active(), [second.id]);
+
+  // A new reply brings it back.
+  createEventWriter(path(first.id))({ type: 'text_start', id: 'new:0' });
+  assert.deepEqual(await active(), [first.id, second.id].sort());
+
+  // Settling many at once from a pipe hides them.
+  const piped = cp.spawnSync('xargs', [process.execPath, bin, 'settle'], {
+    env,
+    cwd: env.HOME,
+    input: `${first.id}\n${second.id}\n`,
+    encoding: 'utf8',
+  });
+  assert.equal(piped.status, 0, piped.stderr);
+  assert.deepEqual(await active(), []);
+
+  // The CLI accepts several ids and prints help with variadic session completion.
+  assert.deepEqual(await active(), []);
+  const help = ok(['settle', '--help']);
+  assert.match(help, /<id\.\.\.>/);
+  assert.match(help, /ls --active/);
+  const missing = fail(['settle']);
+  assert.match(missing, /missing required argument/);
+
+  const worker = await createUsedSession({}, loadSession(first.id));
+  assert.match(fail(['settle', worker.id]), /worker/);
+  await assert.rejects(slopq.settle(worker.id), /worker/);
+  const unhandled = await createUsedSession({ model: 'faux/faux-1' });
+  assert.match(fail(['settle', unhandled.id, worker.id]), /worker/);
+  // The refused batch did not settle earlier ids.
+  assert.ok((await active()).includes(unhandled.id));
+
+  const parent = await createUsedSession({ model: 'faux/faux-1' });
+  const running = await createUsedSession({ model: 'faux/faux-1' });
+  writeFileSync(
+    path(running.id, 'status.json'),
+    JSON.stringify({ state: 'running', runId: 'live', pid: process.pid }),
+  );
+  holdRunnerLock(t, path(running.id, 'lock'));
+  await assert.rejects(slopq.settle(running.id), /running/);
+  assert.match(fail(['settle', running.id]), /running/);
+
+  const pending = await createUsedSession({ model: 'faux/faux-1' });
+  writeFileSync(path(pending.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
+  await assert.rejects(slopq.settle(pending.id), /pending/);
+
+  const child = await createUsedSession({}, loadSession(parent.id));
+  writeFileSync(
+    path(child.id, 'status.json'),
+    JSON.stringify({ state: 'running', runId: 'live', pid: process.pid }),
+  );
+  holdRunnerLock(t, path(child.id, 'lock'));
+  await assert.rejects(slopq.settle(parent.id), /waiting/);
+  assert.match(fail(['settle', parent.id]), /waiting/);
+
+  await assert.rejects(slopq.settle([]), /at least one session ID/);
+  const scoped = createSlopq(loadSession(parent.id));
+  await assert.rejects(scoped.settle(parent.id), /Not a worker of this session/);
+  await assert.rejects(scoped.settle(child.id), /worker/);
+  assert.match(fail(['settle', 'not-a-session-id']), /Invalid session ID/);
+});
+
+test('settle hides killed and error sessions with queued inbox files until another message is queued', async (t) => {
+  const { path } = localHome(t);
+  const old = Date.now() / 1000 - 100;
+  const killed = await createUsedSession({ model: 'faux/faux-1' });
+  const errored = await createUsedSession({ model: 'faux/faux-1' });
+  writeFileSync(
+    path(killed.id, 'status.json'),
+    JSON.stringify({ state: 'running', runId: 'stale', pid: 999999 }),
+  );
+  writeFileSync(
+    path(errored.id, 'status.json'),
+    JSON.stringify({ state: 'error', message: 'failed' }),
+  );
+  for (const session of [killed, errored]) {
+    for (const name of ['status.json', 'events.jsonl'])
+      utimesSync(path(session.id, name), old, old);
+    writeFileSync(path(session.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
+  }
+  async function active() {
+    return (await Array.fromAsync(slopq.ls({ active: true }))).map(({ id }) => id).sort();
+  }
+  assert.deepEqual(await active(), [killed.id, errored.id].sort());
+  await slopq.settle([killed.id, errored.id]);
+  assert.deepEqual(await active(), []);
+  const later = Date.now() / 1000 + 10;
+  for (const session of [killed, errored]) {
+    writeFileSync(path(session.id, 'inbox/next'), JSON.stringify({ text: 'next' }));
+    utimesSync(path(session.id, 'inbox'), later, later);
+  }
+  assert.deepEqual(await active(), [killed.id, errored.id].sort());
+});
+
+test('a fork of a settled session is listed by ls --active', async (t) => {
+  const { ok } = localHome(t);
+  const source = await createUsedSession({ model: 'faux/faux-1' });
+  await slopq.settle(source.id);
+  assert.deepEqual(await Array.fromAsync(slopq.ls({ active: true })), []);
+  const forked = ok(['fork', source.id]).trim();
+  assert.deepEqual(
+    (await Array.fromAsync(slopq.ls({ active: true }))).map(({ id }) => id),
+    [forked],
+  );
+});
+
 test('ls filters by cwd and state for API and CLI and validates before listing', async (t) => {
   const { env, cli, ok, path } = localHome(t);
   const root = env.HOME;
@@ -448,8 +670,8 @@ test('ls filters a parent and its direct workers and intersects with the bound s
   assert.match(bad.stderr, /^error: option '--parent <id>' argument missing/);
 });
 
-test('ls --active includes active sessions and only the latest root by subtree activity', async (t) => {
-  const { env, cli, ok, path } = localHome(t);
+test('ls --active combines with filters and renders a terminal tree', async (t) => {
+  const { env, ok, path } = localHome(t);
   const options = { cwd: env.HOME, model: 'faux/faux-1' };
   const running = await createUsedSession(options);
   const waiting = await createUsedSession(options);
@@ -485,18 +707,16 @@ test('ls --active includes active sessions and only the latest root by subtree a
       .filter(Boolean)
       .map((line) => line.split('\t')[0]);
   }
-  const expected = [running.id, pendingWorker.id, waiting.id];
+  const expected = [running.id, pendingWorker.id, finished.id, errored.id, idle.id, waiting.id];
   assert.deepEqual(ids(ok(['ls', '--active'])), expected);
   assert.deepEqual(ids(ok(['ls', '--active', '--cwd', env.HOME])), expected);
+  assert.deepEqual(ids(ok(['ls', '--active', '--state', 'idle'])), [finished.id, idle.id]);
+  assert.deepEqual(ids(ok(['ls', '--active', '--state', 'error'])), [errored.id]);
   assert.deepEqual(ids(ok(['ls', '--active', '--parent', waiting.id])), [
     waiting.id,
     pendingWorker.id,
   ]);
   assert.deepEqual(ids(ok(['ls', '--active', '--parent', finished.id])), [finished.id]);
-  const conflict = cli(['ls', '--active', '--state', 'idle']);
-  assert.equal(conflict.status, 1);
-  assert.equal(conflict.stdout, '');
-  assert.match(conflict.stderr, /--active.*cannot be used with.*--state/);
 
   const terminal = scriptSync(
     'exec "$NODE" "$BIN" ls --active',
@@ -509,7 +729,7 @@ test('ls --active includes active sessions and only the latest root by subtree a
   assert.match(rows[0], /^id\s+agent\s+state\s+age\s+cwd\s+title$/);
   assert.deepEqual(
     rows.slice(1).map((row) => /[0-9a-f-]{36}/.exec(row)?.[0]),
-    [running.id, waiting.id, pendingWorker.id],
+    [running.id, waiting.id, pendingWorker.id, finished.id, errored.id, idle.id],
   );
   assert.ok(rows.every((row) => !row.includes('\t')));
 
@@ -519,6 +739,8 @@ test('ls --active includes active sessions and only the latest root by subtree a
     idle.id,
     running.id,
     pendingWorker.id,
+    finished.id,
+    errored.id,
     waiting.id,
   ]);
   at(errored.id, 1);
@@ -526,8 +748,10 @@ test('ls --active includes active sessions and only the latest root by subtree a
   at(idleWorker.id, 3);
   assert.deepEqual(ids(ok(['ls', '--active'])), [
     errored.id,
+    idle.id,
     running.id,
     pendingWorker.id,
+    finished.id,
     waiting.id,
   ]);
 });
@@ -712,9 +936,21 @@ test('ls date filters keep active trees and honor inclusive after and exclusive 
     (await Array.fromAsync(slopq.ls({ after: cutoff, state: ['idle'] }))).map(({ id }) => id),
     [active.id],
   );
-  assert.match(
-    ok(['ls', '--after', new Date(cutoff).toISOString(), '--active']),
-    new RegExp(worker.id),
+  assert.deepEqual(
+    ok(['ls', '--after', new Date(cutoff).toISOString(), '--active'])
+      .trimEnd()
+      .split('\n')
+      .map((line) => line.split('\t')[0])
+      .sort(),
+    [active.id, worker.id].sort(),
+  );
+  assert.deepEqual(
+    ok(['ls', '--before', new Date(cutoff).toISOString(), '--active'])
+      .trimEnd()
+      .split('\n')
+      .map((line) => line.split('\t')[0])
+      .sort(),
+    [idle.id],
   );
 
   const boundary = Math.floor(now / 1000) * 1000 - 20000;
@@ -871,6 +1107,7 @@ test('ls --json prints full session objects and applies --active', async (t) => 
   assert.equal(typeof row.activity, 'number');
   assert.equal('parentId' in row, false);
 
+  await slopq.settle(first.id);
   const active = h
     .ok(['ls', '--active', '--json'])
     .trimEnd()

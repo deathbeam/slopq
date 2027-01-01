@@ -64,6 +64,7 @@ export interface SessionConfig {
 export interface SessionMeta extends SessionConfig {
   parentId?: string;
   title?: string;
+  settled?: number;
 }
 
 /** Saved per session and shared by all extensions, so start each key with your extension's name. */
@@ -235,20 +236,6 @@ function sessionError(error: unknown, id: string): never {
   throw error;
 }
 
-async function updateSessionMeta(id: string, update: (meta: SessionMeta) => void) {
-  const dir = sessionDir(id);
-  try {
-    // Use the directory gate, not the runner's owner lock, so a running session stays editable.
-    await withDirLock(dir, async () => {
-      const meta: SessionMeta = JSON.parse(readFileSync(join(dir, 'meta.json'), 'utf8'));
-      update(meta);
-      writeJsonAtomic(dir, 'meta.json', meta);
-    });
-  } catch (error) {
-    sessionError(error, id);
-  }
-}
-
 async function validateModel(reference: string) {
   const { model } = parseModel(reference);
   const { getRuntime } = await import('./extensions.ts');
@@ -283,6 +270,20 @@ function createSessionDir(id: string, config: SessionMeta, files: (tmp: string) 
   writeJsonAtomic(tmp, 'status.json', { state: 'idle' });
   renameSync(tmp, sessionDir(id));
   return { ...config, id };
+}
+
+export async function updateSessionMeta(id: string, update: (meta: SessionMeta) => void) {
+  const dir = sessionDir(id);
+  try {
+    // Use the directory gate, not the runner's owner lock, so a running session stays editable.
+    await withDirLock(dir, async () => {
+      const meta: SessionMeta = JSON.parse(readFileSync(join(dir, 'meta.json'), 'utf8'));
+      update(meta);
+      writeJsonAtomic(dir, 'meta.json', meta);
+    });
+  } catch (error) {
+    sessionError(error, id);
+  }
 }
 
 /** Sort sessions as `ls` does: parent filter first, activity descending, then id. */
@@ -442,12 +443,6 @@ export async function setSession(id: string, options: SetSessionOptions = {}) {
   });
 }
 
-export async function clearSessionTitle(id: string) {
-  await updateSessionMeta(id, (meta) => {
-    delete meta.title;
-  });
-}
-
 /** Values without a saved session directory stay in memory; `clear` removes them. */
 export function sessionData(sessionId?: string): ExtensionData {
   const saved =
@@ -517,7 +512,7 @@ export async function createSession(
 
 /** Copies config and history into a new top-level session; the caller must hold the source owner lock. */
 export function cloneSession(source: Session): Session {
-  const { id: sourceId, parentId: _, ...config } = source;
+  const { id: sourceId, parentId: _, settled: _settled, ...config } = source;
   const sourceDir = sessionDir(sourceId);
   return createSessionDir(randomUUID(), config, (tmp) => {
     copyFileSync(join(sourceDir, 'messages.jsonl'), join(tmp, 'messages.jsonl'));

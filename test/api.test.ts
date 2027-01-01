@@ -264,8 +264,12 @@ test('shell and JS clients steer a worker and collect its report without attach'
 
   const task = ok(['plans', plan, 't1']);
   assert.match(task, /Check tags/);
-  assert.equal(ok(['result', worker]), task);
-  const report = task.trimEnd();
+  assert.match(task, new RegExp(`Created by: orchestrator ${parent} \\w+`));
+  assert.match(task, new RegExp(`- worker ${worker} \\w+`));
+  const report = ok(['result', worker]).trimEnd();
+  assert.match(report, /Check tags/);
+  assert.match(report, new RegExp(`Created by: orchestrator ${parent} \\w+`));
+  assert.match(report, new RegExp(`- worker ${worker} \\w+`));
   function inputs(id: string) {
     return messages(id)
       .filter((message) => message.role === 'user')

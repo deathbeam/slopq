@@ -277,7 +277,7 @@ test('CLI help omits the Extensions heading when no extension command registers'
   assert.ok(examplesAt > help.indexOf('\nCommands:\n'), help);
   assert.equal(
     help.slice(examplesAt),
-    '\n\nExamples:\n  slopq run "Explain this project"           Ask once\n  git diff | slopq run "Review this change"  Ask about piped input\n  slopq send <id> "Fix the failing tests"    Send work to a session\n  slopq wait <id> && slopq result <id>       Wait and print the answer\n  slopq ls --active                          See what is running\n  slopq logs "$id" --type message            Print only messages as NDJSON\n',
+    '\n\nExamples:\n  slopq run "Explain this project"           Ask once\n  git diff | slopq run "Review this change"  Ask about piped input\n  slopq send <id> "Fix the failing tests"    Send work to a session\n  slopq wait <id> && slopq result <id>       Wait and print the answer\n  slopq ls --active                          See active sessions\n  slopq logs "$id" --type message            Print only messages as NDJSON\n',
   );
   assert.doesNotMatch(help, /slopq attach/);
 });

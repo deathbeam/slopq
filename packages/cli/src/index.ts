@@ -46,7 +46,14 @@ export type {
 export { withFileLock } from './lock.ts';
 export { loadImage, readStoredImage, withoutImageData } from './image.ts';
 
-export { agentsDir, type AgentInfo, findAgentFiles, projectDirs, readMarkdown } from './agents.ts';
+export {
+  agentsDir,
+  type AgentInfo,
+  findAgentFiles,
+  projectDirs,
+  readAgent,
+  readMarkdown,
+} from './agents.ts';
 
 export type { AttemptEnd } from './retry.ts';
 export { attemptStream, streamWithRetry } from './retry.ts';

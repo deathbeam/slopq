@@ -21,13 +21,13 @@ import {
   removeLive,
   runAsOwner,
   send,
+  settle,
   streamSessions,
   wait,
 } from './runner.ts';
 import { type SearchResult, searchSessions } from './search.ts';
 import {
   clearSessionData,
-  clearSessionTitle,
   createSession,
   type SetSessionOptions,
   setSession,
@@ -51,6 +51,7 @@ import {
   type TranscriptUpdate,
   sessionConfig,
   sessionDir,
+  updateSessionMeta,
   writeFileAtomic,
   writeJsonAtomic,
 } from './session.ts';
@@ -212,7 +213,9 @@ export async function clear(id: string, parentId?: string, signal?: AbortSignal)
     session,
     async () => {
       clearSessionData(session.id);
-      await clearSessionTitle(session.id);
+      await updateSessionMeta(session.id, (meta) => {
+        delete meta.title;
+      });
       const emit = createEventWriter(dir);
       writeFileAtomic(dir, 'messages.jsonl', '');
       removeLive(dir);
@@ -366,6 +369,9 @@ export function createSlopq(session?: SessionConfig | Session) {
       return result(id, persistentParent()?.id, signal);
     },
     cancel: (id: string): void => cancel(id, persistentParent()?.id),
+    async settle(ids: string | readonly string[]): Promise<void> {
+      return settle(ids, persistentParent()?.id);
+    },
     async clear(id: string, { signal }: { signal?: AbortSignal } = {}): Promise<void> {
       return clear(id, persistentParent()?.id, signal);
     },

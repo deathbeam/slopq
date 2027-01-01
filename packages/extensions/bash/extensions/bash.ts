@@ -3,7 +3,13 @@ import { once } from 'node:events';
 import { resolve } from 'node:path';
 
 import type { ImageContent, TextContent } from '@earendil-works/pi-ai';
-import { createOutputCollector, type ExtensionAPI, loadImage, readSettings } from '@slopq/cli';
+import {
+  createOutputCollector,
+  type ExtensionAPI,
+  loadImage,
+  readAgent,
+  readSettings,
+} from '@slopq/cli';
 
 const defaultTimeout = 300;
 const maxTimeout = 86400;
@@ -117,11 +123,19 @@ export default function register(api: ExtensionAPI) {
       const bash = readBashSettings();
       const [executable, args] = bashArgv(command, bash);
       const limit = resolveTimeout(bash, timeout);
+      let readOnly = true;
+      try {
+        readOnly = readAgent(ctx.session.agent, ctx.cwd).agent.readOnly === true;
+      } catch {
+        // An unreadable agent cannot prove the session is writable, so fail closed.
+      }
       const env: NodeJS.ProcessEnv = {
         ...process.env,
         ...nonInteractive,
         SLOPQ_AGENT: ctx.session.agent,
       };
+      if (readOnly) env.SLOPQ_READ_ONLY = '1';
+      else delete env.SLOPQ_READ_ONLY;
       if (ctx.session.id === undefined) delete env.SLOPQ_SESSION;
       else env.SLOPQ_SESSION = ctx.session.id;
       const child = spawn(executable, args, {

@@ -1,6 +1,7 @@
 ---
 name: explorer
 description: "Read-only codebase search for anything beyond one targeted search, or before editing unfamiliar code."
+readOnly: true
 tools: [bash]
 ---
 

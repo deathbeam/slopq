@@ -13,6 +13,7 @@ export interface AgentInfo {
   readonly id: string;
   readonly description?: string;
   readonly model?: string;
+  readonly readOnly?: boolean;
   readonly tools: readonly string[];
   readonly path: string;
 }
@@ -50,9 +51,10 @@ function readAgentFile(agent: string, path: string) {
         agent: { id: agent, description: undefined, tools: undefined, path },
         model: undefined,
         cacheRetention: undefined,
+        readOnly: undefined,
         systemPrompt: body.trim(),
       };
-    const { name, description, model, cacheRetention, tools } = frontmatter;
+    const { name, description, model, cacheRetention, tools, readOnly } = frontmatter;
     const retention = CACHE_RETENTIONS.find((value) => value === cacheRetention);
     if (model !== undefined && typeof model !== 'string')
       throw new Error(`Invalid model ${JSON.stringify(model)}, expected provider/model`);
@@ -61,6 +63,8 @@ function readAgentFile(agent: string, path: string) {
       throw new Error('Agent description must be nonempty text');
     if (cacheRetention !== undefined && retention === undefined)
       throw new Error('Agent cacheRetention must be none, short or long');
+    if (readOnly !== undefined && typeof readOnly !== 'boolean')
+      throw new Error('Agent readOnly must be true or false');
     if (
       tools !== undefined &&
       (!Array.isArray(tools) ||
@@ -80,6 +84,7 @@ function readAgentFile(agent: string, path: string) {
       },
       model,
       cacheRetention: retention,
+      readOnly,
       systemPrompt: body.trim(),
     };
   } catch (error) {
@@ -107,6 +112,7 @@ function mergeAgentLayers(agent: string, layers: AgentLayer[]) {
   const nearest = layers[0];
   if (!nearest) throw new Error(`Unknown agent: ${agent}`);
   const model = layers.find((layer) => layer.model !== undefined)?.model;
+  const readOnly = layers.find((layer) => layer.readOnly !== undefined)?.readOnly;
   const toolLayers = layers.flatMap((layer) =>
     layer.agent.tools === undefined ? [] : [layer.agent.tools],
   );
@@ -115,6 +121,7 @@ function mergeAgentLayers(agent: string, layers: AgentLayer[]) {
       id: agent,
       description: layers.find((layer) => layer.agent.description !== undefined)?.agent.description,
       ...(model === undefined ? {} : { model }),
+      ...(readOnly === undefined ? {} : { readOnly }),
       tools: toolLayers.length
         ? [...new Set(toolLayers.toReversed().flatMap((names) => names))]
         : undefined,
@@ -230,7 +237,8 @@ export function readMarkdown(path: string): {
 }
 
 /**
- * Same-name files merge: `tools` lists add up, and other fields come from the nearest file that sets them.
+ * Same-name files merge: `tools` lists add up, and other fields come from the nearest file that sets
+ * them.
  */
 export function readAgent(agent: string, cwd: string) {
   if (typeof agent !== 'string' || !/^[\w-]+$/.test(agent)) throw new Error('Invalid agent name');

@@ -11,7 +11,14 @@ import {
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
-import { type ExtensionAPI, isMissing, table, withCompletion, withFileLock } from '@slopq/cli';
+import {
+  type ExtensionAPI,
+  isMissing,
+  slopq,
+  table,
+  withCompletion,
+  withFileLock,
+} from '@slopq/cli';
 
 const STATUSES = ['pending', 'in_progress', 'completed', 'cancelled', 'blocked'] as const;
 
@@ -52,6 +59,11 @@ interface PlanListArgs {
   plan?: string;
 }
 
+type SessionLink = {
+  id: string;
+  agent: string;
+};
+
 type PlanTask = {
   id: string;
   title: string;
@@ -60,6 +72,7 @@ type PlanTask = {
   dependsOn: string[];
   status: PlanStatus;
   notes: string[];
+  sessions?: SessionLink[];
 };
 
 type Plan = {
@@ -67,6 +80,7 @@ type Plan = {
   title: string;
   goal: string;
   detail: string;
+  session?: SessionLink;
   notes: string[];
   tasks: PlanTask[];
 };
@@ -110,6 +124,15 @@ function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === 'string');
 }
 
+function isSessionLink(value: unknown): value is SessionLink {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    typeof (value as SessionLink).id === 'string' &&
+    typeof (value as SessionLink).agent === 'string'
+  );
+}
+
 function readPlan(root: string, id: string): Plan {
   const file = planPath(root, id);
   try {
@@ -120,6 +143,7 @@ function readPlan(root: string, id: string): Plan {
       typeof plan?.goal !== 'string' ||
       typeof plan?.detail !== 'string' ||
       !isStringArray(plan?.notes) ||
+      !(plan.session === undefined || isSessionLink(plan.session)) ||
       !plan.tasks.every(
         (task) =>
           task !== null &&
@@ -130,7 +154,9 @@ function readPlan(root: string, id: string): Plan {
           typeof task.detail === 'string' &&
           STATUSES.includes(task.status) &&
           isStringArray(task.dependsOn) &&
-          isStringArray(task.notes),
+          isStringArray(task.notes) &&
+          (task.sessions === undefined ||
+            (Array.isArray(task.sessions) && task.sessions.every(isSessionLink))),
       )
     )
       throw new Error('Expected plan fields, valid task status and string arrays');
@@ -158,6 +184,54 @@ async function locked<T>(
   return withFileLock(join(dir, '.lock'), fn, { signal });
 }
 
+function sessionLink(session: { id?: string; agent: string }): SessionLink | undefined {
+  return session.id ? { id: session.id, agent: session.agent } : undefined;
+}
+
+async function linkSession(
+  root: string,
+  planId: string,
+  taskId: string,
+  link: SessionLink,
+  signal?: AbortSignal,
+): Promise<{ plan: Plan; task: PlanTask } | undefined> {
+  try {
+    return await locked(root, signal, () => {
+      const plan = readPlan(root, planId);
+      const task = plan.tasks.find((item) => item.id === taskId);
+      if (!task) return undefined;
+      const sessions = task.sessions ?? [];
+      if (sessions.some((item) => item.id === link.id)) return { plan, task };
+      task.sessions = [...sessions, link];
+      writePlan(root, plan);
+      return { plan, task };
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+async function sessionStates(links: (SessionLink | undefined)[]): Promise<Map<string, string>> {
+  const unique = [
+    ...new Map(
+      links
+        .filter((link): link is SessionLink => link !== undefined)
+        .map((link) => [link.id, link]),
+    ).values(),
+  ];
+  return new Map(
+    await Promise.all(
+      unique.map(async (link) => {
+        try {
+          return [link.id, (await slopq.get(link.id)).state] as const;
+        } catch {
+          return [link.id, 'unknown'] as const;
+        }
+      }),
+    ),
+  );
+}
+
 function isClosed(task: PlanTask): boolean {
   return task.status === 'completed' || task.status === 'cancelled';
 }
@@ -177,13 +251,27 @@ function noteItem(note: string): string[] {
   return [`- ${first}`, ...rest.map((line) => `  ${line}`)];
 }
 
-function planHeading(plan: Plan): string {
-  return `# Plan ${plan.id}: ${plan.title} (${planCount(plan)} closed)`;
+function sessionLine(link: SessionLink, states: Map<string, string>): string {
+  return `${link.agent} ${link.id} ${states.get(link.id) ?? 'unknown'}`;
 }
 
-function planOverview(plan: Plan): string {
+function planHeading(plan: Plan, states: Map<string, string>): string {
+  const heading = `# Plan ${plan.id}: ${plan.title} (${planCount(plan)} closed)`;
+  return plan.session ? `${heading}\nCreated by: ${sessionLine(plan.session, states)}` : heading;
+}
+
+function taskOverviewLines(
+  task: PlanTask,
+  states: Map<string, string>,
+  showSessions: boolean,
+): string[] {
+  const sessions = showSessions && !isClosed(task) ? (task.sessions ?? []) : [];
+  return [taskLine(task), ...sessions.map((link) => `  - ${sessionLine(link, states)}`)];
+}
+
+function planOverview(plan: Plan, states: Map<string, string>, showTaskSessions = true): string {
   return [
-    planHeading(plan),
+    planHeading(plan, states),
     '',
     '## Goal',
     plan.goal,
@@ -191,14 +279,24 @@ function planOverview(plan: Plan): string {
     '## Detail',
     plan.detail,
     ...(plan.notes.length ? ['', '## Notes', ...plan.notes.flatMap(noteItem)] : []),
-    ...(plan.tasks.length ? ['', '## Tasks', ...plan.tasks.map(taskLine)] : []),
+    ...(plan.tasks.length
+      ? [
+          '',
+          '## Tasks',
+          ...plan.tasks.flatMap((task) => taskOverviewLines(task, states, showTaskSessions)),
+        ]
+      : []),
   ].join('\n');
 }
 
-function taskBody(task: PlanTask): string {
+function taskBody(task: PlanTask, states: Map<string, string>): string {
+  const sessions = task.sessions ?? [];
   return [
     `## Task ${task.id} [${task.status}]: ${task.title}`,
     ...(task.dependsOn.length ? [`Depends on: ${task.dependsOn.join(', ')}`] : []),
+    ...(sessions.length
+      ? ['Sessions:', ...sessions.map((link) => `- ${sessionLine(link, states)}`)]
+      : []),
     '',
     '### Goal',
     task.goal,
@@ -209,12 +307,33 @@ function taskBody(task: PlanTask): string {
   ].join('\n');
 }
 
-function taskText(plan: Plan, task: PlanTask): string {
-  return `${planHeading(plan)}\n\n${taskBody(task)}`;
+function taskText(plan: Plan, task: PlanTask, states: Map<string, string>): string {
+  return `${planHeading(plan, states)}\n\n${taskBody(task, states)}`;
 }
 
-function planDocument(plan: Plan): string {
-  return [planOverview(plan), ...plan.tasks.map(taskBody)].join('\n\n');
+function planDocument(plan: Plan, states: Map<string, string>): string {
+  return [
+    planOverview(plan, states, false),
+    ...plan.tasks.map((task) => taskBody(task, states)),
+  ].join('\n\n');
+}
+
+async function taskTextWithStates(plan: Plan, task: PlanTask): Promise<string> {
+  const states = await sessionStates([plan.session, ...(task.sessions ?? [])]);
+  return taskText(plan, task, states);
+}
+
+async function planOverviewText(plan: Plan): Promise<string> {
+  const links = [
+    plan.session,
+    ...plan.tasks.filter((task) => !isClosed(task)).flatMap((task) => task.sessions ?? []),
+  ];
+  return planOverview(plan, await sessionStates(links));
+}
+
+async function planDocumentText(plan: Plan): Promise<string> {
+  const links = [plan.session, ...plan.tasks.flatMap((task) => task.sessions ?? [])];
+  return planDocument(plan, await sessionStates(links));
 }
 
 function listText(root: string, list: PlanList): string {
@@ -282,7 +401,12 @@ function nextTaskId(plan: Plan): string {
   return `t${index}`;
 }
 
-async function createPlan(root: string, input: PlanArgs, signal?: AbortSignal): Promise<Plan> {
+async function createPlan(
+  root: string,
+  input: PlanArgs,
+  session?: SessionLink,
+  signal?: AbortSignal,
+): Promise<Plan> {
   for (const field of ['plan', 'title', 'goal', 'detail'] as const)
     if (!argText(input[field])) throw new Error(`plan: ${field} must be non-empty text.`);
   const { plan: id, title, goal, detail } = input;
@@ -290,7 +414,15 @@ async function createPlan(root: string, input: PlanArgs, signal?: AbortSignal): 
   return locked(root, signal, () => {
     if (lstatSync(file, { throwIfNoEntry: false }))
       throw new Error(`Plan ${id} already exists; use plan_update or plan_get.`);
-    const plan: Plan = { id, title, goal, detail, notes: [], tasks: [] };
+    const plan: Plan = {
+      id,
+      title,
+      goal,
+      detail,
+      ...(session ? { session } : {}),
+      notes: [],
+      tasks: [],
+    };
     writePlan(root, plan);
     return plan;
   });
@@ -373,11 +505,24 @@ async function updatePlan(
   });
 }
 
-function getPlan(root: string, args: PlanGetArgs) {
-  const plan = readPlan(root, args.plan);
-  const task = args.task ? plan.tasks.find((item) => item.id === args.task) : undefined;
-  if (args.task && !task) throw new Error(`Plan ${plan.id} has no task ${args.task}.`);
-  return { text: task ? taskText(plan, task) : planOverview(plan) };
+async function getPlan(
+  root: string,
+  args: PlanGetArgs,
+  session?: SessionLink,
+  signal?: AbortSignal,
+) {
+  let plan = readPlan(root, args.plan);
+  if (!args.task) return { text: await planOverviewText(plan) };
+  let task = plan.tasks.find((item) => item.id === args.task);
+  if (!task) throw new Error(`Plan ${plan.id} has no task ${args.task}.`);
+  if (session && !task.sessions?.some((item) => item.id === session.id)) {
+    const linked = await linkSession(root, plan.id, task.id, session, signal);
+    if (linked) {
+      plan = linked.plan;
+      task = linked.task;
+    }
+  }
+  return { text: await taskTextWithStates(plan, task) };
 }
 
 function listPlan(root: string, args: PlanListArgs) {
@@ -411,7 +556,7 @@ export default function register(api: ExtensionAPI) {
           return plan.tasks.map((task) => ({ value: task.id, description: task.title }));
         }),
       )
-      .action((id: string | undefined, task: string | undefined) => {
+      .action(async (id: string | undefined, task: string | undefined) => {
         const root = repoRoot(ctx.cwd);
         if (id === undefined) {
           const list = listPlans(root);
@@ -423,8 +568,8 @@ export default function register(api: ExtensionAPI) {
           for (const row of table(['plan', 'title', 'progress'], rows)) ctx.print(row);
           return;
         }
-        if (task !== undefined) return ctx.print(getPlan(root, { plan: id, task }).text);
-        ctx.print(planDocument(readPlan(root, id)));
+        if (task !== undefined) return ctx.print((await getPlan(root, { plan: id, task })).text);
+        ctx.print(await planDocumentText(readPlan(root, id)));
       });
   });
   api.registerTool<PlanArgs>({
@@ -452,7 +597,7 @@ export default function register(api: ExtensionAPI) {
     },
     executionMode: 'sequential',
     async execute(_toolCallId, raw, signal, _onUpdate, ctx) {
-      const plan = await createPlan(repoRoot(ctx.cwd), raw, signal);
+      const plan = await createPlan(repoRoot(ctx.cwd), raw, sessionLink(ctx.session), signal);
       return {
         content: [{ type: 'text', text: `${plan.id} ${plan.title} ${planCount(plan)}` }],
         details: { plan },
@@ -566,7 +711,8 @@ export default function register(api: ExtensionAPI) {
   api.registerTool<PlanGetArgs>({
     name: 'plan_get',
     label: 'Get plan',
-    description: 'Read a plan overview with one row per task, or fetch one task in full.',
+    description:
+      'Read a plan overview with one row per task, or fetch one task in full and record your session on it. Shows linked sessions with their current state.',
     parameters: {
       type: 'object',
       properties: {
@@ -574,15 +720,15 @@ export default function register(api: ExtensionAPI) {
         task: {
           type: 'string',
           description:
-            "Task id; returns the plan heading and that task's status, dependsOn, goal, detail and notes.",
+            "Task id; returns the plan heading and that task's status, dependsOn, sessions, goal, detail and notes.",
         },
       },
       required: ['plan'],
       additionalProperties: false,
     },
     executionMode: 'sequential',
-    async execute(_toolCallId, raw, _signal, _onUpdate, ctx) {
-      const { text } = getPlan(repoRoot(ctx.cwd), raw);
+    async execute(_toolCallId, raw, signal, _onUpdate, ctx) {
+      const { text } = await getPlan(repoRoot(ctx.cwd), raw, sessionLink(ctx.session), signal);
       return { content: [{ type: 'text', text }] };
     },
   });

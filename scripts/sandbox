@@ -2,7 +2,7 @@
 # Restrictive bubblewrap sandbox for running commands in the cwd.
 # Usage: sandbox [--allow DIR]... [--bind DIR]... [--protect DIR]... [command...] (default: $SHELL)
 # Without --allow, directories below or outside home are accepted except home and its parents; restrict agent-chosen cwds with --allow.
-# In agent mode, explorer/researcher/reviewer/orchestrator get read-only projects.
+# SLOPQ_READ_ONLY=1 mounts projects read-only.
 
 set -euo pipefail
 HERE="$(realpath .)"
@@ -95,7 +95,7 @@ bwrap_args=(
 )
 
 read_only=0
-case ${SLOPQ_AGENT:-} in explorer|researcher|reviewer|orchestrator) read_only=1 ;; esac
+if [[ ${SLOPQ_READ_ONLY:-} == 1 ]]; then read_only=1; fi
 for dir in "$HERE" "${extra_dirs[@]}"; do
     check_dir "$dir"
     mount_project "$dir"

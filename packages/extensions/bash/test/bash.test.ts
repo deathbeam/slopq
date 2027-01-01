@@ -8,6 +8,7 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
+  rmSync,
   statSync,
   truncateSync,
   writeFileSync,
@@ -782,6 +783,31 @@ test('bash sets SLOPQ_SESSION to the saved session ID and removes an inherited v
     bash('printf %s "$SLOPQ_SESSION" > oneoff-id.txt'),
   ]);
   assert.equal(readFileSync(join(env.HOME, 'oneoff-id.txt'), 'utf8'), '');
+});
+
+test('bash sets SLOPQ_READ_ONLY for read-only agents and removes an inherited value', async (t) => {
+  const { env, agentDir, ok, idle } = toolHome(t);
+  writeFileSync(join(agentDir, 'reader.md'), '---\nreadOnly: true\ntools: [bash]\n---\nRead.');
+  env.SLOPQ_READ_ONLY = 'inherited';
+  const id = ok(['new', '--agent', 'reader', '--model', 'faux/faux-1']).trim();
+  ok(['send', id, bash('printf %s "$SLOPQ_READ_ONLY" > reader.txt')]);
+  await idle(id);
+  assert.equal(readFileSync(join(env.HOME, 'reader.txt'), 'utf8'), '1');
+
+  writeFileSync(join(agentDir, 'reader.md'), '---\ntools: [bash]\n---\nRead.');
+  ok(['send', id, bash('printf %s "$SLOPQ_READ_ONLY" > writer.txt')]);
+  await idle(id);
+  assert.equal(readFileSync(join(env.HOME, 'writer.txt'), 'utf8'), '');
+
+  writeFileSync(join(agentDir, 'reader.md'), '---\nname: wrong\n---\nBroken');
+  ok(['send', id, bash('printf %s "$SLOPQ_READ_ONLY" > broken.txt')]);
+  await idle(id);
+  assert.equal(readFileSync(join(env.HOME, 'broken.txt'), 'utf8'), '1');
+
+  rmSync(join(agentDir, 'reader.md'));
+  ok(['send', id, bash('printf %s "$SLOPQ_READ_ONLY" > missing.txt')]);
+  await idle(id);
+  assert.equal(readFileSync(join(env.HOME, 'missing.txt'), 'utf8'), '1');
 });
 
 test('worker bash forwards the environment, disables prompts, caps output, respects cwd and surfaces errors', async (t) => {

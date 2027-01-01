@@ -158,6 +158,76 @@ test('ls watch removes a running session from a state filter after its runner lo
   assert.deepEqual(removed.value, { id, removed: true });
 });
 
+test('ls --active watch reports a settled session as removed and back on new activity', async (t) => {
+  const h = localHome(t);
+  const first = h.ok(['new', '--model', 'faux/faux-1']).trim();
+  const second = h.ok(['new', '--model', 'faux/faux-1']).trim();
+  for (const id of [first, second]) h.markUsed(id);
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const iterator = slopq.ls({ active: true, watch: true, signal: controller.signal });
+  const initial = await Promise.all([iterator.next(), iterator.next()]);
+  assert.deepEqual(
+    initial.map(({ value }) => (value && !('removed' in value) ? value.id : undefined)).sort(),
+    [first, second].sort(),
+  );
+  await slopq.settle(first);
+  const removed = await iterator.next();
+  assert.deepEqual(removed.value, { id: first, removed: true });
+  h.markUsed(first);
+  writeJsonAtomic(h.path(first), 'status.json', { state: 'idle' });
+  const readded = await iterator.next();
+  assert.ok(readded.value && !('removed' in readded.value));
+  assert.equal(readded.value.id, first);
+});
+
+test('ls --watch --active --json reports settled sessions as removed', async (t) => {
+  const h = localHome(t);
+  const first = h.ok(['new', '--model', 'faux/faux-1']).trim();
+  const second = h.ok(['new', '--model', 'faux/faux-1']).trim();
+  for (const id of [first, second]) h.markUsed(id);
+  const child = spawn(process.execPath, [bin, 'ls', '--watch', '--active', '--json'], {
+    env: h.env,
+    cwd: h.env.HOME,
+  });
+  t.after(() => child.kill());
+  let stdout = '';
+  let stderr = '';
+  child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+    stdout += chunk;
+  });
+  child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+    stderr += chunk;
+  });
+  const closed = once(child, 'close', { signal: AbortSignal.timeout(15000) });
+  function rows() {
+    return stdout
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { id: string; removed?: boolean });
+  }
+  await until(() => rows().length === 2);
+  assert.deepEqual(
+    rows()
+      .map(({ id }) => id)
+      .sort(),
+    [first, second].sort(),
+  );
+  assert.ok(rows().every((row) => !row.removed));
+  assert.equal(h.ok(['settle', first]), '');
+  await until(() => rows().length === 3, 6000);
+  assert.deepEqual(rows()[2], { id: first, removed: true });
+  h.markUsed(first);
+  writeJsonAtomic(h.path(first), 'status.json', { state: 'idle' });
+  await until(() => rows().length === 4, 6000);
+  assert.equal(rows()[3]?.id, first);
+  assert.ok(!rows()[3]?.removed);
+  child.kill('SIGINT');
+  const [code] = await closed;
+  assert.equal(code, 0);
+  assert.equal(stderr, '');
+});
+
 test('ls rejects its first listing failure', async (t) => {
   const { ok, path } = localHome(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
@@ -473,6 +543,7 @@ test('ls --watch on a terminal moves a newly active session to the top', async (
     utimesSync(h.path(first, file), older, older);
     utimesSync(h.path(second, file), newer, newer);
   }
+  await slopq.settle(first);
   const rows = 10;
   const columns = 240;
   const child = spawn(

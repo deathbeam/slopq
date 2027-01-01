@@ -731,10 +731,35 @@ test('agent discovery keeps a shared orchestrator override without a name', asyn
     {
       id: 'orchestrator',
       description: 'Override',
+      readOnly: true,
       tools: frontmatter?.tools,
       path: join(agentDir, 'orchestrator.md'),
     },
   );
+});
+
+test('readOnly follows the nearest agent layer and rejects non-boolean values', (t) => {
+  const { env } = localHome(t);
+  const project = join(env.HOME, 'project');
+  mkdirSync(project);
+  writeAgent(env.HOME, 'inherited', '---\nreadOnly: true\ntools: []\n---\nFar');
+  writeAgent(project, 'inherited', '---\ntools: []\n---\nNear');
+  assert.equal(readAgent('inherited', project).agent.readOnly, true);
+
+  writeAgent(env.HOME, 'disabled', '---\nreadOnly: true\ntools: []\n---\nFar');
+  writeAgent(project, 'disabled', '---\nreadOnly: false\ntools: []\n---\nNear');
+  assert.equal(readAgent('disabled', project).agent.readOnly, false);
+
+  writeAgent(env.HOME, 'enabled', '---\nreadOnly: false\ntools: []\n---\nFar');
+  writeAgent(project, 'enabled', '---\nreadOnly: true\ntools: []\n---\nNear');
+  assert.equal(readAgent('enabled', project).agent.readOnly, true);
+  assert.equal(listAgents(project).find(({ id }) => id === 'inherited')?.readOnly, true);
+  assert.notEqual(listAgents(project).find(({ id }) => id === 'disabled')?.readOnly, true);
+
+  for (const value of ['"true"', 'yes', '1', 'null', '[]']) {
+    writeAgent(project, 'bad', `---\nreadOnly: ${value}\ntools: []\n---\nBad`);
+    assert.throws(() => readAgent('bad', project), /readOnly must be true or false/, value);
+  }
 });
 
 test('agent lookup uses the Git root through cwd for .git directories and files', async (t) => {

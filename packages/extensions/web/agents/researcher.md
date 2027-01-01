@@ -1,6 +1,7 @@
 ---
 name: researcher
 description: Web research with cited sources for external docs, versions, or current facts, instead of searching and fetching pages yourself.
+readOnly: true
 tools:
   - bash
   - web_search

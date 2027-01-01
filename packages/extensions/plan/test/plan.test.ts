@@ -10,6 +10,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 import {
   contentText,
@@ -17,11 +18,18 @@ import {
   fauxToolCall,
   type JsonObject,
 } from '@earendil-works/pi-ai';
+import { slopq } from '@slopq/cli';
 
-import { barrierScript, home, localHome, runChild } from '../../../../test/support/home.ts';
+import {
+  barrierScript,
+  home,
+  holdRunnerLock,
+  localHome,
+  runChild,
+} from '../../../../test/support/home.ts';
 import { emptyPlan, planTools, writePlan } from '../../../../test/support/plan-fixture.ts';
 import { directTools, runTool } from '../../../../test/support/tool-helpers.ts';
-import { sessionConfig } from '../../../cli/src/session.ts';
+import { createSession, sessionConfig } from '../../../cli/src/session.ts';
 
 test('five plan tools run through a faux agent under the git root and keep Pi file shape', async (t) => {
   const { env, agentDir, fake, ok, idle, messages } = home(t);
@@ -81,9 +89,12 @@ test('five plan tools run through a faux agent under the git root and keep Pi fi
     't2 [pending] Second task — dependsOn t1\ndemo-plan 0/2',
     [
       '# Plan demo-plan: Demo plan (0/2 closed)',
+      `Created by: planner ${id} running`,
       '',
       '## Task t2 [pending]: Second task',
       'Depends on: t1',
+      'Sessions:',
+      `- planner ${id} running`,
       '',
       '### Goal',
       'Do second',
@@ -98,6 +109,7 @@ test('five plan tools run through a faux agent under the git root and keep Pi fi
     't1 [completed] First task\nt2 [pending] Second task — dependsOn t1',
     [
       '# Plan demo-plan: Demo plan renamed (1/2 closed)',
+      `Created by: planner ${id} running`,
       '',
       '## Goal',
       'Goal text',
@@ -111,6 +123,7 @@ test('five plan tools run through a faux agent under the git root and keep Pi fi
       '## Tasks',
       't1 [completed] First task',
       't2 [pending] Second task — dependsOn t1',
+      `  - planner ${id} running`,
     ].join('\n'),
   ]);
   const plan = {
@@ -118,6 +131,7 @@ test('five plan tools run through a faux agent under the git root and keep Pi fi
     title: 'Demo plan renamed',
     goal: 'Goal text',
     detail: 'Detail text',
+    session: { id, agent: 'planner' },
     notes: ['plan note'],
     tasks: [
       {
@@ -137,6 +151,7 @@ test('five plan tools run through a faux agent under the git root and keep Pi fi
         dependsOn: ['t1'],
         status: 'pending',
         notes: [],
+        sessions: [{ id, agent: 'planner' }],
       },
     ],
   };
@@ -172,8 +187,11 @@ test('five plan tools run through a faux agent under the git root and keep Pi fi
     contentText(workerResult.content),
     [
       '# Plan demo-plan: Demo plan renamed (1/2 closed)',
+      `Created by: planner ${id} idle`,
       '',
       '## Task t1 [completed]: First task',
+      'Sessions:',
+      `- worker ${worker} running`,
       '',
       '### Goal',
       'Do first',
@@ -395,6 +413,12 @@ test('reads leave no state and unreadable plans are reported without overwriting
       'non-string-task-goal': { ...planFields, tasks: [{ ...taskFields, goal: 1 }] },
       'missing-task-detail': { ...planFields, tasks: [{ ...taskFields, detail: undefined }] },
       'invalid-task-status': { ...planFields, tasks: [{ ...taskFields, status: 'unknown' }] },
+      'invalid-plan-session': { ...planFields, session: { id: 1, agent: 'worker' }, tasks: [] },
+      'invalid-task-sessions': {
+        ...planFields,
+        tasks: [{ ...taskFields, sessions: [{ id: 'session', agent: 1 }] }],
+      },
+      'non-array-task-sessions': { ...planFields, tasks: [{ ...taskFields, sessions: {} }] },
     };
     for (const [id, shape] of Object.entries(malformed)) {
       await t.test(`valid JSON with wrong shape: ${id}`, async (t) => {
@@ -703,5 +727,377 @@ test('plan_get in an isolated worker copy reads the main tree plans and a worktr
   assert.equal(
     await runTool(otherTools, 'plan_get', { plan: 'other-plan' }),
     expected.replace('main-plan', 'other-plan').replace('Main plan', 'Other plan'),
+  );
+});
+
+test('plan_get links worker, reviewer and top-level sessions once and shows their state', async (t) => {
+  const h = localHome(t);
+  const project = h.env.HOME;
+  const planner = await createSession({
+    agent: 'orchestrator',
+    model: 'faux/faux-1',
+    cwd: project,
+  });
+  const worker = await createSession(
+    { agent: 'worker', model: 'faux/faux-1', cwd: project },
+    planner,
+  );
+  const reviewer = await createSession(
+    { agent: 'reviewer', model: 'faux/faux-1', cwd: project },
+    planner,
+  );
+  const solo = await createSession({
+    agent: 'orchestrator',
+    model: 'faux/faux-1',
+    cwd: project,
+  });
+  const plannerTools = await directTools(planner);
+  assert.equal(
+    await runTool(plannerTools, 'plan', {
+      plan: 'linked-plan',
+      title: 'Linked plan',
+      goal: 'Goal',
+      detail: 'Detail',
+    }),
+    'linked-plan Linked plan 0/0',
+  );
+  assert.equal(
+    await runTool(plannerTools, 'plan_task', {
+      plan: 'linked-plan',
+      title: 'Task one',
+      goal: 'Goal one',
+      detail: 'Detail one',
+    }),
+    't1 [pending] Task one\nlinked-plan 0/1',
+  );
+  const file = join(project, '.slopq', 'plans', 'linked-plan.json');
+  let saved = JSON.parse(readFileSync(file, 'utf8'));
+  assert.deepEqual(saved.session, { id: planner.id, agent: 'orchestrator' });
+  for (const session of [worker, reviewer, solo])
+    await runTool(await directTools(session), 'plan_get', { plan: 'linked-plan', task: 't1' });
+  saved = JSON.parse(readFileSync(file, 'utf8'));
+  assert.deepEqual(saved.tasks[0].sessions, [
+    { id: worker.id, agent: 'worker' },
+    { id: reviewer.id, agent: 'reviewer' },
+    { id: solo.id, agent: 'orchestrator' },
+  ]);
+  const before = readFileSync(file, 'utf8');
+  const text = await runTool(await directTools(worker), 'plan_get', {
+    plan: 'linked-plan',
+    task: 't1',
+  });
+  assert.equal(readFileSync(file, 'utf8'), before);
+  assert.equal(
+    text,
+    [
+      '# Plan linked-plan: Linked plan (0/1 closed)',
+      `Created by: orchestrator ${planner.id} idle`,
+      '',
+      '## Task t1 [pending]: Task one',
+      'Sessions:',
+      `- worker ${worker.id} idle`,
+      `- reviewer ${reviewer.id} idle`,
+      `- orchestrator ${solo.id} idle`,
+      '',
+      '### Goal',
+      'Goal one',
+      '',
+      '### Detail',
+      'Detail one',
+    ].join('\n'),
+  );
+});
+
+test('overview, plan_list and the plans command add no session links', async (t) => {
+  const h = localHome(t);
+  const project = h.env.HOME;
+  const planner = await createSession({
+    agent: 'orchestrator',
+    model: 'faux/faux-1',
+    cwd: project,
+  });
+  const worker = await createSession(
+    { agent: 'worker', model: 'faux/faux-1', cwd: project },
+    planner,
+  );
+  const plannerTools = await directTools(planner);
+  await runTool(plannerTools, 'plan', {
+    plan: 'read-only-plan',
+    title: 'Read-only plan',
+    goal: 'Goal',
+    detail: 'Detail',
+  });
+  await runTool(plannerTools, 'plan_task', {
+    plan: 'read-only-plan',
+    title: 'Task one',
+    goal: 'Goal one',
+    detail: 'Detail one',
+  });
+  const file = join(project, '.slopq', 'plans', 'read-only-plan.json');
+  const before = readFileSync(file, 'utf8');
+  const workerTools = await directTools(worker);
+  assert.equal(
+    await runTool(workerTools, 'plan_get', { plan: 'read-only-plan' }),
+    [
+      '# Plan read-only-plan: Read-only plan (0/1 closed)',
+      `Created by: orchestrator ${planner.id} idle`,
+      '',
+      '## Goal',
+      'Goal',
+      '',
+      '## Detail',
+      'Detail',
+      '',
+      '## Tasks',
+      't1 [pending] Task one',
+    ].join('\n'),
+  );
+  await runTool(workerTools, 'plan_list', {});
+  await runTool(workerTools, 'plan_list', { plan: 'read-only-plan' });
+  h.ok(['plans']);
+  h.ok(['plans', 'read-only-plan']);
+  h.ok(['plans', 'read-only-plan', 't1']);
+  assert.equal(readFileSync(file, 'utf8'), before);
+  assert.equal('sessions' in JSON.parse(readFileSync(file, 'utf8')).tasks[0], false);
+});
+
+test('plan overview shows sessions under open tasks without duplicating them in plans', async (t) => {
+  const h = localHome(t);
+  const project = h.env.HOME;
+  const planner = await createSession({
+    agent: 'orchestrator',
+    model: 'faux/faux-1',
+    cwd: project,
+  });
+  const worker = await createSession(
+    { agent: 'worker', model: 'faux/faux-1', cwd: project },
+    planner,
+  );
+  const reviewer = await createSession(
+    { agent: 'reviewer', model: 'faux/faux-1', cwd: project },
+    planner,
+  );
+  writePlan(project, {
+    ...emptyPlan,
+    id: 'overview-plan',
+    title: 'Overview plan',
+    session: { id: planner.id, agent: 'orchestrator' },
+    tasks: [
+      {
+        id: 't1',
+        title: 'First task',
+        goal: 'Do first',
+        detail: 'Where: one:1',
+        dependsOn: [],
+        status: 'pending',
+        notes: [],
+        sessions: [{ id: worker.id, agent: 'worker' }],
+      },
+      {
+        id: 't2',
+        title: 'Second task',
+        goal: 'Do second',
+        detail: 'Where: two:2',
+        dependsOn: [],
+        status: 'completed',
+        notes: [],
+        sessions: [{ id: reviewer.id, agent: 'reviewer' }],
+      },
+    ],
+  });
+  const tools = await directTools(planner);
+  assert.equal(
+    await runTool(tools, 'plan_get', { plan: 'overview-plan' }),
+    [
+      '# Plan overview-plan: Overview plan (1/2 closed)',
+      `Created by: orchestrator ${planner.id} idle`,
+      '',
+      '## Goal',
+      'Goal',
+      '',
+      '## Detail',
+      'Detail',
+      '',
+      '## Tasks',
+      't1 [pending] First task',
+      `  - worker ${worker.id} idle`,
+      't2 [completed] Second task',
+    ].join('\n'),
+  );
+  assert.equal(
+    h.ok(['plans', 'overview-plan']),
+    `${[
+      '# Plan overview-plan: Overview plan (1/2 closed)',
+      `Created by: orchestrator ${planner.id} idle`,
+      '',
+      '## Goal',
+      'Goal',
+      '',
+      '## Detail',
+      'Detail',
+      '',
+      '## Tasks',
+      't1 [pending] First task',
+      't2 [completed] Second task',
+      '',
+      '## Task t1 [pending]: First task',
+      'Sessions:',
+      `- worker ${worker.id} idle`,
+      '',
+      '### Goal',
+      'Do first',
+      '',
+      '### Detail',
+      'Where: one:1',
+      '',
+      '## Task t2 [completed]: Second task',
+      'Sessions:',
+      `- reviewer ${reviewer.id} idle`,
+      '',
+      '### Goal',
+      'Do second',
+      '',
+      '### Detail',
+      'Where: two:2',
+    ].join('\n')}\n`,
+  );
+});
+
+test('concurrent plan_get calls keep both session links', async (t) => {
+  const h = localHome(t);
+  const project = h.env.HOME;
+  const planner = await createSession({
+    agent: 'orchestrator',
+    model: 'faux/faux-1',
+    cwd: project,
+  });
+  const first = await createSession(
+    { agent: 'worker', model: 'faux/faux-1', cwd: project },
+    planner,
+  );
+  const second = await createSession(
+    { agent: 'reviewer', model: 'faux/faux-1', cwd: project },
+    planner,
+  );
+  const plannerTools = await directTools(planner);
+  await runTool(plannerTools, 'plan', {
+    plan: 'race-link',
+    title: 'Race link',
+    goal: 'Goal',
+    detail: 'Detail',
+  });
+  await runTool(plannerTools, 'plan_task', {
+    plan: 'race-link',
+    title: 'Task one',
+    goal: 'Goal one',
+    detail: 'Detail one',
+  });
+  const file = join(project, '.slopq', 'plans', 'race-link.json');
+  const firstTools = await directTools(first);
+  const secondTools = await directTools(second);
+  const release = holdRunnerLock(t, join(project, '.slopq', 'plans', '.lock'));
+  const calls = [
+    runTool(firstTools, 'plan_get', { plan: 'race-link', task: 't1' }),
+    runTool(secondTools, 'plan_get', { plan: 'race-link', task: 't1' }),
+  ];
+  await sleep(100);
+  release();
+  await Promise.all(calls);
+  const saved = JSON.parse(readFileSync(file, 'utf8'));
+  assert.deepEqual(
+    saved.tasks[0].sessions.map((link: { id: string }) => link.id).sort(),
+    [first.id, second.id].sort(),
+  );
+});
+
+test('a deleted linked session does not break plan_get', async (t) => {
+  const h = localHome(t);
+  const project = h.env.HOME;
+  const planner = await createSession({
+    agent: 'orchestrator',
+    model: 'faux/faux-1',
+    cwd: project,
+  });
+  const worker = await createSession(
+    { agent: 'worker', model: 'faux/faux-1', cwd: project },
+    planner,
+  );
+  const plannerTools = await directTools(planner);
+  await runTool(plannerTools, 'plan', {
+    plan: 'gone-plan',
+    title: 'Gone plan',
+    goal: 'Goal',
+    detail: 'Detail',
+  });
+  await runTool(plannerTools, 'plan_task', {
+    plan: 'gone-plan',
+    title: 'Task one',
+    goal: 'Goal one',
+    detail: 'Detail one',
+  });
+  await runTool(await directTools(worker), 'plan_get', { plan: 'gone-plan', task: 't1' });
+  await slopq.rm([worker.id]);
+  await slopq.rm([planner.id]);
+  const tools = await directTools(
+    await sessionConfig({ agent: 'orchestrator', model: 'faux/faux-1', cwd: project }),
+  );
+  assert.equal(
+    await runTool(tools, 'plan_get', { plan: 'gone-plan', task: 't1' }),
+    [
+      '# Plan gone-plan: Gone plan (0/1 closed)',
+      `Created by: orchestrator ${planner.id} unknown`,
+      '',
+      '## Task t1 [pending]: Task one',
+      'Sessions:',
+      `- worker ${worker.id} unknown`,
+      '',
+      '### Goal',
+      'Goal one',
+      '',
+      '### Detail',
+      'Detail one',
+    ].join('\n'),
+  );
+});
+
+test('plan_get still returns the task when saving the link fails', async (t) => {
+  const h = localHome(t);
+  const project = h.env.HOME;
+  const worker = await createSession({
+    agent: 'worker',
+    model: 'faux/faux-1',
+    cwd: project,
+  });
+  writePlan(project, {
+    ...emptyPlan,
+    id: 'locked-plan',
+    title: 'Locked plan',
+    tasks: [
+      {
+        id: 't1',
+        title: 'Task one',
+        goal: 'Goal one',
+        detail: 'Detail one',
+        dependsOn: [],
+        status: 'pending',
+        notes: [],
+      },
+    ],
+  });
+  const plansDir = join(project, '.slopq', 'plans');
+  mkdirSync(join(plansDir, '.lock'));
+  assert.equal(
+    await runTool(await directTools(worker), 'plan_get', { plan: 'locked-plan', task: 't1' }),
+    [
+      '# Plan locked-plan: Locked plan (0/1 closed)',
+      '',
+      '## Task t1 [pending]: Task one',
+      '',
+      '### Goal',
+      'Goal one',
+      '',
+      '### Detail',
+      'Detail one',
+    ].join('\n'),
   );
 });

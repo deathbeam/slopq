@@ -62,6 +62,7 @@ import {
   type TranscriptUpdate,
   sessionsDir,
   unknownSession,
+  updateSessionMeta,
   writeJsonAtomic,
 } from './session.ts';
 import { blockId } from './transcript.ts';
@@ -92,6 +93,7 @@ export interface ListSessionsOptions {
   cwd?: string;
   state?: readonly SessionState[];
   parent?: string;
+  active?: boolean;
   after?: number;
   before?: number;
   signal?: AbortSignal;
@@ -924,12 +926,34 @@ export function cancel(id: string, parentId?: string) {
   if (current.state === 'running') writeJsonAtomic(dir, `cancel-${current.runId}`, true);
 }
 
+export async function settle(ids: string | readonly string[], parentId?: string): Promise<void> {
+  const requested = typeof ids === 'string' ? [ids] : [...ids];
+  if (!requested.length) throw new Error('Expected at least one session ID');
+  const pending = [];
+  for (const id of [...new Set(requested)].sort()) {
+    const session = loadSession(id, parentId);
+    if (session.parentId !== undefined)
+      throw new Error(`Cannot settle worker session ${session.id}`);
+    const state = await readSessionState(session);
+    if (state === 'running' || state === 'pending' || state === 'waiting')
+      throw new Error(`Cannot settle session ${session.id}: session is ${state}`);
+    const dir = sessionDir(session.id);
+    const activity = await sessionActivity(dir, inbox(dir).length > 0);
+    pending.push({ id: session.id, activity: activity?.activity ?? 0 });
+  }
+  for (const { id, activity } of pending)
+    await updateSessionMeta(id, (meta) => {
+      meta.settled = activity;
+    });
+}
+
 export async function listSessions(
   parentId?: string,
   {
     cwd: cwdFilter,
     state: stateFilter,
     parent: parentFilter,
+    active,
     after,
     before,
     signal,
@@ -945,6 +969,7 @@ export async function listSessions(
   const ids = new Set(rows.map((row) => row.session.id));
   const now = Date.now();
   const activities = new Map<string, number>();
+  const eventful = new Set<string>();
   const newest = new Map<string, number>();
   const summaries: SessionSummary[] = [];
 
@@ -976,6 +1001,7 @@ export async function listSessions(
         entry.hasEvents = hasEvents;
       }
     }
+    if (hasEvents) eventful.add(id);
     const listed = hasEvents || pending || state !== 'idle' || session.title !== undefined;
     if (listed) activities.set(id, activity);
     const value = Math.max(
@@ -1003,6 +1029,13 @@ export async function listSessions(
     if (!matches(row)) continue;
     const activity = activities.get(id);
     if (activity === undefined) continue;
+    const activeState = state === 'running' || state === 'pending' || state === 'waiting';
+    if (
+      active &&
+      (!(eventful.has(id) || state !== 'idle') ||
+        (!activeState && (session.parentId !== undefined || session.settled === activity)))
+    )
+      continue;
     const entry = cache?.get(id);
     let prompt = entry?.prompt;
     if (prompt === undefined) {

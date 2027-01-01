@@ -714,6 +714,8 @@ test('PTY switches sessions while the first keeps working and leaks no listeners
   try {
     screen.type('tool\r');
     await until(() => existsSync(join(env.HOME, 'tool-ready')));
+    // A later tool row moves the error and repaints it in the recorded output.
+    await until(() => /[◐◓◑◒] gate/.test(screen.text()));
     await screen.shows(`/attach ${first.replace(/^.{8}/, '00000000')}\r`, 'Unknown session');
     await sleep(50);
     assert.equal(screen.frame().split('Unknown session').length - 1, 1, screen.frame());
@@ -1283,6 +1285,7 @@ test('PTY help lists the attach commands', async (t) => {
     '/cancel',
     '/clear',
     '/rm',
+    '/settle',
     '/get',
     '/set',
     '/logs',

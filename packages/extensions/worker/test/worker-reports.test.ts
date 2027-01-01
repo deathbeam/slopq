@@ -284,7 +284,7 @@ test('worker starts a selected described agent and receives its report', async (
   const prompt = json(id, 'meta').systemPrompt;
   assert.ok(prompt.startsWith('Review.\n\n'));
   assert.match(prompt, /<available_agents>/);
-  assert.deepEqual(json(id, 'meta').tools, ['bash', 'worker']);
+  assert.deepEqual(json(id, 'meta').tools, ['bash', 'plan_get', 'worker']);
   await until(() => existsSync(join(env.HOME, 'ready')));
   assert.equal(json(id, 'status').state, 'running');
   writeFileSync(join(env.HOME, 'release'), '');
