@@ -42,5 +42,6 @@ export function row(id: string): SessionSummary {
     activity: 1,
     state: 'idle',
     prompt: '',
+    active: false,
   };
 }

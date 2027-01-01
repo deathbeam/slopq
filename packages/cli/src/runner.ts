@@ -104,6 +104,10 @@ function cacheable(reading: StateReading | undefined) {
   return reading !== undefined && !reading.pending && reading.state !== 'running';
 }
 
+function isWorking(state: SessionState | undefined) {
+  return state === 'running' || state === 'pending' || state === 'waiting';
+}
+
 function inbox(dir: string) {
   return readdirSync(join(dir, 'inbox')).sort();
 }
@@ -935,7 +939,7 @@ export async function settle(ids: string | readonly string[], parentId?: string)
     if (session.parentId !== undefined)
       throw new Error(`Cannot settle worker session ${session.id}`);
     const state = await readSessionState(session);
-    if (state === 'running' || state === 'pending' || state === 'waiting')
+    if (isWorking(state))
       throw new Error(`Cannot settle session ${session.id}: session is ${state}`);
     const dir = sessionDir(session.id);
     const activity = await sessionActivity(dir, inbox(dir).length > 0);
@@ -1029,13 +1033,11 @@ export async function listSessions(
     if (!matches(row)) continue;
     const activity = activities.get(id);
     if (activity === undefined) continue;
-    const activeState = state === 'running' || state === 'pending' || state === 'waiting';
-    if (
-      active &&
-      (!(eventful.has(id) || state !== 'idle') ||
-        (!activeState && (session.parentId !== undefined || session.settled === activity)))
-    )
-      continue;
+    const activeState = isWorking(state);
+    const rowActive =
+      (eventful.has(id) || state !== 'idle') &&
+      (activeState || (session.parentId === undefined && session.settled !== activity));
+    if (active && !rowActive) continue;
     const entry = cache?.get(id);
     let prompt = entry?.prompt;
     if (prompt === undefined) {
@@ -1052,6 +1054,7 @@ export async function listSessions(
       activity,
       state,
       prompt,
+      active: rowActive,
       ...(title === undefined ? {} : { title }),
     });
   }

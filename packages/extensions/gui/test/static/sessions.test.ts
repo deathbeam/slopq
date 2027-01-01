@@ -6,7 +6,6 @@ import {
   formatRelativeTime,
   groupEntries,
   reasonView,
-  recentWindowMs,
   searchItemId,
   sessionName,
   shortPath,
@@ -49,21 +48,17 @@ test('shortPath shortens the exact home directory and whole path segments only',
   assert.equal(shortPath('', '/srv/people/bob'), '');
 });
 
-test('groups by cwd, orders by activity and resolves duplicate project names', () => {
+test('groups by cwd, orders projects alphabetically and resolves duplicate project names', () => {
   const rows = [
     session('a', { cwd: '/home/me/app', activity: now - 5000 }),
     session('b', { cwd: '/home/me/app', activity: now - 1000 }),
-    session('c', { cwd: '/other/me/app', activity: now - 30 * recentWindowMs }),
+    session('c', { cwd: '/other/me/app', activity: now - 3000 }),
     session('d', { cwd: '/srv/tools', activity: now - 2000 }),
   ];
-  const sidebar = buildSidebar(rows, null, now);
+  const sidebar = buildSidebar(rows, null);
   assert.deepEqual(
-    sidebar.groups.map((group) => [group.label, group.old]),
-    [
-      ['home/me/app', false],
-      ['tools', false],
-      ['other/me/app', true],
-    ],
+    sidebar.groups.map((group) => group.label),
+    ['home/me/app', 'other/me/app', 'tools'],
   );
   assert.equal(sidebar.groups[0].cwd, '/home/me/app');
   assert.deepEqual(
@@ -73,46 +68,37 @@ test('groups by cwd, orders by activity and resolves duplicate project names', (
   assert.equal(sidebar.groups[0].fullPath, '/home/me/app');
 });
 
-test('every project shows its first five sessions plus active and selected ones', () => {
+test('active projects show all active chats plus the selected root, with no limit on active chats', () => {
   const rows = [
-    session('recent', { activity: now - recentWindowMs + 1 }),
-    session('boundary', { activity: now - recentWindowMs - 1 }),
-    session('active-old', { activity: now - 30 * recentWindowMs, state: 'waiting' }),
-    session('failed-old', { activity: now - 30 * recentWindowMs, state: 'error' }),
-    session('selected-old', { activity: now - 30 * recentWindowMs }),
-    session('plain-old', { activity: now - 30 * recentWindowMs }),
-    session('old-parent', { activity: now - 30 * recentWindowMs }),
-    session('recent-worker', {
-      parentId: 'old-parent',
-      agent: 'worker',
-      activity: now - 1000,
-    }),
+    session('recent-idle', { activity: now - 1000 }),
+    session('active-unsettled', { active: true, state: 'idle', activity: now - 9000 }),
+    session('active-running', { active: false, state: 'running', activity: now - 8000 }),
+    session('parent', { active: false, state: 'idle', activity: now - 7000 }),
+    session('worker', { parentId: 'parent', state: 'running', activity: now - 100 }),
+    session('selected', { activity: now - 30_000 }),
   ];
-  const sidebar = buildSidebar(rows, 'selected-old', now);
+  const sidebar = buildSidebar(rows, 'selected');
   const main = sidebar.groups.find((group) => group.cwd === '/work/alpha');
   assert.ok(main);
+  assert.equal(main.active, true);
   assert.deepEqual(
     main.visible.map((row) => row.id),
-    ['recent', 'boundary', 'active-old', 'failed-old', 'old-parent', 'selected-old'],
+    ['parent', 'active-running', 'active-unsettled', 'selected'],
   );
-  const parentWorkers = sidebar.workersByRoot.get('old-parent');
-  assert.ok(parentWorkers);
-  assert.ok(treeIds(parentWorkers.tree).includes('recent-worker'));
   assert.deepEqual(
     main.more.map((row) => row.id),
-    ['plain-old'],
+    ['recent-idle'],
   );
-  assert.equal(main.old, false);
 });
 
-test('selected worker keeps an old parent visible and opens its worker list', () => {
+test('selected worker keeps its parent visible and opens its worker list', () => {
   const rows = [
-    session('root', { activity: now - 30 * recentWindowMs }),
-    session('worker', { parentId: 'root', activity: now - 30 * recentWindowMs }),
-    session('nested', { parentId: 'worker', activity: now - 30 * recentWindowMs }),
+    session('root', { activity: now - 3000 }),
+    session('worker', { parentId: 'root', activity: now - 3000 }),
+    session('nested', { parentId: 'worker', activity: now - 3000 }),
     session('recent', { activity: now - 1000 }),
   ];
-  const sidebar = buildSidebar(rows, 'nested', now);
+  const sidebar = buildSidebar(rows, 'nested');
   const main = sidebar.groups.find((group) => group.cwd === '/work/alpha');
   assert.ok(main);
   assert.ok(main.visible.some((row) => row.id === 'root'));
@@ -137,7 +123,7 @@ test('worker summary counts running, waiting, pending, failed and killed and sor
     session('w-pending', { parentId: 'root', state: 'pending', activity: now - 50 }),
     session('w-newest-idle', { parentId: 'root', activity: now - 1 }),
   ];
-  const sidebar = buildSidebar(rows, 'root', now);
+  const sidebar = buildSidebar(rows, 'root');
   const workers = sidebar.workersByRoot.get('root');
   assert.ok(workers);
   assert.equal(workers.summary, '7 workers, 1 running, 1 waiting, 1 pending, 1 failed, 1 killed');
@@ -157,7 +143,7 @@ test('worker summary counts running, waiting, pending, failed and killed and sor
 test('project rows get a dot only for meaningful state, including active workers', () => {
   const rows = [
     session('idle', { cwd: '/a', state: 'idle' }),
-    session('failed', { cwd: '/b', state: 'error', activity: now - 30 * recentWindowMs }),
+    session('failed', { cwd: '/b', state: 'error' }),
     session('parent', { cwd: '/c', state: 'idle' }),
     session('child', { cwd: '/c', parentId: 'parent', state: 'running' }),
     session('error-parent', { cwd: '/d', state: 'idle' }),
@@ -165,13 +151,12 @@ test('project rows get a dot only for meaningful state, including active workers
     session('killed-parent', { cwd: '/e', state: 'idle' }),
     session('killed-child', { cwd: '/e', parentId: 'killed-parent', state: 'killed' }),
   ];
-  const sidebar = buildSidebar(rows, null, now);
+  const sidebar = buildSidebar(rows, null);
   const all = new Map(
     sidebar.groups.flatMap((group) => group.visible).map((row) => [row.id, row.displayState]),
   );
   assert.equal(all.get('idle'), undefined);
   assert.equal(all.get('failed'), 'error');
-  assert.equal(sidebar.groups.find((group) => group.cwd === '/b')?.old, true);
   assert.equal(all.get('parent'), 'running');
   assert.equal(all.get('error-parent'), 'error');
   assert.equal(all.get('killed-parent'), 'killed');
@@ -179,41 +164,23 @@ test('project rows get a dot only for meaningful state, including active workers
   assert.equal(sidebar.workersByRoot.has('idle'), false);
 });
 
-test('projects with only old sessions come last with the old flag', () => {
+test('project header state comes only from active chats', () => {
   const rows = [
-    session('recent', { cwd: '/recent', activity: now - 1000 }),
-    session('old-a', { cwd: '/old-a', activity: now - 30 * recentWindowMs }),
-    session('old-b', { cwd: '/old-a', activity: now - 20 * recentWindowMs }),
-    session('old-c', { cwd: '/old-c', activity: now - 10 * recentWindowMs, state: 'error' }),
+    session('settled-failed', { cwd: '/a', state: 'error', active: false }),
+    session('active-idle', { cwd: '/b', state: 'idle', active: true }),
+    session('working-parent', { cwd: '/c', state: 'idle', active: false }),
+    session('working-child', { cwd: '/c', parentId: 'working-parent', state: 'running' }),
+    session('active-failed', { cwd: '/d', state: 'error', active: true }),
   ];
-  const sidebar = buildSidebar(rows, null, now);
-  assert.deepEqual(
-    sidebar.groups.map((group) => [group.cwd, group.old]),
-    [
-      ['/recent', false],
-      ['/old-a', true],
-      ['/old-c', true],
-    ],
-  );
-  assert.deepEqual(
-    sidebar.groups[1].visible.map((row) => row.id),
-    ['old-b', 'old-a'],
-  );
-});
-
-test('the seven-day limit alone decides whether a project is old', () => {
-  const oldSidebar = buildSidebar(
-    [session('old', { cwd: '/work/old', activity: now - recentWindowMs - 1 })],
-    null,
-    now,
-  );
-  assert.equal(oldSidebar.groups[0]?.old, true);
-  const recentSidebar = buildSidebar(
-    [session('recent', { cwd: '/work/recent', activity: now - recentWindowMs + 1 })],
-    null,
-    now,
-  );
-  assert.equal(recentSidebar.groups[0]?.old, false);
+  const sidebar = buildSidebar(rows, null);
+  function group(cwd: string) {
+    return sidebar.groups.find((item) => item.cwd === cwd);
+  }
+  assert.equal(group('/a')?.displayState, undefined);
+  assert.equal(group('/a')?.visible[0].displayState, 'error');
+  assert.equal(group('/b')?.displayState, undefined);
+  assert.equal(group('/c')?.displayState, 'running');
+  assert.equal(group('/d')?.displayState, 'error');
 });
 
 test('formats relative times quietly', () => {
@@ -230,11 +197,11 @@ test('activity and state changes keep project, session and worker order fixed', 
     session('older', { cwd: '/work/a', activity: now - 5000 }),
     session('newer', { cwd: '/work/a', activity: now - 1000 }),
     session('zeta', { cwd: '/work/z', activity: now - 500 }),
-    session('root', { cwd: '/work/a', activity: now - 3000 }),
+    session('root', { cwd: '/work/a', activity: now - 3000, active: true }),
     session('w-running', { parentId: 'root', state: 'running', activity: now - 9000 }),
     session('w-idle', { parentId: 'root', activity: now - 2000 }),
   ];
-  const first = buildSidebar(rows, null, now);
+  const first = buildSidebar(rows, null);
   assert.deepEqual(
     first.groups.map((group) => group.label),
     ['a', 'z'],
@@ -242,24 +209,33 @@ test('activity and state changes keep project, session and worker order fixed', 
   const project = first.groups[0];
   assert.deepEqual(
     project.visible.map((row) => row.id),
-    ['newer', 'root', 'older'],
+    ['root'],
+  );
+  assert.deepEqual(
+    project.more.map((row) => row.id),
+    ['newer', 'older'],
   );
   assert.deepEqual(treeIds(first.workersByRoot.get('root')?.tree), ['w-running', 'w-idle']);
   const changed: SidebarSession[] = rows.map((row) => {
     if (row.id === 'older') return { ...row, activity: now - 100, state: 'waiting' };
     if (row.id === 'zeta') return { ...row, activity: now - 50 };
+    if (row.id === 'root') return { ...row, active: false, state: 'idle' };
     if (row.id === 'w-running') return { ...row, state: 'idle', activity: now - 10 };
     if (row.id === 'w-idle') return { ...row, state: 'error', activity: now - 40 };
     return row;
   });
-  const second = buildSidebar(changed, null, now + 1000, first.memory);
+  const second = buildSidebar(changed, null, first.memory);
   assert.deepEqual(
     second.groups.map((group) => group.label),
     ['a', 'z'],
   );
   assert.deepEqual(
     second.groups[0].visible.map((row) => row.id),
-    ['newer', 'root', 'older'],
+    ['older'],
+  );
+  assert.deepEqual(
+    second.groups[0].more.map((row) => row.id),
+    ['newer', 'root'],
   );
   assert.deepEqual(treeIds(second.workersByRoot.get('root')?.tree), ['w-running', 'w-idle']);
   assert.equal(second.groups[0].visible.find((row) => row.id === 'older')?.displayState, 'waiting');
@@ -272,14 +248,14 @@ test('new sessions and workers go on top and new projects land alphabetically', 
     session('root', { cwd: '/work/a', activity: now - 5000 }),
     session('worker', { parentId: 'root', activity: now - 1000 }),
   ];
-  const first = buildSidebar(rows, null, now);
+  const first = buildSidebar(rows, null);
   const next = [
     ...rows,
     session('new-session', { cwd: '/work/a', activity: now - 2000 }),
     session('new-worker', { parentId: 'root', activity: now - 2000 }),
     session('project', { cwd: '/work/aa', activity: now - 2000 }),
   ];
-  const second = buildSidebar(next, null, now, first.memory);
+  const second = buildSidebar(next, null, first.memory);
   assert.deepEqual(
     second.groups.map((group) => group.label),
     ['a', 'aa'],
@@ -288,24 +264,23 @@ test('new sessions and workers go on top and new projects land alphabetically', 
   assert.deepEqual(treeIds(second.workersByRoot.get('root')?.tree), ['new-worker', 'worker']);
 });
 
-test('projects show five recent sessions plus always-visible active and selected ones', () => {
+test('inactive projects show their latest five chats plus the selected one', () => {
   const rows = [];
   for (let i = 0; i < 7; i++) {
     rows.push(session(`recent-${i}`, { activity: now - (10 + i) * 1000 }));
   }
-  rows.push(session('old-1', { activity: now - 30 * recentWindowMs }));
-  rows.push(session('old-2', { activity: now - 40 * recentWindowMs }));
-  rows.push(session('active-old', { activity: now - 50 * recentWindowMs, state: 'running' }));
-  rows.push(session('selected-old', { activity: now - 60 * recentWindowMs }));
-  const sidebar = buildSidebar(rows, 'selected-old', now);
+  rows.push(session('old-1', { activity: now - 30_000 }));
+  rows.push(session('selected-old', { activity: now - 60_000 }));
+  const sidebar = buildSidebar(rows, 'selected-old');
   const group = sidebar.groups[0];
+  assert.equal(group.active, false);
   assert.deepEqual(
     group.visible.map((row) => row.id),
-    ['recent-0', 'recent-1', 'recent-2', 'recent-3', 'recent-4', 'active-old', 'selected-old'],
+    ['recent-0', 'recent-1', 'recent-2', 'recent-3', 'recent-4', 'selected-old'],
   );
   assert.deepEqual(
     group.more.map((row) => row.id),
-    ['recent-5', 'recent-6', 'old-1', 'old-2'],
+    ['recent-5', 'recent-6', 'old-1'],
   );
 });
 
@@ -313,12 +288,11 @@ test('a recent project fills its five slots with older sessions', () => {
   const rows = [
     session('recent', { activity: now - 1000 }),
     ...Array.from({ length: 6 }, (_, i) =>
-      session(`old-${i}`, { activity: now - (30 + i) * recentWindowMs }),
+      session(`old-${i}`, { activity: now - (30 + i) * 1000 }),
     ),
   ];
-  const sidebar = buildSidebar(rows, null, now);
+  const sidebar = buildSidebar(rows, null);
   const group = sidebar.groups[0];
-  assert.equal(group.old, false);
   assert.deepEqual(
     group.visible.map((row) => row.id),
     ['recent', 'old-0', 'old-1', 'old-2', 'old-3'],
@@ -329,81 +303,30 @@ test('a recent project fills its five slots with older sessions', () => {
   );
 });
 
-test('fixed visibility and order survive new arrivals and going idle until Show less', () => {
+test('new sessions go on top and hidden rows stay behind Show more without visibility memory', () => {
   const rows = [];
   for (let i = 0; i < 6; i++) rows.push(session(`s-${i}`, { activity: now - (i + 1) * 1000 }));
-  const first = buildSidebar(rows, null, now);
+  const first = buildSidebar(rows, null);
   assert.deepEqual(
     first.groups[0].visible.map((row) => row.id),
     ['s-0', 's-1', 's-2', 's-3', 's-4'],
   );
   const withNew = [...rows, session('s-new', { activity: now - 100 })];
-  const second = buildSidebar(withNew, null, now + 1000, first.memory);
+  const second = buildSidebar(withNew, null, first.memory);
   assert.deepEqual(
     second.groups[0].visible.map((row) => row.id),
-    ['s-new', 's-0', 's-1', 's-2', 's-3', 's-4'],
-  );
-  const goneOld: SidebarSession[] = withNew.map((row) =>
-    row.id === 's-4' ? { ...row, activity: now - 30 * recentWindowMs, state: 'idle' } : row,
-  );
-  const third = buildSidebar(goneOld, null, now + 30 * recentWindowMs, second.memory);
-  assert.ok(third.groups[0].visible.some((row) => row.id === 's-4'));
-  const ids = new Set([...third.groups[0].visible, ...third.groups[0].more].map((row) => row.id));
-  const afterLess = buildSidebar(goneOld, null, now + 30 * recentWindowMs, {
-    ...third.memory,
-    visible: new Set([...third.memory.visible].filter((id) => !ids.has(id))),
-    projects: new Set([...third.memory.projects].filter((cwd) => cwd !== '/work/alpha')),
-  });
-  assert.deepEqual(
-    afterLess.groups[0].visible.map((row) => row.id),
     ['s-new', 's-0', 's-1', 's-2', 's-3'],
   );
-  assert.equal(afterLess.groups[0].old, true);
-});
-
-test('old projects use the limit of five and become recent when active again', () => {
-  const rows = [];
-  for (let i = 0; i < 7; i++) {
-    rows.push(
-      session(`old-${i}`, {
-        cwd: '/work/old',
-        activity: now - (30 + i) * recentWindowMs,
-      }),
-    );
-  }
-  const first = buildSidebar(rows, null, now);
-  assert.equal(first.groups.length, 1);
-  const other = first.groups[0];
-  assert.equal(other.old, true);
   assert.deepEqual(
-    other.visible.map((row) => row.id),
-    ['old-0', 'old-1', 'old-2', 'old-3', 'old-4'],
+    second.groups[0].more.map((row) => row.id),
+    ['s-4', 's-5'],
   );
-  assert.deepEqual(
-    other.more.map((row) => row.id),
-    ['old-5', 'old-6'],
-  );
-  const activated: SidebarSession[] = rows.map((row) =>
-    row.id === 'old-6' ? { ...row, state: 'waiting' } : row,
-  );
-  const second = buildSidebar(activated, null, now, first.memory);
-  assert.equal(second.groups[0].old, false);
-  assert.deepEqual(
-    second.groups[0].visible.map((row) => row.id),
-    ['old-0', 'old-1', 'old-2', 'old-3', 'old-4', 'old-6'],
-  );
-  const idleAgain: SidebarSession[] = activated.map((row) =>
-    row.id === 'old-6' ? { ...row, state: 'idle' } : row,
-  );
-  const third = buildSidebar(idleAgain, null, now + 1000, second.memory);
-  assert.ok(third.groups.some((group) => group.visible.some((row) => row.id === 'old-6')));
-  assert.equal(third.groups[0].old, false);
 });
 
 test('Show less is the last item of an expanded group', () => {
   const rows = [];
   for (let i = 0; i < 7; i++) rows.push(session(`s-${i}`, { activity: now - (i + 1) * 1000 }));
-  const group = buildSidebar(rows, null, now).groups[0];
+  const group = buildSidebar(rows, null).groups[0];
   assert.ok(group);
   const collapsed = groupEntries(group, false);
   assert.deepEqual(
@@ -430,7 +353,7 @@ test('empty idle sessions without workers are hidden before grouping', () => {
     session('only-empty-project', { cwd: '/work/empty', prompt: '' }),
     session('only-empty-other', { cwd: '/work/other-empty', prompt: '' }),
   ];
-  const sidebar = buildSidebar(rows, 'empty-selected', now);
+  const sidebar = buildSidebar(rows, 'empty-selected');
   const alpha = sidebar.groups.find((group) => group.cwd === '/work/alpha');
   assert.ok(alpha);
   const visible = [...alpha.visible, ...alpha.more].map((row) => row.id);
@@ -465,7 +388,7 @@ test('hidden empty sessions do not count towards newest five or Show more', () =
     session('empty-newer', { prompt: '', activity: now - 10 }),
     session('empty-newer-2', { prompt: '', activity: now - 20 }),
   ];
-  const sidebar = buildSidebar(rows, null, now);
+  const sidebar = buildSidebar(rows, null);
   const group = sidebar.groups.find((entry) => entry.cwd === '/work/alpha');
   assert.ok(group);
   assert.deepEqual(group.visible.map((row) => row.id).sort(), [
@@ -480,6 +403,86 @@ test('hidden empty sessions do not count towards newest five or Show more', () =
     ['six'],
   );
   assert.equal(group.more.length, 1);
+});
+
+test('settling the last active chat hides it behind Show more and clears project active state', () => {
+  const rows = [
+    ...Array.from({ length: 6 }, (_, i) =>
+      session(`recent-${i}`, { activity: now - (10 + i) * 1000 }),
+    ),
+    session('active-old', { active: true, state: 'idle', activity: now - 30_000 }),
+  ];
+  const first = buildSidebar(rows, null);
+  const group = first.groups.find((entry) => entry.cwd === '/work/alpha');
+  assert.ok(group);
+  assert.equal(group.active, true);
+  assert.deepEqual(
+    group.visible.map((row) => row.id),
+    ['active-old'],
+  );
+  const settled: SidebarSession[] = rows.map((row) =>
+    row.id === 'active-old' ? { ...row, active: false } : row,
+  );
+  const second = buildSidebar(settled, null, first.memory);
+  const after = second.groups.find((entry) => entry.cwd === '/work/alpha');
+  assert.ok(after);
+  assert.equal(after.active, false);
+  assert.deepEqual(
+    after.visible.map((row) => row.id),
+    ['recent-0', 'recent-1', 'recent-2', 'recent-3', 'recent-4'],
+  );
+  assert.deepEqual(
+    after.more.map((row) => row.id),
+    ['recent-5', 'active-old'],
+  );
+});
+
+test('a selected settled chat stays visible', () => {
+  const rows = [
+    ...Array.from({ length: 6 }, (_, i) =>
+      session(`recent-${i}`, { activity: now - (10 + i) * 1000 }),
+    ),
+    session('selected-old', { active: false, activity: now - 30_000 }),
+  ];
+  const sidebar = buildSidebar(rows, 'selected-old');
+  const group = sidebar.groups[0];
+  assert.deepEqual(
+    group.visible.map((row) => row.id),
+    ['recent-0', 'recent-1', 'recent-2', 'recent-3', 'recent-4', 'selected-old'],
+  );
+  assert.deepEqual(
+    group.more.map((row) => row.id),
+    ['recent-5'],
+  );
+});
+
+test('a reply to a settled chat makes it active without reordering', () => {
+  const rows = [
+    session('old-active', { cwd: '/work/old', active: false, activity: now - 30_000 }),
+    session('old-a', { cwd: '/work/old', activity: now - 31_000 }),
+    session('old-b', { cwd: '/work/old', activity: now - 32_000 }),
+  ];
+  const first = buildSidebar(rows, null);
+  assert.equal(first.groups[0].active, false);
+  assert.deepEqual(
+    first.groups[0].visible.map((row) => row.id),
+    ['old-active', 'old-a', 'old-b'],
+  );
+  const replied: SidebarSession[] = rows.map((row) =>
+    row.id === 'old-active'
+      ? { ...row, active: true, state: 'running', activity: now + 5000 }
+      : row,
+  );
+  const second = buildSidebar(replied, null, first.memory);
+  assert.equal(second.groups[0].active, true);
+  assert.deepEqual(
+    second.groups[0].visible.map((row) => row.id),
+    ['old-active'],
+  );
+  assert.deepEqual(
+    second.groups[0].more.map((row) => row.id),
+    ['old-a', 'old-b'],
+  );
 });
 
 test('stateView maps session states for markers', () => {
@@ -518,7 +521,7 @@ test('session titles win over prompts and titled sessions stay visible before a 
     session('titled', { title: 'Named session', prompt: '' }),
     session('untitled', { prompt: '' }),
   ];
-  const sidebar = buildSidebar(rows, null, now);
+  const sidebar = buildSidebar(rows, null);
   const visible = sidebar.groups.flatMap((group) => group.visible).map((row) => row.id);
   assert.ok(visible.includes('titled'));
   assert.ok(!visible.includes('untitled'));

@@ -160,7 +160,7 @@ button:disabled {
     width: var(--icon-size, 16px);
     height: var(--icon-size, 16px);
 }
-:is(.row, .tree-row) {
+:is(.row, .tree-row, .tree-main) {
     display: grid;
     align-items: center;
     width: 100%;
@@ -335,7 +335,15 @@ button:disabled {
         minmax(0, 1fr) var(--sidebar-trail) var(--space-2);
     padding: 0;
 }
-.tree-row:is(button, a, :has(button, a)):not(.brand):hover {
+.tree-row.link-row {
+    grid-template-columns:
+        var(--tree-indent) var(--space-2) var(--space-2) calc(var(--space-4) + var(--space-2))
+        minmax(0, 1fr) auto auto var(--space-2);
+}
+.tree-row.link-row > * {
+    grid-row: 1;
+}
+.tree-row:is(button, a, :has(button, a)):not(.brand):not(.selected):hover {
     background: var(--surface-2);
 }
 .tree-row.selected,
@@ -357,6 +365,7 @@ button:disabled {
     place-items: center;
 }
 .tree-toggle {
+    z-index: 1;
     grid-column: 2;
     display: grid;
     place-items: center;
@@ -377,11 +386,8 @@ button:disabled {
 .tree-row > .tree-label {
     grid-column: 4 / 6;
 }
-:is(.tree-row.session, .tree-row.worker, .tree-row.more) > .tree-label {
+.tree-row.more > .tree-label {
     grid-column: 5;
-}
-.tree-creature {
-    grid-column: 4;
 }
 :is(.brand, #new-btn, .search-row) {
     grid-template-columns: var(--tree-indent) var(--space-4) var(--space-2) minmax(0, 1fr);
@@ -417,21 +423,20 @@ button:disabled {
     outline: none;
 }
 .tree-main {
-    grid-column: 4 / -1;
+    grid-column: 1 / -1;
     text-decoration: none;
-    grid-template-columns:
-        var(--space-4) var(--space-2) minmax(0, 1fr) var(--sidebar-trail)
-        var(--space-2);
-    padding: 0;
+    cursor: pointer;
+    grid-template-columns: subgrid;
 }
 .tree-main > .tree-creature {
-    grid-column: 1;
+    grid-column: 4;
 }
 .tree-main > .tree-label {
-    grid-column: 3;
+    grid-column: 5;
 }
 .tree-main > .tree-right {
-    grid-column: 4;
+    grid-column: 6;
+    width: var(--sidebar-trail);
 }
 .tree-row > .tree-right {
     grid-column: 6;
@@ -445,6 +450,21 @@ button:disabled {
     justify-self: end;
     min-width: 0;
     white-space: nowrap;
+}
+.tree-row.has-tick .tree-main > .tree-right {
+    width: auto;
+    padding-right: var(--gap);
+}
+.settle-btn {
+    z-index: 1;
+    display: grid;
+    grid-column: 7;
+    justify-self: end;
+    place-items: center end;
+    width: var(--row-sidebar);
+    height: var(--row-sidebar);
+    padding: 0;
+    color: var(--ink-muted);
 }
 .brand {
     height: var(--header);
@@ -480,7 +500,7 @@ button:disabled {
     color: var(--ink-muted);
     font: 400 11px/16px var(--font-body);
 }
-.result-row {
+.tree-main.result-row {
     padding: var(--space-1) 0;
 }
 .result-row .tree-label {
@@ -498,6 +518,13 @@ button:disabled {
 }
 .search-error {
     color: var(--error);
+}
+.sidebar-error {
+    margin: 0;
+    padding: var(--space-2) var(--space-3);
+    color: var(--error);
+    font: 400 12px/16px var(--font-body);
+    overflow-wrap: anywhere;
 }
 :is(.row-details, .sender-line) .chevron {
     --icon-size: 12px;

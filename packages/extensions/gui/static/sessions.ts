@@ -20,6 +20,7 @@ export interface SidebarSession {
   match?: SearchResult['match'];
   excerpt?: string;
   model?: string;
+  active?: boolean;
 }
 
 export interface SidebarRow extends SidebarSession {
@@ -30,7 +31,7 @@ export interface SidebarGroup {
   cwd: string;
   label: string;
   fullPath: string;
-  old: boolean;
+  active: boolean;
   count: number;
   displayState: SessionState | undefined;
   visible: SidebarRow[];
@@ -63,8 +64,6 @@ export interface WorkerInfo {
 export interface SidebarMemory {
   roots: Map<string, string[]>;
   workers: Map<string, string[]>;
-  visible: Set<string>;
-  projects: Set<string>;
 }
 
 export type SidebarMemoryInput = Partial<SidebarMemory>;
@@ -77,7 +76,6 @@ export interface SidebarResult {
 }
 
 interface SessionInfo {
-  activity: number;
   state: SessionState;
 }
 
@@ -106,7 +104,6 @@ export function reasonView(reason?: string): StateView | undefined {
   return { marker: 'stop', label: reason, tone: 'waiting' };
 }
 
-export const recentWindowMs = 7 * 24 * 60 * 60 * 1000;
 const projectSessionLimit = 5;
 const activeStates = new Set<SessionState>(['running', 'waiting', 'pending']);
 const meaningfulStates = new Set<SessionState>([...activeStates, 'error', 'killed']);
@@ -191,6 +188,10 @@ function orderIds<T>(
   return ordered;
 }
 
+export function isStopped(state: SessionState) {
+  return !activeStates.has(state);
+}
+
 export function shortPath(path: string, home: string): string {
   const root = home.replace(/\/+$/, '');
   if (root && (path === root || path.startsWith(`${root}/`))) return `~${path.slice(root.length)}`;
@@ -253,7 +254,6 @@ export function groupEntries(group: SidebarGroup, expanded: boolean): GroupEntry
 export function buildSidebar(
   sessions: ReadonlyMap<string, SidebarSession> | readonly SidebarSession[],
   selectedId: string | null,
-  now = Date.now(),
   previous: SidebarMemoryInput = {},
 ): SidebarResult {
   const all: SidebarSession[] = Array.isArray(sessions)
@@ -288,19 +288,17 @@ export function buildSidebar(
   function compute(session: SidebarSession, visiting = new Set<string>()): SessionInfo {
     const cached = effective.get(session.id);
     if (cached) return cached;
-    if (visiting.has(session.id)) return { activity: session.activity, state: session.state };
+    if (visiting.has(session.id)) return { state: session.state };
     visiting.add(session.id);
-    let activity = session.activity;
     const states: SessionState[] = [session.state];
     for (const child of children.get(session.id) ?? []) {
       const result = compute(child, visiting);
-      activity = Math.max(activity, result.activity);
       states.push(result.state);
     }
     visiting.delete(session.id);
     const fallbackState = stateOrder.find((candidate) => states.includes(candidate)) ?? 'idle';
     const state = meaningfulStates.has(session.state) ? session.state : fallbackState;
-    const value = { activity, state };
+    const value = { state };
     effective.set(session.id, value);
     return value;
   }
@@ -398,49 +396,46 @@ export function buildSidebar(
     workersByRoot.set(root.id, { summary: parts.join(', '), tree: workerTree });
   }
 
-  const cutoff = now - recentWindowMs;
-  const previousVisible = previous.visible ?? new Set<string>();
-  const previousProjects = previous.projects ?? new Set<string>();
-  const nextVisible = new Set<string>();
-  const nextProjects = new Set<string>();
-  const forcedRoots = new Set<string>();
-  for (const root of allRoots) {
-    if (activeStates.has(effective.get(root.id)!.state) || root.id === selectedRoot?.id)
-      forcedRoots.add(root.id);
-  }
   const labels = uniqueLabels([...rootsByCwd.keys()]);
   const groups: SidebarGroup[] = [];
-  for (const [cwd, cwdRoots] of rootsByCwd) {
+  for (const cwd of rootsByCwd.keys()) {
     const ordered = nextRoots.get(cwd) ?? [];
     const rows: SidebarRow[] = ordered.map((id) => {
       const root = byId.get(id)!;
       const info = effective.get(root.id)!;
       return { ...root, displayState: meaningfulStates.has(info.state) ? info.state : undefined };
     });
+    const activeIds = new Set(
+      rows
+        .filter(
+          (row) =>
+            row.active === true ||
+            (row.displayState !== undefined && activeStates.has(row.displayState)),
+        )
+        .map((row) => row.id),
+    );
+    const active = activeIds.size > 0;
     const visibleIds = new Set(
-      ordered.filter(
-        (id, index) =>
-          index < projectSessionLimit || previousVisible.has(id) || forcedRoots.has(id),
+      ordered.filter((id, index) =>
+        active
+          ? activeIds.has(id) || id === selectedRoot?.id
+          : index < projectSessionLimit || id === selectedRoot?.id,
       ),
     );
-    const hasRecent = cwdRoots.some((root) => effective.get(root.id)!.activity >= cutoff);
-    const hasForced = cwdRoots.some((root) => forcedRoots.has(root.id));
-    const old = !hasRecent && !hasForced && !previousProjects.has(cwd);
-    if (!old) nextProjects.add(cwd);
-    for (const id of visibleIds) nextVisible.add(id);
-    const groupStates = cwdRoots.map((root) => effective.get(root.id)!.state);
     groups.push({
       cwd,
       label: labels.get(cwd) ?? cwd,
       fullPath: cwd,
-      old,
+      active,
       count: rows.length,
-      displayState: stateOrder.find((state) => groupStates.includes(state)),
+      displayState: stateOrder.find((state) =>
+        rows.some((row) => activeIds.has(row.id) && row.displayState === state),
+      ),
       visible: rows.filter((row) => visibleIds.has(row.id)),
       more: rows.filter((row) => !visibleIds.has(row.id)),
     });
   }
-  groups.sort((left, right) => Number(left.old) - Number(right.old) || compareLabel(left, right));
+  groups.sort(compareLabel);
   return {
     groups,
     workersByRoot,
@@ -448,8 +443,6 @@ export function buildSidebar(
     memory: {
       roots: nextRoots,
       workers: nextWorkers,
-      visible: nextVisible,
-      projects: nextProjects,
     },
   };
 }

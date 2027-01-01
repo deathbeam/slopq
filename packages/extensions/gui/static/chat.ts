@@ -1241,7 +1241,7 @@ function Composer() {
             id="input"
             ref=${inputRef}
             rows="1"
-            placeholder="Your move…"
+            placeholder="What next?"
             value=${text}
             disabled=${blocked}
             role="combobox"

@@ -23,6 +23,7 @@ export interface SessionRow {
   prompt: string;
   title?: string;
   model: string;
+  active: boolean;
 }
 
 function sessionRow(summary: SessionSummary): SessionRow {
@@ -36,6 +37,7 @@ function sessionRow(summary: SessionSummary): SessionRow {
     prompt: shortPrompt(summary.prompt),
     ...(summary.title === undefined ? {} : { title: shortPrompt(summary.title) }),
     model: summary.model,
+    active: summary.active,
   };
 }
 
@@ -65,7 +67,13 @@ export async function createSessionFeed(options: {
     const session = await slopq.get(id);
     const existing = sessionRows.get(id) ?? extras.get(id);
     if (existing) return existing;
-    const row = sessionRow({ ...session, activity: Date.now(), state: 'idle', prompt: '' });
+    const row = sessionRow({
+      ...session,
+      activity: Date.now(),
+      state: 'idle',
+      prompt: '',
+      active: false,
+    });
     extras.set(id, row);
     sessionRows.set(id, row);
     sendRows([row]);

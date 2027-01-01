@@ -100,6 +100,7 @@ export interface SessionSummary {
   state: SessionState;
   prompt: string;
   title?: string;
+  active: boolean;
 }
 
 export interface SessionDetails extends Session {

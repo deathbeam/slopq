@@ -181,6 +181,28 @@ test('ls --active watch reports a settled session as removed and back on new act
   assert.equal(readded.value.id, first);
 });
 
+test('ls watch re-sends a stopped row when only active changes on settle', async (t) => {
+  const h = localHome(t);
+  const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
+  h.markUsed(id);
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const iterator = slopq.ls({ watch: true, signal: controller.signal });
+  const initial = await iterator.next();
+  assert.ok(initial.value && !('removed' in initial.value));
+  assert.equal(initial.value.id, id);
+  assert.equal(initial.value.active, true);
+  await slopq.settle(id);
+  const changed = await Promise.race([
+    iterator.next(),
+    sleep(3000).then(() => assert.fail('settle did not send the changed active row')),
+  ]);
+  assert.ok(changed.value && !('removed' in changed.value));
+  assert.equal(changed.value.id, id);
+  assert.equal(changed.value.state, 'idle');
+  assert.equal(changed.value.active, false);
+});
+
 test('ls --watch --active --json reports settled sessions as removed', async (t) => {
   const h = localHome(t);
   const first = h.ok(['new', '--model', 'faux/faux-1']).trim();

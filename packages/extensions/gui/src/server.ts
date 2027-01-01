@@ -631,6 +631,15 @@ export async function runGui(options: GuiOptions): Promise<void> {
       }
       return {};
     }),
+    '/api/settle': post(async (_url, _res, body) => {
+      const id = stringField(body.id, 'id');
+      try {
+        await slopq.settle(id);
+        return {};
+      } catch (error) {
+        operationError(error);
+      }
+    }),
     '/api/new': post(async (_url, _res, body) => {
       const cwdValue = stringField(body.cwd, 'cwd');
       const agent = stringField(body.agent, 'agent');

@@ -25,6 +25,7 @@ type RowUpdate = {
   title?: string;
   agent?: string;
   model?: string;
+  active: boolean;
 };
 
 function rowsFrom(message: unknown): RowUpdate[] {
@@ -96,6 +97,7 @@ test('session list is trimmed, shared and silent when unchanged', async (t) => {
     assert.ok((row.prompt as string).length <= 640);
     assert.ok((row.prompt as string).startsWith('A very long prompt'));
     assert.deepEqual(Object.keys(row).sort(), [
+      'active',
       'activity',
       'agent',
       'cwd',
@@ -104,6 +106,7 @@ test('session list is trimmed, shared and silent when unchanged', async (t) => {
       'prompt',
       'state',
     ]);
+    assert.equal(row.active, true);
     assert.equal(row.model, 'faux/faux-1');
     assert.ok(first.upsert.some((entry) => entry.id === other));
     assert.deepEqual(first.remove, []);
@@ -417,6 +420,7 @@ function summary(id: string, overrides: Partial<SessionSummary> = {}): SessionSu
     activity: 1,
     state: 'idle',
     prompt: '',
+    active: false,
     ...overrides,
   };
 }

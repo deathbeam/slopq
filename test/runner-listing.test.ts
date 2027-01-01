@@ -309,6 +309,31 @@ test('ls --active lists working sessions and unsettled chats', async (t) => {
   assert.match(ok(['ls', '--active']), new RegExp(revived.id));
 });
 
+test('ls rows carry active for working, unsettled and settled sessions', async (t) => {
+  const { ok, path } = localHome(t);
+  const working = await createUsedSession({ model: 'faux/faux-1' });
+  writeFileSync(
+    path(working.id, 'status.json'),
+    JSON.stringify({ state: 'running', runId: 'live', pid: process.pid }),
+  );
+  holdRunnerLock(t, path(working.id, 'lock'));
+  const unsettled = await createUsedSession({ model: 'faux/faux-1' });
+  const settled = await createUsedSession({ model: 'faux/faux-1' });
+  await slopq.settle(settled.id);
+  const rows = await Array.fromAsync(slopq.ls());
+  const active = new Map(rows.map((row) => [row.id, row.active]));
+  assert.equal(active.get(working.id), true);
+  assert.equal(active.get(unsettled.id), true);
+  assert.equal(active.get(settled.id), false);
+  const jsonRows = ok(['ls', '--json'])
+    .trimEnd()
+    .split('\n')
+    .map((line) => JSON.parse(line) as { id: string; active?: unknown });
+  assert.equal(jsonRows.find((row) => row.id === working.id)?.active, true);
+  assert.equal(jsonRows.find((row) => row.id === unsettled.id)?.active, true);
+  assert.equal(jsonRows.find((row) => row.id === settled.id)?.active, false);
+});
+
 test('settle hides stopped sessions until new activity, accepts many, and refuses active or worker sessions', async (t) => {
   const { env, fail, json, ok, path } = localHome(t);
   const first = await createUsedSession({ model: 'faux/faux-1' });

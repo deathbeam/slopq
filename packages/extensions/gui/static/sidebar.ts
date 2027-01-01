@@ -7,6 +7,7 @@ import {
   buildSidebar,
   formatRelativeTime,
   groupEntries,
+  isStopped,
   searchItemId,
   sessionName,
   stateView,
@@ -48,6 +49,8 @@ interface TreeRowNode {
   children: TreeRowNode[];
   childrenLabel?: string;
   right?: ComponentChild;
+  action?: ComponentChild;
+  note?: ComponentChild;
   href?: string;
   onToggle?: () => void;
 }
@@ -73,7 +76,7 @@ function TreeRow({ node }: { node: TreeRowNode }) {
   const hasChildren = children.length > 0;
   const expanded = Boolean(node.expanded);
   const suffix = `${node.rowClass ? ` ${node.rowClass}` : ''}${selected ? ' selected' : ''}`;
-  const rowClass = `tree-row${suffix}`;
+  const rowClass = `tree-row${suffix}${node.href ? ' link-row' : ''}${node.action ? ' has-tick' : ''}`;
   function linkClick() {
     closeMobile();
     if (node.href && location.hash === node.href) applyHashChange();
@@ -90,24 +93,25 @@ function TreeRow({ node }: { node: TreeRowNode }) {
     onClick: linkClick,
   };
   let row;
-  if (hasChildren && node.href) {
+  if (node.href) {
     row = html`<div class=${rowClass} style=${style}>
-      <button
-        type="button"
-        class="tree-toggle"
-        aria-expanded=${expanded ? 'true' : 'false'}
-        aria-label=${node.childrenLabel || 'Toggle children'}
-        title=${node.childrenLabel || undefined}
-        onClick=${node.onToggle}
-      >
-        ${marker}
-      </button>
-      <a href=${node.href} class=${`tree-main row${suffix}`} ...${linkAttrs}>${content}</a>
+      ${
+        hasChildren
+          ? html`<button
+              type="button"
+              class="tree-toggle"
+              aria-expanded=${expanded ? 'true' : 'false'}
+              aria-label=${node.childrenLabel || 'Toggle children'}
+              title=${node.childrenLabel || undefined}
+              onClick=${node.onToggle}
+            >
+              ${marker}
+            </button>`
+          : markerSlot
+      }
+      <a href=${node.href} class=${`tree-main${suffix}`} ...${linkAttrs}>${content}</a>
+      ${node.action ?? null}
     </div>`;
-  } else if (node.href) {
-    row = html`<a href=${node.href} class=${`${rowClass} row`} style=${style} ...${linkAttrs}>
-      ${markerSlot}${content}
-    </a>`;
   } else {
     row = html`<button
       type="button"
@@ -121,7 +125,7 @@ function TreeRow({ node }: { node: TreeRowNode }) {
     </button>`;
   }
   return html`<li>
-    ${row}
+    ${row} ${node.note ?? null}
     ${
       hasChildren && expanded
         ? html`<ul class="tree-children">
@@ -142,6 +146,7 @@ export function Sidebar() {
   const [now, setNow] = useState(Date.now());
   const [projectExpanded, setProjectExpanded] = useState<Map<string, boolean>>(new Map());
   const [showAll, setShowAll] = useState<Set<string>>(new Set());
+  const [settleError, setSettleError] = useState<{ id: string; text: string } | null>(null);
   const [openSessions, setOpenSessions] = useState<Set<string>>(new Set());
   const [query, setQuery] = useState('');
   const [search, setSearch] = useState<SearchState>(emptySearch);
@@ -169,9 +174,8 @@ export function Sidebar() {
     }
     wasMobileOpen.current = true;
     (
-      sidebar?.querySelector<HTMLElement>(
-        '.tree-row.selected:is(button, a), .tree-row.selected .tree-main',
-      ) ?? sidebar?.querySelector<HTMLElement>('button')
+      sidebar?.querySelector<HTMLElement>('.tree-row.selected .tree-main') ??
+      sidebar?.querySelector<HTMLElement>('button')
     )?.focus();
     function onKey(event: KeyboardEvent) {
       if (event.key !== 'Tab' || !sidebar) return;
@@ -256,8 +260,23 @@ export function Sidebar() {
       nav.querySelector<HTMLElement>('.tree-row.selected')?.scrollIntoView({ block: 'nearest' });
   }, [searching]);
   const orderRef = useRef<SidebarMemory | undefined>(undefined);
-  const sidebar = buildSidebar(sessions.rows, selectedId, now, orderRef.current);
+  const sidebar = buildSidebar(sessions.rows, selectedId, orderRef.current);
   orderRef.current = sidebar.memory;
+  useEffect(() => {
+    if (!settleError) return;
+    const row = sessions.rows.get(settleError.id);
+    if (!row || row.active !== true || !isStopped(row.state)) setSettleError(null);
+  }, [sessions.rows, settleError]);
+  useEffect(() => {
+    const selectedCwd = sidebar.selectedGroupCwd;
+    if (!selectedCwd) return;
+    setProjectExpanded((prev) => {
+      if (prev.get(selectedCwd) !== false) return prev;
+      const next = new Map(prev);
+      next.delete(selectedCwd);
+      return next;
+    });
+  }, [selectedId]);
   useEffect(() => {
     if (selectedId === null) return;
     const parents = ancestorIds(sessions.rows, selectedId);
@@ -266,13 +285,6 @@ export function Sidebar() {
       parents.every((id) => prev.has(id)) ? prev : new Set([...prev, ...parents]),
     );
   }, [selectedId, sessions.rows]);
-  useEffect(() => {
-    const selectedCwd = sidebar.selectedGroupCwd;
-    if (!selectedCwd) return;
-    setProjectExpanded((prev) =>
-      prev.get(selectedCwd) === true ? prev : new Map(prev).set(selectedCwd, true),
-    );
-  }, [selectedId]);
   function toggleIn(
     setter: (update: (current: Set<string>) => Set<string>) => void,
     value: string,
@@ -283,21 +295,6 @@ export function Sidebar() {
       else next.add(value);
       return next;
     });
-  }
-  function showLess(group: SidebarGroup) {
-    setShowAll((prev) => {
-      const next = new Set(prev);
-      next.delete(group.cwd);
-      return next;
-    });
-    const memory = orderRef.current;
-    if (!memory) return;
-    const ids = new Set([...group.visible, ...group.more].map((row) => row.id));
-    orderRef.current = {
-      ...memory,
-      visible: new Set([...memory.visible].filter((id) => !ids.has(id))),
-      projects: new Set([...memory.projects].filter((cwd) => cwd !== group.cwd)),
-    };
   }
   function treeNode(
     row: TreeRowData,
@@ -319,6 +316,7 @@ export function Sidebar() {
     const project = flat ? (row.cwd || '').split(/[\\/]/).filter(Boolean).pop() : '';
     const displayState =
       row.displayState ?? (flat && stateView(row.state)?.marker ? row.state : undefined);
+    const settleable = !worker && !flat && row.active === true && isStopped(row.state);
     return {
       key: row.id,
       id: row.id,
@@ -341,14 +339,59 @@ export function Sidebar() {
           : undefined,
       right: displayState
         ? html`<${Marker} state=${displayState} />`
-        : html`<span class="session-time">${formatRelativeTime(row.activity, now)}</span>`,
+        : settleable
+          ? undefined
+          : html`<span class="session-time">${formatRelativeTime(row.activity, now)}</span>`,
+      action: settleable ? settleButton(row.id, task) : undefined,
       onToggle: () => toggleIn(setOpenSessions, row.id),
       href,
     };
   }
+  async function settleRow(id: string) {
+    setSettleError((prev) => (prev?.id === id ? null : prev));
+    try {
+      await api('POST', '/api/settle', { id });
+    } catch (error) {
+      if (!store.get().disconnected) setSettleError({ id, text: messageOf(error) });
+    }
+  }
+  function settleButton(id: string, task: string) {
+    return html`<button
+      type="button"
+      class="settle-btn"
+      aria-label=${`Settle ${task}`}
+      title="Settle"
+      onMouseDown=${(event: MouseEvent) => {
+        if (event.detail !== 0) event.preventDefault();
+      }}
+      onClick=${(event: MouseEvent) => {
+        if (event.detail === 0) {
+          const button = event.currentTarget as HTMLButtonElement;
+          const buttons = [...document.querySelectorAll<HTMLButtonElement>('.settle-btn')];
+          const index = buttons.indexOf(button);
+          const next =
+            buttons[index + 1] ??
+            buttons[index - 1] ??
+            document.querySelector<HTMLElement>('.tree-row.selected .tree-main') ??
+            document.getElementById('new-btn');
+          next?.focus();
+        }
+        void settleRow(id);
+      }}
+    >
+      <${Icon} name="done" />
+    </button>`;
+  }
   function projectNode(group: SidebarGroup): TreeRowNode {
-    const expandedProject = projectExpanded.get(group.cwd) ?? !group.old;
+    const expandedProject =
+      projectExpanded.get(group.cwd) ?? (group.active || group.cwd === sidebar.selectedGroupCwd);
     const expanded = showAll.has(group.cwd);
+    const errorRow = settleError ? sessions.rows.get(settleError.id) : undefined;
+    const errorVisible =
+      settleError &&
+      errorRow?.cwd === group.cwd &&
+      errorRow.active === true &&
+      isStopped(errorRow.state);
     const children = groupEntries(group, expanded).map((entry): TreeRowNode =>
       entry.kind === 'session'
         ? treeNode(entry.row, 1)
@@ -359,7 +402,7 @@ export function Sidebar() {
             label: entry.text,
             expanded: entry.expanded,
             children: [],
-            onToggle: () => (expanded ? showLess(group) : toggleIn(setShowAll, group.cwd)),
+            onToggle: () => toggleIn(setShowAll, group.cwd),
           },
     );
     return {
@@ -373,6 +416,9 @@ export function Sidebar() {
       children,
       childrenLabel: `${group.label} sessions`,
       onToggle: () => setProjectExpanded((prev) => new Map(prev).set(group.cwd, !expandedProject)),
+      note: errorVisible
+        ? html`<p class="sidebar-error" role="alert">${settleError.text}</p>`
+        : undefined,
       right: expandedProject
         ? undefined
         : html`<span class="project-trail">

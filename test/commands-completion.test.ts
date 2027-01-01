@@ -304,6 +304,7 @@ test('shared completion uses session, agent, directory and provider sources', as
       activity: 1,
       state: 'idle',
       prompt: 'parent prompt',
+      active: false,
     },
     {
       id: 'child-session',
@@ -315,6 +316,7 @@ test('shared completion uses session, agent, directory and provider sources', as
       state: 'idle',
       prompt: 'child prompt',
       title: 'child title',
+      active: false,
     },
     {
       id: 'other',
@@ -325,6 +327,7 @@ test('shared completion uses session, agent, directory and provider sources', as
       state: 'idle',
       prompt: 'other prompt',
       title: 'other title',
+      active: false,
     },
   ];
   const { context, registry } = fixture(cwd, {
@@ -542,6 +545,7 @@ test('createCommands expires completion cache and run drops it when a command se
     activity: 1,
     state: 'idle' as const,
     prompt: 'root',
+    active: false,
   };
   const worker = {
     ...root,
@@ -639,6 +643,7 @@ test('failed stale loads do not clear newer completion cache entries', async (t)
       activity: 1,
       state: 'idle',
       prompt: id,
+      active: false,
       ...(parentId === undefined ? {} : { parentId }),
     };
   }
