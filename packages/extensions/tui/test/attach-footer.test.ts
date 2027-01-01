@@ -25,7 +25,7 @@ import {
   writeAgent,
 } from '../../../../test/support/home.ts';
 import { lines, usage } from '../../../../test/support/transcript-fixture.ts';
-import { createSession, type SessionState } from '../../../cli/src/session.ts';
+import { createSession, type SessionState, writeJsonAtomic } from '../../../cli/src/session.ts';
 import { renderFooter } from '../src/attach.ts';
 import { Transcript } from '../src/transcript.ts';
 
@@ -350,17 +350,18 @@ test('PTY footer follows direct and nested workers and returns to idle', async (
 
   for (const active of [worker, grandchild]) {
     let before = screen.text().length;
-    writeFileSync(
-      path(active.id, 'status.json'),
-      JSON.stringify({ state: 'running', runId: 'held', pid: process.pid }),
-    );
+    writeJsonAtomic(path(active.id), 'status.json', {
+      state: 'running',
+      runId: 'held',
+      pid: process.pid,
+    });
     const release = holdRunnerLock(t, path(active.id, 'lock'));
     await waitFooter(screen, 'waiting', before);
     assert.match(screen.rawFrame(), /\x1b\[38;5;3mwaiting/);
 
     before = screen.text().length;
     release();
-    writeFileSync(path(active.id, 'status.json'), JSON.stringify({ state: 'idle' }));
+    writeJsonAtomic(path(active.id), 'status.json', { state: 'idle' });
     await waitFooter(screen, 'idle', before);
   }
   screen.type('\x03');
@@ -376,15 +377,16 @@ test('PTY footer carries a live grandchild through an orphaned pending worker', 
   const screen = await attached(t, env, parent.id);
   writeFileSync(path(worker.id, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
   let before = screen.text().length;
-  writeFileSync(
-    path(grandchild.id, 'status.json'),
-    JSON.stringify({ state: 'running', runId: 'held', pid: process.pid }),
-  );
+  writeJsonAtomic(path(grandchild.id), 'status.json', {
+    state: 'running',
+    runId: 'held',
+    pid: process.pid,
+  });
   const release = holdRunnerLock(t, path(grandchild.id, 'lock'));
   await waitFooter(screen, 'waiting', before);
 
   before = screen.text().length;
-  writeFileSync(path(grandchild.id, 'status.json'), JSON.stringify({ state: 'idle' }));
+  writeJsonAtomic(path(grandchild.id), 'status.json', { state: 'idle' });
   release();
   await waitFooter(screen, 'idle', before);
   screen.type('\x03');
@@ -587,10 +589,11 @@ test('PTY footer shows killed when a running owner dies', async (t) => {
   const session = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
   const screen = await attached(t, env, session.id);
   let before = screen.text().length;
-  writeFileSync(
-    path(session.id, 'status.json'),
-    JSON.stringify({ state: 'running', runId: 'killed', pid: process.pid }),
-  );
+  writeJsonAtomic(path(session.id), 'status.json', {
+    state: 'running',
+    runId: 'killed',
+    pid: process.pid,
+  });
   const release = holdRunnerLock(t, path(session.id, 'lock'));
   await waitFooter(screen, 'running', before);
 
@@ -639,10 +642,11 @@ test('PTY footer finishes a slow check during continuous transcript appends', as
   const releases = [];
   for (let i = 0; i < 25; i++) {
     const worker = await createSession({ cwd: env.HOME }, parent);
-    writeFileSync(
-      path(worker.id, 'status.json'),
-      JSON.stringify({ state: 'running', runId: 'held', pid: process.pid }),
-    );
+    writeJsonAtomic(path(worker.id), 'status.json', {
+      state: 'running',
+      runId: 'held',
+      pid: process.pid,
+    });
     releases.push(holdRunnerLock(t, path(worker.id, 'lock')));
   }
   const before = screen.text().length;

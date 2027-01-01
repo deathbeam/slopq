@@ -23,6 +23,7 @@ import {
   result,
   start,
 } from '../../../../test/support/transcript-fixture.ts';
+import { writeJsonAtomic } from '../../../cli/src/session.ts';
 
 test('PTY EOF detaches without cancelling an active tool or its runner', async (t) => {
   const { env, ok, json, idle } = home(t);
@@ -637,7 +638,7 @@ for (const [scheme, background, foreground, high, low, reportInk] of [
     assert.doesNotMatch(reasoning ?? '', /\x1b\[(?:2|48);/);
 
     release();
-    writeFileSync(path(id, 'status.json'), JSON.stringify({ state: 'idle' }));
+    writeJsonAtomic(path(id), 'status.json', { state: 'idle' });
     rmSync(path(id, 'live.json'));
     rmSync(path(id, 'inbox/queued'));
     appendFileSync(path(id, 'events.jsonl'), lines({ ...end('running'), toolName: 'running' }));
@@ -779,10 +780,7 @@ test('PTY shows all live thinking above the editor until the answer starts', asy
   screen.type('\x03');
   await screen.done();
 
-  writeFileSync(
-    path(id, 'status.json'),
-    JSON.stringify({ state: 'running', runId: 'stale', pid: 999999 }),
-  );
+  writeJsonAtomic(path(id), 'status.json', { state: 'running', runId: 'stale', pid: 999999 });
   writeFileSync(
     path(id, 'live.json'),
     JSON.stringify({ runId: 'stale', blocks: [{ id: 'm1:0', text: 'THOUGHT-STALE' }] }),

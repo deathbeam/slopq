@@ -34,7 +34,7 @@ import {
 } from '../../../../test/support/home.ts';
 import { emptyPlan, writePlan } from '../../../../test/support/plan-fixture.ts';
 import { assistantUsage, lines } from '../../../../test/support/transcript-fixture.ts';
-import { createSession, type Session } from '../../../cli/src/session.ts';
+import { createSession, type Session, writeJsonAtomic } from '../../../cli/src/session.ts';
 
 function lsThroughCommandContext(
   h: ReturnType<typeof localHome>,
@@ -525,10 +525,7 @@ test('PTY login discards command typeahead without leaking it into the editor', 
     return plain(screen.text());
   }
   await until(() => text().includes(' · '));
-  writeFileSync(
-    path(id, 'status.json'),
-    JSON.stringify({ state: 'running', runId: 'held', pid: process.pid }),
-  );
+  writeJsonAtomic(path(id), 'status.json', { state: 'running', runId: 'held', pid: process.pid });
   writeFileSync(
     path(id, 'live.json'),
     JSON.stringify({ runId: 'held', blocks: [{ id: 'm1:0', text: 'pinned-reasoning' }] }),
@@ -565,7 +562,7 @@ test('PTY login discards command typeahead without leaking it into the editor', 
   assert.ok(frame.indexOf('pinned-queued') < frame.indexOf('Logged in to fake'));
   assert.match(frame, /default · faux\/faux-1/);
   release();
-  writeFileSync(path(id, 'status.json'), JSON.stringify({ state: 'idle' }));
+  writeJsonAtomic(path(id), 'status.json', { state: 'idle' });
   rmSync(path(id, 'live.json'));
   rmSync(path(id, 'inbox/queued'));
 
@@ -1039,10 +1036,11 @@ test('PTY detaches while a footer directory gate is held', async (t) => {
   let done: Promise<void> | undefined;
   try {
     await until(() => existsSync(held.ready));
-    writeFileSync(
-      path(worker.id, 'status.json'),
-      JSON.stringify({ state: 'running', runId: 'held', pid: process.pid }),
-    );
+    writeJsonAtomic(path(worker.id), 'status.json', {
+      state: 'running',
+      runId: 'held',
+      pid: process.pid,
+    });
     await until(() => existsSync(polled));
     screen.type('\x03');
     done = screen.done();

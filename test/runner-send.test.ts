@@ -494,11 +494,17 @@ test('live partial tool calls reach logs --watch before execution and hand over 
     function liveTools() {
       return updates.flatMap((update) =>
         update.type === 'live'
-          ? update.blocks.filter((block) => !('text' in block) && block.name === 'gate')
+          ? update.blocks.filter(
+              (block) =>
+                !('text' in block) &&
+                block.name === 'gate' &&
+                typeof block.arguments.note === 'string' &&
+                block.arguments.note.length > 0,
+            )
           : [],
       );
     }
-    await until(() => liveTools().length === 1);
+    await until(() => liveTools().length > 0);
     const live = liveTools()[0]!;
     assert.ok('name' in live);
     assert.equal(live.name, 'gate');
