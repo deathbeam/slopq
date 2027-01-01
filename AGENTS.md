@@ -56,7 +56,7 @@ A change is done when `npm run check` and `npm test` both pass. Do not format or
 - The build copies `extensions/` plus whatever else the package's `files` lists, so a package that adds `src/`, `agents/` or `skills/` must list them in `files` or they are not published.
 - `npm run build` runs `tsc` on an extension package's own `tsconfig.build.json`, emitting to `dist/extensions/<name>`.
 - Prefer deleting code, Node built-ins and installed dependencies over new abstractions or packages.
-- Publish every package from `dist/<name>/` with `publish.sh` in `.github/workflows/release.yml`; root `package.json` stays `private: true`, and each package has its own version.
+- Release by running the Release workflow on `main` with a version; it bumps, tags and publishes every changed package, so do not bump versions by hand (hand bumps are kept for minor or major changes). Root `package.json` stays `private: true`, and each package has its own version.
 - Model inputs use `provider/model[:thinking]`; an omitted suffix means `off`. An agent's model comes from an explicit option, `models[<agent>]`, the agent file, the parent session, then `models.default`.
 - Code reads facts from structured fields, ids, codes and statuses, never by matching text written for people or for the model. If a field is missing, add it where the text is written. Accepted exceptions: errors from model providers and pi-ai that exist only as text, and the `[image N]` placeholder in the TUI input box.
 - Comment only a reason the code cannot show, in one line.
