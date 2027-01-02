@@ -22,6 +22,7 @@ import {
   cwdKey,
   loadSession,
   type SetSessionOptions,
+  type StoredAssistantMessage,
 } from '../packages/cli/src/session.ts';
 import { freshAgent } from './support/agent.ts';
 import { localHome, until, writeAgent } from './support/home.ts';
@@ -67,16 +68,14 @@ test('edit model stores the given reference, keeps the prompt and history, and c
   assert.equal(edited.systemPrompt, originalPrompt);
   assert.equal('thinking' in edited, false);
 
-  let contextWindow: number | undefined;
-  const agent = await createAgent(edited, await loadRuntime(), undefined, (window) => {
-    contextWindow = window;
-  });
+  const agent = await createAgent(edited, await loadRuntime());
   await agent.prompt('question');
   assert.equal(calls.length, 1);
   assert.equal(calls[0]?.model, 'faux-2');
   assert.equal(calls[0]?.reasoning, 'low');
   assert.equal(calls[0]?.sessionId, session.id);
-  assert.equal(contextWindow, 2000);
+  const message = agent.state.messages.at(-1) as StoredAssistantMessage | undefined;
+  assert.equal(message?.contextWindow, 2000);
 });
 
 test('set validates every option before writing meta.json', async (t) => {

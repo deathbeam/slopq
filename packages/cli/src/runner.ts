@@ -59,6 +59,7 @@ import {
   type SessionSummary,
   sessionDir,
   type StoredAssistantMessage,
+  type StoredUserMessage,
   sumUsage,
   type TranscriptUpdate,
   sessionsDir,
@@ -357,8 +358,7 @@ async function launch(session: Session, dir: string, fd: number) {
 }
 
 function requestIdOf(message: AgentMessage) {
-  if (message.role === 'user' && 'requestId' in message && typeof message.requestId === 'string')
-    return message.requestId;
+  if (message.role === 'user') return (message as StoredUserMessage).requestId;
 }
 
 function liveBlocks(messageId: string, content: AssistantMessage['content']): LiveBlock[] {
@@ -462,15 +462,13 @@ async function drain(session: Session, dir: string) {
       // Display failures must not fail the run.
     }
   }
-  let contextWindow: number | undefined;
+  let runId = '';
   function createRunnerAgent(target: Session) {
     return createAgent(
       target,
       runtime,
       onEvent,
-      (window) => {
-        contextWindow = Number.isFinite(window) ? window : undefined;
-      },
+      () => runId,
       (notice) => emit({ type: 'notice', ...notice }),
     );
   }
@@ -481,9 +479,10 @@ async function drain(session: Session, dir: string) {
   }
   for (const id of inbox(dir)) {
     const message = agent.state.messages.find((message) => requestIdOf(message) === id);
-    if (message && 'sender' in message && fromParent(session.parentId, message.sender as Sender))
-      oweReport(previous);
-    if (message) unlinkSync(path(id));
+    if (message) {
+      if (fromParent(session.parentId, (message as StoredUserMessage).sender)) oweReport(previous);
+      unlinkSync(path(id));
+    }
   }
 
   function request(requestId: string, meta?: SessionSnapshot): RequestMessage {
@@ -548,7 +547,7 @@ async function drain(session: Session, dir: string) {
       const { message } = event;
       const requestId = requestIdOf(message);
       if (!requestId) throw new Error('Missing request ID');
-      const sender = 'sender' in message ? (message.sender as Sender | undefined) : undefined;
+      const sender = (message as StoredUserMessage).sender;
       // createAgent's earlier listener has committed this exact ID to messages.jsonl.
       if (fromParent(session.parentId, sender)) oweReport(readStatus(dir));
       unlinkSync(path(requestId));
@@ -558,15 +557,7 @@ async function drain(session: Session, dir: string) {
       closeThinking();
       live = [];
       removeLive(dir);
-      const window = contextWindow;
-      contextWindow = undefined;
-      emit({
-        type: 'assistant_end',
-        stopReason: message.stopReason,
-        usage: message.usage,
-        contextWindow: window,
-        timing: (message as StoredAssistantMessage).timing,
-      });
+      emit({ type: 'assistant_end', stopReason: message.stopReason });
       if (message.stopReason === 'error')
         emit({ type: 'error', message: message.errorMessage || 'Model failed' });
     } else if (type === 'tool_execution_start') {
@@ -597,10 +588,10 @@ async function drain(session: Session, dir: string) {
     };
     const previous = agent.state.messages.findLast(
       (message): message is AgentMessage & { meta: SessionSnapshot } =>
-        message.role === 'user' && 'meta' in message && message.meta !== undefined,
+        message.role === 'user' && (message as StoredUserMessage).meta !== undefined,
     );
     const firstMeta = previous && sameSnapshot(previous.meta, snapshot) ? undefined : snapshot;
-    const runId = randomUUID();
+    runId = randomUUID();
     const cancelFile = join(dir, `cancel-${runId}`);
     const queued = new Set(pending);
     let failure: unknown;
@@ -726,27 +717,21 @@ function readLive(dir: string, { runId, pid }: { runId: string; pid: number }): 
 }
 
 async function lastRunUsage(dir: string, signal?: AbortSignal): Promise<Usage | undefined> {
-  let usages: Usage[] = [];
-  let missingUsage = false;
-  let usage: Usage | undefined;
+  let runId: string | undefined;
   for await (const { data } of readBatches(join(dir, 'events.jsonl'), { signal })) {
     for (const event of parseRecords<SessionEvent>(data)) {
-      if (event.type === 'clear') {
-        usages = [];
-        missingUsage = false;
-        usage = undefined;
-      } else if (event.type === 'run_start') {
-        usages = [];
-        missingUsage = false;
-      } else if (event.type === 'assistant_end') {
-        if (event.usage === undefined) missingUsage = true;
-        else usages.push(event.usage);
-      } else if (event.type === 'run_end') {
-        usage = missingUsage || usages.length === 0 ? undefined : sumUsage(usages);
-      }
+      if (event.type === 'clear') runId = undefined;
+      else if (event.type === 'run_end') runId = event.runId;
     }
   }
-  return usage;
+  if (runId === undefined) return undefined;
+  const usages: Usage[] = [];
+  for await (const { data } of readBatches(join(dir, 'messages.jsonl'), { signal })) {
+    for (const message of parseRecords<SessionMessage>(data)) {
+      if (message.role === 'assistant' && message.runId === runId) usages.push(message.usage);
+    }
+  }
+  return usages.length === 0 ? undefined : sumUsage(usages);
 }
 
 export function removeLive(dir: string) {

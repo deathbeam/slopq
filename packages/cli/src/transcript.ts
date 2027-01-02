@@ -125,7 +125,7 @@ interface State {
   nextId: number;
   usage: { context?: ContextUsage; cache?: CacheUsage; timing?: TranscriptTiming };
   totals: TokenTotals;
-  turn: { output: number; generationMs: number };
+  turn: { runId?: string; output: number; generationMs: number };
   queued: RowItem[];
   saved: Set<string>;
   live: Map<string, LiveBlock>;
@@ -346,6 +346,23 @@ function queuedRow(prompt: QueuedPrompt): RowItem {
 }
 
 function applyAssistantMessage(state: State, message: StoredAssistantMessage) {
+  if (state.turn.runId !== message.runId)
+    state.turn = { runId: message.runId, output: 0, generationMs: 0 };
+  if (message.timing) {
+    if (message.timing.generationMs !== undefined) {
+      state.turn.output += message.usage?.output ?? 0;
+      state.turn.generationMs += message.timing.generationMs;
+    }
+    const tokensPerSecond =
+      state.turn.output > 0 && state.turn.generationMs > 0
+        ? state.turn.output / (state.turn.generationMs / 1000)
+        : undefined;
+    state.usage.timing = {
+      firstTokenMs: message.timing.firstTokenMs,
+      ...(tokensPerSecond === undefined ? {} : { tokensPerSecond }),
+    };
+  }
+  updateUsage(state, message.usage, message.contextWindow);
   const blocks = message.content;
   const aborted = message.stopReason === 'error' || message.stopReason === 'aborted';
   const messageId = message.id;
@@ -450,21 +467,6 @@ function applyEvent(state: State, event: SessionEvent) {
     case 'assistant_end': {
       if (event.stopReason === 'error' || event.stopReason === 'aborted')
         settleNotices(state, time);
-      if (event.timing) {
-        if (event.timing.generationMs !== undefined) {
-          state.turn.output += event.usage?.output ?? 0;
-          state.turn.generationMs += event.timing.generationMs;
-        }
-        const tokensPerSecond =
-          state.turn.output > 0 && state.turn.generationMs > 0
-            ? state.turn.output / (state.turn.generationMs / 1000)
-            : undefined;
-        state.usage.timing = {
-          firstTokenMs: event.timing.firstTokenMs,
-          ...(tokensPerSecond === undefined ? {} : { tokensPerSecond }),
-        };
-      }
-      updateUsage(state, event.usage, event.contextWindow);
       break;
     }
     case 'cancel': {
@@ -498,7 +500,6 @@ function applyEvent(state: State, event: SessionEvent) {
       break;
     case 'run_start':
       settleNotices(state, time);
-      state.turn = { output: 0, generationMs: 0 };
       break;
     case 'clear': {
       settleNotices(state, time);

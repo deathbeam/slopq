@@ -421,8 +421,18 @@ test('list arguments render strings, objects and mixed items uniformly', () => {
 
 test('context and cache usage accumulate across turns and reset on clear', () => {
   const state = createTranscript();
-  function assistantEnd(usage: any, contextWindow?: number) {
-    apply(state, event({ type: 'assistant_end', stopReason: 'stop', usage, contextWindow }));
+  function answer(value: any, contextWindow?: number) {
+    apply(
+      state,
+      message({
+        role: 'assistant',
+        runId: 'r1',
+        content: [],
+        stopReason: 'stop',
+        usage: value,
+        ...(contextWindow === undefined ? {} : { contextWindow }),
+      }),
+    );
     return state.usage;
   }
   for (const step of [
@@ -440,7 +450,7 @@ test('context and cache usage accumulate across turns and reset on clear', () =>
       continue;
     }
     const [value, window, context, ratio, tokens] = step;
-    const current = assistantEnd(value, window);
+    const current = answer(value, window);
     assert.deepEqual(current.context, context);
     assert.equal(current.cache?.ratio, ratio);
     assert.equal(current.cache?.tokens, tokens);
@@ -530,143 +540,133 @@ test('usage segments format metrics, tones and optional parts', () => {
 
 test('response timing survives failed responses and clears with usage', () => {
   const state = createTranscript();
-  apply(
-    state,
-    event({
-      type: 'assistant_end',
-      stopReason: 'stop',
-      timing: { firstTokenMs: 1200, generationMs: 2000 },
-      usage: usage(10, 100, 0, 0),
-    }),
-  );
+  function answer(fields: { stopReason?: string; usage?: any; timing?: any }) {
+    apply(
+      state,
+      message({
+        role: 'assistant',
+        runId: 'r1',
+        content: [],
+        stopReason: 'stop',
+        usage: usage(0, 0, 0, 0),
+        ...fields,
+      }),
+    );
+  }
+  answer({
+    timing: { firstTokenMs: 1200, generationMs: 2000 },
+    usage: usage(10, 100, 0, 0),
+  });
   assert.deepEqual(state.usage.timing, { firstTokenMs: 1200, tokensPerSecond: 50 });
 
-  apply(
-    state,
-    event({ type: 'assistant_end', stopReason: 'error' }),
-    event({ type: 'assistant_end', stopReason: 'aborted' }),
-  );
+  answer({ stopReason: 'error' });
+  answer({ stopReason: 'aborted' });
   assert.deepEqual(state.usage.timing, { firstTokenMs: 1200, tokensPerSecond: 50 });
 
-  apply(state, event({ type: 'assistant_end', stopReason: 'stop', timing: { firstTokenMs: 800 } }));
+  answer({ timing: { firstTokenMs: 800 } });
   assert.deepEqual(state.usage.timing, { firstTokenMs: 800, tokensPerSecond: 50 });
 
   apply(state, event({ type: 'clear' }));
   assert.equal(state.usage.timing, undefined);
 });
 
-test('turn speed is token-weighted across responses and resets on run_start', () => {
-  const state = createTranscript();
-  apply(
-    state,
-    event({ type: 'run_start', runId: 'r1' }),
-    event({
-      type: 'assistant_end',
-      stopReason: 'stop',
+test('status line from messages matches live and replay order', () => {
+  const answers = [
+    {
+      runId: 'r1',
       usage: usage(10, 100, 0, 0),
+      contextWindow: 1000,
       timing: { firstTokenMs: 1200, generationMs: 1000 },
-    }),
-    event({
-      type: 'assistant_end',
-      stopReason: 'stop',
+    },
+    {
+      runId: 'r1',
       usage: usage(10, 1000, 0, 0),
+      contextWindow: 1000,
       timing: { firstTokenMs: 900, generationMs: 5000 },
-    }),
-  );
-  assert.ok(state.usage.timing);
-  assert.equal(state.usage.timing.firstTokenMs, 900);
-  assert.ok(Math.abs(state.usage.timing.tokensPerSecond! - 1100 / 6) < 1e-9);
-  assert.notEqual(Math.round(state.usage.timing.tokensPerSecond!), 150);
-
-  apply(
-    state,
-    event({
-      type: 'assistant_end',
-      stopReason: 'stop',
-      usage: usage(10, 500, 0, 0),
-      timing: { firstTokenMs: 700 },
-    }),
-  );
-  assert.equal(state.usage.timing?.firstTokenMs, 700);
-  assert.ok(Math.abs(state.usage.timing!.tokensPerSecond! - 1100 / 6) < 1e-9);
-
-  apply(state, event({ type: 'run_start', runId: 'r2' }));
-  assert.equal(state.usage.timing?.firstTokenMs, 700);
-  assert.ok(Math.abs(state.usage.timing!.tokensPerSecond! - 1100 / 6) < 1e-9);
-
-  apply(state, event({ type: 'user', requestId: 'steer-1' }));
-  assert.equal(state.usage.timing?.firstTokenMs, 700);
-
-  apply(
-    state,
-    event({
-      type: 'assistant_end',
-      stopReason: 'stop',
-      usage: usage(10, 200, 0, 0),
-      timing: { firstTokenMs: 300 },
-    }),
-  );
-  assert.deepEqual(state.usage.timing, { firstTokenMs: 300 });
-
-  apply(
-    state,
-    event({
-      type: 'assistant_end',
-      stopReason: 'stop',
-      usage: usage(10, 400, 0, 0),
+    },
+    {
+      runId: 'r2',
+      usage: usage(20, 30, 10, 5),
+      contextWindow: 2000,
       timing: { firstTokenMs: 500, generationMs: 2000 },
+    },
+  ] as const;
+  const runs = [
+    { runId: 'r1', indices: [0, 1] },
+    { runId: 'r2', indices: [2] },
+  ];
+  const events = runs.flatMap(({ runId, indices }) => [
+    event({ type: 'run_start', runId }),
+    ...indices.map(() => event({ type: 'assistant_end', stopReason: 'stop' })),
+    event({ type: 'run_end', runId, stopReason: 'stop' }),
+  ]);
+  const messages = answers.map((answer, index) =>
+    message({
+      role: 'assistant',
+      ...(index === 1 ? {} : { id: `m${index}` }),
+      content: [],
+      stopReason: 'stop',
+      ...answer,
     }),
   );
-  assert.deepEqual(state.usage.timing, { firstTokenMs: 500, tokensPerSecond: 200 });
-
-  apply(
-    state,
-    event({ type: 'assistant_end', stopReason: 'error' }),
-    event({ type: 'assistant_end', stopReason: 'aborted' }),
-  );
-  assert.deepEqual(state.usage.timing, { firstTokenMs: 500, tokensPerSecond: 200 });
+  const live = createTranscript();
+  for (const { runId, indices } of runs) {
+    apply(live, event({ type: 'run_start', runId }));
+    for (const index of indices) {
+      apply(live, event({ type: 'assistant_end', stopReason: 'stop' }), messages[index]);
+    }
+    if (runId === 'r1') {
+      assert.equal(live.usage.timing?.firstTokenMs, 900);
+      assert.ok(Math.abs(live.usage.timing!.tokensPerSecond! - 1100 / 6) < 1e-9);
+    }
+    apply(live, event({ type: 'run_end', runId, stopReason: 'stop' }));
+  }
+  const replay = createTranscript();
+  apply(replay, ...events, ...messages);
+  const expected = {
+    context: { tokens: 65, window: 2000 },
+    cache: { tokens: 10, ratio: 10 / 55 },
+    timing: { firstTokenMs: 500, tokensPerSecond: 15 },
+  };
+  for (const state of [live, replay]) {
+    assert.deepEqual(state.usage.context, expected.context);
+    assert.equal(state.usage.cache?.tokens, expected.cache.tokens);
+    assert.ok(Math.abs(state.usage.cache!.ratio - expected.cache.ratio) < 1e-9);
+    assert.deepEqual(state.usage.timing, expected.timing);
+  }
 });
 
-test('reattach replay uses events before messages and keeps the last turn average', () => {
+test('old messages without run id or context window show cache and a new message takes over', () => {
   const state = createTranscript();
-  const events = [
-    event({ type: 'run_start', runId: 'r1' }),
-    event({
-      type: 'assistant_end',
-      stopReason: 'stop',
-      usage: usage(10, 100, 0, 0),
-      timing: { firstTokenMs: 1200, generationMs: 1000 },
-    }),
-    event({ type: 'run_end', runId: 'r1', stopReason: 'stop' }),
-    event({ type: 'run_start', runId: 'r2' }),
-    event({
-      type: 'assistant_end',
-      stopReason: 'stop',
-      usage: usage(10, 400, 0, 0),
-      timing: { firstTokenMs: 500, generationMs: 2000 },
-    }),
-    event({ type: 'run_end', runId: 'r2', stopReason: 'stop' }),
-  ];
-  const messages = [
+  apply(
+    state,
     message({
       role: 'assistant',
-      id: 'm1',
-      content: [{ type: 'text', text: 'one' }],
+      id: 'old',
+      content: [],
       stopReason: 'stop',
-      usage: usage(10, 100, 0, 0),
-      timing: { firstTokenMs: 1200, generationMs: 1000 },
+      usage: usage(100, 20, 30, 4),
+      timing: { firstTokenMs: 1200 },
     }),
+  );
+  assert.equal(state.usage.context, undefined);
+  assert.equal(state.usage.cache?.tokens, 30);
+  assert.equal(state.usage.timing?.firstTokenMs, 1200);
+  apply(
+    state,
     message({
       role: 'assistant',
-      id: 'm2',
-      content: [{ type: 'text', text: 'two' }],
+      runId: 'r2',
+      content: [],
       stopReason: 'stop',
-      usage: usage(10, 400, 0, 0),
-      timing: { firstTokenMs: 500, generationMs: 2000 },
+      usage: usage(50, 10, 60, 0),
+      contextWindow: 1000,
+      timing: { firstTokenMs: 400, generationMs: 1000 },
     }),
-  ];
-  apply(state, ...events, ...messages);
-  assert.deepEqual(state.usage.timing, { firstTokenMs: 500, tokensPerSecond: 200 });
+  );
+  assert.deepEqual(state.usage.context, { tokens: 120, window: 1000 });
+  assert.equal(state.usage.cache?.tokens, 90);
+  assert.deepEqual(state.usage.timing, { firstTokenMs: 400, tokensPerSecond: 10 });
 });
 
 test('live thinking and its saved block share one row and keep timing', () => {
@@ -1706,8 +1706,10 @@ test('clear stops running tools, notices and live thinking and resets usage', ()
     }),
     event({ type: 'thinking_start', id: 'm1:0', time: 2200 }),
     { type: 'live', blocks: [{ id: 'm1:0', text: 'hmm' }] },
-    event({
-      type: 'assistant_end',
+    message({
+      role: 'assistant',
+      runId: 'r1',
+      content: [],
       stopReason: 'stop',
       usage: { input: 100, output: 20, cacheRead: 30, cacheWrite: 10, totalTokens: 160 },
       contextWindow: 1000,

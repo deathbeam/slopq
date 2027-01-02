@@ -184,13 +184,12 @@ test('result --json omits usage for an old answer with no run events', async (t)
   assert.equal('usage' in result, false);
 });
 
-test('result --json omits usage when the last completed run has no recorded usage', async (t) => {
+test('result --json omits usage when the last completed run has no matching messages', async (t) => {
   const { h, id } = await oldSession(t);
   writeFileSync(
     h.path(id, 'events.jsonl'),
     lines(
       { type: 'run_start', runId: 'old' },
-      { type: 'assistant_end', stopReason: 'stop' },
       { type: 'run_end', runId: 'old', stopReason: 'stop' },
     ),
   );
@@ -207,13 +206,21 @@ test('result --json omits usage when the last completed run has no recorded usag
 test('result --json uses the new run when an earlier run has no recorded usage', async (t) => {
   const { h, id } = await oldSession(t);
   writeFileSync(
+    h.path(id, 'messages.jsonl'),
+    lines(oldAnswer('old answer'), {
+      ...oldAnswer('old answer'),
+      runId: 'new',
+      usage: { ...assistantUsage(1000).usage, ...oneCall },
+    }),
+  );
+  writeFileSync(
     h.path(id, 'events.jsonl'),
     lines(
       { type: 'run_start', runId: 'old' },
       { type: 'assistant_end', stopReason: 'stop' },
       { type: 'run_end', runId: 'old', stopReason: 'stop' },
       { type: 'run_start', runId: 'new' },
-      { type: 'assistant_end', stopReason: 'stop', usage: oneCall },
+      { type: 'assistant_end', stopReason: 'stop' },
       { type: 'run_end', runId: 'new', stopReason: 'stop' },
     ),
   );

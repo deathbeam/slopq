@@ -36,12 +36,12 @@ import {
   type Notice,
   type ResponseTiming,
   type RunResult,
-  type Sender,
   type Session,
   type SessionConfig,
   type SessionMessage,
   type SessionSnapshot,
   type StoredAssistantMessage,
+  type StoredUserMessage,
   sessionData,
   sessionDir,
   sumUsage,
@@ -85,19 +85,18 @@ function prefixText(
 
 function toModelMessage(message: AgentMessage, note?: string): Message | undefined {
   if (message.role === 'assistant') {
-    const { id: _, timing: _timing, ...assistant } = message as StoredAssistantMessage;
+    const {
+      id: _,
+      runId: _runId,
+      contextWindow: _contextWindow,
+      timing: _timing,
+      ...assistant
+    } = message as StoredAssistantMessage;
     return assistant;
   }
   if (message.role === 'system' || message.role === 'toolResult') return message;
   if (message.role !== 'user') return undefined;
-  const {
-    sender,
-    meta: _meta,
-    ...user
-  } = message as UserMessage & {
-    sender?: Sender;
-    meta?: SessionSnapshot;
-  };
+  const { sender, meta: _meta, ...user } = message as StoredUserMessage;
   let content = user.content;
   if (sender?.reason !== undefined) content = prefixText(content, reportLabel(sender), ' ');
   if (note !== undefined) content = prefixText(content, note);
@@ -109,8 +108,8 @@ function convertToModelMessages(messages: AgentMessage[]) {
   let previous: SessionSnapshot | undefined;
   for (const message of messages) {
     let note: string | undefined;
-    if (message.role === 'user' && 'meta' in message && message.meta) {
-      const meta = message.meta as SessionSnapshot;
+    const meta = message.role === 'user' ? (message as StoredUserMessage).meta : undefined;
+    if (meta) {
       if (previous !== undefined) note = snapshotNote(previous, meta);
       previous = meta;
     }
@@ -149,7 +148,7 @@ async function buildAgent(
   session: SessionConfig | Session,
   runtime: Runtime,
   onEvent?: Parameters<Agent['subscribe']>[0],
-  onContextWindow?: (contextWindow: number) => void,
+  getRunId?: () => string,
   signal?: AbortSignal,
   notify: (notice: Notice) => void = () => {},
   sessionId = 'id' in session ? session.id : randomUUID(),
@@ -205,7 +204,7 @@ async function buildAgent(
     sessionId,
     steeringMode: 'all',
     streamFn: (model, context, options) => {
-      onContextWindow?.(model.contextWindow);
+      const contextWindow = Number.isFinite(model.contextWindow) ? model.contextWindow : undefined;
       const streamOptions = {
         ...options,
         ...(session.cacheRetention === undefined ? {} : { cacheRetention: session.cacheRetention }),
@@ -249,9 +248,15 @@ async function buildAgent(
             for await (const event of events) {
               const now = performance.now();
               firstAt ??= now;
-              if (event.type === 'done') {
-                const timing = responseTiming(event.message, requestedAt, firstAt, now);
-                if (timing) (event.message as StoredAssistantMessage).timing = timing;
+              if (event.type === 'done' || event.type === 'error') {
+                const message = (
+                  event.type === 'done' ? event.message : event.error
+                ) as StoredAssistantMessage;
+                message.contextWindow = contextWindow;
+                if (event.type === 'done') {
+                  const timing = responseTiming(event.message, requestedAt, firstAt, now);
+                  if (timing) message.timing = timing;
+                }
               }
               yield event;
             }
@@ -316,8 +321,11 @@ async function buildAgent(
         assistantId = randomUUID();
         (event.message as StoredAssistantMessage).id = assistantId;
       } else if (event.type === 'message_end' && event.message.role !== 'system') {
-        if (event.message.role === 'assistant')
-          (event.message as StoredAssistantMessage).id = assistantId;
+        if (event.message.role === 'assistant') {
+          const message = event.message as StoredAssistantMessage;
+          message.id = assistantId;
+          message.runId = getRunId?.();
+        }
         appendFileSync(messagesPath, `${JSON.stringify(saveImages(event.message))}\n`);
       }
     });
@@ -369,10 +377,10 @@ export async function createAgent(
   session: SessionConfig | Session,
   runtime: Runtime,
   onEvent?: Parameters<Agent['subscribe']>[0],
-  onContextWindow?: (contextWindow: number) => void,
+  getRunId?: () => string,
   notify?: (notice: Notice) => void,
 ): Promise<Agent> {
-  return (await buildAgent(session, runtime, onEvent, onContextWindow, undefined, notify)).agent;
+  return (await buildAgent(session, runtime, onEvent, getRunId, undefined, notify)).agent;
 }
 
 export async function createAgentContext(session: Session, runtime: Runtime, signal?: AbortSignal) {

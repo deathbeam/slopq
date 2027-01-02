@@ -17,7 +17,7 @@ import { fauxAssistantMessage, fauxText, fauxThinking } from '@earendil-works/pi
 
 import { clear } from '../packages/cli/src/api.ts';
 import { listSessions, readSessionState, result, send } from '../packages/cli/src/runner.ts';
-import type { TranscriptUpdate } from '../packages/cli/src/session.ts';
+import type { StoredAssistantMessage, TranscriptUpdate } from '../packages/cli/src/session.ts';
 import { createSession, loadSession, sessionDir } from '../packages/cli/src/session.ts';
 import { createTranscript } from '../packages/cli/src/transcript.ts';
 import { firstText, holdRunnerLock, home, localHome, until, withEnv } from './support/home.ts';
@@ -245,8 +245,10 @@ test('concurrent sends batch each ID once, including identical text; staggered d
   const endings = events.filter((event) => event.type === 'assistant_end');
   assert.equal(endings.length, answers.length);
   for (const [index, ending] of endings.entries()) {
-    assert.equal(ending.contextWindow, 128000);
-    assert.deepEqual(ending.usage, answers[index].usage);
+    assert.equal('usage' in ending, false);
+    assert.equal('timing' in ending, false);
+    assert.equal('contextWindow' in ending, false);
+    assert.equal((answers[index] as StoredAssistantMessage).contextWindow, 128000);
   }
   assert.doesNotMatch(JSON.stringify(events), /private|partial/);
 });
@@ -318,7 +320,28 @@ test('initial batches preserve duplicate and mixed parent inputs and report once
   );
 });
 
-test('assistant_end uses the stream model window after a prepareRequest switch', async (t) => {
+test('assistant messages carry the run id of their run_start and their context window', async (t) => {
+  const s = session(t);
+  s.send('first');
+  await s.idle();
+  s.send('second');
+  await s.idle();
+  const runIds = s
+    .events()
+    .filter((event) => event.type === 'run_start')
+    .map((event) => (event as { runId: string }).runId);
+  const answers = s.messages().filter((message) => message.role === 'assistant');
+  assert.equal(runIds.length, 2);
+  assert.deepEqual(
+    answers.map((message) => (message as { runId?: string }).runId),
+    runIds,
+  );
+  assert.ok(
+    answers.every((message) => (message as { contextWindow?: number }).contextWindow === 128000),
+  );
+});
+
+test('assistant message uses the stream model window after a prepareRequest switch', async (t) => {
   const s = session(t);
   s.extension(
     'switch-model.mjs',
@@ -333,25 +356,23 @@ test('assistant_end uses the stream model window after a prepareRequest switch',
   const answer = s.messages().at(-1);
   assert.ok(answer?.role === 'assistant');
   assert.equal(answer.model, 'faux-2');
-  const ending = s.events().findLast((event) => event.type === 'assistant_end');
-  assert.ok(ending && ending.type === 'assistant_end');
-  assert.equal(ending.contextWindow, 64000);
+  assert.equal(answer.contextWindow, 64000);
 });
 
-test('assistant_end omits non-finite combo context windows', async (t) => {
+test('assistant message omits non-finite combo context windows', async (t) => {
   const h = home(t);
   h.env.NODE_OPTIONS = `--import=${new URL('./support/runner-fixture.ts', import.meta.url).href}`;
   h.settings({ combo: { models: { empty: ['missing/a'] } } });
   const id = h.ok(['new', '--model', 'combo/empty']).trim();
   h.ok(['send', id, 'goal']);
   await h.idle(id);
-  const ending = h.events(id).findLast((event) => event.type === 'assistant_end');
-  assert.ok(ending && ending.type === 'assistant_end');
-  assert.equal('contextWindow' in ending, false);
-  assert.doesNotMatch(readFileSync(h.path(id, 'events.jsonl'), 'utf8'), /"contextWindow":null/);
+  const answer = h.messages(id).findLast((message) => message.role === 'assistant');
+  assert.ok(answer?.role === 'assistant');
+  assert.equal('contextWindow' in answer, false);
+  assert.doesNotMatch(readFileSync(h.path(id, 'messages.jsonl'), 'utf8'), /"contextWindow":null/);
 });
 
-test('assistant_end does not reuse a window for an error created without a request', async (t) => {
+test('assistant message does not reuse a window for an error created without a request', async (t) => {
   const s = session(t);
   s.extension(
     'bigint.mjs',
@@ -361,26 +382,54 @@ test('assistant_end does not reuse a window for an error created without a reque
   await s.idle();
   const endings = s.events().filter((event) => event.type === 'assistant_end');
   assert.equal(endings.length, 2);
-  assert.equal(endings[0].contextWindow, 128000);
   assert.equal(endings[1].stopReason, 'error');
-  assert.equal('contextWindow' in endings[1], false);
+  const answers = s.messages().filter((message) => message.role === 'assistant');
+  assert.equal(answers.length, 2);
+  assert.equal((answers[0] as StoredAssistantMessage).contextWindow, 128000);
+  assert.equal(answers[1].stopReason, 'error');
+  assert.equal('contextWindow' in answers[1], false);
+  const runId = s.events().find((event) => event.type === 'run_start')?.runId;
+  assert.ok(runId);
+  assert.ok(answers.every((answer) => (answer as StoredAssistantMessage).runId === runId));
 });
 
-test('assistant_end saves response timing', async (t) => {
+test('assistant message keeps the run id and window for a failed response after a request', async (t) => {
+  const s = session(t);
+  s.settings({ retry: { maxRetries: 0 } });
+  s.fake([fauxAssistantMessage([], { stopReason: 'error', errorMessage: 'boom' })]);
+  s.send('fail');
+  await s.idle();
+  const runId = s.events().find((event) => event.type === 'run_start')?.runId;
+  assert.ok(runId);
+  const ending = s.events().findLast((event) => event.type === 'assistant_end');
+  assert.ok(ending && ending.type === 'assistant_end');
+  assert.equal(ending.stopReason, 'error');
+  const answer = s.messages().at(-1);
+  assert.ok(answer?.role === 'assistant');
+  assert.equal(answer.stopReason, 'error');
+  assert.equal((answer as StoredAssistantMessage).contextWindow, 128000);
+  assert.equal((answer as StoredAssistantMessage).runId, runId);
+});
+
+test('assistant message saves response timing', async (t) => {
   const s = session(t);
   s.env.FAUX_TOKENS_PER_SECOND = '200';
   s.send('question');
   await s.idle();
   const ending = s.events().findLast((event) => event.type === 'assistant_end');
   assert.ok(ending && ending.type === 'assistant_end');
-  assert.ok(ending.timing);
-  assert.equal(typeof ending.timing.firstTokenMs, 'number');
-  assert.ok(ending.timing.firstTokenMs >= 0);
-  assert.ok(typeof ending.timing.generationMs === 'number' && ending.timing.generationMs > 0);
-  assert.equal('tokensPerSecond' in ending.timing, false);
+  assert.equal('usage' in ending, false);
+  assert.equal('timing' in ending, false);
+  assert.equal('contextWindow' in ending, false);
   const message = s.messages().at(-1);
   assert.ok(message?.role === 'assistant');
-  assert.deepEqual(message.timing, ending.timing);
+  assert.ok(message.timing);
+  assert.equal(typeof message.timing.firstTokenMs, 'number');
+  assert.ok(message.timing.firstTokenMs >= 0);
+  assert.ok(typeof message.timing.generationMs === 'number' && message.timing.generationMs > 0);
+  assert.equal('tokensPerSecond' in message.timing, false);
+  assert.ok(message.usage);
+  assert.equal(message.contextWindow, 128000);
 });
 
 test('live partial tool calls reach logs --watch before execution and hand over to two rows', async (t) => {

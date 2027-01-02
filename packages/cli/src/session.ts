@@ -134,28 +134,34 @@ export interface InboxRequest {
   images?: ImageContent[];
 }
 
-export interface RequestMessage extends UserMessage {
+export interface RequestMessage extends StoredUserMessage {
   requestId: string;
-  sender?: Sender;
-  meta?: SessionSnapshot;
   content: [TextContent, ...(TextContent | ImageContent)[]];
 }
 
-/** An assistant message saved in messages.jsonl. `id` and `timing` are optional; old logs omit them. */
-export type StoredAssistantMessage = AssistantMessage & { id?: string; timing?: ResponseTiming };
+/** A user message saved in messages.jsonl */
+export type StoredUserMessage = UserMessage & {
+  requestId?: string;
+  sender?: Sender;
+  meta?: SessionSnapshot;
+};
+
+/** An assistant message saved in messages.jsonl */
+export type StoredAssistantMessage = AssistantMessage & {
+  id?: string;
+  runId?: string;
+  contextWindow?: number;
+  timing?: ResponseTiming;
+};
 
 /** A message saved in messages.jsonl. Old logs omit the optional fields added later. */
-export type SessionMessage =
-  | (UserMessage & { requestId?: string; sender?: Sender; meta?: SessionSnapshot })
-  | StoredAssistantMessage
-  | ToolResultMessage;
+export type SessionMessage = StoredUserMessage | StoredAssistantMessage | ToolResultMessage;
 
 /** Timing of one successful model response. Absent for failed responses and responses with no output. */
 export interface ResponseTiming {
   /** Milliseconds from request dispatch to first output, excluding retries and backoff. */
   firstTokenMs: number;
-  /** Milliseconds from first output to stream end, or request to stream end for hidden reasoning.
-   * Omitted when the rate is unknown or above 3000 tok/s, so bursts count in neither tokens nor time. */
+  /** Milliseconds from first output to stream end, or request to stream end for hidden reasoning. */
   generationMs?: number;
 }
 
@@ -165,8 +171,7 @@ export interface RunResult {
   stopReason: StopReason;
   /** Answer model as `provider/model`. */
   model: string;
-  /** Sums token counts and costs of the run's saved model calls; omits the optional breakdown fields of `Usage`.
-   * Missing when the last completed run cannot be determined or any of its `assistant_end` events has no usage. */
+  /** Sums token counts and costs of the run's saved model calls. */
   usage?: Usage;
 }
 
@@ -191,14 +196,7 @@ export type EventInput =
   | { type: 'thinking_end'; id: string }
   | { type: 'text_start'; id: string }
   | { type: 'toolcall_start'; id: string; toolCallId: string; toolName: string }
-  | {
-      type: 'assistant_end';
-      stopReason: StopReason;
-      usage?: Usage;
-      contextWindow?: number;
-      /** Copy of the saved message's timing, which is the source of truth. Kept on the event because replay yields events before messages, so only the event log places a response in its run_start turn. */
-      timing?: ResponseTiming;
-    }
+  | { type: 'assistant_end'; stopReason: StopReason }
   | { type: 'tool_execution_start'; toolName: string; toolCallId: string }
   | {
       type: 'tool_execution_end';

@@ -193,18 +193,17 @@ test('PTY footer replays and updates usage and clears it', async (t) => {
   const h = localHome(t);
   const { env, path } = h;
   const session = await createSession({ cwd: env.HOME, model: 'faux/faux-1' });
-  const log = path(session.id, 'events.jsonl');
+  const events = path(session.id, 'events.jsonl');
+  const messages = path(session.id, 'messages.jsonl');
   appendFileSync(
-    log,
-    lines(
-      { type: 'assistant_end', stopReason: 'stop' },
-      {
-        type: 'assistant_end',
-        stopReason: 'stop',
-        contextWindow: 200000,
-        usage: usage(0, 10000, 0, 50000),
-      },
-    ),
+    messages,
+    lines({
+      role: 'assistant',
+      content: [],
+      stopReason: 'stop',
+      contextWindow: 200000,
+      usage: usage(0, 10000, 0, 50000),
+    }),
   );
   const screen = tty(t, env, session.id);
   await until(() => plain(screen.text()).includes('CTX 60k/200k 30% · CACHE 0 0%'));
@@ -213,9 +212,10 @@ test('PTY footer replays and updates usage and clears it', async (t) => {
   await screen.after(
     () =>
       appendFileSync(
-        log,
+        messages,
         lines({
-          type: 'assistant_end',
+          role: 'assistant',
+          content: [],
           stopReason: 'stop',
           contextWindow: 200000,
           usage: usage(1000, 24000, 99000, 0),
@@ -226,7 +226,10 @@ test('PTY footer replays and updates usage and clears it', async (t) => {
   await screen.resize(10, 120);
   assert.ok(screen.frame().includes(stats), screen.frame());
 
-  await screen.after(() => appendFileSync(log, lines({ type: 'clear' })), '[cleared]');
+  await screen.after(() => {
+    writeFileSync(messages, '');
+    appendFileSync(events, lines({ type: 'clear' }));
+  }, '[cleared]');
   await screen.resize(10, 100);
   assert.doesNotMatch(screen.frame(), /CACHE|CTX|124k/);
   screen.type('\x03');

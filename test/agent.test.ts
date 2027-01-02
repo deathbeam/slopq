@@ -141,7 +141,13 @@ test('a real provider adapter sends the same request body with the new stored fi
   );
   t.mock.method(builtins, 'providers', () => [provider]);
 
-  function assistant(extra: { id?: string; durationMs?: number; timing?: object }) {
+  function assistant(extra: {
+    id?: string;
+    runId?: string;
+    contextWindow?: number;
+    durationMs?: number;
+    timing?: object;
+  }) {
     return {
       role: 'assistant' as const,
       id: extra.id,
@@ -160,6 +166,8 @@ test('a real provider adapter sends the same request body with the new stored fi
       usage: usage(10, 5, 0, 0),
       stopReason: 'stop' as const,
       timestamp: 2,
+      ...(extra.runId === undefined ? {} : { runId: extra.runId }),
+      ...(extra.contextWindow === undefined ? {} : { contextWindow: extra.contextWindow }),
       ...(extra.timing === undefined ? {} : { timing: extra.timing }),
     };
   }
@@ -183,11 +191,17 @@ test('a real provider adapter sends the same request body with the new stored fi
 
   const before = await body(assistant({}));
   const after = await body(
-    assistant({ id: 'assistant-1', durationMs: 1234, timing: { firstTokenMs: 123 } }),
+    assistant({
+      id: 'assistant-1',
+      runId: 'run-1',
+      contextWindow: 100000,
+      durationMs: 1234,
+      timing: { firstTokenMs: 123 },
+    }),
   );
   assert.equal(after, before);
   assert.match(before, /"signature":"sig-123"/);
-  assert.doesNotMatch(after, /durationMs|assistant-1|timing/);
+  assert.doesNotMatch(after, /durationMs|assistant-1|run-1|contextWindow|timing/);
 });
 
 test('pi-messages request body drops saved ids and sender', async (t) => {

@@ -487,22 +487,26 @@ test('killed-run errors keep a tool whose result was already saved', () => {
   assert.match(plain(output(transcript)).replace(/\s+/g, ' '), /saved/);
 });
 
-test('usage replay exposes usage and ignores error responses', () => {
+test('usage from saved messages exposes usage and ignores empty error responses', () => {
   const transcript = new Transcript();
-  function assistantEnd(value: any, contextWindow?: number, timing?: any) {
+  function answer(
+    value: any,
+    fields: { contextWindow?: number; timing?: any; stopReason?: 'stop' | 'error' } = {},
+  ) {
     replay(transcript, {
-      type: 'assistant_end',
-      stopReason: 'stop',
+      role: 'assistant',
+      content: [],
+      stopReason: fields.stopReason ?? 'stop',
       ...(value === undefined ? {} : { usage: value }),
-      ...(contextWindow === undefined ? {} : { contextWindow }),
-      ...(timing === undefined ? {} : { timing }),
+      ...(fields.contextWindow === undefined ? {} : { contextWindow: fields.contextWindow }),
+      ...(fields.timing === undefined ? {} : { timing: fields.timing }),
     });
   }
-  assistantEnd(undefined);
+  answer(undefined);
   assert.deepEqual(transcript.state.usage, {});
-  assistantEnd(usage(1000, 24000, 99000, 0), 200000, {
-    firstTokenMs: 1200,
-    generationMs: 200_000,
+  answer(usage(1000, 24000, 99000, 0), {
+    contextWindow: 200000,
+    timing: { firstTokenMs: 1200, generationMs: 200_000 },
   });
   assert.deepEqual(transcript.state.usage, {
     context: { tokens: 124000, window: 200000 },
@@ -510,12 +514,7 @@ test('usage replay exposes usage and ignores error responses', () => {
     timing: { firstTokenMs: 1200, tokensPerSecond: 120 },
   });
   const before = transcript.state.usage;
-  replay(transcript, {
-    type: 'assistant_end',
-    stopReason: 'error',
-    contextWindow: 200000,
-    usage: usage(0, 500, 0, 0),
-  });
+  answer(usage(0, 500, 0, 0), { contextWindow: 200000, stopReason: 'error' });
   assert.deepEqual(transcript.state.usage, before);
 });
 
