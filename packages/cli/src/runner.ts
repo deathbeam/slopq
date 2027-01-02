@@ -45,6 +45,7 @@ import {
   type RequestMessage,
   readSession,
   readStatus,
+  sameSnapshot,
   type Sender,
   type Session,
   type SessionDetails,
@@ -52,6 +53,7 @@ import {
   type SessionListUpdate,
   type SessionMessage,
   type SessionResult,
+  type SessionSnapshot,
   type SessionState,
   type SessionStatus,
   type SessionSummary,
@@ -484,7 +486,7 @@ async function drain(session: Session, dir: string) {
     if (message) unlinkSync(path(id));
   }
 
-  function request(requestId: string): RequestMessage {
+  function request(requestId: string, meta?: SessionSnapshot): RequestMessage {
     const { text, sender, images } = parseInboxRequest(
       JSON.parse(readFileSync(path(requestId), 'utf8')),
     );
@@ -495,6 +497,7 @@ async function drain(session: Session, dir: string) {
       requestId,
       timestamp: Date.now(),
       sender,
+      ...(meta === undefined ? {} : { meta }),
     });
   }
 
@@ -586,6 +589,16 @@ async function drain(session: Session, dir: string) {
       agent = await createRunnerAgent(latest);
       loaded = latest;
     }
+    const snapshot: SessionSnapshot = {
+      agent: latest.agent,
+      tools: latest.tools.filter((name) => runtime.tools.has(name)),
+      cwd: latest.cwd,
+    };
+    const previous = agent.state.messages.findLast(
+      (message): message is AgentMessage & { meta: SessionSnapshot } =>
+        message.role === 'user' && 'meta' in message && message.meta !== undefined,
+    );
+    const firstMeta = previous && sameSnapshot(previous.meta, snapshot) ? undefined : snapshot;
     const runId = randomUUID();
     const cancelFile = join(dir, `cancel-${runId}`);
     const queued = new Set(pending);
@@ -625,7 +638,9 @@ async function drain(session: Session, dir: string) {
     });
     const timer = setInterval(poll, 25);
     try {
-      await agent.prompt(pending.map(request));
+      await agent.prompt(
+        pending.map((id, index) => request(id, index === 0 ? firstMeta : undefined)),
+      );
       if (failure) throw failure;
       if (pending.some((id) => existsSync(path(id))))
         throw new Error(agent.state.errorMessage || 'Input was not committed');

@@ -50,6 +50,7 @@ export interface SetSessionOptions {
   title?: string;
   model?: string;
   agent?: string;
+  cwd?: string;
 }
 
 export interface SessionConfig {
@@ -60,6 +61,8 @@ export interface SessionConfig {
   systemPrompt: string;
   cwd: string;
 }
+
+export type SessionSnapshot = Pick<SessionConfig, 'agent' | 'tools' | 'cwd'>;
 
 export interface SessionMeta extends SessionConfig {
   parentId?: string;
@@ -134,6 +137,7 @@ export interface InboxRequest {
 export interface RequestMessage extends UserMessage {
   requestId: string;
   sender?: Sender;
+  meta?: SessionSnapshot;
   content: [TextContent, ...(TextContent | ImageContent)[]];
 }
 
@@ -142,7 +146,7 @@ export type StoredAssistantMessage = AssistantMessage & { id?: string };
 
 /** A message saved in messages.jsonl. Old logs omit the optional fields added later. */
 export type SessionMessage =
-  | (UserMessage & { requestId?: string; sender?: Sender })
+  | (UserMessage & { requestId?: string; sender?: Sender; meta?: SessionSnapshot })
   | StoredAssistantMessage
   | ToolResultMessage;
 
@@ -258,11 +262,21 @@ function normalizeTitle(title: unknown) {
   return text;
 }
 
-function createSessionDir(id: string, config: SessionMeta, files: (tmp: string) => void): Session {
-  const index = join(stateDir(), 'by-cwd', cwdKey(config.cwd));
-  mkdirSync(index, { recursive: true, mode: 0o700 });
-  symlinkSync(`../../sessions/${id}`, join(index, id));
+function cwdLink(id: string, cwd: string) {
+  return join(stateDir(), 'by-cwd', cwdKey(cwd), id);
+}
 
+function linkCwd(id: string, cwd: string) {
+  mkdirSync(join(stateDir(), 'by-cwd', cwdKey(cwd)), { recursive: true, mode: 0o700 });
+  try {
+    symlinkSync(`../../sessions/${id}`, cwdLink(id, cwd));
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error;
+  }
+}
+
+function createSessionDir(id: string, config: SessionMeta, files: (tmp: string) => void): Session {
+  linkCwd(id, config.cwd);
   const tmp = join(sessionsDir(), `.${id}`);
   mkdirSync(tmp, { recursive: true, mode: 0o700 });
   writeFileSync(join(tmp, 'meta.json'), JSON.stringify(config), { mode: 0o600 });
@@ -279,8 +293,13 @@ export async function updateSessionMeta(id: string, update: (meta: SessionMeta) 
     // Use the directory gate, not the runner's owner lock, so a running session stays editable.
     await withDirLock(dir, async () => {
       const meta: SessionMeta = JSON.parse(readFileSync(join(dir, 'meta.json'), 'utf8'));
+      const oldLink = cwdLink(id, meta.cwd);
       update(meta);
+      const newLink = cwdLink(id, meta.cwd);
+      // Link the new cwd before the meta write, so a crash cannot leave the session unlisted.
+      if (oldLink !== newLink) linkCwd(id, meta.cwd);
       writeJsonAtomic(dir, 'meta.json', meta);
+      if (oldLink !== newLink) rmSync(oldLink, { recursive: true, force: true });
     });
   } catch (error) {
     sessionError(error, id);
@@ -326,12 +345,6 @@ export function parseInboxRequest(value: unknown): InboxRequest {
 
 export function reportLabel(sender: Sender) {
   return `[worker ${sender.id} ${sender.reason}]`;
-}
-
-export function modelText(text: string, sender?: Sender) {
-  if (sender?.reason === undefined) return text;
-  const prefix = reportLabel(sender);
-  return text ? `${prefix} ${text}` : prefix;
 }
 
 export function sumUsage(usages: Iterable<Usage>): Usage {
@@ -394,6 +407,16 @@ export function cwdKey(cwd: string) {
   return encodeURIComponent(cwd.replaceAll('/', '-')).slice(0, 200);
 }
 
+export function sameSnapshot(a: SessionSnapshot, b: SessionSnapshot) {
+  const tools = new Set(b.tools);
+  return (
+    a.agent === b.agent &&
+    a.cwd === b.cwd &&
+    a.tools.length === b.tools.length &&
+    a.tools.every((tool) => tools.has(tool))
+  );
+}
+
 export function sessionsDir() {
   return join(stateDir(), 'sessions');
 }
@@ -416,30 +439,45 @@ export function writeJsonAtomic(dir: string, name: string, value: unknown) {
 }
 
 export async function setSession(id: string, options: SetSessionOptions = {}) {
-  if (options.title === undefined && options.model === undefined && options.agent === undefined)
+  if (
+    options.title === undefined &&
+    options.model === undefined &&
+    options.agent === undefined &&
+    options.cwd === undefined
+  )
     throw new Error(
-      'Nothing to set; available: --title <title>, --model <provider/model[:thinking]>, --agent <name>',
+      'Nothing to set; available: --title <title>, --model <provider/model[:thinking]>, --agent <name>, --cwd <path>',
     );
   const title = options.title === undefined ? undefined : normalizeTitle(options.title);
   if (options.model !== undefined) await validateModel(options.model);
-  let config: SessionConfig | undefined;
-  if (options.agent !== undefined) {
+  let pending: { existing: Session; config: SessionConfig } | undefined;
+  if (options.agent !== undefined || options.cwd !== undefined) {
     const existing = loadSession(id);
-    config = await sessionConfig(
-      { agent: options.agent, model: options.model ?? existing.model },
+    pending = {
       existing,
-      existing.parentId,
-    );
+      config: await sessionConfig(
+        {
+          agent: options.agent ?? existing.agent,
+          model: options.model ?? existing.model,
+          cwd: options.cwd ?? existing.cwd,
+        },
+        existing,
+        existing.parentId,
+      ),
+    };
   }
   await updateSessionMeta(id, (meta) => {
+    if (pending && (meta.agent !== pending.existing.agent || meta.cwd !== pending.existing.cwd))
+      throw new Error('Session changed meanwhile; run set again');
     if (title !== undefined) meta.title = title;
     if (options.model !== undefined) meta.model = options.model;
-    if (config !== undefined) {
-      meta.agent = config.agent;
-      meta.tools = config.tools;
-      meta.systemPrompt = config.systemPrompt;
-      if (config.cacheRetention === undefined) delete meta.cacheRetention;
-      else meta.cacheRetention = config.cacheRetention;
+    if (pending) {
+      meta.agent = pending.config.agent;
+      meta.tools = pending.config.tools;
+      meta.systemPrompt = pending.config.systemPrompt;
+      meta.cwd = pending.config.cwd;
+      if (pending.config.cacheRetention === undefined) delete meta.cacheRetention;
+      else meta.cacheRetention = pending.config.cacheRetention;
     }
   });
 }
@@ -532,10 +570,7 @@ export async function rm(ids: string | readonly string[], parentId?: string): Pr
     const session = pending.shift();
     if (!session) {
       for (const item of locked.toReversed()) {
-        rmSync(join(stateDir(), 'by-cwd', cwdKey(item.cwd), item.id), {
-          recursive: true,
-          force: true,
-        });
+        rmSync(cwdLink(item.id, item.cwd), { recursive: true, force: true });
         if (item.parentId)
           rmSync(join(sessionDir(item.parentId), 'workers', item.id), {
             recursive: true,
@@ -556,11 +591,12 @@ export async function rm(ids: string | readonly string[], parentId?: string): Pr
             throw new Error(`Cannot remove session ${session.id}: session is busy`);
           if (readdirSync(join(dir, 'inbox')).length && readStatus(dir).state === 'idle')
             throw new Error(`Cannot remove session ${session.id}: inbox has queued messages`);
-          locked.push(session);
+          const current = loadSession(session.id);
+          locked.push(current);
           if (existsSync(join(dir, 'workers')))
             for (const name of readdirSync(join(dir, 'workers'))) {
               if (existsSync(join(sessionDir(name), 'meta.json')))
-                pending.push(loadSession(name, session.id));
+                pending.push(loadSession(name, current.id));
             }
           await lockNext();
         } finally {

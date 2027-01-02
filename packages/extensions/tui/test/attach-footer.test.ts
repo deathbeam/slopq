@@ -1,5 +1,12 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
@@ -279,11 +286,19 @@ test('PTY queues prompts in order and delivers them after the tool finishes', as
   await screen.done();
 });
 
-test('PTY footer follows model and agent edits', async (t) => {
+test('PTY footer and commands follow model, agent and cwd edits', async (t) => {
   const h = home(t);
   const { env, ok } = h;
   h.fake();
+  h.extension(
+    'where.mjs',
+    `export default api => api.registerCommand('where', (command, ctx) => {
+       command.description('Print cwd').action(() => ctx.print('CWD:' + ctx.cwd));
+     });`,
+  );
   writeAgent(env.HOME, 'two', '---\ntools: []\n---\nTwo.');
+  const moved = join(env.HOME, 'moved');
+  mkdirSync(join(moved, 'child'), { recursive: true });
   const id = ok(['new', '--model', 'faux/faux-1', '--title', 'Editable']).trim();
   const screen = tty(t, env, id);
   await until(() => plain(screen.text()).includes('default · faux/faux-1'));
@@ -292,6 +307,14 @@ test('PTY footer follows model and agent edits', async (t) => {
   screen.type('/set --agent two\r');
   await until(() => plain(screen.text()).includes('two · faux/faux-2:high'));
   assert.equal(JSON.parse(readFileSync(h.path(id, 'meta.json'), 'utf8')).agent, 'two');
+  await screen.ready();
+  screen.type(`/set --cwd ${moved}\r`);
+  await until(() => plain(screen.text()).includes('~/moved'));
+  assert.equal(JSON.parse(readFileSync(h.path(id, 'meta.json'), 'utf8')).cwd, moved);
+  await screen.ready();
+  await screen.shows('/where\r', `CWD:${moved}`);
+  await screen.ready();
+  await screen.shows('/new --cwd ', 'child/');
   screen.type('\x03');
   await screen.done();
 });

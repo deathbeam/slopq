@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
@@ -17,7 +17,12 @@ import { slopq } from '@slopq/cli';
 
 import { createAgent, createAgentContext } from '../packages/cli/src/agent.ts';
 import { loadRuntime, getRuntime } from '../packages/cli/src/extensions.ts';
-import { createSession, loadSession, type SetSessionOptions } from '../packages/cli/src/session.ts';
+import {
+  createSession,
+  cwdKey,
+  loadSession,
+  type SetSessionOptions,
+} from '../packages/cli/src/session.ts';
 import { freshAgent } from './support/agent.ts';
 import { localHome, until, writeAgent } from './support/home.ts';
 import { running, session } from './support/runner-helpers.ts';
@@ -86,7 +91,6 @@ test('set validates every option before writing meta.json', async (t) => {
   const before = readFileSync(metaPath, 'utf8');
   await slopq.set(session.id, {
     title: 'Named',
-    cwd: '/elsewhere',
     parentId: '00000000-0000-0000-0000-000000000000',
   } as SetSessionOptions);
   const edited = JSON.parse(readFileSync(metaPath, 'utf8'));
@@ -114,6 +118,9 @@ test('set validates every option before writing meta.json', async (t) => {
     /Unknown agent/,
   );
   await assert.rejects(slopq.set(session.id, { title: 'Changed', model: 'bad' }), /Invalid model/);
+  const missing = join(h.env.HOME, 'missing');
+  await assert.rejects(slopq.set(session.id, { cwd: missing }), /ENOENT/);
+  await assert.rejects(slopq.set(session.id, { title: 'Changed', cwd: missing }), /ENOENT/);
   assert.equal(readFileSync(metaPath, 'utf8'), before);
   assert.match(h.fail(['set', session.id, '--title', '   ']), /Title must not be blank/);
   assert.match(
@@ -389,4 +396,152 @@ test('an edit between queued runs rebuilds the agent only for the next run', asy
       .map((message) => message.model),
     ['faux-1', 'faux-2'],
   );
+});
+
+test('set cwd rebuilds the prompt and moves the listing while keeping agent, model and title', async (t) => {
+  const { h } = modelsEnvironment(t);
+  writeAgent(h.env.HOME, 'one', '---\nmodel: faux/faux-1\ntools: [bash]\n---\nOne prompt');
+  const oldDir = join(h.env.HOME, 'old');
+  const newDir = join(h.env.HOME, 'new');
+  mkdirSync(oldDir);
+  mkdirSync(newDir);
+  writeFileSync(join(newDir, 'AGENTS.md'), 'New directory guidance.');
+  const session = await createSession({
+    agent: 'one',
+    cwd: oldDir,
+    title: 'Edit test',
+  });
+  await h.markUsed(session.id);
+
+  assert.deepEqual(
+    (await Array.fromAsync(slopq.ls({ cwd: oldDir }))).map((row) => row.id),
+    [session.id],
+  );
+  assert.deepEqual(await Array.fromAsync(slopq.ls({ cwd: newDir })), []);
+
+  await slopq.set(session.id, { cwd: newDir });
+  let meta = loadSession(session.id);
+  assert.equal(meta.cwd, newDir);
+  assert.equal(meta.agent, 'one');
+  assert.equal(meta.model, 'faux/faux-1');
+  assert.equal(meta.title, 'Edit test');
+  assert.match(meta.systemPrompt, /New directory guidance/);
+  assert.ok(meta.systemPrompt.includes(newDir));
+  assert.ok(!meta.systemPrompt.includes(oldDir));
+  assert.deepEqual(await Array.fromAsync(slopq.ls({ cwd: oldDir })), []);
+  assert.deepEqual(
+    (await Array.fromAsync(slopq.ls({ cwd: newDir }))).map((row) => row.id),
+    [session.id],
+  );
+  assert.ok(
+    existsSync(join(h.env.XDG_STATE_HOME, 'slopq', 'by-cwd', cwdKey(oldDir), session.id)) === false,
+  );
+  assert.ok(
+    lstatSync(
+      join(h.env.XDG_STATE_HOME, 'slopq', 'by-cwd', cwdKey(newDir), session.id),
+    ).isSymbolicLink(),
+  );
+
+  await slopq.set(session.id, {
+    cwd: oldDir,
+    agent: 'one',
+    model: 'faux/faux-2:high',
+    title: 'Combined',
+  });
+  meta = loadSession(session.id);
+  assert.equal(meta.cwd, oldDir);
+  assert.equal(meta.agent, 'one');
+  assert.equal(meta.model, 'faux/faux-2:high');
+  assert.equal(meta.title, 'Combined');
+  assert.equal(
+    (await Array.fromAsync(slopq.ls({ cwd: oldDir }))).some((row) => row.id === session.id),
+    true,
+  );
+  assert.deepEqual(await Array.fromAsync(slopq.ls({ cwd: newDir })), []);
+  const newLink = join(h.env.XDG_STATE_HOME, 'slopq', 'by-cwd', cwdKey(newDir), session.id);
+  assert.equal(existsSync(newLink), false);
+  await slopq.rm(session.id);
+  assert.equal(
+    existsSync(join(h.env.XDG_STATE_HOME, 'slopq', 'by-cwd', cwdKey(oldDir), session.id)),
+    false,
+  );
+});
+
+test('set cwd fails without changing anything when the agent is missing there', async (t) => {
+  const { h } = modelsEnvironment(t);
+  const oldDir = join(h.env.HOME, 'old');
+  const newDir = join(h.env.HOME, 'new');
+  mkdirSync(oldDir);
+  mkdirSync(newDir);
+  writeAgent(oldDir, 'local', '---\nmodel: faux/faux-1\n---\nLocal prompt');
+  const session = await createSession({ agent: 'local', cwd: oldDir });
+  await h.markUsed(session.id);
+  const metaPath = h.path(session.id, 'meta.json');
+  const before = readFileSync(metaPath, 'utf8');
+
+  await assert.rejects(slopq.set(session.id, { cwd: newDir }), /Unknown agent: local/);
+  assert.equal(readFileSync(metaPath, 'utf8'), before);
+  assert.equal(
+    (await Array.fromAsync(slopq.ls({ cwd: oldDir }))).some((row) => row.id === session.id),
+    true,
+  );
+  assert.deepEqual(await Array.fromAsync(slopq.ls({ cwd: newDir })), []);
+});
+
+test('set cwd between directories that share an index key keeps the listing and rm removes it', async (t) => {
+  const h = localHome(t);
+  h.fake();
+  const first = join(h.env.HOME, 'a/b');
+  const second = join(h.env.HOME, 'a-b');
+  mkdirSync(first, { recursive: true });
+  mkdirSync(second);
+  assert.equal(cwdKey(first), cwdKey(second));
+  const session = await createSession({ model: 'faux/faux-1', cwd: first });
+  await h.markUsed(session.id);
+
+  await slopq.set(session.id, { cwd: second });
+  assert.equal(loadSession(session.id).cwd, second);
+  assert.deepEqual(await Array.fromAsync(slopq.ls({ cwd: first })), []);
+  assert.deepEqual(
+    (await Array.fromAsync(slopq.ls({ cwd: second }))).map((row) => row.id),
+    [session.id],
+  );
+  const link = join(h.env.XDG_STATE_HOME, 'slopq', 'by-cwd', cwdKey(second), session.id);
+  assert.ok(lstatSync(link).isSymbolicLink());
+
+  await slopq.rm(session.id);
+  assert.equal(existsSync(link), false);
+});
+
+test('overlapping set calls fail without overwriting the other edit', async (t) => {
+  const { h } = modelsEnvironment(t);
+  writeAgent(h.env.HOME, 'two', '---\nmodel: faux/faux-1\n---\nTwo prompt');
+  const moved = join(h.env.HOME, 'moved');
+  mkdirSync(moved);
+  const session = await createSession({ model: 'faux/faux-1', cwd: h.env.HOME });
+  const runtime = await getRuntime();
+  const entered = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  let held = false;
+  async function handler() {
+    if (held) return;
+    held = true;
+    entered.resolve();
+    await gate.promise;
+  }
+  runtime.hooks.buildSystemPrompt.push(handler);
+  t.after(() => {
+    gate.resolve();
+    const index = runtime.hooks.buildSystemPrompt.indexOf(handler);
+    if (index !== -1) runtime.hooks.buildSystemPrompt.splice(index, 1);
+  });
+
+  const agentEdit = slopq.set(session.id, { agent: 'two' });
+  await entered.promise;
+  await slopq.set(session.id, { cwd: moved });
+  gate.resolve();
+  await assert.rejects(agentEdit, /Session changed meanwhile; run set again/);
+  const meta = loadSession(session.id);
+  assert.equal(meta.agent, 'default');
+  assert.equal(meta.cwd, moved);
 });

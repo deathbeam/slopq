@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -24,6 +25,7 @@ type RowUpdate = {
   title?: string;
   agent?: string;
   model?: string;
+  cwd?: string;
   active: boolean;
 };
 
@@ -259,6 +261,10 @@ test('editing a session title, model and agent reaches connected GUI clients', a
     await hasRow(stream, id, (row) => row.model === 'faux/faux-2:high');
     h.ok(['set', id, '--agent', 'two']);
     await hasRow(stream, id, (row) => row.agent === 'two' && row.model === 'faux/faux-2:high');
+    const moved = join(h.env.HOME, 'moved');
+    mkdirSync(moved);
+    h.ok(['set', id, '--cwd', moved]);
+    await hasRow(stream, id, (row) => row.cwd === moved);
   } finally {
     stream.close();
   }

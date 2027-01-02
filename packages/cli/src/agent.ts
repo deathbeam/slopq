@@ -31,13 +31,14 @@ import { loadCachedModels } from './models.ts';
 import { readRetrySettings, streamWithRetry } from './retry.ts';
 import {
   clearSessionData,
-  modelText,
+  reportLabel,
   type Notice,
   type RunResult,
   type Sender,
   type Session,
   type SessionConfig,
   type SessionMessage,
+  type SessionSnapshot,
   type StoredAssistantMessage,
   sessionData,
   sessionDir,
@@ -46,25 +47,75 @@ import {
 import { sanitizeText } from './text.ts';
 import { capToolResult } from './truncate.ts';
 
-function toModelMessage(message: AgentMessage): Message | undefined {
+function snapshotNote(previous: SessionSnapshot, next: SessionSnapshot) {
+  const parts: string[] = [];
+  if (previous.agent !== next.agent)
+    parts.push(
+      `Your agent changed from ${previous.agent} to ${next.agent}. Follow the current system prompt.`,
+    );
+  const previousTools = new Set(previous.tools);
+  const nextTools = new Set(next.tools);
+  const added = next.tools.filter((name) => !previousTools.has(name));
+  const removed = previous.tools.filter((name) => !nextTools.has(name));
+  if (added.length) parts.push(`Tools added: ${added.join(', ')}.`);
+  if (removed.length) parts.push(`Tools removed: ${removed.join(', ')}.`);
+  if (previous.cwd !== next.cwd)
+    parts.push(`Working directory changed from ${previous.cwd} to ${next.cwd}.`);
+  if (!parts.length) return undefined;
+  parts.push('Earlier statements about your role, tools or working directory are outdated.');
+  return `[slopq] ${parts.join(' ')}`;
+}
+
+function prefixText(
+  content: UserMessage['content'],
+  prefix: string,
+  separator = '\n\n',
+): UserMessage['content'] {
+  if (typeof content === 'string') return content ? `${prefix}${separator}${content}` : prefix;
+  const [first, ...rest] = content;
+  if (first?.type === 'text')
+    return [
+      { ...first, text: first.text ? `${prefix}${separator}${first.text}` : prefix },
+      ...rest,
+    ];
+  return [{ type: 'text' as const, text: prefix }, ...content];
+}
+
+function toModelMessage(message: AgentMessage, note?: string): Message | undefined {
   if (message.role === 'assistant') {
     const { id: _, ...assistant } = message as StoredAssistantMessage;
     return assistant;
   }
   if (message.role === 'system' || message.role === 'toolResult') return message;
   if (message.role !== 'user') return undefined;
-  const { sender, ...user } = message as UserMessage & { sender?: Sender };
-  if (sender?.reason === undefined) return user;
-  const content =
-    typeof user.content === 'string'
-      ? modelText(user.content, sender)
-      : user.content[0]?.type === 'text'
-        ? [
-            { ...user.content[0], text: modelText(user.content[0].text, sender) },
-            ...user.content.slice(1),
-          ]
-        : [{ type: 'text' as const, text: modelText('', sender) }, ...user.content];
+  const {
+    sender,
+    meta: _meta,
+    ...user
+  } = message as UserMessage & {
+    sender?: Sender;
+    meta?: SessionSnapshot;
+  };
+  let content = user.content;
+  if (sender?.reason !== undefined) content = prefixText(content, reportLabel(sender), ' ');
+  if (note !== undefined) content = prefixText(content, note);
   return { ...user, content };
+}
+
+function convertToModelMessages(messages: AgentMessage[]) {
+  const converted: Message[] = [];
+  let previous: SessionSnapshot | undefined;
+  for (const message of messages) {
+    let note: string | undefined;
+    if (message.role === 'user' && 'meta' in message && message.meta) {
+      const meta = message.meta as SessionSnapshot;
+      if (previous !== undefined) note = snapshotNote(previous, meta);
+      previous = meta;
+    }
+    const modelMessage = toModelMessage(message, note);
+    if (modelMessage !== undefined) converted.push(modelMessage);
+  }
+  return converted;
 }
 
 async function buildAgent(
@@ -170,8 +221,7 @@ async function buildAgent(
         streamOptions.signal,
       );
     },
-    convertToLlm: (messages) =>
-      messages.map(toModelMessage).filter((message): message is Message => message !== undefined),
+    convertToLlm: convertToModelMessages,
     initialState: {
       systemPrompt: session.systemPrompt,
       model,

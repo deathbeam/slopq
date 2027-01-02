@@ -650,10 +650,11 @@ async function main() {
     command
       .helpGroup('Sessions:')
       .summary('Set session fields')
-      .description('Set the title, model or agent of a session')
+      .description('Set the title, model, agent or working directory of a session')
       .addOption(new Option('--title <title>', 'set the session title'))
       .addOption(modelOption())
       .addOption(agentOption())
+      .addOption(cwdOption(context, 'change the session working directory'))
       .addArgument(sessionArgument(context))
       .action((id: string, options: SetSessionOptions) => context.slopq.set(id, options));
   });

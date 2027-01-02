@@ -116,7 +116,8 @@ export interface ExtensionHooks {
   afterToolCall: Hook<AfterToolCallContext, AfterToolCallResult>;
   /** Runs after each message ends; the return value is ignored and an error is logged. */
   messageEnd: Hook<Extract<AgentEvent, { type: 'message_end' }>>;
-  /** Runs when the system prompt is built for a new session, `prompt`, `run` or `set --agent`. Returns
+  /** Runs when the system prompt is built for a new session, `prompt`, `run`, `set --agent` or
+   * `set --cwd`. Returns
    * section changes; an error fails that operation without writes. */
   buildSystemPrompt: (
     input: SystemPromptContext,

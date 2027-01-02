@@ -168,7 +168,7 @@ export async function attach(
   base: CommandContext,
   registry: Models,
 ): Promise<Session | undefined> {
-  const { id, cwd } = session;
+  const { id } = session;
   const controller = new AbortController();
   const { signal } = controller;
   let next: Session | undefined;
@@ -247,7 +247,7 @@ export async function attach(
           state,
           agent: session.agent,
           model: session.model,
-          cwd,
+          cwd: session.cwd,
           usage: transcript.usageStats,
           theme,
         }),
@@ -318,12 +318,19 @@ export async function attach(
       return;
     }
     if (signal.aborted) return;
+    const previousCwd = session.cwd;
     session = latest;
     transcript.setAgent(latest.agent);
+    if (latest.cwd !== previousCwd) {
+      autocomplete = createCompletion(editor, commands, latest.cwd);
+      editor.setAutocompleteProvider(autocomplete);
+    }
   }
   const context: CommandContext = {
     ...base,
-    cwd,
+    get cwd() {
+      return session.cwd;
+    },
     get session() {
       return session;
     },
@@ -342,7 +349,7 @@ export async function attach(
       transcript.error(command.source ? `${command.source}: ${message}` : message);
     },
   });
-  const autocomplete = createCompletion(editor, commands, cwd);
+  let autocomplete = createCompletion(editor, commands, session.cwd);
   editor.setAutocompleteProvider(autocomplete);
 
   function runCommand(text: string) {

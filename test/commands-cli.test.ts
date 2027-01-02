@@ -135,7 +135,9 @@ test('sessions with missing tools remain readable and work after installing the 
   );
   h.ok(['send', id, 'again']);
   h.ok(['wait', id]);
-  assert.equal(h.ok(['result', id]), 'again:bash,plan_get\n');
+  const result = h.ok(['result', id]);
+  assert.match(result, /^\[slopq\].*Tools added: bash\./);
+  assert.ok(result.endsWith('\n\nagain:bash,plan_get\n'));
   rmSync(h.path(id), { recursive: true, force: true });
   assert.equal(h.ok(['ls']), '');
 });

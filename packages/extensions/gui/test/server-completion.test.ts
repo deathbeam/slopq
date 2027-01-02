@@ -82,7 +82,7 @@ test('completion rebuilds its context when the session changes', async (t) => {
      export default api => api.registerCommand('who', (command, ctx) => {
        command.description('Read the session agent')
          .addArgument(withCompletion(command.createArgument('[value]', 'value'), () => [
-           { value: ctx.session.agent, description: 'Session agent' },
+           { value: ctx.session.agent + '@' + ctx.cwd, description: 'Session agent and cwd' },
          ]))
          .action(() => {});
      });`,
@@ -93,7 +93,10 @@ test('completion rebuilds its context when the session changes', async (t) => {
   try {
     const before = await complete(gui, id, '/who ');
     assert.equal(before.status, 200);
-    assert.equal((JSON.parse(before.body) as CompletionResponse).items?.[0]?.value, 'default');
+    assert.equal(
+      (JSON.parse(before.body) as CompletionResponse).items?.[0]?.value,
+      `default@${cwd}`,
+    );
     const edited = await postGui(gui, '/api/command', {
       id,
       command: '/set --agent other',
@@ -103,9 +106,26 @@ test('completion rebuilds its context when the session changes', async (t) => {
     const after = await complete(gui, id, '/who ');
     assert.equal(after.status, 200);
     assert.deepEqual(JSON.parse(after.body), {
-      items: [{ value: 'other', label: 'other', description: 'Session agent' }],
+      items: [
+        { value: `other@${cwd}`, label: `other@${cwd}`, description: 'Session agent and cwd' },
+      ],
       prefix: '',
     });
+    const moved = join(h.env.HOME, 'moved');
+    mkdirSync(moved);
+    writeAgent(moved, 'other', '---\nname: other\ndescription: Other agent\n---\nOther.');
+    const movedEdit = await postGui(gui, '/api/command', {
+      id,
+      command: `/set --cwd ${moved}`,
+    });
+    assert.equal(movedEdit.status, 200);
+    assert.equal(JSON.parse(movedEdit.body).error, undefined);
+    const afterCwd = await complete(gui, id, '/who ');
+    assert.equal(afterCwd.status, 200);
+    assert.equal(
+      (JSON.parse(afterCwd.body) as CompletionResponse).items?.[0]?.value,
+      `other@${moved}`,
+    );
   } finally {
     await gui.stop();
   }

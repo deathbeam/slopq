@@ -88,7 +88,7 @@ slopq prompt --agent worker
 
 Sessions, saved credentials and `.agents` files stay shared.
 
-The system prompt is built once, when a session is created, and changes only when someone switches the agent with `slopq set --agent`. Changes to prompts, agents or skills otherwise need a new session.
+The system prompt is built once, when a session is created, and changes only when someone switches the agent or working directory with `slopq set --agent` or `slopq set --cwd`. Changes to prompts, agents or skills otherwise need a new session.
 
 ## Docs
 

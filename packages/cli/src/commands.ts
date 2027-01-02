@@ -399,7 +399,7 @@ export async function withSignal<T>(operation: (signal: AbortSignal) => Promise<
 }
 
 export function createCompleter(context: CommandContext, registry: Models) {
-  const { slopq, cwd, signal, session } = context;
+  const { slopq, signal, session } = context;
   const id = session?.id;
   let cache: CompletionCache = { time: Date.now(), functionItems: new Map() };
   function resetCache() {
@@ -439,7 +439,7 @@ export function createCompleter(context: CommandContext, registry: Models) {
   function agentCompletionItems() {
     const current = cache;
     return (current.agentItems ??= slopq
-      .agents({ cwd })
+      .agents({ cwd: context.cwd })
       .then((agents) => agents.map((agent) => displayItem(agent.id, agent.description)))
       .catch((error) => {
         current.agentItems = undefined;
@@ -615,6 +615,9 @@ export function createCommands(
   const commandContext: CommandContext = {
     ...context,
     commands: registrations,
+    get cwd() {
+      return context.cwd;
+    },
     get session() {
       return context.session;
     },
