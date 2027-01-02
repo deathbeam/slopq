@@ -709,7 +709,7 @@ export default function register(api: ExtensionAPI) {
         detail: {
           type: 'string',
           description:
-            'Approach, interfaces to match, pitfalls, and a Where: line citing path:line.',
+            'Approach, interfaces to match, pitfalls, and a Where: line citing path:line. Include the plan decisions this task needs, because its worker sees only the task.',
         },
         dependsOn: {
           type: 'array',
