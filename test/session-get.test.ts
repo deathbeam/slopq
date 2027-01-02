@@ -114,7 +114,7 @@ test('get and ls agree on parent state for workers', async (t) => {
   }
 
   const activeParent = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
-  h.markUsed(activeParent.id);
+  await h.markUsed(activeParent.id);
   const activeWorker = await createSession({ cwd: h.env.HOME }, loadSession(activeParent.id));
   setRunning(activeWorker.id, 'active');
   const releaseActive = holdRunnerLock(t, h.path(activeWorker.id, 'lock'));
@@ -126,7 +126,7 @@ test('get and ls agree on parent state for workers', async (t) => {
   await check(activeParent.id, 'idle', 'released worker');
 
   const killedParent = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
-  h.markUsed(killedParent.id);
+  await h.markUsed(killedParent.id);
   const killedWorker = await createSession({ cwd: h.env.HOME }, loadSession(killedParent.id));
   setRunning(killedWorker.id, 'killed');
   await check(killedParent.id, 'idle', 'killed worker parent');

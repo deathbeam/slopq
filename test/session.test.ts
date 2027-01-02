@@ -24,7 +24,7 @@ import {
 import { isMissing, parseModel, slopq } from '@slopq/cli';
 
 import { run } from '../packages/cli/src/agent.ts';
-import { createRuntime } from '../packages/cli/src/extensions.ts';
+import { loadRuntime } from '../packages/cli/src/extensions.ts';
 import {
   createSession,
   cwdKey,
@@ -44,8 +44,8 @@ test('new creates independent private sessions, not keyed by cwd', async (t) => 
   env.UNRELATED = 'do not persist';
   const first = ok(['new', '--model', 'faux/faux-1']).trim();
   const second = ok(['new', '--model', 'faux/a/b']).trim();
-  markUsed(first);
-  markUsed(second);
+  await markUsed(first);
+  await markUsed(second);
   assert.notEqual(first, second);
   const then = Date.now() / 1000 - 9000;
   for (const id of [first, second]) {
@@ -211,7 +211,7 @@ test('agent cache retention validates, persists and stays with its own agent', a
       await run(
         await sessionConfig({ agent: 'cached', cwd: env.HOME }),
         'one-off',
-        await createRuntime(),
+        await loadRuntime(),
       )
     ).text,
     'answer',

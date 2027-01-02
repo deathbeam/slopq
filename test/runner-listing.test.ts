@@ -26,7 +26,7 @@ import { assistantUsage, lines } from './support/transcript-fixture.ts';
 
 async function createUsedSession(...args: Parameters<typeof createSession>) {
   const session = await createSession(...args);
-  createEventWriter(sessionDir(session.id))({ type: 'clear' });
+  (await createEventWriter(sessionDir(session.id)))({ type: 'clear' });
   return session;
 }
 
@@ -36,16 +36,16 @@ test('ls orders status and event activity, shows one line of the first committed
   mkdirSync(cwd);
   const first = ok(['new', '--agent', 'worker', '--cwd', cwd, '--model', 'faux/faux-1']).trim();
   const second = ok(['new', '--model', 'faux/faux-1']).trim();
-  createEventWriter(path(first))({ type: 'clear' });
-  createEventWriter(path(second))({ type: 'clear' });
+  (await createEventWriter(path(first)))({ type: 'clear' });
+  (await createEventWriter(path(second)))({ type: 'clear' });
   const history = path(first, 'messages.jsonl');
-  assert.deepEqual(lastRecord(history), { record: undefined, end: 0, torn: false });
+  assert.deepEqual(await lastRecord(history), { record: undefined, end: 0, torn: false });
   function user(text: string) {
     return JSON.stringify({ role: 'user', content: [{ type: 'text', text }] });
   }
   const torn = Buffer.from(`${user('not yet committed')}😀`).subarray(0, -1);
   writeFileSync(history, torn);
-  assert.deepEqual(lastRecord(history), { record: undefined, end: 0, torn: true });
+  assert.deepEqual(await lastRecord(history), { record: undefined, end: 0, torn: true });
   const now = Date.now() / 1000;
   utimesSync(path(first, 'status.json'), now, now - 9000);
   utimesSync(path(first, 'events.jsonl'), now, now - 720);
@@ -304,7 +304,7 @@ test('settle hides stopped sessions until new activity, accepts many, and refuse
   assert.deepEqual(await active(), [second.id]);
 
   // A new reply brings it back.
-  createEventWriter(path(first.id))({ type: 'text_start', id: 'new:0' });
+  (await createEventWriter(path(first.id)))({ type: 'text_start', id: 'new:0' });
   assert.deepEqual(await active(), [first.id, second.id].sort());
 
   // Settling many at once from a pipe hides them.
@@ -786,7 +786,7 @@ test('pending input protects error and stale-running trees in date filters', asy
 test('ls and usage parse dates through parseWhen', async (t) => {
   const { cli, ok, path } = home(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  createEventWriter(path(id))({ type: 'clear' });
+  (await createEventWriter(path(id)))({ type: 'clear' });
   for (const [command, flag, input] of [
     ['ls', '--before', '2026-13-01'],
     ['ls', '--before', '12/01/2026'],

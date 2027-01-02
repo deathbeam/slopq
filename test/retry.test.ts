@@ -23,7 +23,7 @@ import {
 import { streamSimple as openaiStreamSimple } from '@earendil-works/pi-ai/api/openai-completions';
 
 import { configDir, readSettings } from '../packages/cli/src/config.ts';
-import { createRuntime } from '../packages/cli/src/extensions.ts';
+import { loadRuntime } from '../packages/cli/src/extensions.ts';
 import { builtins, createRegistry } from '../packages/cli/src/models.ts';
 import {
   attemptStream,
@@ -201,7 +201,7 @@ test('a retry after a tool step does not repeat the tool or user message', async
   const session = await createSession(
     { agent: 'retry', model: 'faux/main', cwd: h.env.HOME, title: 'Retry test' },
     undefined,
-    await createRuntime(),
+    await loadRuntime(),
   );
   const events: AgentEvent[] = [];
   const agent = await freshAgent(session, (event) => {

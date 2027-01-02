@@ -157,7 +157,7 @@ test('fork drops source workers, queue state and live files; a forked worker is 
   h.ok(['send', source, 'first']);
   await h.idle(source);
   const worker = h.ok(['new', '--parent', source, '--model', 'faux/faux-1']).trim();
-  h.markUsed(worker);
+  await h.markUsed(worker);
   writeFileSync(h.path(source, 'status.json'), JSON.stringify({ state: 'idle', owesReport: true }));
   writeFileSync(h.path(source, 'live.json'), JSON.stringify({ runId: 'old', blocks: [] }));
   writeFileSync(h.path(source, 'cancel-old'), '');
@@ -276,7 +276,7 @@ test('fork CLI prints only the new session id', async (t) => {
 test('usage counts copied replies once', async (t) => {
   const h = localHome(t);
   const source = await createSession({ model: 'faux/faux-1', cwd: h.env.HOME });
-  h.markUsed(source.id);
+  await h.markUsed(source.id);
   const copied = {
     ...assistantUsage(1000, { model: 'anthropic/a', cost: 1, input: 10 }),
     id: 'a1',

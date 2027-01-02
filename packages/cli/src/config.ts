@@ -110,25 +110,27 @@ export async function suggestFolders(
   return names.filter((name) => hidden || !name.startsWith('.')).map((name) => `${base}${name}/`);
 }
 
-export function readSettings(): Record<string, unknown> {
-  const path = join(configDir(), 'settings.json');
+export function readJsonObject(path: string) {
   let source: string;
   try {
     source = readFileSync(path, 'utf8');
   } catch (error) {
-    if (isMissing(error)) return {};
+    if (isMissing(error)) return;
     throw error;
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(source);
   } catch {
-    throw new Error(`Invalid JSON in settings ${path}`);
+    throw new Error(`Invalid JSON in ${path}`);
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error(`Invalid settings ${path}: expected an object`);
-  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+    throw new Error(`Invalid ${path}: expected an object`);
   return parsed as Record<string, unknown>;
+}
+
+export function readSettings(): Record<string, unknown> {
+  return readJsonObject(join(configDir(), 'settings.json')) ?? {};
 }
 
 export function parseModel(value: unknown) {
@@ -147,11 +149,9 @@ export function parseModel(value: unknown) {
 }
 
 /** The `models` setting: agent name to `provider/model[:thinking]`. */
-export function readModelsSetting(
-  settings: Record<string, unknown> = readSettings(),
-): Record<string, string> {
+export function readModelsSetting(): Record<string, string> {
   const result: Record<string, string> = Object.create(null);
-  const models = settings.models;
+  const models = readSettings().models;
   if (models === undefined) return result;
   if (!models || typeof models !== 'object' || Array.isArray(models))
     throw new Error('Invalid models setting: expected an object');

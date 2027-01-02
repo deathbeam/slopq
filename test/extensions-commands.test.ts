@@ -6,7 +6,7 @@ import test, { type TestContext } from 'node:test';
 import { slopq } from '@slopq/cli';
 
 import { login as authLogin } from '../packages/cli/src/auth.ts';
-import { createRuntime } from '../packages/cli/src/extensions.ts';
+import { loadRuntime } from '../packages/cli/src/extensions.ts';
 import { readAuth, scriptedInteraction, writeAuth } from './support/auth-fixture.ts';
 import { bin, home, localHome, runChild, scriptSync, until } from './support/home.ts';
 import { emptyPlan, writePlan } from './support/plan-fixture.ts';
@@ -149,7 +149,7 @@ test('eager CLI warns once per broken file and keeps built-ins and other command
   const h = home(t);
   h.fake();
   const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(id);
+  await h.markUsed(id);
   h.extension('a-broken.mjs', `throw new Error('broken extension');`);
   h.extension(
     'b-good.mjs',
@@ -266,7 +266,7 @@ test('registration reads settings but no credentials, model catalogs and uses no
   );
   h.ok(['--help']);
   const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(id);
+  await h.markUsed(id);
   assert.match(h.ok(['ls']), new RegExp(id));
   assert.equal(existsSync(log), false);
 
@@ -275,7 +275,7 @@ test('registration reads settings but no credentials, model catalogs and uses no
   assert.equal(listed.status, 1);
   assert.equal(listed.stdout, '');
   assert.equal(listed.stderr.match(/slopq: warning:/g)?.length, 1, listed.stderr);
-  assert.match(listed.stderr, /Invalid JSON in settings/);
+  assert.match(listed.stderr, new RegExp(`Invalid JSON in ${path}`));
   assert.match(listed.stderr, new RegExp(path));
   assert.doesNotMatch(listed.stderr, new RegExp(secret));
   assert.equal(existsSync(log), false);
@@ -283,7 +283,7 @@ test('registration reads settings but no credentials, model catalogs and uses no
     const result = h.cli(args);
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stderr.match(/slopq: warning:/g)?.length, 1, result.stderr);
-    assert.match(result.stderr, /Invalid JSON in settings/);
+    assert.match(result.stderr, new RegExp(`Invalid JSON in ${path}`));
     assert.doesNotMatch(result.stdout, new RegExp(secret));
     assert.doesNotMatch(result.stderr, new RegExp(secret));
   }
@@ -291,7 +291,7 @@ test('registration reads settings but no credentials, model catalogs and uses no
   assert.equal(badNew.status, 1);
   assert.equal(badNew.stdout, '');
   assert.equal(badNew.stderr.match(/slopq: warning:/g)?.length, 1, badNew.stderr);
-  assert.match(badNew.stderr, /Invalid JSON in settings/);
+  assert.match(badNew.stderr, new RegExp(`Invalid JSON in ${path}`));
   assert.match(badNew.stderr, new RegExp(path));
   assert.doesNotMatch(badNew.stderr, new RegExp(secret));
 
@@ -376,11 +376,9 @@ test('duplicate tools fail registration without blocking later extensions', asyn
      }`,
   );
   h.extension('good.mjs', `export default api => api.registerCommand('good-command', () => {});`);
-  const errors: Error[] = [];
-  const result = await createRuntime((error) => errors.push(error));
-  assert.deepEqual(result.errors, errors);
-  assert.equal(errors.length, 1);
-  assert.match(errors[0].message, /Duplicate tool: clash/);
+  const result = await loadRuntime();
+  assert.equal(result.errors.length, 1);
+  assert.match(result.errors[0].message, /Duplicate tool: clash/);
   assert.ok(result.commands.some((command) => command.name === 'good-command'));
 });
 
@@ -458,18 +456,36 @@ test('models, extension login and run share one registration in a JS process', a
   assert.deepEqual(auth.local, { type: 'api_key', key: 'fake-key' });
 });
 
+test('an in-process client warns once about a broken extension', async (t) => {
+  const { h } = localProvider(t);
+  h.extension('broken.mjs', `throw new Error('broken extension');`);
+  const output = await runChild(
+    h.env,
+    `import { slopq } from '${import.meta.resolve('@slopq/cli')}';
+     const warnings = [];
+     process.emitWarning = (warning) => warnings.push(String(warning?.message ?? warning));
+     const first = await slopq.models('local');
+     const second = await slopq.models('local');
+     console.log(JSON.stringify({ first, second, warnings }));`,
+  );
+  const result = JSON.parse(output) as { first: string[]; second: string[]; warnings: string[] };
+  assert.deepEqual(result.first, ['local/one']);
+  assert.deepEqual(result.second, ['local/one']);
+  assert.equal(result.warnings.length, 1);
+  assert.match(result.warnings[0], /broken\.mjs: broken extension/);
+});
+
 test('extension login survives an unrelated broken file without reloading', async (t) => {
   const { h, log, interaction } = localProvider(t);
   h.extension('broken.mjs', `throw new Error('unrelated');`);
-  const errors: Error[] = [];
-  const runtime = await createRuntime((error) => errors.push(error));
+  const runtime = await loadRuntime();
   await authLogin(runtime.registry, 'local', interaction, { apiKey: true });
   await assert.rejects(
     authLogin(runtime.registry, 'missing', interaction),
     /Unknown provider: missing/,
   );
-  assert.equal(errors.length, 1);
-  assert.match(errors[0].message, /broken\.mjs.*unrelated/);
+  assert.equal(runtime.errors.length, 1);
+  assert.match(runtime.errors[0].message, /broken\.mjs.*unrelated/);
   assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['register']);
 });
 
@@ -483,7 +499,7 @@ test('extensions see their providers immediately', async (t) => {
        if (!api.registry.getModel('own', 'one')) throw new Error('missing provider');
      }`,
   );
-  const runtime = await createRuntime();
+  const runtime = await loadRuntime();
   assert.deepEqual(runtime.errors, []);
   assert.ok(runtime.registry.getProvider('own'));
 });

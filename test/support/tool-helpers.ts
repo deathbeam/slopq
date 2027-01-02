@@ -11,7 +11,7 @@ import {
 } from '@earendil-works/pi-ai';
 
 import { createSlopq, type ExtensionContext } from '../../packages/cli/src/api.ts';
-import { bindTools, createRuntime } from '../../packages/cli/src/extensions.ts';
+import { bindTools, loadRuntime } from '../../packages/cli/src/extensions.ts';
 import { type SessionMessage, sessionData } from '../../packages/cli/src/session.ts';
 import { home } from './home.ts';
 
@@ -38,7 +38,7 @@ export async function directTools(
   session: ExtensionContext['session'],
   slopq = createSlopq(session),
 ) {
-  const { tools, registry } = await createRuntime();
+  const { tools, registry } = await loadRuntime();
   return bindTools(tools, {
     session,
     cwd: session.cwd,

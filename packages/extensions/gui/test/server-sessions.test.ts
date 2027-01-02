@@ -56,10 +56,10 @@ test('session list is trimmed, shared and silent when unchanged', async (t) => {
   h.fake();
   const pending = h.ok(['new', '--model', 'faux/faux-1']).trim();
   const other = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(pending);
+  await h.markUsed(pending);
   const longPrompt = 'A very long prompt that must not be sent in full. '.repeat(20);
   writePrompt(h, pending, longPrompt);
-  h.markUsed(other);
+  await h.markUsed(other);
   writePrompt(h, other, 'other session');
   writeFileSync(h.path(pending, 'inbox/queued'), JSON.stringify({ text: 'queued' }));
   const gui = await startGui(t, h.env);
@@ -131,7 +131,7 @@ test('session stream catches up on new and removed sessions after no clients are
   const h = localHome(t);
   h.fake();
   const first = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(first);
+  await h.markUsed(first);
   writePrompt(h, first, 'first session');
   const gui = await startGui(t, h.env);
 
@@ -141,7 +141,7 @@ test('session stream catches up on new and removed sessions after no clients are
   await stream.closed;
 
   const second = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(second);
+  await h.markUsed(second);
   writePrompt(h, second, 'second session');
   const replay = await openStream(gui.port, `/api/sessions/stream?token=${gui.token}`);
   try {
@@ -173,13 +173,13 @@ test('idle session stream picks up a new session, first message and repeated sta
   const h = localHome(t);
   h.fake();
   const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(id);
+  await h.markUsed(id);
   writePrompt(h, id, 'existing session');
   const stream = await connected(t, h);
   try {
     await until(() => stream.messages.length >= 1);
     const added = h.ok(['new', '--model', 'faux/faux-1']).trim();
-    h.markUsed(added);
+    await h.markUsed(added);
     writePrompt(h, added, 'new session');
     await hasRow(stream, added);
 
@@ -204,7 +204,7 @@ test('a killed runner flips to killed even though releasing its lock changes no 
   const h = localHome(t);
   h.fake();
   const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(id);
+  await h.markUsed(id);
   writePrompt(h, id, 'existing session');
   const stream = await connected(t, h);
   try {
@@ -226,7 +226,7 @@ test('a failed first list retries while a client is connected', async (t) => {
   const h = localHome(t);
   h.fake();
   const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(id);
+  await h.markUsed(id);
   writePrompt(h, id, 'existing session');
   const gui = await startGui(t, h.env);
   const stream = await openStream(gui.port, `/api/sessions/stream?token=${gui.token}`);
@@ -248,7 +248,7 @@ test('editing a session title, model and agent reaches connected GUI clients', a
   h.fake();
   writeAgent(h.env.HOME, 'two', '---\ntools: []\n---\nTwo.');
   const id = h.ok(['new', '--model', 'faux/faux-1', '--title', 'Editable']).trim();
-  h.markUsed(id);
+  await h.markUsed(id);
   writePrompt(h, id, 'first prompt');
   const stream = await connected(t, h);
   try {

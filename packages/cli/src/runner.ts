@@ -28,7 +28,6 @@ import { type DirLockOptions, type Lock, withDirLock } from './lock.ts';
 import {
   createEventWriter,
   firstRecord,
-  lastMessage,
   lastRecord,
   logPollMs,
   parseRecords,
@@ -143,7 +142,10 @@ function observe(dir: string, signal?: AbortSignal, expected?: string) {
       if (current.state === 'running') throw new Error('Previous run was killed');
       if (inbox(dir).length) throw new Error('Queued messages are not being processed');
       if (expected && (await marker(dir, current.state, [])) !== expected) return false;
-      const { record, torn } = await lastMessage(join(dir, 'messages.jsonl'), signal);
+      const { record, torn } = await lastRecord<SessionMessage>(
+        join(dir, 'messages.jsonl'),
+        signal,
+      );
       if (torn || (record && record.role !== 'assistant'))
         throw new Error('Last run did not finish');
       if (!record) return;
@@ -422,7 +424,7 @@ async function drain(session: Session, dir: string) {
   removeLive(dir);
   const { getRuntime } = await import('./extensions.ts');
   const runtime = await getRuntime();
-  const emit = createEventWriter(dir);
+  const emit = await createEventWriter(dir);
   const previous = readStatus(dir);
   let owesReport = previous.owesReport === true;
   function oweReport(status: SessionStatus) {
@@ -818,8 +820,14 @@ export async function runAsOwner(
               );
               if (fromParent(parentId, queued.sender)) owesReport = true;
             } catch {}
-        writeStatus(dir, { state: 'error', message }, owesReport);
-        createEventWriter(dir)({ type: 'error', runId, message });
+        // Keep status and event in one synchronous stretch, and still write status if the writer fails.
+        let emit: Awaited<ReturnType<typeof createEventWriter>>;
+        try {
+          emit = await createEventWriter(dir);
+        } finally {
+          writeStatus(dir, { state: 'error', message }, owesReport);
+        }
+        emit({ type: 'error', runId, message });
         if (canReport && owesReport) {
           try {
             await sendReport(session, message, 'error');
@@ -857,10 +865,10 @@ export async function fork(id: string, parentId?: string, signal?: AbortSignal):
         const dir = sessionDir(current.id);
         if (readStatus(dir).state === 'running')
           throw new Error(`Cannot fork session ${current.id}: previous run was killed`);
-        const { torn } = await lastMessage(join(dir, 'messages.jsonl'), signal);
+        const { torn } = await lastRecord<SessionMessage>(join(dir, 'messages.jsonl'), signal);
         if (torn) throw new Error(`Cannot fork session ${current.id}: log is incomplete`);
         const eventsPath = join(dir, 'events.jsonl');
-        if (existsSync(eventsPath) && lastRecord<SessionEvent>(eventsPath).torn)
+        if (existsSync(eventsPath) && (await lastRecord<SessionEvent>(eventsPath, signal)).torn)
           throw new Error(`Cannot fork session ${current.id}: log is incomplete`);
         newId = cloneSession(current).id;
       } catch (error) {

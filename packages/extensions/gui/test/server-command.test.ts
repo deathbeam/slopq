@@ -107,9 +107,9 @@ test('slash rm defaults to the attached session and removes only named sessions'
   const attached = h.ok(['new', '--model', 'faux/faux-1']).trim();
   const target = h.ok(['new', '--model', 'faux/faux-1']).trim();
   const second = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(attached);
-  h.markUsed(target);
-  h.markUsed(second);
+  await h.markUsed(attached);
+  await h.markUsed(target);
+  await h.markUsed(second);
   const gui = await startGui(t, h.env, [attached]);
   const sessions = await openStream(gui.port, `/api/sessions/stream?token=${gui.token}`);
   const stream = await openStream(gui.port, `/api/stream?id=${attached}&token=${gui.token}`);
@@ -193,8 +193,8 @@ test('slash commands return readable output and fall back to prompts', async (t)
   );
   const first = h.ok(['new', '--model', 'faux/faux-1']).trim();
   const second = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(first);
-  h.markUsed(second);
+  await h.markUsed(first);
+  await h.markUsed(second);
   const gui = await startGui(t, h.env, [first]);
   try {
     const config = await getGui(gui, '/api/config');
@@ -323,7 +323,7 @@ test('a command opens the session it announces, whatever its name and output', a
      });`,
   );
   const first = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(first);
+  await h.markUsed(first);
   const gui = await startGui(t, h.env, [first]);
   try {
     const response = await postGui(gui, '/api/command', { id: first, command: '/spawn-anything' });
@@ -372,7 +372,7 @@ test('overlapping commands on one session keep their own opened session', async 
      };`,
   );
   const first = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(first);
+  await h.markUsed(first);
   const gui = await startGui(t, h.env, [first]);
   try {
     const slow = postGui(gui, '/api/command', { id: first, command: '/slow' });
@@ -413,7 +413,7 @@ test('server shutdown aborts a running slash command', async (t) => {
      });`,
   );
   const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(id);
+  await h.markUsed(id);
   const gui = await startGui(t, h.env, [id]);
   const pending = postGui(gui, '/api/command', { id, command: '/hang' }).catch(() => undefined);
   await until(() => existsSync(`${marker}-started`));
@@ -438,7 +438,7 @@ test('server shutdown exits when a slash command never settles', async (t) => {
      });`,
   );
   const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(id);
+  await h.markUsed(id);
   const gui = await startGui(t, h.env, [id]);
   const pending = postGui(gui, '/api/command', { id, command: '/stuck' }).catch(() => undefined);
   await until(() => existsSync(marker));
@@ -461,8 +461,8 @@ test('gui and /attach work without @slopq/tui installed', async (t) => {
   assert.equal(existsSync(join(packageRoot, 'node_modules', '@slopq', 'tui')), false);
   const first = h.ok(['new', '--model', 'faux/faux-1']).trim();
   const second = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(first);
-  h.markUsed(second);
+  await h.markUsed(first);
+  await h.markUsed(second);
   const gui = await startGui(t, h.env);
   try {
     const config = await getGui(gui, '/api/config');
@@ -486,8 +486,8 @@ test('edit in an open chat defaults to it, takes a related id and rejects unquot
   const first = h.ok(['new', '--model', 'faux/faux-1']).trim();
   const child = h.ok(['new', '--model', 'faux/faux-1']).trim();
   h.setParent(child, first);
-  h.markUsed(first);
-  h.markUsed(child);
+  await h.markUsed(first);
+  await h.markUsed(child);
   const gui = await startGui(t, h.env, [first]);
   try {
     function run(command: string) {

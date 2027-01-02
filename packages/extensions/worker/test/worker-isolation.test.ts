@@ -172,7 +172,7 @@ async function setup(t: TestContext, files: Record<string, string> = {}) {
   const sends: { id: string; text: string }[] = [];
   slopq.send = async (id, text) => {
     sends.push({ id, text });
-    h.markUsed(id);
+    await h.markUsed(id);
     return undefined;
   };
   const tools = await directTools(loadSession(parent.id), slopq);
@@ -782,7 +782,7 @@ test('apply refuses changed submodules', async (t) => {
 test('apply and discard reject non-isolated workers and directories that are not verified copies', async (t) => {
   const s = await setup(t);
   const normal = await runTool(s.tools, 'worker', { task: 'work', model: 'faux/faux-1' });
-  s.h.markUsed(normal);
+  await s.h.markUsed(normal);
   await assert.rejects(runTool(s.tools, 'worker_apply', { id: normal }), /not isolated/);
   await assert.rejects(runTool(s.tools, 'worker_discard', { id: normal }), /not isolated/);
   await assert.rejects(
@@ -796,7 +796,7 @@ test('apply and discard reject non-isolated workers and directories that are not
     { agent: 'worker', model: 'faux/faux-1', cwd: fake },
     loadSession(s.parent.id),
   );
-  s.h.markUsed(fakeWorker.id);
+  await s.h.markUsed(fakeWorker.id);
   writeFileSync(join(fake, 'keep.txt'), 'keep\n');
   await assert.rejects(
     runTool(s.tools, 'worker_discard', { id: fakeWorker.id, force: true }),

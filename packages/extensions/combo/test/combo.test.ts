@@ -30,7 +30,7 @@ import {
   streamHome,
 } from '../../../../test/support/stream-fixture.ts';
 import { run } from '../../../cli/src/agent.ts';
-import { createRuntime } from '../../../cli/src/extensions.ts';
+import { loadRuntime } from '../../../cli/src/extensions.ts';
 import { type createRegistry, FileModelsStore, loadCachedModels } from '../../../cli/src/models.ts';
 import { streamWithRetry } from '../../../cli/src/retry.ts';
 import {
@@ -99,7 +99,7 @@ function statusErrorProvider(
 
 async function setup(t: TestContext, value: unknown, providers: Provider[] = []) {
   const h = streamHome(t, providers, value);
-  const { registry: models } = await createRuntime();
+  const { registry: models } = await loadRuntime();
   await loadCachedModels(models);
   models.getModels('combo');
   return { h, models };
@@ -211,7 +211,7 @@ test('1. members resolve after later registration and saved catalog restoration'
     models: [{ id: 'nested/model', contextWindow: 4321 }],
   });
   await new FileModelsStore().write('late', { models: late.models, checkedAt: 1 });
-  const { registry: models } = await createRuntime();
+  const { registry: models } = await loadRuntime();
   models.setProvider(
     createProvider({
       id: 'late',
@@ -247,7 +247,7 @@ test('1. parallel runs both use a first member known only from the saved catalog
     settings('first/one', 'backup/two'),
   );
   await new FileModelsStore().write('first', { models: first.models, checkedAt: 1 });
-  const runtime = await createRuntime();
+  const runtime = await loadRuntime();
   const refresh = runtime.registry.refresh;
   let refreshCalls = 0;
   let releaseReads!: () => void;
@@ -278,7 +278,7 @@ test('1. edited and added combo models apply without a restart', async (t) => {
   a.setResponses([fauxAssistantMessage('from a'), fauxAssistantMessage('from a')]);
   b.setResponses([fauxAssistantMessage('from b')]);
   const h = streamHome(t, [a.provider, b.provider], settings('a/one'));
-  const runtime = await createRuntime();
+  const runtime = await loadRuntime();
   async function ask(model: string) {
     return (await run(await sessionConfig({ model, cwd: h.env.HOME }), 'question', runtime)).text;
   }

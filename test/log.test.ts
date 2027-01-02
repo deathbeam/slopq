@@ -13,8 +13,8 @@ import {
   parseRecords,
   readBatches,
 } from '../packages/cli/src/log.ts';
-import { listSessions } from '../packages/cli/src/runner.ts';
-import { createSession } from '../packages/cli/src/session.ts';
+import { listSessions, runAsOwner } from '../packages/cli/src/runner.ts';
+import { createSession, readStatus, sessionDir } from '../packages/cli/src/session.ts';
 import { freshRuntime, localHome } from './support/home.ts';
 import { readEvents } from './support/logs.ts';
 
@@ -42,9 +42,13 @@ test('listing, tail lookup and event recovery read only edge blocks, including o
   syncBuiltinESMExports();
   try {
     assert.equal((await listSessions())[0].prompt, text);
-    assert.deepEqual(lastRecord(history), { record: last, end: committed.length, torn: true });
+    assert.deepEqual(await lastRecord(history), {
+      record: last,
+      end: committed.length,
+      torn: true,
+    });
     t.mock.timers.enable({ apis: ['Date'], now: 1_700_000_000_000 });
-    createEventWriter(path(id))({ type: 'clear' });
+    (await createEventWriter(path(id)))({ type: 'clear' });
     let bytes = 0;
     for (const { result } of [...reads.mock.calls, ...files.mock.calls]) {
       assert.ok(result !== undefined);
@@ -65,7 +69,7 @@ test('listing, tail lookup and event recovery read only edge blocks, including o
     Buffer.from('{"seq":43,"time":1700000000000,"type":"clear"}\n'),
   ]);
   assert.deepEqual(readFileSync(events), repaired);
-  assert.deepEqual(lastRecord(events), {
+  assert.deepEqual(await lastRecord(events), {
     record: { seq: 43, time: 1_700_000_000_000, type: 'clear' },
     end: repaired.length,
     torn: false,
@@ -219,4 +223,46 @@ test('a filtered message watch detects a clear from events without yielding them
   assert.equal(second.value.type, 'message');
   assert.deepEqual(second.value.type === 'message' ? second.value.message : undefined, fresh);
   await stream.return();
+});
+
+test('a same-process observer never sees the error status without its error event', async (t) => {
+  const h = localHome(t);
+  const session = await createSession(
+    { model: 'faux/faux-1', cwd: h.env.HOME },
+    undefined,
+    await freshRuntime(),
+  );
+  const dir = sessionDir(session.id);
+  (await createEventWriter(dir))({ type: 'clear' });
+  const handle = await fsp.open(join(dir, 'events.jsonl'));
+  const proto = Object.getPrototypeOf(handle) as typeof handle;
+  const read = proto.read;
+  await handle.close();
+  const gate = Promise.withResolvers<void>();
+  const reading = Promise.withResolvers<void>();
+  t.mock.method(
+    proto,
+    'read',
+    async function (this: typeof handle, ...args: Parameters<typeof read>) {
+      reading.resolve();
+      await gate.promise;
+      return read.apply(this, args);
+    },
+  );
+  const failing = runAsOwner(session, () => {
+    throw new Error('boom');
+  });
+  await reading.promise;
+  assert.equal(readStatus(dir).state, 'idle', 'error status appeared before the event');
+  gate.resolve();
+  await assert.rejects(failing, /boom/);
+  assert.equal(readStatus(dir).state, 'error');
+  const last = JSON.parse(
+    readFileSync(join(dir, 'events.jsonl'), 'utf8').trim().split('\n').at(-1)!,
+  ) as {
+    type?: string;
+    message?: string;
+  };
+  assert.equal(last.type, 'error');
+  assert.equal(last.message, 'boom');
 });

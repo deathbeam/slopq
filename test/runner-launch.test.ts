@@ -274,8 +274,8 @@ test('ls keeps a live runner running, shows a SIGKILLed runner as killed, and st
   withEnv(t, s.env);
   const parent = await createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
   const worker = await createSession({}, loadSession(parent.id));
-  s.markUsed(parent.id);
-  s.markUsed(worker.id);
+  await s.markUsed(parent.id);
+  await s.markUsed(worker.id);
   s.hold('tool');
   await send(worker.id, 'tool', { id: parent.id });
   await s.wait('tool-ready');
@@ -302,9 +302,9 @@ test('ls skips a session that disappears while it is being read', async (t) => {
   withEnv(t, s.env);
   const alive = await createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
   const victim = await createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
-  s.markUsed(s.id);
-  s.markUsed(alive.id);
-  s.markUsed(victim.id);
+  await s.markUsed(s.id);
+  await s.markUsed(alive.id);
+  await s.markUsed(victim.id);
   const victimStatus = join(sessionDir(victim.id), 'status.json');
   const readFile = fs.readFileSync;
   t.mock.method(fs, 'readFileSync', ((file: unknown, options?: unknown) => {
@@ -477,13 +477,13 @@ test('malformed settings leave input pending until the settings are fixed', asyn
   assert.equal(firstResult.status, 0, firstResult.stderr);
   const first = firstResult.stdout.trim();
   assert.equal(firstResult.stderr.match(/slopq: warning:/g)?.length, 1, firstResult.stderr);
-  assert.match(firstResult.stderr, /Invalid JSON in settings/);
+  assert.match(firstResult.stderr, new RegExp(`Invalid JSON in ${path}`));
   assert.doesNotMatch(firstResult.stderr, /private/);
   await until(() => s.unlocked(s.id));
   const status = s.status();
   assert.equal(status.state, 'error');
   const message = status.state === 'error' ? (status.message ?? '') : '';
-  assert.ok(message.endsWith(`Invalid JSON in settings ${path}`), message);
+  assert.ok(message.endsWith(`Invalid JSON in ${path}`), message);
   assert.doesNotMatch(message, /private/);
   assert.deepEqual(s.pending(), [first]);
   assert.deepEqual(s.messages(), []);

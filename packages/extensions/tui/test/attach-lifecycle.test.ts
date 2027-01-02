@@ -118,9 +118,9 @@ test('PTY /rm refuses busy sessions and closes when the attached session is dele
   const attachedId = h.ok(['new', '--model', 'faux/faux-1']).trim();
   const other = h.ok(['new', '--model', 'faux/faux-1']).trim();
   const second = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(attachedId);
-  h.markUsed(other);
-  h.markUsed(second);
+  await h.markUsed(attachedId);
+  await h.markUsed(other);
+  await h.markUsed(second);
   const screen = await attached(t, h.env, attachedId);
   const releaseLock = holdRunnerLock(t, h.path(attachedId, 'lock'));
   try {
@@ -706,7 +706,7 @@ test('PTY resolves relative paths from the session directory', async (t) => {
   const id = ok(['new', '--model', 'faux/faux-1', '--cwd', cwd]).trim();
   const parent = ok(['new', '--model', 'faux/faux-1']).trim();
   h.setParent(id, parent);
-  h.markUsed(id);
+  await h.markUsed(id);
   const known = new Set([id, parent]);
   const screen = await attached(t, env, id);
   await screen.shows(`/ls --parent ${parent} --cwd .\r`, id);
@@ -722,8 +722,8 @@ test('PTY usage reports the attached tree without unrelated sessions and shows e
   const { env, ok, path, markUsed } = localHome(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
   const other = ok(['new', '--model', 'faux/faux-1']).trim();
-  markUsed(id);
-  markUsed(other);
+  await markUsed(id);
+  await markUsed(other);
   const timestamp = new Date().setHours(0, 0, 0, 0);
   const options = { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 };
   writeFileSync(

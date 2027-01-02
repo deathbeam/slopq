@@ -113,7 +113,7 @@ test('PTY does not treat an extension id argument as a session completion', asyn
   const h = home(t);
   const { env, ok, extension } = h;
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(id);
+  await h.markUsed(id);
   extension(
     'id.mjs',
     `export default api => api.registerCommand('ext', command => {
@@ -174,7 +174,7 @@ test('PTY rejects unmatched quotes in commands while apostrophes stay prompts', 
   const { env, fake, ok, messages, idle } = h;
   fake();
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(id);
+  await h.markUsed(id);
   const screen = await attached(t, env, id);
   const count = (await Array.fromAsync(slopq.ls())).length;
   await screen.shows('/new --cwd "x\r', 'Unmatched quote');
@@ -197,7 +197,7 @@ test('PTY quoted trailing whitespace stays in the directory argument', async (t)
   const spaced = join(cwd, 'foo ');
   mkdirSync(spaced, { recursive: true });
   const id = ok(['new', '--model', 'faux/faux-1', '--cwd', cwd]).trim();
-  h.markUsed(id);
+  await h.markUsed(id);
   const known = new Set([id]);
   const editor = editorInput(h);
   const screen = await attached(t, env, id);

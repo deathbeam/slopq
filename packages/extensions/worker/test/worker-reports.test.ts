@@ -362,7 +362,7 @@ test('worker with id rejects creation options, unknown ids and another parent', 
   const { ok, idle, messages, events, markUsed } = h;
   const parent = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
   const other = ok(['new', '--agent', 'orchestrator', '--model', 'faux/faux-1']).trim();
-  markUsed(other);
+  await markUsed(other);
   ok(['send', parent, call('worker', { task: 'first', model: 'faux/faux-1' })]);
   await idle(parent);
   const worker = firstText(messages(parent).find((message) => message.role === 'toolResult'));

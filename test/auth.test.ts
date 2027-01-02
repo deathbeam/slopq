@@ -16,7 +16,7 @@ import type {
 import { slopq } from '@slopq/cli';
 
 import { login as authLogin, type LoginOptions } from '../packages/cli/src/auth.ts';
-import { createRuntime } from '../packages/cli/src/extensions.ts';
+import { loadRuntime } from '../packages/cli/src/extensions.ts';
 import { builtins } from '../packages/cli/src/models.ts';
 import {
   apiKeyAuth,
@@ -37,7 +37,7 @@ async function freshLogin(
   interaction: AuthInteraction,
   options: LoginOptions = {},
 ) {
-  const { registry } = await createRuntime(() => {});
+  const { registry } = await loadRuntime();
   return authLogin(registry, provider, interaction, options);
 }
 

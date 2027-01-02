@@ -13,7 +13,7 @@ import {
   listFreshModels,
   mockFetch,
 } from '../../../../test/support/model-helpers.ts';
-import { createRuntime } from '../../../cli/src/extensions.ts';
+import { loadRuntime } from '../../../cli/src/extensions.ts';
 import { loadCachedModels } from '../../../cli/src/models.ts';
 
 test('InferHub maps verified metadata, aliases, limits and reasoning with stored keys', async (t) => {
@@ -24,7 +24,7 @@ test('InferHub maps verified metadata, aliases, limits and reasoning with stored
     type: 'api_key',
     key: 'stored-inferhub-secret',
   }));
-  const provider = (await createRuntime()).registry.getProvider('inferhub');
+  const provider = (await loadRuntime()).registry.getProvider('inferhub');
   assert.ok(provider);
 
   let offline = false;
@@ -97,7 +97,7 @@ test('InferHub maps verified metadata, aliases, limits and reasoning with stored
   ])
     assert.ok(!ids.includes(id), id);
 
-  const { registry } = await createRuntime();
+  const { registry } = await loadRuntime();
   await loadCachedModels(registry);
   const gpt = registry.getModel('inferhub', 'openai/gpt-5.2');
   assert.ok(gpt);

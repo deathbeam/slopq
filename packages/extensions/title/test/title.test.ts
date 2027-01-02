@@ -15,7 +15,7 @@ import { slopq } from '@slopq/cli';
 import { freshAgent } from '../../../../test/support/agent.ts';
 import { captureWarnings, script, streamHome } from '../../../../test/support/stream-fixture.ts';
 import { run } from '../../../cli/src/agent.ts';
-import { createRuntime } from '../../../cli/src/extensions.ts';
+import { loadRuntime } from '../../../cli/src/extensions.ts';
 import {
   createSession,
   loadSession,
@@ -274,7 +274,7 @@ test('workers and one-off runs are skipped', async (t) => {
   const output = await run(
     await sessionConfig({ model: 'faux/faux-1', cwd: h.env.HOME }),
     'question',
-    await createRuntime(),
+    await loadRuntime(),
   );
   assert.equal(output.text, 'one-off answer');
   assert.equal(faux.state.callCount, 2);

@@ -279,7 +279,7 @@ test('wait ignores worker failures and killed runs but preserves the parent erro
   withEnv(t, s.env);
   const parent = await createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
   const worker = await createSession({}, loadSession(parent.id));
-  s.markUsed(parent.id);
+  await s.markUsed(parent.id);
   const client = createSlopq();
   withAnswer(sessionDir(parent.id));
   writeJsonAtomic(sessionDir(worker.id), 'status.json', {
@@ -323,8 +323,8 @@ test('wait ignores an orphaned worker inbox, carries a live grandchild and still
   const parent = await createSession({ cwd: s.env.HOME, model: 'faux/faux-1' });
   const worker = await createSession({}, loadSession(parent.id));
   const grandchild = await createSession({}, loadSession(worker.id));
-  s.markUsed(parent.id);
-  s.markUsed(grandchild.id);
+  await s.markUsed(parent.id);
+  await s.markUsed(grandchild.id);
   const client = createSlopq();
   withAnswer(sessionDir(parent.id));
   writeFileSync(join(sessionDir(worker.id), 'inbox', 'queued'), JSON.stringify({ text: 'work' }));

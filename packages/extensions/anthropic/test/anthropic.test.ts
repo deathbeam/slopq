@@ -13,7 +13,7 @@ import {
 } from '@earendil-works/pi-ai';
 
 import { localHome, noFetch } from '../../../../test/support/home.ts';
-import { createRuntime } from '../../../cli/src/extensions.ts';
+import { loadRuntime } from '../../../cli/src/extensions.ts';
 import { builtins } from '../../../cli/src/models.ts';
 import {
   BILLING_HEADER_MARKER,
@@ -436,9 +436,8 @@ test('extension wraps the built-in anthropic provider', async (t) => {
   };
   t.mock.method(builtins, 'providers', () => [base]);
 
-  const errors: Error[] = [];
-  const runtime = await createRuntime((error) => errors.push(error));
-  assert.deepEqual(errors, []);
+  const runtime = await loadRuntime();
+  assert.deepEqual(runtime.errors, []);
 
   const registered = runtime.registry.getProvider('anthropic');
   assert.ok(registered);

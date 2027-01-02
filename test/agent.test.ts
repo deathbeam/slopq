@@ -12,7 +12,7 @@ import { streamSimple as anthropicStreamSimple } from '@earendil-works/pi-ai/api
 import { streamSimple as piMessagesStreamSimple } from '@earendil-works/pi-ai/api/pi-messages';
 
 import { createAgentContext, run } from '../packages/cli/src/agent.ts';
-import { createRuntime } from '../packages/cli/src/extensions.ts';
+import { loadRuntime } from '../packages/cli/src/extensions.ts';
 import { builtins } from '../packages/cli/src/models.ts';
 import { createSession, loadSession, sessionConfig } from '../packages/cli/src/session.ts';
 import { localHome } from './support/home.ts';
@@ -72,7 +72,7 @@ async function requestBody(
     h.path(session.id, 'messages.jsonl'),
     `${options.messages.map((message) => JSON.stringify(message)).join('\n')}\n`,
   );
-  const runtime = await createRuntime();
+  const runtime = await loadRuntime();
   const { nextRequest } = await createAgentContext(loadSession(session.id), runtime);
   const { context, model: requestModel } = await nextRequest();
   const bodies: string[] = [];
@@ -99,7 +99,7 @@ test('run is stateless, accepts a signal and never installs process handlers', a
   fake();
   const { faux } = await import('./support/faux.ts');
   const { fauxAssistantMessage } = await import('@earendil-works/pi-ai');
-  const runtime = await createRuntime();
+  const runtime = await loadRuntime();
   assert.equal(
     (await run(await sessionConfig({ model: 'faux/faux-1' }), 'hello', runtime)).text,
     'hello',

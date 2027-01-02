@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 
-import { configDir, isMissing, requireDirectory } from './config.ts';
+import { configDir, readJsonObject, requireDirectory } from './config.ts';
 
 const execFileAsync = promisify(execFile);
 const manifestName = 'package.json';
@@ -69,22 +69,9 @@ async function packageOperation(
 // Dependencies in the packages manifest are the only installed extension list.
 function installedPackages(): { name: string; spec: unknown; dir: string }[] {
   const path = join(packagesDir(), manifestName);
-  let source: string;
-  try {
-    source = readFileSync(path, 'utf8');
-  } catch (error) {
-    if (isMissing(error)) return [];
-    throw error;
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(source);
-  } catch {
-    throw new Error(`Invalid JSON in ${path}`);
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
-    throw new Error(`Invalid packages manifest ${path}: expected an object`);
-  const dependencies = (parsed as Record<string, unknown>).dependencies;
+  const parsed = readJsonObject(path);
+  if (!parsed) return [];
+  const dependencies = parsed.dependencies;
   if (dependencies === undefined) return [];
   if (!dependencies || typeof dependencies !== 'object' || Array.isArray(dependencies))
     throw new Error(`Invalid dependencies in ${path}: expected an object`);

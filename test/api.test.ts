@@ -86,7 +86,7 @@ test('child scope checks every target before reading or writing; run has no pers
   const children = createSlopq(session);
   session.id = foreign;
   const child = await children.new();
-  markUsed(child);
+  await markUsed(child);
   assert.equal(loadSession(child).model, 'faux/faux-2');
   assert.equal(loadSession(child).cwd, env.HOME);
   assert.deepEqual(
@@ -181,8 +181,8 @@ test('shell and JS clients steer a worker and collect its report without attach'
   const options = ['--cwd', cwd, '--model', 'faux/faux-1'];
   const parent = ok(['new', '--agent', 'orchestrator', ...options]).trim();
   const other = ok(['new', ...options]).trim();
-  markUsed(parent);
-  markUsed(other);
+  await markUsed(parent);
+  await markUsed(other);
   assert.deepEqual(
     (await Array.fromAsync(slopq.ls({ cwd }))).map((session) => session.id).sort(),
     [parent, other].sort(),

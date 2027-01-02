@@ -14,7 +14,7 @@ import type {
 
 const maxPreview = 640;
 
-export type RowType = 'tool' | 'thinking' | 'notice' | 'queued';
+type RowType = 'tool' | 'thinking' | 'notice' | 'queued';
 
 export interface RowArg {
   key: string;
@@ -80,9 +80,9 @@ export interface CacheUsage {
   tokens: number;
 }
 
-export type UsageTone = 'ok' | 'running' | 'error';
+type UsageTone = 'ok' | 'running' | 'error';
 
-export interface UsageMeter {
+interface UsageMeter {
   percent: number;
   tone: UsageTone;
 }
@@ -738,17 +738,14 @@ export function formatTokens(count: number) {
 /** Display name for a message sender: "You", a session's agent name, or a fallback. */
 export function senderName(
   sender: Sender | undefined,
-  agentOf: (id: string) => string | undefined = () => undefined,
+  agentOf: (id: string) => string | undefined,
 ) {
   if (!sender) return 'You';
   return agentOf(sender.id) || (sender.reason === undefined ? 'parent' : 'worker');
 }
 
 /** Row label: `row()` lowercases non-tool names; queued rows show their lowercase sender. */
-export function rowName(
-  row: RowItem,
-  agentOf: (id: string) => string | undefined = () => undefined,
-) {
+export function rowName(row: RowItem, agentOf: (id: string) => string | undefined) {
   if (row.type === 'queued') return senderName(row.sender, agentOf).toLowerCase();
   return row.name;
 }

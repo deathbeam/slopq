@@ -136,7 +136,7 @@ export interface ExtensionAPI {
 type RegisteredTool = ExtensionTool<object, unknown>;
 type HookBoard = { [K in keyof ExtensionHooks]: ExtensionHooks[K][] };
 
-export type Runtime = Awaited<ReturnType<typeof createRuntime>>;
+export type Runtime = Awaited<ReturnType<typeof loadRuntime>>;
 
 function acceptsNull(schema: unknown): boolean {
   if (!isRecord(schema)) return true;
@@ -258,9 +258,7 @@ function extensionUrls(errors: Error[]) {
   return [...files].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, url]) => url);
 }
 
-export async function createRuntime(
-  onError: (error: Error) => void = (error) => process.emitWarning(error),
-) {
+export async function loadRuntime() {
   const registry = createRegistry();
   const tools = new Map<string, RegisteredTool>();
   const hooks: HookBoard = {
@@ -275,7 +273,6 @@ export async function createRuntime(
   const errors: Error[] = [];
 
   const urls = extensionUrls(errors);
-  for (const error of errors) onError(error);
   for (const url of urls) {
     const api: ExtensionAPI = {
       registry,
@@ -325,20 +322,26 @@ export async function createRuntime(
         { cause: error },
       );
       errors.push(failure);
-      onError(failure);
     }
   }
   return { registry, tools, hooks, commands, errors };
 }
 
-export function getRuntime(onError?: (error: Error) => void): Promise<Runtime> {
+/** Loads the runtime once per process. That first load reports its errors to `warn`. */
+export function getRuntime(
+  warn: (error: Error) => void = (error) => process.emitWarning(error),
+): Promise<Runtime> {
   // An extension awaiting its own registration would stop Node without an error.
   if (registration.getStore()?.active)
     throw new Error('Cannot use slopq while extensions are registering');
   if (!cached) {
     const current = { active: true };
     cached = registration
-      .run(current, () => createRuntime(onError))
+      .run(current, () => loadRuntime())
+      .then((runtime) => {
+        for (const error of runtime.errors) warn(error);
+        return runtime;
+      })
       .finally(() => {
         current.active = false;
       });
@@ -354,10 +357,9 @@ export async function composeSystemPrompt(
   agent: AgentInfo,
   agentPrompt: string,
   cwd: string,
+  runtime: Runtime,
   parentId?: string,
-  runtime?: Runtime,
 ): Promise<string> {
-  runtime ??= await getRuntime();
   if (runtime.errors[0]) throw runtime.errors[0];
   const available = { ...agent, tools: agent.tools.filter((name) => runtime.tools.has(name)) };
   const sections: Record<string, string> = {};

@@ -43,7 +43,7 @@ async function workerTools(t: TestContext, settings: unknown) {
   const session = loadSession(parent.id);
   const slopq = createSlopq(session);
   slopq.send = async (id) => {
-    h.markUsed(id);
+    await h.markUsed(id);
     return undefined;
   };
   return { ...h, slopq, tools: await directTools(session, slopq) };

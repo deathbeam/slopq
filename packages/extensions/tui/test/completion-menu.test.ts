@@ -124,7 +124,7 @@ for (const name of ['quote"dir', "it's"])
     const directory = join(cwd, name, 'child');
     mkdirSync(directory, { recursive: true });
     const id = ok(['new', '--model', 'faux/faux-1', '--cwd', cwd]).trim();
-    h.markUsed(id);
+    await h.markUsed(id);
     const known = new Set([id]);
     const screen = await attached(t, env, id);
     await screen.shows('/new --cwd ', `${name}/`);
@@ -179,7 +179,7 @@ test('PTY Enter submits input that is newer than the open menu', async (t) => {
      })`,
   );
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  markUsed(id);
+  await markUsed(id);
   const screen = await attached(t, env, id);
   await screen.shows('/l', '→ ls');
   await screen.shows('s\r', id);

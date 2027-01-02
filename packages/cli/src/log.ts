@@ -1,12 +1,4 @@
-import {
-  appendFileSync,
-  closeSync,
-  fstatSync,
-  openSync,
-  readFileSync,
-  readSync,
-  truncateSync,
-} from 'node:fs';
+import { appendFileSync, readFileSync, truncateSync } from 'node:fs';
 import { open, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -132,25 +124,13 @@ export async function firstRecord(
   }
 }
 
-export function lastRecord<T extends SessionMessage | SessionEvent>(path: string) {
-  const fd = openSync(path, 'r');
-  try {
-    const scan = scanTail<T>(path, fstatSync(fd).size);
-    let step = scan.next();
-    while (!step.done) {
-      const { chunk, offset } = step.value;
-      step = scan.next(readSync(fd, chunk, 0, chunk.length, offset));
-    }
-    return step.value;
-  } finally {
-    closeSync(fd);
-  }
-}
-
-export async function lastMessage(path: string, signal?: AbortSignal) {
+export async function lastRecord<T extends SessionMessage | SessionEvent>(
+  path: string,
+  signal?: AbortSignal,
+) {
   const file = await open(path, 'r');
   try {
-    const scan = scanTail<SessionMessage>(path, (await file.stat()).size);
+    const scan = scanTail<T>(path, (await file.stat()).size);
     let step = scan.next();
     while (!step.done) {
       signal?.throwIfAborted();
@@ -172,9 +152,9 @@ export function repairAndReadLog(path: string) {
   return data.toString('utf8', 0, end);
 }
 
-export function createEventWriter(dir: string) {
+export async function createEventWriter(dir: string) {
   const path = join(dir, 'events.jsonl');
-  const { record, end, torn } = lastRecord<SessionEvent>(path);
+  const { record, end, torn } = await lastRecord<SessionEvent>(path);
   if (torn) truncateSync(path, end);
   let seq = record?.seq ?? 0;
   return (event: EventInput) =>

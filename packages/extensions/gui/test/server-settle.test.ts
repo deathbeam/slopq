@@ -10,8 +10,8 @@ test('POST /api/settle settles stopped chats and rejects workers', async (t) => 
   const parent = h.ok(['new', '--model', 'faux/faux-1']).trim();
   const unsettled = h.ok(['new', '--model', 'faux/faux-1']).trim();
   const worker = h.ok(['new', '--model', 'faux/faux-1', '--parent', parent]).trim();
-  h.markUsed(parent);
-  h.markUsed(unsettled);
+  await h.markUsed(parent);
+  await h.markUsed(unsettled);
   const gui = await startGui(t, h.env);
   const stream = await openStream(gui.port, `/api/sessions/stream?token=${gui.token}`);
   try {

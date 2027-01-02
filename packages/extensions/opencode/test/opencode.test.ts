@@ -17,7 +17,7 @@ import { freshAgent } from '../../../../test/support/agent.ts';
 import { home, localHome, withEnv } from '../../../../test/support/home.ts';
 import { generatedStream } from '../../../../test/support/stream-fixture.ts';
 import { run } from '../../../cli/src/agent.ts';
-import { createRuntime } from '../../../cli/src/extensions.ts';
+import { loadRuntime } from '../../../cli/src/extensions.ts';
 import {
   builtins,
   FileModelsStore,
@@ -304,7 +304,7 @@ test('preserves builtin OpenCode fields and delegates non-free models untouched'
     },
   };
   t.mock.method(builtins, 'providers', () => [builtin]);
-  const runtime = await createRuntime();
+  const runtime = await loadRuntime();
   assert.deepEqual(runtime.errors, []);
   const provider = runtime.registry.getProvider('opencode');
   assert.ok(provider);
@@ -349,7 +349,7 @@ test('OpenCode free requests send CLI headers, stable sessions and rotating requ
     .id;
   const secondSessionId = (await createSession({ model: 'opencode/big-pickle', cwd: h.env.HOME }))
     .id;
-  const { registry } = await createRuntime();
+  const { registry } = await loadRuntime();
   const provider = registry.getProvider('opencode');
   assert.ok(provider);
   const free = provider.getModels().find((model) => model.id === 'big-pickle');
@@ -390,7 +390,7 @@ test('OpenCode free requests send CLI headers, stable sessions and rotating requ
 
 test('OpenCode free requests declare gate tools and compose caller payload hooks', async (t) => {
   localHome(t);
-  const { registry } = await createRuntime();
+  const { registry } = await loadRuntime();
   const provider = registry.getProvider('opencode');
   assert.ok(provider);
   const free = provider.getModels().find((model) => model.id === 'big-pickle');
@@ -445,7 +445,7 @@ test('OpenCode catalog maps unknown chat models and persists only the dynamic ov
       headers: { 'content-type': 'application/json' },
     });
   });
-  const { registry } = await createRuntime();
+  const { registry } = await loadRuntime();
   const ids = await listModels(registry, 'opencode', { refresh: true });
   assert.equal(calls.length, 1);
   const call = calls[0];
@@ -532,7 +532,7 @@ test('OpenCode catalog maps unknown chat models and persists only the dynamic ov
 
   delete h.env.OPENCODE_API_KEY;
   offline = true;
-  const { registry: restored } = await createRuntime();
+  const { registry: restored } = await loadRuntime();
   await loadCachedModels(restored);
   assert.ok(restored.getModel('opencode', 'claude-opus-6'));
   assert.equal(restored.getModel('opencode', 'big-pickle')?.name, pickle?.name);
@@ -542,7 +542,7 @@ test('OpenCode catalog maps unknown chat models and persists only the dynamic ov
 
 test('OpenCode restore keeps only provider-tagged dynamic models and builtin cards win', async (t) => {
   localHome(t);
-  const { registry: first } = await createRuntime();
+  const { registry: first } = await loadRuntime();
   const firstProvider = first.getProvider('opencode');
   assert.ok(firstProvider);
   const original = first.getModel('opencode', 'big-pickle');
@@ -578,7 +578,7 @@ test('OpenCode restore keeps only provider-tagged dynamic models and builtin car
     ],
     checkedAt: 1,
   });
-  const { registry } = await createRuntime();
+  const { registry } = await loadRuntime();
   await loadCachedModels(registry);
   const preserved = registry.getModel('opencode', 'big-pickle');
   assert.ok(preserved);
@@ -622,7 +622,7 @@ test('OpenCode catalog fetches without a key and skips network when offline', as
       { status: 200, headers: { 'content-type': 'application/json' } },
     );
   });
-  const { registry } = await createRuntime();
+  const { registry } = await loadRuntime();
   const provider = registry.getProvider('opencode');
   assert.ok(provider);
   const published: ModelsStoreEntry[] = [];
@@ -671,7 +671,7 @@ test('OpenCode catalog errors never echo response bodies or keys', async (t) => 
     if (mode === 'json') return new Response(`not json ${key}`, { status: 200 });
     return new Response(JSON.stringify({ data: key }), { status: 200 });
   });
-  const { registry } = await createRuntime();
+  const { registry } = await loadRuntime();
   await assert.rejects(listModels(registry, 'opencode', { refresh: true }), (error: unknown) => {
     assert.ok(error instanceof Error);
     assert.match(error.message, /OpenCode model list failed: HTTP 500/);
@@ -708,7 +708,7 @@ test('OpenCode free models work as combo members', async (t) => {
       headers: { 'content-type': 'text/event-stream' },
     });
   });
-  const runtime = await createRuntime();
+  const runtime = await loadRuntime();
   const answer = await run(
     await sessionConfig({ model: 'combo/cheap', cwd: h.env.HOME }),
     'question',

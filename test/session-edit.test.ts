@@ -16,7 +16,7 @@ import { openAICompletionsApi } from '@earendil-works/pi-ai/compat';
 import { slopq } from '@slopq/cli';
 
 import { createAgent, createAgentContext } from '../packages/cli/src/agent.ts';
-import { createRuntime, getRuntime } from '../packages/cli/src/extensions.ts';
+import { loadRuntime, getRuntime } from '../packages/cli/src/extensions.ts';
 import { createSession, loadSession, type SetSessionOptions } from '../packages/cli/src/session.ts';
 import { freshAgent } from './support/agent.ts';
 import { localHome, until, writeAgent } from './support/home.ts';
@@ -50,7 +50,7 @@ test('edit model stores the given reference, keeps the prompt and history, and c
       title: 'Edit test',
     },
     undefined,
-    await createRuntime(),
+    await loadRuntime(),
   );
   const originalPrompt = loadSession(session.id).systemPrompt;
   const calls = script(faux, () => fauxAssistantMessage('answer'));
@@ -63,7 +63,7 @@ test('edit model stores the given reference, keeps the prompt and history, and c
   assert.equal('thinking' in edited, false);
 
   let contextWindow: number | undefined;
-  const agent = await createAgent(edited, await createRuntime(), undefined, (window) => {
+  const agent = await createAgent(edited, await loadRuntime(), undefined, (window) => {
     contextWindow = window;
   });
   await agent.prompt('question');
@@ -168,7 +168,7 @@ test('edit agent changes the next request system prompt, tools and bash SLOPQ_AG
   const session = await createSession(
     { agent: 'one', model: 'faux/faux-1:high', cwd: h.env.HOME, title: 'Edit test' },
     undefined,
-    await createRuntime(),
+    await loadRuntime(),
   );
   await slopq.set(session.id, { agent: 'two' });
 
@@ -290,7 +290,7 @@ test('switching provider transforms history from another model in the next provi
   registry.setProvider(oldProvider);
   registry.setProvider(newProvider);
   await slopq.set(session.id, { model: 'new/two:high' });
-  const runtime = await createRuntime();
+  const runtime = await loadRuntime();
   const { nextRequest } = await createAgentContext(loadSession(session.id), runtime);
   const request = await nextRequest();
   assert.equal(request.model.provider, 'new');

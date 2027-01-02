@@ -23,7 +23,7 @@ test('usage CLI aggregates calls by model and applies exact boundaries', async (
   const grandchild = await createSession({}, loadSession(child.id));
   const other = await createSession({ model: 'faux/faux-1' });
   const empty = await createSession({ model: 'faux/faux-1' });
-  for (const session of [parent, child, grandchild, other, empty]) markUsed(session.id);
+  for (const session of [parent, child, grandchild, other, empty]) await markUsed(session.id);
   const t0 = 1000;
   const t1 = 2000;
   const t2 = 3000;
@@ -90,7 +90,7 @@ test('usage CLI aggregates calls by model and applies exact boundaries', async (
 test('usage CLI defaults to local today, supports filters and keeps pipes raw', async (t) => {
   const { env, ok, path, markUsed } = home(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  markUsed(id);
+  await markUsed(id);
   ok(['new', '--model', 'faux/faux-1']);
   const midnight = new Date();
   midnight.setHours(0, 0, 0, 0);
@@ -136,7 +136,7 @@ test('usage CLI defaults to local today, supports filters and keeps pipes raw', 
 test('usage after includes a call when status and events follow its request timestamp', async (t) => {
   const { ok, path, markUsed } = home(t);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  markUsed(id);
+  await markUsed(id);
   const timestamp = Date.now() - 1000;
   writeFileSync(
     path(id, 'messages.jsonl'),

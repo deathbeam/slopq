@@ -54,8 +54,8 @@ test('sends a prompt, streams updates over SSE and replays on reconnect', async 
   const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
   const worker = h.ok(['new', '--model', 'faux/faux-1']).trim();
   h.setParent(worker, id);
-  h.markUsed(id);
-  h.markUsed(worker);
+  await h.markUsed(id);
+  await h.markUsed(worker);
 
   const gui = await startGui(t, h.env);
   const config = await getGui(gui, '/api/config');
@@ -165,7 +165,7 @@ test('Ctrl-C closes open streams and exits cleanly', async (t) => {
   const h = localHome(t);
   h.fake();
   const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(id);
+  await h.markUsed(id);
   const gui = await startGui(t, h.env, [id]);
   const stream = await openStream(gui.port, `/api/stream?id=${id}&token=${gui.token}`);
   const sessions = await openStream(gui.port, `/api/sessions/stream?token=${gui.token}`);

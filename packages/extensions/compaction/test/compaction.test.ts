@@ -49,7 +49,7 @@ import {
 } from '../../../../test/support/stream-fixture.ts';
 import { run } from '../../../cli/src/agent.ts';
 import { clear, withSession as ownSession } from '../../../cli/src/api.ts';
-import { createRuntime, type Runtime } from '../../../cli/src/extensions.ts';
+import { loadRuntime, type Runtime } from '../../../cli/src/extensions.ts';
 import { send } from '../../../cli/src/runner.ts';
 import {
   createSession,
@@ -74,7 +74,7 @@ async function compactSession(
     parentId,
     (ctx, nextRequest) => compact(ctx, nextRequest, signal),
     signal,
-    runtime ?? (await createRuntime()),
+    runtime ?? (await loadRuntime()),
   );
 }
 
@@ -730,7 +730,7 @@ export default api => api.registerTool({
     return fauxAssistantMessage('done');
   });
 
-  assert.equal((await run(config, 'goal', await createRuntime())).text, 'done');
+  assert.equal((await run(config, 'goal', await loadRuntime())).text, 'done');
   assert.equal(mainCalls(calls).length, 3);
   assert.equal(summaryCalls(calls).length, 1);
   assert.equal(summaryCalls(calls)[0].toolChoice, 'none');
@@ -2104,7 +2104,7 @@ async function saveOldRuleSummary(config: SessionConfig) {
         .digest('hex');
     },
     undefined,
-    await createRuntime(),
+    await loadRuntime(),
   );
   const dir = join(sessionDir(session.id), 'extension-data');
   mkdirSync(dir, { recursive: true });

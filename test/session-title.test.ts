@@ -79,17 +79,17 @@ test('search matches title or first prompt when untitled and titled prompts fall
   const h = localHome(t);
   const titled = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1', title: 'Release' });
   writeFileSync(h.path(titled.id, 'messages.jsonl'), `${user('needle in first prompt')}\n`);
-  h.markUsed(titled.id);
+  await h.markUsed(titled.id);
   const titledMatch = await createSession({
     cwd: h.env.HOME,
     model: 'faux/faux-1',
     title: 'Needle title',
   });
   writeFileSync(h.path(titledMatch.id, 'messages.jsonl'), `${user('start')}\n`);
-  h.markUsed(titledMatch.id);
+  await h.markUsed(titledMatch.id);
   const untitled = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
   writeFileSync(h.path(untitled.id, 'messages.jsonl'), `${user('needle in untitled prompt')}\n`);
-  h.markUsed(untitled.id);
+  await h.markUsed(untitled.id);
 
   const results = new Map((await slopq.search('needle')).map((result) => [result.id, result]));
   assert.equal(results.get(titled.id)?.match, 'user');
@@ -105,7 +105,7 @@ test('concurrent title, model and agent edits all survive', async (t) => {
   const h = localHome(t);
   writeAgent(h.env.HOME, 'two', '---\ntools: []\n---\nTwo prompt');
   const id = await slopq.new({ cwd: h.env.HOME, model: 'faux/faux-1', title: 'Start' });
-  h.markUsed(id);
+  await h.markUsed(id);
   const runtime = await getRuntime();
   runtime.registry.setProvider(
     fauxProvider({ provider: 'faux', models: [{ id: 'faux-1' }, { id: 'faux-2' }] }).provider,

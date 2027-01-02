@@ -17,7 +17,7 @@ import { createProvider, fauxAssistantMessage, fauxProvider } from '@earendil-wo
 
 import { run } from '../packages/cli/src/agent.ts';
 import { cacheDir, stateDir } from '../packages/cli/src/config.ts';
-import { createRuntime } from '../packages/cli/src/extensions.ts';
+import { loadRuntime } from '../packages/cli/src/extensions.ts';
 import {
   builtins,
   createRegistry,
@@ -253,7 +253,7 @@ test('agent startup ignores bad caches and credentials per provider', async (t) 
   }
   assert.equal((await freshAgent(await config())).state.model?.id, 'mistral-large-latest');
 
-  const { registry } = await createRuntime();
+  const { registry } = await loadRuntime();
   await loadCachedModels(registry);
   assert.ok(registry.getModel('mistral', 'mistral-large-latest'));
   assert.ok(registry.getModel('inferhub', 'cached-inferhub'));
@@ -307,7 +307,7 @@ test('restore drops cached copies of built-in model cards', async (t) => {
     models: [builtInCopy, dynamic],
     checkedAt: 1,
   });
-  const { registry } = await createRuntime();
+  const { registry } = await loadRuntime();
   await loadCachedModels(registry);
   const preserved = registry.getModel('mistral', before.id);
   assert.ok(preserved);
@@ -417,7 +417,7 @@ async function savedCatalog(t: TestContext) {
       },
     }),
   ]);
-  return { runtime: await createRuntime(), fetching: () => started, release };
+  return { runtime: await loadRuntime(), fetching: () => started, release };
 }
 
 test('parallel runs both find a model known only from the saved catalog', async (t) => {
@@ -553,7 +553,7 @@ test('the registry checks filtered and refreshed catalogs on every read', async 
       }
     }`,
   );
-  const runtime = await createRuntime();
+  const runtime = await loadRuntime();
   const fixture = await import(pathToFileURL(path).href);
   await fixture.check(runtime.registry);
 });

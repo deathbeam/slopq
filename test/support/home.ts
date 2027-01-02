@@ -24,7 +24,7 @@ import { promisify } from 'node:util';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 
 import { readMarkdown } from '../../packages/cli/src/agents.ts';
-import { createRuntime } from '../../packages/cli/src/extensions.ts';
+import { loadRuntime } from '../../packages/cli/src/extensions.ts';
 import { createEventWriter } from '../../packages/cli/src/log.ts';
 import {
   type SessionEvent,
@@ -291,7 +291,7 @@ export async function raceTimeout<T, U>(
 }
 
 export function freshRuntime() {
-  return createRuntime();
+  return loadRuntime();
 }
 
 export function home(t: TestContext, options: { packages?: boolean } = {}) {
@@ -425,8 +425,8 @@ export function home(t: TestContext, options: { packages?: boolean } = {}) {
   function pending(id: string) {
     return readdirSync(path(id, 'inbox')).sort();
   }
-  function markUsed(id: string) {
-    createEventWriter(path(id))({ type: 'text_start', id: 'used:0' });
+  async function markUsed(id: string) {
+    (await createEventWriter(path(id)))({ type: 'text_start', id: 'used:0' });
   }
   function setParent(id: string, parentId: string) {
     writeJsonAtomic(path(id), 'meta.json', { ...json(id, 'meta'), parentId });

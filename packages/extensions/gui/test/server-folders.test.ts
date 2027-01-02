@@ -133,7 +133,7 @@ test('folder suggestions list recent session folders and skip workers', async (t
     [second, 20_000],
     [worker, 30_000],
   ] as const) {
-    h.markUsed(id);
+    await h.markUsed(id);
     const time = new Date(Date.now() + offset);
     utimesSync(h.path(id, 'events.jsonl'), time, time);
   }

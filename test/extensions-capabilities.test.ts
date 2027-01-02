@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { run } from '../packages/cli/src/agent.ts';
-import { createRuntime, type Runtime } from '../packages/cli/src/extensions.ts';
+import { loadRuntime, type Runtime } from '../packages/cli/src/extensions.ts';
 import { sessionConfig, sessionData } from '../packages/cli/src/session.ts';
 import { home, localHome } from './support/home.ts';
 
@@ -46,7 +46,7 @@ test('beforeModelCall composes handlers after request preparation and conversion
      };`,
   );
   assert.equal(
-    await execute(await createRuntime(), 'prompt'),
+    await execute(await loadRuntime(), 'prompt'),
     'prompt|prepared|transformed|first|second',
   );
 });
@@ -85,7 +85,7 @@ test('beforeModelCall receives the original context for one overflow retry', asy
      };`,
   );
   h.env.HOOK_LOG = log;
-  assert.equal(await execute(await createRuntime(), 'prompt'), 'overflow');
+  assert.equal(await execute(await loadRuntime(), 'prompt'), 'overflow');
   const rows = readFileSync(log, 'utf8')
     .trim()
     .split('\n')
@@ -120,7 +120,7 @@ test('beforeModelCall does not retry a deep-equal overflow replacement', async (
        api.on('beforeModelCall', ({ context }) => ({ ...context }));
      };`,
   );
-  await assert.rejects(execute(await createRuntime(), 'prompt'), /prompt is too long/);
+  await assert.rejects(execute(await loadRuntime(), 'prompt'), /prompt is too long/);
   assert.equal(readFileSync(log, 'utf8'), 'call\n');
 });
 
@@ -142,7 +142,7 @@ test('beforeModelCall errors end the turn before dispatch', async (t) => {
        api.on('beforeModelCall', () => { throw Error('hook failed'); });
      };`,
   );
-  await assert.rejects(execute(await createRuntime(), 'prompt'), /hook failed/);
+  await assert.rejects(execute(await loadRuntime(), 'prompt'), /hook failed/);
   assert.equal(existsSync(log), false);
 });
 
@@ -196,7 +196,7 @@ test('ctx.data is memory-only for one-off runs', async (t) => {
        }));
      };`,
   );
-  const runtime = await createRuntime();
+  const runtime = await loadRuntime();
   assert.equal(await execute(runtime, 'prompt'), 'remembered');
   assert.equal(existsSync(h.env.XDG_STATE_HOME), false);
 });
@@ -229,7 +229,7 @@ test('one-off run data is removed when the run ends, including failures', async 
        });
      };`,
   );
-  const runtime = await createRuntime();
+  const runtime = await loadRuntime();
   assert.equal(await execute(runtime, 'success'), 'ok');
   await assert.rejects(execute(runtime, 'failure'), /failed/);
   const idsSeen = readFileSync(ids, 'utf8').trim().split('\n');
@@ -250,7 +250,7 @@ test('ctx.data rejects keys that could leave its directory', async (t) => {
        });
      };`,
   );
-  await assert.rejects(execute(await createRuntime(), 'prompt'), /Invalid extension data key/);
+  await assert.rejects(execute(await loadRuntime(), 'prompt'), /Invalid extension data key/);
   assert.equal(existsSync(join(h.env.HOME, 'escape.json')), false);
 });
 

@@ -3,7 +3,7 @@ import type { TestContext } from 'node:test';
 
 import type { Api, Model } from '@earendil-works/pi-ai';
 
-import { createRuntime } from '../../packages/cli/src/extensions.ts';
+import { loadRuntime } from '../../packages/cli/src/extensions.ts';
 import { type ListModelsOptions, listModels } from '../../packages/cli/src/models.ts';
 
 type FetchHandler = (
@@ -12,7 +12,7 @@ type FetchHandler = (
 ) => Response | Promise<Response>;
 
 export async function listFreshModels(provider?: string, options: ListModelsOptions = {}) {
-  return listModels((await createRuntime()).registry, provider, options);
+  return listModels((await loadRuntime()).registry, provider, options);
 }
 
 export function mockFetch(t: TestContext, handler: FetchHandler) {

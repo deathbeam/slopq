@@ -31,7 +31,7 @@ test('an extension command lists and runs built-in and extension commands with i
   const parent = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
   const worker = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' }, parent);
   const other = await createSession({ cwd: h.env.HOME, model: 'faux/faux-1' });
-  for (const session of [parent, worker, other]) h.markUsed(session.id);
+  for (const session of [parent, worker, other]) await h.markUsed(session.id);
   h.extension(
     'inner.mjs',
     `import { withCompletion } from '@slopq/cli';

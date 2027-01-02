@@ -31,7 +31,7 @@ test('completion returns command items and nothing for missing answers', async (
      });`,
   );
   const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(id);
+  await h.markUsed(id);
   const gui = await startGui(t, h.env, [id]);
   try {
     const options = await complete(gui, id, '/set --');
@@ -88,7 +88,7 @@ test('completion rebuilds its context when the session changes', async (t) => {
      });`,
   );
   const id = h.ok(['new', '--model', 'faux/faux-1', '--cwd', cwd]).trim();
-  h.markUsed(id);
+  await h.markUsed(id);
   const gui = await startGui(t, h.env, [id]);
   try {
     const before = await complete(gui, id, '/who ');
@@ -130,7 +130,7 @@ test('completion caches custom functions until a command settles', async (t) => 
      });`,
   );
   const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(id);
+  await h.markUsed(id);
   const gui = await startGui(t, h.env, [id]);
   try {
     function calls() {

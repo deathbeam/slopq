@@ -25,11 +25,11 @@ import {
   wrapFlock,
 } from './support/home.ts';
 
-function newSession(h: ReturnType<typeof localHome>, parent?: string) {
+async function newSession(h: ReturnType<typeof localHome>, parent?: string) {
   const args = ['new', '--model', 'faux/faux-1'];
   if (parent) args.push('--parent', parent);
   const id = h.ok(args).trim();
-  h.markUsed(id);
+  await h.markUsed(id);
   return id;
 }
 
@@ -44,9 +44,9 @@ function workerLink(h: ReturnType<typeof localHome>, parent: string, child: stri
 test('rm deletes an idle session and a tree with grandchildren without following symlinks', async (t) => {
   const h = localHome(t);
   h.fake();
-  const parent = newSession(h);
-  const child = newSession(h, parent);
-  const grandchild = newSession(h, child);
+  const parent = await newSession(h);
+  const child = await newSession(h, parent);
+  const grandchild = await newSession(h, child);
   const image = join(h.env.XDG_STATE_HOME, 'slopq', 'images', `${'a'.repeat(64)}.png`);
   mkdirSync(join(h.env.XDG_STATE_HOME, 'slopq', 'images'), { recursive: true });
   writeFileSync(image, 'shared image');
@@ -70,9 +70,9 @@ test('rm deletes an idle session and a tree with grandchildren without following
 test('a running session in a tree blocks rm and deletes nothing', async (t) => {
   const h = localHome(t);
   h.fake();
-  const parent = newSession(h);
-  const child = newSession(h, parent);
-  const grandchild = newSession(h, child);
+  const parent = await newSession(h);
+  const child = await newSession(h, parent);
+  const grandchild = await newSession(h, child);
 
   // A held owner lock is the truth even when status.json still says idle.
   const releaseLock = holdRunnerLock(t, h.path(child, 'lock'));
@@ -89,7 +89,7 @@ test('a running session in a tree blocks rm and deletes nothing', async (t) => {
 test('rm waits for a briefly held directory gate and then succeeds', async (t) => {
   const h = localHome(t);
   h.fake();
-  const id = newSession(h);
+  const id = await newSession(h);
   const release = holdDirLock(t, h.path(id));
   const timer = setTimeout(release, 100);
   try {
@@ -104,8 +104,8 @@ test('rm waits for a briefly held directory gate and then succeeds', async (t) =
 test('rm fails without deleting when a directory gate stays held past the timeout', async (t) => {
   const h = localHome(t);
   h.fake();
-  const parent = newSession(h);
-  const child = newSession(h, parent);
+  const parent = await newSession(h);
+  const child = await newSession(h, parent);
   const release = holdDirLock(t, h.path(child));
   try {
     await assert.rejects(rm(parent), new RegExp(`Cannot remove session ${child}: session is busy`));
@@ -121,9 +121,9 @@ test('rm fails without deleting when a directory gate stays held past the timeou
 test('overlapping rm calls both finish', async (t) => {
   const h = localHome(t);
   h.fake();
-  const first = newSession(h);
-  const second = newSession(h);
-  const solo = newSession(h);
+  const first = await newSession(h);
+  const second = await newSession(h);
+  const solo = await newSession(h);
   const results = await raceTimeout(
     Promise.allSettled([rm([first, second]), rm([second, first])]),
     30000,
@@ -168,9 +168,9 @@ test('rm deletes a killed session with stale running status and stale queued mes
 test('queued messages in an idle or pending session block rm and delete nothing', async (t) => {
   const h = localHome(t);
   h.fake();
-  const good = newSession(h);
+  const good = await newSession(h);
   const queued = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(queued);
+  await h.markUsed(queued);
   writeFileSync(h.path(queued, 'inbox/queued'), JSON.stringify({ text: 'waiting' }));
 
   const stderr = h.fail(['rm', good, queued]);
@@ -189,7 +189,7 @@ test('rm validates every ID before deleting, and parent plus worker is one tree'
   const h = localHome(t);
   h.fake();
   assert.match(h.fail(['rm']), /missing required argument/);
-  const good = newSession(h);
+  const good = await newSession(h);
   const unknown = randomUUID();
   const unknownError = h.fail(['rm', good, unknown]);
   assert.match(unknownError, new RegExp(unknown));
@@ -197,9 +197,9 @@ test('rm validates every ID before deleting, and parent plus worker is one tree'
   assert.match(h.fail(['rm', good, 'not-a-session-id']), /Invalid session ID/);
   assert.ok(existsSync(h.path(good)));
 
-  const parent = newSession(h);
-  const child = newSession(h, parent);
-  const grandchild = newSession(h, child);
+  const parent = await newSession(h);
+  const child = await newSession(h, parent);
+  const grandchild = await newSession(h, child);
   assert.equal(h.ok(['rm', grandchild, parent, child, parent]), '');
   for (const id of [parent, child, grandchild]) assert.equal(existsSync(h.path(id)), false);
 });
@@ -207,11 +207,11 @@ test('rm validates every ID before deleting, and parent plus worker is one tree'
 test('a scoped client removes only direct workers and their subtrees', async (t) => {
   const h = localHome(t);
   h.fake();
-  const parent = newSession(h);
-  const child = newSession(h, parent);
-  const grandchild = newSession(h, child);
-  const sibling = newSession(h, parent);
-  const other = newSession(h);
+  const parent = await newSession(h);
+  const child = await newSession(h, parent);
+  const grandchild = await newSession(h, child);
+  const sibling = await newSession(h, parent);
+  const other = await newSession(h);
   const scoped = createSlopq(loadSession(parent));
 
   await assert.rejects(scoped.rm(parent), /Not a worker of this session/);
@@ -238,8 +238,8 @@ test('a scoped client removes only direct workers and their subtrees', async (t)
 test('rm and listings tolerate dangling worker and cwd links', async (t) => {
   const h = localHome(t);
   h.fake();
-  const parent = newSession(h);
-  const child = newSession(h, parent);
+  const parent = await newSession(h);
+  const child = await newSession(h, parent);
   const dangling = randomUUID();
   mkdirSync(h.path(parent, 'workers'), { recursive: true });
   symlinkSync(`../../${dangling}`, workerLink(h, parent, dangling));
@@ -257,7 +257,7 @@ test('rm and listings tolerate dangling worker and cwd links', async (t) => {
 test('a send racing with rm fails and never reports a deleted message', async (t) => {
   const h = localHome(t);
   h.fake();
-  const id = newSession(h);
+  const id = await newSession(h);
   wrapFlock(
     h,
     'rm-send-race',
@@ -277,7 +277,7 @@ test('a send racing with rm fails and never reports a deleted message', async (t
 test('an I/O error during rm surfaces and earlier deletions stay deleted', async (t) => {
   const h = localHome(t);
   h.fake();
-  const ids = [newSession(h), newSession(h)].sort();
+  const ids = [await newSession(h), await newSession(h)].sort();
   const broken = ids[0]!;
   const good = ids[1]!;
   const protectedDir = join(h.path(broken, 'protected'));
@@ -299,7 +299,7 @@ test('an I/O error during rm surfaces and earlier deletions stay deleted', async
 test('ls and get tolerate a session directory with missing files', async (t) => {
   const h = localHome(t);
   h.fake();
-  const id = newSession(h);
+  const id = await newSession(h);
   rmSync(h.path(id, 'messages.jsonl'));
   rmSync(h.path(id, 'events.jsonl'));
   assert.equal(h.ok(['ls']), '');
@@ -309,9 +309,9 @@ test('ls and get tolerate a session directory with missing files', async (t) => 
 test('ls --watch --json emits removed records for rm', async (t) => {
   const h = localHome(t);
   h.fake();
-  const first = newSession(h);
-  const second = newSession(h);
-  const child = newSession(h, first);
+  const first = await newSession(h);
+  const second = await newSession(h);
+  const child = await newSession(h, first);
   const cli = backgroundCli(t, h.env, ['ls', '--watch', '--json']);
   function rows() {
     return cli.stdout

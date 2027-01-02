@@ -145,9 +145,9 @@ async function* readRecords<T extends LogRecord>(file: string, { watch, signal }
 }
 
 // Importing @slopq/cli must not load extensions.
-async function loadRuntime() {
-  const { getRuntime } = await import('./extensions.ts');
-  return getRuntime();
+async function getRuntime() {
+  const extensions = await import('./extensions.ts');
+  return extensions.getRuntime();
 }
 
 function resolveDirectory(path: string) {
@@ -170,7 +170,7 @@ export async function withSession<T>(
   parentId: string | undefined,
   fn: SessionOperation<T>,
   signal?: AbortSignal,
-  runtime?: Awaited<ReturnType<typeof loadRuntime>>,
+  runtime?: Awaited<ReturnType<typeof getRuntime>>,
 ): Promise<T> {
   signal?.throwIfAborted();
   const session = loadSession(id, parentId);
@@ -181,7 +181,7 @@ export async function withSession<T>(
       session,
       async () => {
         try {
-          const loaded = runtime ?? (await loadRuntime());
+          const loaded = runtime ?? (await getRuntime());
           const { createAgentContext } = await import('./agent.ts');
           const { ctx, nextRequest } = await createAgentContext(session, loaded, signal);
           result = await fn(ctx, nextRequest);
@@ -216,7 +216,7 @@ export async function clear(id: string, parentId?: string, signal?: AbortSignal)
       await updateSessionMeta(session.id, (meta) => {
         delete meta.title;
       });
-      const emit = createEventWriter(dir);
+      const emit = await createEventWriter(dir);
       writeFileAtomic(dir, 'messages.jsonl', '');
       removeLive(dir);
       emit({ type: 'clear' });
@@ -296,7 +296,7 @@ export function createSlopq(session?: SessionConfig | Session) {
       interaction: AuthInteraction,
       options: LoginOptions = {},
     ): Promise<void> {
-      const { registry } = await loadRuntime();
+      const { registry } = await getRuntime();
       return login(registry, provider, interaction, options);
     },
     logout,
@@ -304,12 +304,12 @@ export function createSlopq(session?: SessionConfig | Session) {
     uninstall: uninstallPackages,
     async models(provider?: string, options: ListModelsOptions = {}): Promise<string[]> {
       const { listModels } = await import('./models.ts');
-      const { registry } = await loadRuntime();
+      const { registry } = await getRuntime();
       return listModels(registry, provider, options);
     },
     async providers(options: { signal?: AbortSignal } = {}): Promise<ProviderStatus[]> {
       const { listProviders } = await import('./models.ts');
-      const { registry } = await loadRuntime();
+      const { registry } = await getRuntime();
       return listProviders(registry, options);
     },
     async new({ parent: requestedParent, ...options }: NewOptions = {}): Promise<string> {
@@ -332,19 +332,18 @@ export function createSlopq(session?: SessionConfig | Session) {
     },
     async agents(options: InventoryOptions = {}): Promise<AgentInfo[]> {
       const { resolveAgent } = await import('./extensions.ts');
-      const runtime = await loadRuntime();
+      const runtime = await getRuntime();
       return listAgents(resolveCwd(options)).map((agent) => resolveAgent(agent, runtime));
     },
     async prompt({ agent = 'default', cwd }: PromptOptions = {}): Promise<string> {
       const directory = resolveCwd({ cwd });
       const parsed = readAgent(agent, directory);
       const { composeSystemPrompt, resolveAgent } = await import('./extensions.ts');
-      const runtime = await loadRuntime();
+      const runtime = await getRuntime();
       return composeSystemPrompt(
         resolveAgent(parsed.agent, runtime),
         parsed.systemPrompt,
         directory,
-        undefined,
         runtime,
       );
     },
@@ -438,7 +437,7 @@ export function createSlopq(session?: SessionConfig | Session) {
       if (!text.trim()) throw new Error('Expected prompt text or piped stdin');
       const config = await sessionConfig(options, parent);
       const { run } = await import('./agent.ts');
-      return run(config, text, await loadRuntime(), signal, images);
+      return run(config, text, await getRuntime(), signal, images);
     },
   };
 }

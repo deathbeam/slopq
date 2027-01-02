@@ -255,7 +255,7 @@ test('only human-facing terminal output strips control characters', async (t) =>
   const cwd = join(env.HOME, raw);
   mkdirSync(cwd);
   const id = ok(['new', '--cwd', cwd, '--model', 'faux/faux-1']).trim();
-  markUsed(id);
+  await markUsed(id);
   assert.equal(ok(['ls']).replace(/\t\d+s\t/, '\t'), `${id}\tdefault\tidle\t${cwd}\t\n`);
   assert.match(
     tty('ls').replace(/ {2}\d+s {2}/, '  AGE  '),

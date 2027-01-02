@@ -117,7 +117,7 @@ test('sessions with missing tools remain readable and work after installing the 
   );
   writeAgent(h.env.HOME, 'tester', '---\ntools: [bash, plan_get]\n---\nTester');
   const id = h.ok(['new', '--agent', 'tester', '--model', 'local/one']).trim();
-  h.markUsed(id);
+  await h.markUsed(id);
   h.ok(['uninstall', '@slopq/bash']);
   assert.match(h.ok(['ls']), new RegExp(`^${id}\ttester\tidle`, 'm'));
   assert.equal(h.ok(['logs', id, '--type', 'message']), '');

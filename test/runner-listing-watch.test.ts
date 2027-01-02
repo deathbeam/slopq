@@ -49,7 +49,7 @@ test('ls yields sessions individually, watches changes and removals, and ends on
   const first = ok(['new', '--model', 'faux/faux-1', '--cwd', dir]).trim();
   const second = ok(['new', '--model', 'faux/faux-1', '--cwd', dir]).trim();
   const outside = ok(['new', '--model', 'faux/faux-1', '--cwd', other]).trim();
-  for (const id of [first, second, outside]) markUsed(id);
+  for (const id of [first, second, outside]) await markUsed(id);
   assert.deepEqual(
     (await Array.fromAsync(slopq.ls({ cwd: dir }))).map((row) => row.id).sort(),
     [first, second].sort(),
@@ -65,7 +65,7 @@ test('ls yields sessions individually, watches changes and removals, and ends on
   );
 
   const third = ok(['new', '--model', 'faux/faux-1', '--cwd', dir]).trim();
-  markUsed(third);
+  await markUsed(third);
   await slopq.set(first, { title: 'Renamed' });
   writeJsonAtomic(path(second), 'status.json', { state: 'error', message: 'failed' });
   const changed = await Promise.all([iterator.next(), iterator.next(), iterator.next()]);
@@ -98,7 +98,7 @@ test('ls watch applies state and before filters after a held lock releases on th
   ];
   for (const { name, filter } of cases) {
     const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-    h.markUsed(id);
+    await h.markUsed(id);
     const release = holdDirLock(t, h.path(id));
     writeJsonAtomic(h.path(id), 'status.json', {
       state: 'running',
@@ -150,7 +150,7 @@ test('ls watch applies state and before filters after a held lock releases on th
 test('ls watch removes a running session from a state filter after its runner lock releases', async (t) => {
   const h = localHome(t);
   const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(id);
+  await h.markUsed(id);
   const release = holdRunnerLock(t, h.path(id, 'lock'));
   writeJsonAtomic(h.path(id), 'status.json', { state: 'running', runId: 'held', pid: process.pid });
   const controller = new AbortController();
@@ -171,7 +171,7 @@ test('ls --active watch reports a settled session as removed and back on new act
   const h = localHome(t);
   const first = h.ok(['new', '--model', 'faux/faux-1']).trim();
   const second = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  for (const id of [first, second]) h.markUsed(id);
+  for (const id of [first, second]) await h.markUsed(id);
   const controller = new AbortController();
   t.after(() => controller.abort());
   const iterator = slopq.ls({ active: true, watch: true, signal: controller.signal });
@@ -183,7 +183,7 @@ test('ls --active watch reports a settled session as removed and back on new act
   await slopq.settle(first);
   const removed = await iterator.next();
   assert.deepEqual(removed.value, { id: first, removed: true });
-  h.markUsed(first);
+  await h.markUsed(first);
   writeJsonAtomic(h.path(first), 'status.json', { state: 'idle' });
   const readded = await iterator.next();
   assert.ok(readded.value && !('removed' in readded.value));
@@ -193,7 +193,7 @@ test('ls --active watch reports a settled session as removed and back on new act
 test('ls watch re-sends a stopped row when only active changes on settle', async (t) => {
   const h = localHome(t);
   const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(id);
+  await h.markUsed(id);
   const controller = new AbortController();
   t.after(() => controller.abort());
   const iterator = slopq.ls({ watch: true, signal: controller.signal });
@@ -226,7 +226,7 @@ test('ls rejects its first listing failure', async (t) => {
 test('listSessions cache reuses an unchanged idle session', async (t) => {
   const h = localHome(t);
   const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(id);
+  await h.markUsed(id);
   writePrompt(h, id, 'first');
   const old = Date.now() / 1000 - 3;
   utimesSync(h.path(id), old, old);
@@ -250,13 +250,13 @@ test('listSessions cache sees title, message, clear, kill and worker changes', a
   const h = localHome(t);
   const cache = new Map();
   const parent = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(parent);
+  await h.markUsed(parent);
   writePrompt(h, parent, 'parent');
   const idle = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(idle);
+  await h.markUsed(idle);
   writePrompt(h, idle, 'to clear');
   const worker = (await createSession({}, loadSession(parent))).id;
-  h.markUsed(worker);
+  await h.markUsed(worker);
   writePrompt(h, worker, 'worker');
   let stamp = Date.now() / 1000 - 20;
   function age(id: string) {
@@ -309,7 +309,7 @@ test('listSessions cache sees title, message, clear, kill and worker changes', a
   assert.equal(rows.find((row) => row.id === idle)?.state, 'idle');
 
   const added = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(added);
+  await h.markUsed(added);
   rows = await listSessions(undefined, {}, cache);
   assert.ok(rows.some((row) => row.id === added));
 });
@@ -317,7 +317,7 @@ test('listSessions cache sees title, message, clear, kill and worker changes', a
 test('listSessions cache drops a folder whose mtime was just touched', async (t) => {
   const h = localHome(t);
   const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(id);
+  await h.markUsed(id);
   const dir = h.path(id);
   const recent = new Date(Date.now() - 1000);
   utimesSync(dir, recent, recent);
@@ -339,7 +339,7 @@ test('listSessions cache skips killed sessions until a send changes the folder',
   const h = localHome(t);
   h.fake();
   const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(id);
+  await h.markUsed(id);
   writeJsonAtomic(h.path(id), 'status.json', { state: 'running', runId: 'stale', pid: 999999 });
   const dir = h.path(id);
   const old = Date.now() / 1000 - 3;
@@ -375,7 +375,7 @@ test('listSessions cache skips killed sessions until a send changes the folder',
 test('listSessions cache removes sessions that disappeared', async (t) => {
   const h = localHome(t);
   const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(id);
+  await h.markUsed(id);
   const old = Date.now() / 1000 - 3;
   utimesSync(h.path(id), old, old);
   const cache = new Map();
@@ -416,7 +416,7 @@ test('ls --watch in a pipe prints the initial rows, then only new or changed row
   const first = h.ok(['new', '--model', 'faux/faux-1']).trim();
   const second = h.ok(['new', '--model', 'faux/faux-1']).trim();
   const fourth = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  for (const id of [first, second, fourth]) h.markUsed(id);
+  for (const id of [first, second, fourth]) await h.markUsed(id);
   const cli = backgroundCli(t, h.env, ['ls', '--watch', '--state', 'idle']);
   function lines() {
     return cli.stdout.split('\n').filter(Boolean);
@@ -430,7 +430,7 @@ test('ls --watch in a pipe prints the initial rows, then only new or changed row
   );
 
   const third = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(third);
+  await h.markUsed(third);
   await slopq.set(first, { title: 'Renamed' });
   writeJsonAtomic(h.path(second), 'status.json', { state: 'error', message: 'failed' });
   writeJsonAtomic(h.path(fourth), 'status.json', { state: 'idle' });
@@ -461,7 +461,7 @@ test('ls --watch on a terminal moves a newly active session to the top', async (
   const h = localHome(t);
   const first = h.ok(['new', '--model', 'faux/faux-1']).trim();
   const second = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  for (const id of [first, second]) h.markUsed(id);
+  for (const id of [first, second]) await h.markUsed(id);
   const older = Date.now() / 1000 - 20;
   const newer = Date.now() / 1000 - 10;
   for (const file of ['events.jsonl', 'status.json']) {
@@ -585,16 +585,16 @@ test('ls --watch on a terminal moves a newly active session to the top', async (
 test('ls --watch exits quietly when the pipe reader closes', async (t) => {
   const h = localHome(t);
   const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(id);
+  await h.markUsed(id);
   const cli = backgroundCli(t, h.env, ['ls', '--watch']);
   await until(() => cli.stdout.includes(id));
   const watched = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(watched);
+  await h.markUsed(watched);
   await until(() => cli.stdout.includes(watched));
   assert.equal(cli.child.exitCode, null, 'process is still watching before the pipe closes');
   cli.child.stdout.destroy();
   const next = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(next);
+  await h.markUsed(next);
   const [code, signal] = await cli.closed;
   assert.equal(signal, null);
   assert.equal(code, 0);
@@ -604,7 +604,7 @@ test('ls --watch exits quietly when the pipe reader closes', async (t) => {
 test('ls --watch restores the terminal after SIGINT', async (t) => {
   const h = localHome(t);
   const id = h.ok(['new', '--model', 'faux/faux-1']).trim();
-  h.markUsed(id);
+  await h.markUsed(id);
   const pidFile = join(h.env.HOME, 'ls-watch-pid');
   const command = `before=$(stty -g); sh -c 'echo $$ > ${JSON.stringify(pidFile)}; exec "$NODE" "$BIN" ls --watch'; code=$?; test "$(stty -g)" = "$before" || { echo BAD_STTY; exit 99; }; exit "$code"`;
   const child = spawn('script', ['-qec', command, '/dev/null'], {

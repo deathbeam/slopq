@@ -14,7 +14,7 @@ import {
 
 import { readAuth, scriptedInteraction, writeAuth } from '../../../../test/support/auth-fixture.ts';
 import { earlyError, streamHome } from '../../../../test/support/stream-fixture.ts';
-import { createRuntime } from '../../../cli/src/extensions.ts';
+import { loadRuntime } from '../../../cli/src/extensions.ts';
 import { loadCachedModels } from '../../../cli/src/models.ts';
 
 const context = {
@@ -37,15 +37,15 @@ async function runtimeHome(
 ) {
   const h = streamHome(t, providers, settings);
   if (credentials) writeAuth(h.env, JSON.stringify(credentials));
-  const { registry: models } = await createRuntime((error) => {
-    throw error;
-  });
+  const runtime = await loadRuntime();
+  if (runtime.errors[0]) throw runtime.errors[0];
+  const models = runtime.registry;
   await loadCachedModels(models);
   return { h, models };
 }
 
 async function request(
-  models: Awaited<ReturnType<typeof createRuntime>>['registry'],
+  models: Awaited<ReturnType<typeof loadRuntime>>['registry'],
   provider: string,
   method: 'stream' | 'streamSimple' = 'streamSimple',
   options?: SimpleStreamOptions,
@@ -308,10 +308,9 @@ for (const [label, providers] of invalidProviders) {
   test(`invalid combo.providers settings are rejected: ${label}`, async (t) => {
     const registered = fauxProvider({ provider: 'registered', models: [{ id: 'm' }] }).provider;
     streamHome(t, [registered], { combo: { providers } });
-    const errors: Error[] = [];
-    const { registry } = await createRuntime((error) => errors.push(error));
-    assert.equal(errors.length, 1, errors.map((error) => error.message).join('\n'));
-    assert.match(errors[0].message, /Invalid settings\.json combo\.providers/);
-    assert.ok(registry.getProvider('combo'));
+    const runtime = await loadRuntime();
+    assert.equal(runtime.errors.length, 1, runtime.errors.map((error) => error.message).join('\n'));
+    assert.match(runtime.errors[0].message, /Invalid settings\.json combo\.providers/);
+    assert.ok(runtime.registry.getProvider('combo'));
   });
 }

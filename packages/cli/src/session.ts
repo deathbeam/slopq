@@ -366,7 +366,7 @@ export async function sessionConfig(
   options: SessionOptions = {},
   parent?: SessionConfig,
   parentId?: string,
-  runtime?: Awaited<ReturnType<typeof import('./extensions.ts').createRuntime>>,
+  runtime?: Awaited<ReturnType<typeof import('./extensions.ts').loadRuntime>>,
 ): Promise<SessionConfig> {
   const { cwd: requestedCwd = parent?.cwd ?? '.', agent = 'default' } = options;
   const cwd = requireDirectory(requestedCwd);
@@ -385,7 +385,7 @@ export async function sessionConfig(
     model: reference,
     ...(cacheRetention === undefined ? {} : { cacheRetention }),
     tools: [...resolved.tools],
-    systemPrompt: await composeSystemPrompt(resolved, systemPrompt, cwd, parentId, runtime),
+    systemPrompt: await composeSystemPrompt(resolved, systemPrompt, cwd, runtime, parentId),
     cwd,
   };
 }
@@ -489,7 +489,7 @@ export function clearSessionData(sessionId: string) {
 export async function createSession(
   options?: NewSessionOptions,
   parent?: Session,
-  runtime?: Awaited<ReturnType<typeof import('./extensions.ts').createRuntime>>,
+  runtime?: Awaited<ReturnType<typeof import('./extensions.ts').loadRuntime>>,
 ): Promise<Session> {
   const title = options?.title === undefined ? undefined : normalizeTitle(options.title);
   const config: SessionMeta = await sessionConfig(options, parent, parent?.id, runtime);
