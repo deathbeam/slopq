@@ -8,8 +8,9 @@ slopq install @slopq/combo
 
 ## Settings
 
-`combo.models` maps each combo name to a non-empty list of `provider/model[:thinking]` models.
-`combo.providers` adds a second login for a provider under another name. Log in with `slopq login anthropic-work`.
+`combo.models` maps each combo name to a non-empty list of `provider/model[:thinking]` models. A combo tries its members in list order. A member that fails moves to the back of the list for 60 seconds in the running session process. The next run starts at the top of the list again.
+
+`combo.providers` maps an alias ID to an existing provider. The alias has its own stored credential, so one provider can be used with several subscriptions. Log in to both the provider and the alias:
 
 ```json
 {
@@ -24,6 +25,11 @@ slopq install @slopq/combo
     }
   }
 }
+```
+
+```sh
+slopq login anthropic
+slopq login anthropic-work
 ```
 
 Use a combo as `combo/<name>` or `combo/<name>:<thinking>`.

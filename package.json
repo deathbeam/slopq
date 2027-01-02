@@ -12,12 +12,14 @@
     "check": "tsc -b --noEmit . packages/extensions/*/tsconfig.json && oxlint . && oxfmt --check \"**/*.{ts,css,html,json}\"",
     "fix": "oxlint --fix .; oxfmt --write \"**/*.{ts,css,html,json}\" && oxlint --fix .",
     "pack": "npm run build && for dir in dist/*/; do npm pack \"$dir\" || exit 1; done",
+    "site": "node scripts/site.ts",
     "test": "nice node --test --test-reporter=dot \"test/**/*.test.ts\" \"packages/extensions/*/test/**/*.test.ts\""
   },
   "devDependencies": {
     "@stylistic/eslint-plugin": "6.1.2",
     "@types/node": "26.6.12",
     "eslint-plugin-perfectionist": "5.15.0",
+    "markdown-it": "15.2.2",
     "oxfmt": "0.85.0",
     "oxlint": "1.100.0",
     "typescript": "7.1.2"

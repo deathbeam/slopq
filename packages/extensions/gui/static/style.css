@@ -474,8 +474,12 @@ button:disabled {
 .brand {
     height: var(--header);
     color: var(--ink);
-    font: 700 20px/24px var(--font-pixel);
+    font: 700 19.2px/24px var(--font-pixel);
     letter-spacing: 1px;
+}
+.brand > .tree-marker {
+    position: relative;
+    top: 1px;
 }
 .tree {
     flex: 1;

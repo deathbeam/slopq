@@ -25,6 +25,7 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm test
+      - run: npm run site
       - run: npm run pack
       - name: Install packed tarballs
         run: |

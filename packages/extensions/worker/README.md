@@ -5,3 +5,5 @@ Extension for [@slopq/cli](https://www.npmjs.com/package/@slopq/cli). Adds the `
 ```sh
 slopq install @slopq/worker
 ```
+
+An isolated worker edits in its own git clone, and `worker_apply` merges its changes back into the main tree on request. The worker resolves conflicts in its clone.

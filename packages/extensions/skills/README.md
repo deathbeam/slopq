@@ -6,4 +6,4 @@ Extension for [@slopq/cli](https://www.npmjs.com/package/@slopq/cli). Adds skill
 slopq install @slopq/skills
 ```
 
-Also adds the `slopq skills` command to list effective skills.
+Also adds the `slopq skills` command to list effective skills. The package includes a bundled `slopq` skill.
