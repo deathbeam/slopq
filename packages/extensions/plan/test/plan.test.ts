@@ -6,6 +6,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -34,6 +35,35 @@ import { createSession, type Session, sessionConfig } from '../../../cli/src/ses
 
 function newSession(agent: string, cwd: string, parent?: Session) {
   return createSession({ agent, model: 'faux/faux-1', cwd }, parent);
+}
+
+function writeBashRuns(
+  messagesPath: string,
+  runs: { command: string; at: number; failed?: boolean; blocked?: boolean }[],
+) {
+  const records: unknown[] = [];
+  for (const [index, run] of runs.entries()) {
+    const callId = `call-${index}`;
+    records.push(
+      {
+        role: 'assistant',
+        content: [
+          { type: 'toolCall', id: callId, name: 'bash', arguments: { command: run.command } },
+        ],
+        timestamp: run.at,
+      },
+      {
+        role: 'toolResult',
+        toolCallId: callId,
+        toolName: 'bash',
+        content: [{ type: 'text', text: run.failed ? 'Bash exited with 1' : 'ok' }],
+        isError: run.failed === true,
+        ...(run.blocked ? {} : { durationMs: 1 }),
+        timestamp: run.at,
+      },
+    );
+  }
+  writeFileSync(messagesPath, records.map((record) => `${JSON.stringify(record)}\n`).join(''));
 }
 
 test('five plan tools run through a faux agent under the git root and keep Pi file shape', async (t) => {
@@ -363,6 +393,7 @@ test('reads leave no state and unreadable plans are reported without overwriting
       'missing-task-title': { ...planFields, tasks: [{ ...taskFields, title: undefined }] },
       'non-string-task-goal': { ...planFields, tasks: [{ ...taskFields, goal: 1 }] },
       'missing-task-detail': { ...planFields, tasks: [{ ...taskFields, detail: undefined }] },
+      'non-string-task-check': { ...planFields, tasks: [{ ...taskFields, check: 1 }] },
       'invalid-task-status': { ...planFields, tasks: [{ ...taskFields, status: 'unknown' }] },
       'invalid-plan-session': { ...planFields, session: { id: 1, agent: 'worker' }, tasks: [] },
       'invalid-task-sessions': {
@@ -548,6 +579,414 @@ test('mutations validate ids, text, statuses, dependencies and cycles and preser
   assert.deepEqual(updated.notes, ['plan note']);
   assert.deepEqual(updated.tasks[1].dependsOn, []);
   assert.equal(updated.tasks[1].status, 'pending');
+});
+
+test('plan tasks store, trim and show checks and refuse adding a checked task as completed', async (t) => {
+  const h = localHome(t);
+  const project = h.env.HOME;
+  const tools = await directTools(
+    await sessionConfig({ model: 'faux/faux-1', agent: 'orchestrator', cwd: project }),
+  );
+  const file = join(project, '.slopq', 'plans', 'checked-plan.json');
+  await runTool(tools, 'plan', {
+    plan: 'checked-plan',
+    title: 'Checked plan',
+    goal: 'Goal',
+    detail: 'Detail',
+  });
+  const before = readFileSync(file, 'utf8');
+  await assert.rejects(
+    runTool(tools, 'plan_task', {
+      plan: 'checked-plan',
+      title: 'Done already',
+      goal: 'Goal',
+      detail: 'Detail',
+      check: '  npm test ',
+      status: 'completed',
+    }),
+    /cannot add a task as completed: its check "npm test" has no linked session run yet/,
+  );
+  assert.equal(readFileSync(file, 'utf8'), before);
+  assert.equal(
+    await runTool(tools, 'plan_task', {
+      plan: 'checked-plan',
+      title: 'Run tests',
+      goal: 'Goal',
+      detail: 'Detail',
+      check: '  npm test  ',
+    }),
+    't1 [pending] Run tests\nchecked-plan 0/1',
+  );
+  assert.equal(
+    await runTool(tools, 'plan_task', {
+      plan: 'checked-plan',
+      title: 'Research',
+      goal: 'Goal',
+      detail: 'Detail',
+      check: '   ',
+    }),
+    't2 [pending] Research\nchecked-plan 0/2',
+  );
+  let saved = JSON.parse(readFileSync(file, 'utf8'));
+  assert.equal(saved.tasks[0].check, 'npm test');
+  assert.equal('check' in saved.tasks[1], false);
+  assert.match(
+    await runTool(tools, 'plan_get', { plan: 'checked-plan', task: 't1' }),
+    /^Check: npm test$/m,
+  );
+  assert.doesNotMatch(
+    await runTool(tools, 'plan_get', { plan: 'checked-plan', task: 't2' }),
+    /^Check:/m,
+  );
+  assert.equal(
+    await runTool(tools, 'plan_update', {
+      plan: 'checked-plan',
+      task: 't1',
+      check: '   ',
+      note: 'kept',
+    }),
+    't1 [pending] Run tests\nchecked-plan 0/2',
+  );
+  saved = JSON.parse(readFileSync(file, 'utf8'));
+  assert.equal(saved.tasks[0].check, 'npm test');
+  assert.equal(
+    await runTool(tools, 'plan_update', {
+      plan: 'checked-plan',
+      task: 't1',
+      check: '  npm run lint  ',
+    }),
+    't1 [pending] Run tests\nchecked-plan 0/2',
+  );
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).tasks[0].check, 'npm run lint');
+  await assert.rejects(
+    runTool(tools, 'plan_update', { plan: 'checked-plan', check: 'npm test' }),
+    /needs a task/,
+  );
+  assert.equal(
+    await runTool(tools, 'plan_task', {
+      plan: 'checked-plan',
+      title: 'Dropped',
+      goal: 'Goal',
+      detail: 'Detail',
+      check: 'npm run gone',
+      status: 'cancelled',
+    }),
+    't3 [cancelled] Dropped\nchecked-plan 1/3',
+  );
+  const snapshot = readFileSync(file, 'utf8');
+  const document = h.ok(['plans', 'checked-plan']);
+  assert.match(document, /^Check: npm run lint$/m);
+  assert.match(document, /^Check: npm run gone$/m);
+  assert.match(h.ok(['plans', 'checked-plan', 't1']), /^Check: npm run lint$/m);
+  assert.equal(readFileSync(file, 'utf8'), snapshot);
+});
+
+test('plan_update completes a checked task only after the latest linked bash run passes', async (t) => {
+  const h = localHome(t);
+  const project = h.env.HOME;
+  const tools = await directTools(
+    await sessionConfig({ model: 'faux/faux-1', agent: 'orchestrator', cwd: project }),
+  );
+  const plan = 'gated-plan';
+  const file = join(project, '.slopq', 'plans', `${plan}.json`);
+  await runTool(tools, 'plan', {
+    plan,
+    title: 'Gated plan',
+    goal: 'Gate',
+    detail: 'Detail',
+  });
+  for (const [title, check] of [
+    ['No run', 'npm test'],
+    ['Passed then failed', 'npm run lint'],
+    ['Failed then passed', 'old check'],
+    ['Across sessions', 'npm run typecheck'],
+    ['Unreadable', 'npm run check'],
+  ] as const)
+    await runTool(tools, 'plan_task', {
+      plan,
+      title,
+      goal: `${title} goal`,
+      detail: `${title} detail`,
+      check,
+    });
+  async function link(task: string) {
+    const session = await newSession('worker', project);
+    await runTool(await directTools(session), 'plan_get', { plan, task });
+    return session;
+  }
+  async function refused(task: string, pattern: RegExp) {
+    const before = readFileSync(file, 'utf8');
+    await assert.rejects(
+      runTool(tools, 'plan_update', { plan, task, status: 'completed' }),
+      pattern,
+    );
+    assert.equal(readFileSync(file, 'utf8'), before);
+  }
+
+  const noRun = await link('t1');
+  writeBashRuns(h.path(noRun.id, 'messages.jsonl'), [{ command: 'npm test | tail', at: 10 }]);
+  const unlinked = await newSession('worker', project);
+  writeBashRuns(h.path(unlinked.id, 'messages.jsonl'), [{ command: 'npm test', at: 20 }]);
+  await refused(
+    't1',
+    /no linked session that can write ran check "npm test"\. A worker whose agent is not read-only must run it exactly as written.*call plan_get with plan gated-plan and task t1 to link/,
+  );
+
+  const failed = await link('t2');
+  writeBashRuns(h.path(failed.id, 'messages.jsonl'), [
+    { command: 'npm run lint', at: 10 },
+    { command: 'npm run lint', at: 20, failed: true },
+  ]);
+  await refused(
+    't2',
+    new RegExp(`latest linked run of check "npm run lint" failed in session ${failed.id}`),
+  );
+
+  const passed = await link('t3');
+  writeBashRuns(h.path(passed.id, 'messages.jsonl'), [
+    { command: 'npm run build', at: 10, failed: true },
+    { command: 'npm run build', at: 20 },
+  ]);
+  assert.equal(
+    await runTool(tools, 'plan_update', {
+      plan,
+      task: 't3',
+      check: '  npm run build  ',
+      status: 'completed',
+    }),
+    't3 [completed] Failed then passed\ngated-plan 1/5',
+  );
+  const saved = JSON.parse(readFileSync(file, 'utf8'));
+  assert.equal(saved.tasks[2].check, 'npm run build');
+  assert.equal(saved.tasks[2].status, 'completed');
+
+  const passing = await link('t4');
+  writeBashRuns(h.path(passing.id, 'messages.jsonl'), [{ command: 'npm run typecheck', at: 10 }]);
+  const failing = await link('t4');
+  writeBashRuns(h.path(failing.id, 'messages.jsonl'), [
+    { command: 'npm run typecheck', at: 20, failed: true },
+  ]);
+  await refused(
+    't4',
+    new RegExp(`latest linked run of check "npm run typecheck" failed in session ${failing.id}`),
+  );
+
+  const corrupt = await link('t5');
+  writeFileSync(
+    h.path(corrupt.id, 'messages.jsonl'),
+    [
+      JSON.stringify({
+        role: 'assistant',
+        content: [
+          {
+            type: 'toolCall',
+            id: 'call-0',
+            name: 'bash',
+            arguments: { command: 'npm run check' },
+          },
+        ],
+      }),
+      JSON.stringify({
+        role: 'toolResult',
+        toolCallId: 'call-0',
+        toolName: 'bash',
+        content: [{ type: 'text', text: 'ok' }],
+        isError: false,
+        durationMs: 1,
+        timestamp: 10,
+      }),
+      'not json',
+    ].join('\n') + '\n',
+  );
+  const deleted = await link('t5');
+  rmSync(h.path(deleted.id), { recursive: true, force: true });
+  await refused('t5', /no linked session that can write ran check "npm run check"/);
+
+  assert.equal(
+    await runTool(tools, 'plan_update', { plan, task: 't1', status: 'cancelled' }),
+    't1 [cancelled] No run\ngated-plan 2/5',
+  );
+  assert.equal(
+    await runTool(tools, 'plan_update', { plan, task: 't2', status: 'blocked' }),
+    't2 [blocked] Passed then failed\ngated-plan 2/5',
+  );
+});
+
+test('plan_update resolves readOnly from the session directory and treats a missing agent as writable', async (t) => {
+  const h = localHome(t);
+  const project = h.env.HOME;
+  const sub = join(project, 'sub');
+  mkdirSync(sub, { recursive: true });
+  assert.equal(spawnSync('git', ['init', '-q', project]).status, 0);
+  const agentDir = join(sub, '.agents', 'agents');
+  mkdirSync(agentDir, { recursive: true });
+  const agentFile = join(agentDir, 'local.md');
+  writeFileSync(agentFile, '---\ntools: [bash, plan_get]\n---\nLocal worker.');
+  writeFileSync(
+    join(agentDir, 'local-readonly.md'),
+    '---\ntools: [bash, plan_get]\nreadOnly: true\n---\nLocal reviewer.',
+  );
+  const tools = await directTools(
+    await sessionConfig({ model: 'faux/faux-1', agent: 'orchestrator', cwd: project }),
+  );
+  const plan = 'local-agent-plan';
+  const file = join(project, '.slopq', 'plans', `${plan}.json`);
+  await runTool(tools, 'plan', {
+    plan,
+    title: 'Local agent plan',
+    goal: 'Gate',
+    detail: 'Detail',
+  });
+  await runTool(tools, 'plan_task', {
+    plan,
+    title: 'Local task',
+    goal: 'Goal',
+    detail: 'Detail',
+    check: 'npm test',
+  });
+  await runTool(tools, 'plan_task', {
+    plan,
+    title: 'Read-only local task',
+    goal: 'Goal',
+    detail: 'Detail',
+    check: 'npm run readonly',
+  });
+  const session = await newSession('local', sub);
+  await runTool(await directTools(session), 'plan_get', { plan, task: 't1' });
+  writeBashRuns(h.path(session.id, 'messages.jsonl'), [{ command: 'npm test', at: 10 }]);
+  rmSync(agentFile);
+  assert.equal(
+    await runTool(tools, 'plan_update', { plan, task: 't1', status: 'completed' }),
+    't1 [completed] Local task\nlocal-agent-plan 1/2',
+  );
+  const reviewer = await newSession('local-readonly', sub);
+  await runTool(await directTools(reviewer), 'plan_get', { plan, task: 't2' });
+  writeBashRuns(h.path(reviewer.id, 'messages.jsonl'), [{ command: 'npm run readonly', at: 10 }]);
+  const before = readFileSync(file, 'utf8');
+  await assert.rejects(
+    runTool(tools, 'plan_update', { plan, task: 't2', status: 'completed' }),
+    /no linked session that can write ran check "npm run readonly"/,
+  );
+  assert.equal(readFileSync(file, 'utf8'), before);
+});
+
+test('plan_update ignores read-only agent runs and calls that never executed', async (t) => {
+  const h = localHome(t);
+  const project = h.env.HOME;
+  const tools = await directTools(
+    await sessionConfig({ model: 'faux/faux-1', agent: 'orchestrator', cwd: project }),
+  );
+  const plan = 'ignored-runs-plan';
+  const file = join(project, '.slopq', 'plans', `${plan}.json`);
+  await runTool(tools, 'plan', {
+    plan,
+    title: 'Ignored runs plan',
+    goal: 'Gate',
+    detail: 'Detail',
+  });
+  for (const [title, check] of [
+    ['Read-only failure after pass', 'npm run readonly-pass'],
+    ['Read-only pass only', 'npm run readonly-only'],
+    ['Blocked after pass', 'npm run blocked'],
+  ] as const)
+    await runTool(tools, 'plan_task', {
+      plan,
+      title,
+      goal: `${title} goal`,
+      detail: `${title} detail`,
+      check,
+    });
+  async function link(task: string, agent = 'worker') {
+    const session = await newSession(agent, project);
+    await runTool(await directTools(session), 'plan_get', { plan, task });
+    return session;
+  }
+
+  const workerPass = await link('t1');
+  writeBashRuns(h.path(workerPass.id, 'messages.jsonl'), [
+    { command: 'npm run readonly-pass', at: 10 },
+  ]);
+  const reviewerFail = await link('t1', 'reviewer');
+  writeBashRuns(h.path(reviewerFail.id, 'messages.jsonl'), [
+    { command: 'npm run readonly-pass', at: 20, failed: true },
+  ]);
+  assert.equal(
+    await runTool(tools, 'plan_update', { plan, task: 't1', status: 'completed' }),
+    't1 [completed] Read-only failure after pass\nignored-runs-plan 1/3',
+  );
+
+  const reviewerPass = await link('t2', 'reviewer');
+  writeBashRuns(h.path(reviewerPass.id, 'messages.jsonl'), [
+    { command: 'npm run readonly-only', at: 10 },
+  ]);
+  const before = readFileSync(file, 'utf8');
+  await assert.rejects(
+    runTool(tools, 'plan_update', { plan, task: 't2', status: 'completed' }),
+    /no linked session that can write ran check "npm run readonly-only".*worker whose agent is not read-only must run it exactly as written.*call plan_get with plan ignored-runs-plan and task t2 to link it/,
+  );
+  assert.equal(readFileSync(file, 'utf8'), before);
+
+  const blockedPass = await link('t3');
+  writeBashRuns(h.path(blockedPass.id, 'messages.jsonl'), [
+    { command: 'npm run blocked', at: 10 },
+    { command: 'npm run blocked', at: 20, failed: true, blocked: true },
+  ]);
+  assert.equal(
+    await runTool(tools, 'plan_update', { plan, task: 't3', status: 'completed' }),
+    't3 [completed] Blocked after pass\nignored-runs-plan 2/3',
+  );
+});
+
+test('aborting during the check scan rejects and leaves the plan unchanged', async (t) => {
+  const h = localHome(t);
+  const project = h.env.HOME;
+  const tools = await directTools(
+    await sessionConfig({ model: 'faux/faux-1', agent: 'orchestrator', cwd: project }),
+  );
+  const plan = 'abort-plan';
+  const file = join(project, '.slopq', 'plans', `${plan}.json`);
+  await runTool(tools, 'plan', {
+    plan,
+    title: 'Abort plan',
+    goal: 'Gate',
+    detail: 'Detail',
+  });
+  await runTool(tools, 'plan_task', {
+    plan,
+    title: 'Test',
+    goal: 'Goal',
+    detail: 'Detail',
+    check: 'npm test',
+  });
+  const session = await newSession('worker', project);
+  await runTool(await directTools(session), 'plan_get', { plan, task: 't1' });
+  writeBashRuns(h.path(session.id, 'messages.jsonl'), [
+    { command: 'npm test', at: 10 },
+    { command: 'npm test', at: 20, failed: true },
+  ]);
+  const controller = new AbortController();
+  const abortReason = new Error('scan aborted');
+  const realLogs = slopq.logs;
+  let seen = 0;
+  async function* fakeLogs(id: string, options: Parameters<typeof slopq.logs>[1]) {
+    for await (const update of realLogs.call(slopq, id, options)) {
+      yield update;
+      if (++seen === 2) {
+        controller.abort(abortReason);
+        return;
+      }
+    }
+  }
+  slopq.logs = fakeLogs as unknown as typeof slopq.logs;
+  t.after(() => {
+    slopq.logs = realLogs;
+  });
+  const before = readFileSync(file, 'utf8');
+  await assert.rejects(
+    runTool(tools, 'plan_update', { plan, task: 't1', status: 'completed' }, controller.signal),
+    (error: unknown) => error === abortReason,
+  );
+  assert.equal(readFileSync(file, 'utf8'), before);
 });
 
 test('concurrent writers serialize task ids and atomic writes across processes', async (t) => {

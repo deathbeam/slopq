@@ -14,6 +14,7 @@ import { basename, dirname, join } from 'node:path';
 import {
   type ExtensionAPI,
   isMissing,
+  readAgent,
   slopq,
   table,
   withCompletion,
@@ -37,6 +38,7 @@ interface PlanTaskArgs extends PlanArgs {
   dependsOn?: string[];
   status?: PlanStatus;
   notes?: string[];
+  check?: string;
 }
 
 interface PlanUpdateArgs {
@@ -48,6 +50,7 @@ interface PlanUpdateArgs {
   goal?: string;
   detail?: string;
   dependsOn?: string[];
+  check?: string;
 }
 
 interface PlanGetArgs {
@@ -72,6 +75,7 @@ type PlanTask = {
   dependsOn: string[];
   status: PlanStatus;
   notes: string[];
+  check?: string;
   sessions?: SessionLink[];
 };
 
@@ -152,6 +156,7 @@ function readPlan(root: string, id: string): Plan {
           typeof task.title === 'string' &&
           typeof task.goal === 'string' &&
           typeof task.detail === 'string' &&
+          (task.check === undefined || typeof task.check === 'string') &&
           STATUSES.includes(task.status) &&
           isStringArray(task.dependsOn) &&
           isStringArray(task.notes) &&
@@ -246,6 +251,65 @@ function taskLine(task: PlanTask): string {
   return parts.join(' — ');
 }
 
+async function latestCheckRun(
+  check: string,
+  sessions: SessionLink[],
+  signal?: AbortSignal,
+): Promise<{ sessionId: string; isError: boolean } | undefined> {
+  signal?.throwIfAborted();
+  let latest: { sessionId: string; isError: boolean; timestamp: number } | undefined;
+  for (const link of sessions) {
+    signal?.throwIfAborted();
+    let session;
+    try {
+      session = await slopq.get(link.id);
+    } catch {
+      continue;
+    }
+    let readOnly = false;
+    try {
+      readOnly = readAgent(session.agent, session.cwd).agent.readOnly === true;
+    } catch {
+      // An unreadable agent cannot prove the session is read-only, so treat it as writing.
+    }
+    if (readOnly) continue;
+    const matched = new Set<string>();
+    let found: { isError: boolean; timestamp: number } | undefined;
+    try {
+      for await (const { message } of slopq.logs(link.id, { type: ['message'], signal })) {
+        if (message.role === 'assistant') {
+          for (const block of message.content) {
+            if (
+              block.type === 'toolCall' &&
+              block.name === 'bash' &&
+              typeof block.arguments.command === 'string' &&
+              block.arguments.command.trim() === check
+            )
+              matched.add(block.id);
+          }
+        } else if (
+          message.role === 'toolResult' &&
+          message.toolName === 'bash' &&
+          matched.has(message.toolCallId) &&
+          typeof message.durationMs === 'number'
+        ) {
+          if (!found || message.timestamp >= found.timestamp)
+            found = { isError: message.isError, timestamp: message.timestamp };
+        }
+      }
+    } catch {
+      // A deleted or unreadable linked session contributes no run.
+      found = undefined;
+    } finally {
+      signal?.throwIfAborted();
+    }
+    if (found && (!latest || found.timestamp >= latest.timestamp))
+      latest = { sessionId: link.id, ...found };
+  }
+  signal?.throwIfAborted();
+  return latest;
+}
+
 function noteItem(note: string): string[] {
   const [first = '', ...rest] = note.split('\n');
   return [`- ${first}`, ...rest.map((line) => `  ${line}`)];
@@ -294,6 +358,7 @@ function taskBody(task: PlanTask, states: Map<string, string>): string {
   return [
     `## Task ${task.id} [${task.status}]: ${task.title}`,
     ...(task.dependsOn.length ? [`Depends on: ${task.dependsOn.join(', ')}`] : []),
+    ...(task.check ? [`Check: ${task.check}`] : []),
     ...(sessions.length
       ? ['Sessions:', ...sessions.map((link) => `- ${sessionLine(link, states)}`)]
       : []),
@@ -435,6 +500,11 @@ async function addTask(
 ): Promise<{ plan: Plan; task: PlanTask }> {
   for (const field of ['title', 'goal', 'detail'] as const)
     if (!argText(input[field])) throw new Error(`plan_task: ${field} must be non-empty text.`);
+  const check = argText(input.check);
+  if (check && input.status === 'completed')
+    throw new Error(
+      `plan_task cannot add a task as completed: its check "${check}" has no linked session run yet. Add it as pending; a linked session whose agent is not read-only must run the check before you mark it completed with plan_update.`,
+    );
   return locked(root, signal, () => {
     const plan = readPlan(root, input.plan);
     const id = nextTaskId(plan);
@@ -447,6 +517,7 @@ async function addTask(
       title: input.title,
       goal: input.goal,
       detail: input.detail,
+      ...(check ? { check } : {}),
       dependsOn,
       status: input.status ?? 'pending',
       notes: input.notes ?? [],
@@ -462,16 +533,17 @@ async function updatePlan(
   input: PlanUpdateArgs,
   signal?: AbortSignal,
 ): Promise<{ plan: Plan; task?: PlanTask; note?: string }> {
-  return locked(root, signal, () => {
+  return locked(root, signal, async () => {
     const plan = readPlan(root, input.plan);
     const { dependsOn, status } = input;
     const title = argText(input.title);
     const goal = argText(input.goal);
     const detail = argText(input.detail);
+    const check = argText(input.check);
     const note = input.note?.trim() ? input.note : undefined;
     if (!input.task) {
-      if (status || dependsOn?.length)
-        throw new Error('plan_update needs a task to change its status or dependsOn.');
+      if (status || dependsOn?.length || check)
+        throw new Error('plan_update needs a task to change its status, check or dependsOn.');
       if (!note && !title && !goal && !detail)
         throw new Error('plan_update needs a task, or a note, title, goal or detail for the plan.');
       if (title) plan.title = title;
@@ -481,8 +553,8 @@ async function updatePlan(
       writePlan(root, plan);
       return { plan, ...(note ? { note } : {}) };
     }
-    if (!status && !note && !title && !goal && !detail && !dependsOn)
-      throw new Error('plan_update needs status, note, title, goal, detail or dependsOn.');
+    if (!status && !note && !title && !goal && !detail && !check && !dependsOn)
+      throw new Error('plan_update needs status, note, title, goal, detail, check or dependsOn.');
     const task = plan.tasks.find((item) => item.id === input.task);
     if (!task)
       throw new Error(`Plan ${plan.id} has no task ${input.task}; plan_get lists the task ids.`);
@@ -498,6 +570,18 @@ async function updatePlan(
     if (title) task.title = title;
     if (goal) task.goal = goal;
     if (detail) task.detail = detail;
+    if (check) task.check = check;
+    if (status === 'completed' && task.check) {
+      const run = await latestCheckRun(task.check, task.sessions ?? [], signal);
+      if (!run)
+        throw new Error(
+          `Cannot complete ${task.id}: no linked session that can write ran check "${task.check}". A worker whose agent is not read-only must run it exactly as written in its own bash call. Such a session that already ran it but is not linked only needs to call plan_get with plan ${plan.id} and task ${task.id} to link it.`,
+        );
+      if (run.isError)
+        throw new Error(
+          `Cannot complete ${task.id}: the latest linked run of check "${task.check}" failed in session ${run.sessionId}. Run the check again in a linked session whose agent is not read-only and make it pass first.`,
+        );
+    }
     if (status) task.status = status;
     if (note) task.notes.push(note);
     writePlan(root, plan);
@@ -584,7 +668,7 @@ export default function register(api: ExtensionAPI) {
         title: { type: 'string', description: 'Three to eight words naming the outcome.' },
         goal: {
           type: 'string',
-          description: 'The observable outcome and the check that proves it.',
+          description: 'The observable outcome.',
         },
         detail: {
           type: 'string',
@@ -620,8 +704,7 @@ export default function register(api: ExtensionAPI) {
         },
         goal: {
           type: 'string',
-          description:
-            'Observable result and its proof, with the command to run and expected output.',
+          description: 'The observable result.',
         },
         detail: {
           type: 'string',
@@ -636,12 +719,18 @@ export default function register(api: ExtensionAPI) {
         status: {
           type: 'string',
           enum: [...STATUSES],
-          description: 'Initial status; defaults to pending.',
+          description:
+            'Initial status; defaults to pending. A task with a check cannot start as completed.',
         },
         notes: {
           type: 'array',
           items: { type: 'string' },
           description: 'Initial notes or log lines for this task.',
+        },
+        check: {
+          type: 'string',
+          description:
+            'One shell command, run from the session directory, that exits 0 only when the task is done. Avoid pipes, which can hide a failing exit code. Leave it out when there is nothing to run, such as research or design.',
         },
       },
       required: ['plan', 'title', 'goal', 'detail'],
@@ -660,7 +749,7 @@ export default function register(api: ExtensionAPI) {
   api.registerTool<PlanUpdateArgs>({
     name: 'plan_update',
     label: 'Update plan',
-    description: 'Edit the plan or one of its tasks. status and dependsOn need a task.',
+    description: 'Edit the plan or one of its tasks. status, check and dependsOn need a task.',
     parameters: {
       type: 'object',
       properties: {
@@ -674,11 +763,11 @@ export default function register(api: ExtensionAPI) {
           type: 'string',
           enum: ['', ...STATUSES],
           description:
-            "Set in_progress when work starts. Mark completed only after the goal's check passes and put the result in note. Use blocked for stalled or unverified work and note what remains. Use cancelled for dropped tasks and note why. Use an empty string when a value is required but no status change is intended.",
+            'Set in_progress when work starts. Set completed once the outcome is verified, and put the result in note; a task with a check also needs the latest run of that exact command to have passed in a linked session, meaning one that fetched the task with plan_get, whose agent is not read-only. Use blocked for stalled or unverified work and note what remains. Use cancelled for dropped tasks and note why. Use an empty string when a value is required but no status change is intended.',
         },
         note: { type: 'string', description: 'The note to append.' },
         title: { type: 'string', description: 'New title.' },
-        goal: { type: 'string', description: 'New goal and the check that proves it.' },
+        goal: { type: 'string', description: 'New goal.' },
         detail: { type: 'string', description: 'New detail markdown.' },
         dependsOn: {
           type: 'array',
@@ -686,6 +775,7 @@ export default function register(api: ExtensionAPI) {
           description:
             'New blockers, replacing the old ones; every id must exist and form no cycle.',
         },
+        check: { type: 'string', description: 'New check.' },
       },
       required: ['plan'],
       additionalProperties: false,
@@ -720,7 +810,7 @@ export default function register(api: ExtensionAPI) {
         task: {
           type: 'string',
           description:
-            "Task id; returns the plan heading and that task's status, dependsOn, sessions, goal, detail and notes.",
+            "Task id; returns the plan heading and that task's status, dependsOn, check, sessions, goal, detail and notes.",
         },
       },
       required: ['plan'],
