@@ -2,19 +2,16 @@ import type { CompletionSuggestion, SessionSummary } from '@slopq/cli';
 import {
   addImage,
   formatDuration,
-  formatTokens,
   imagesInText,
   isTurnBoundary,
   rowDuration,
   rowName,
   senderName,
-  usageMeter,
+  usageSegments,
 } from '@slopq/cli/transcript';
 import type {
   AnswerItem,
-  CacheUsage,
   ChatItem,
-  ContextUsage,
   DividerItem,
   RowArg,
   RowItem,
@@ -777,54 +774,6 @@ function useStreamError() {
   return useStore(store, (state) => state.streamError);
 }
 
-function ContextMeter({ context, cache }: { context?: ContextUsage; cache?: CacheUsage }) {
-  const shownContext = context && context.tokens >= 0 && context.window > 0 ? context : undefined;
-  const shownCache = cache;
-  if (!shownContext && !shownCache) return null;
-  const hasContext = Boolean(shownContext);
-  const contextMeter = shownContext ? usageMeter(shownContext) : undefined;
-  const cacheMeter = shownCache ? usageMeter(shownCache) : undefined;
-  const contextPercent = contextMeter?.percent ?? 0;
-  const contextTone = contextMeter?.tone ?? 'ok';
-  const cachePercent = cacheMeter?.percent ?? 0;
-  const cacheTone = cacheMeter?.tone ?? 'error';
-  const contextText = shownContext ? `${shownContext.tokens} of ${shownContext.window} tokens` : '';
-  const cacheText = shownCache
-    ? `Cache hit rate ${cachePercent}%, ${formatTokens(shownCache.tokens)} tokens read from cache`
-    : '';
-  const spoken = [
-    shownContext &&
-      `Context usage ${formatTokens(shownContext.tokens)} of ${formatTokens(shownContext.window)} tokens (${contextPercent}%)`,
-    shownCache &&
-      `Cached ${formatTokens(shownCache.tokens)} tokens (${cachePercent}% cache hit rate)`,
-  ]
-    .filter(Boolean)
-    .join('; ');
-  const contextValue = shownContext
-    ? html`<span class="context-value"
-        >${`${formatTokens(shownContext.tokens)}/${formatTokens(shownContext.window)} `}<span
-          data-tone=${contextTone}
-          >${contextPercent}%</span
-        ></span
-      >`
-    : null;
-  const cacheValue = shownCache
-    ? html`<span class="cache-value"
-        >${`${hasContext ? ' (' : ''}${formatTokens(shownCache.tokens)} `}<span
-          data-tone=${cacheTone}
-          >${cachePercent}%</span
-        >${' '}cached${hasContext ? ')' : ''}</span
-      >`
-    : null;
-  return html`<div
-    class="context"
-    title=${[contextText, cacheText].filter(Boolean).join('; ') || undefined}
-  >
-    <span class="usage-value" aria-hidden="true">${contextValue}${cacheValue}</span>
-    <span class="sr-only">${spoken}</span>
-  </div>`;
-}
-
 function CopyButton({
   value,
   label = 'Copy session ID',
@@ -899,9 +848,13 @@ function StatusLine() {
   const sessionState = useStore(store, (state) => selectedRow(state)?.state);
   const context = useStore(store, (state) => state.chat.context);
   const cache = useStore(store, (state) => state.chat.cache);
+  const timing = useStore(store, (state) => state.chat.timing);
   const streamError = useStreamError();
   const state = sessionState || (streamError ? 'error' : 'idle');
   const info = stateView(state)!;
+  const segments = usageSegments({ context, cache, timing });
+  const spoken = segments.map((segment) => segment.label).join('; ');
+  const title = [info.label, spoken].filter(Boolean).join('; ');
   return html`<div class="status-line">
     <span class="row-lead">
       ${
@@ -910,7 +863,7 @@ function StatusLine() {
           : null
       }
     </span>
-    <span class="status-body">
+    <span class="status-body" title=${title}>
       <span
         id="session-state"
         class="marker status-label"
@@ -918,8 +871,14 @@ function StatusLine() {
         data-tone=${info.tone}
         title=${info.label}
         >${info.label}</span
-      >${' '}
-      <${ContextMeter} context=${context} cache=${cache} />
+      >
+      ${segments.map(
+        ({ before, value, tone, after }, index) =>
+          html`<span class="status-segment" key=${index} aria-hidden="true"
+            >${before}<span data-tone=${tone}>${value}</span>${after}</span
+          >`,
+      )}
+      ${spoken ? html`<span class="sr-only">${spoken}</span>` : null}
     </span>
   </div>`;
 }

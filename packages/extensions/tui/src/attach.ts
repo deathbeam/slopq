@@ -17,7 +17,6 @@ import {
 import {
   createCommands,
   displayPath,
-  formatTokens,
   isMissing,
   loadImage,
   sanitizeText,
@@ -27,7 +26,12 @@ import {
   type SessionState,
   type TranscriptUpdate,
 } from '@slopq/cli';
-import { addImage, imagesInText, usageMeter } from '@slopq/cli/transcript';
+import {
+  addImage,
+  imagesInText,
+  type Transcript as CoreTranscript,
+  usageSegments,
+} from '@slopq/cli/transcript';
 
 import { CompletionEditor, createCompletion } from './completion.ts';
 import { Transcript } from './transcript.ts';
@@ -42,7 +46,7 @@ type FooterOptions = {
   agent: string;
   model: string;
   cwd: string;
-  usage: Transcript['usageStats'];
+  usage: CoreTranscript['usage'];
   theme: Transcript['theme'];
 };
 
@@ -103,26 +107,13 @@ export function renderFooter({ width, state, agent, model, cwd, usage, theme }: 
   function clean(text: string) {
     return sanitizeText(text).replace(/\s/g, ' ');
   }
-  const { context, cache, cacheTokens } = usage;
-  const usageParts: string[] = [];
   const toneColors = { ok: success.fg, running: pending.fg, error: failure.fg };
-  if (context) {
-    const meter = usageMeter(context);
-    const color = toneColors[meter.tone];
-    usageParts.push(
-      `${formatTokens(context.tokens)}/${formatTokens(context.window)} ${color(`${meter.percent}%`)}`,
-    );
-  }
-  if (cache !== undefined) {
-    const meter = usageMeter({ ratio: cache, tokens: cacheTokens });
-    const color = toneColors[meter.tone];
-    const cacheText = `${formatTokens(cacheTokens)} ${color(`${meter.percent}%`)} cached`;
-    usageParts.push(context ? `(${cacheText})` : cacheText);
-  }
   const separator = quiet(' · ');
   const left = [
     stateColor(clean(state)),
-    usageParts.length ? usageParts.join(' ') : undefined,
+    ...usageSegments(usage).map(
+      ({ before, value, tone, after }) => `${before}${toneColors[tone](value)}${after}`,
+    ),
     agent && clean(agent),
     model && input.fg(clean(model)),
     clean(displayPath(cwd)),
@@ -248,7 +239,7 @@ export async function attach(
           agent: session.agent,
           model: session.model,
           cwd: session.cwd,
-          usage: transcript.usageStats,
+          usage: transcript.state.usage,
           theme,
         }),
       ];

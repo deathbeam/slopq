@@ -44,9 +44,10 @@ export function tty(
   id: string,
   rows = 10,
   args?: readonly string[],
+  columns = 70,
 ) {
   const invocation = (args ?? (id ? ['attach', id] : ['attach'])).map(quoteArg).join(' ');
-  const command = `stty rows ${rows} cols 70; before=$(stty -g)
+  const command = `stty rows ${rows} cols ${columns}; before=$(stty -g)
     sh -c 'echo $$ > pid; exec "$NODE" "$BIN" "$@"' sh ${invocation}; code=$?
     test "$(stty -g)" = "$before" || exit 99; exit "$code"`;
   const inputLog = join(env.HOME, 'tty-input.jsonl');

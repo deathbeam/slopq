@@ -366,6 +366,23 @@ test('assistant_end does not reuse a window for an error created without a reque
   assert.equal('contextWindow' in endings[1], false);
 });
 
+test('assistant_end saves response timing', async (t) => {
+  const s = session(t);
+  s.env.FAUX_TOKENS_PER_SECOND = '200';
+  s.send('question');
+  await s.idle();
+  const ending = s.events().findLast((event) => event.type === 'assistant_end');
+  assert.ok(ending && ending.type === 'assistant_end');
+  assert.ok(ending.timing);
+  assert.equal(typeof ending.timing.firstTokenMs, 'number');
+  assert.ok(ending.timing.firstTokenMs >= 0);
+  assert.ok(typeof ending.timing.generationMs === 'number' && ending.timing.generationMs > 0);
+  assert.equal('tokensPerSecond' in ending.timing, false);
+  const message = s.messages().at(-1);
+  assert.ok(message?.role === 'assistant');
+  assert.deepEqual(message.timing, ending.timing);
+});
+
 test('live partial tool calls reach logs --watch before execution and hand over to two rows', async (t) => {
   const s = session(t);
   const firstNote = `first-call-${'a'.repeat(80)}`;
@@ -529,7 +546,7 @@ test('live blocks hold thinking and text, stay temporary and leave facts in even
     [`${message.id}:2`],
   );
   const raw = readFileSync(s.path('events.jsonl'), 'utf8');
-  assert.doesNotMatch(raw, /first|second|answer/);
+  assert.doesNotMatch(raw, /\b(first|second|answer)\b/);
   const thinkingEvents = s.events().filter((event) => event.type.startsWith('thinking_'));
   assert.deepEqual(
     thinkingEvents.map((event) => [event.type, 'id' in event ? event.id : undefined]),

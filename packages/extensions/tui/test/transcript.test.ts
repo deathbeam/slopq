@@ -487,32 +487,36 @@ test('killed-run errors keep a tool whose result was already saved', () => {
   assert.match(plain(output(transcript)).replace(/\s+/g, ' '), /saved/);
 });
 
-test('usage replay maps usageStats and ignores error responses', () => {
+test('usage replay exposes usage and ignores error responses', () => {
   const transcript = new Transcript();
-  function assistantEnd(value: any, contextWindow?: number) {
+  function assistantEnd(value: any, contextWindow?: number, timing?: any) {
     replay(transcript, {
       type: 'assistant_end',
       stopReason: 'stop',
       ...(value === undefined ? {} : { usage: value }),
       ...(contextWindow === undefined ? {} : { contextWindow }),
+      ...(timing === undefined ? {} : { timing }),
     });
   }
   assistantEnd(undefined);
-  assert.deepEqual(transcript.usageStats, { context: undefined, cache: undefined, cacheTokens: 0 });
-  assistantEnd(usage(1000, 24000, 99000, 0), 200000);
-  assert.deepEqual(transcript.usageStats, {
-    context: { tokens: 124000, window: 200000 },
-    cache: 0.99,
-    cacheTokens: 99000,
+  assert.deepEqual(transcript.state.usage, {});
+  assistantEnd(usage(1000, 24000, 99000, 0), 200000, {
+    firstTokenMs: 1200,
+    generationMs: 200_000,
   });
-  const before = transcript.usageStats;
+  assert.deepEqual(transcript.state.usage, {
+    context: { tokens: 124000, window: 200000 },
+    cache: { ratio: 0.99, tokens: 99000 },
+    timing: { firstTokenMs: 1200, tokensPerSecond: 120 },
+  });
+  const before = transcript.state.usage;
   replay(transcript, {
     type: 'assistant_end',
     stopReason: 'error',
     contextWindow: 200000,
     usage: usage(0, 500, 0, 0),
   });
-  assert.deepEqual(transcript.usageStats, before);
+  assert.deepEqual(transcript.state.usage, before);
 });
 
 test('notice rows update in place with spinner, notice and failure icons and open failed rows', () => {

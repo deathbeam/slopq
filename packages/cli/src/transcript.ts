@@ -87,16 +87,30 @@ interface UsageMeter {
   tone: UsageTone;
 }
 
+interface UsageSegment {
+  before: string;
+  value: string;
+  tone: UsageTone;
+  after: string;
+  label: string;
+}
+
 interface TokenTotals {
   input: number;
   cacheRead: number;
   cacheWrite: number;
 }
 
+/** Shown timing: TTFT of the last successful response and the current turn's average speed. */
+interface TranscriptTiming {
+  firstTokenMs: number;
+  tokensPerSecond?: number;
+}
+
 /** What to draw, in order; queued prompts come last. */
 export interface Transcript {
   readonly items: readonly ChatItem[];
-  readonly usage: { context?: ContextUsage; cache?: CacheUsage };
+  readonly usage: { context?: ContextUsage; cache?: CacheUsage; timing?: TranscriptTiming };
   readonly state?: SessionState;
   /** Applies one update from `slopq.logs`. Returns whether something to draw changed. */
   apply(update: TranscriptUpdate): boolean;
@@ -109,8 +123,9 @@ interface State {
   openNotices: Map<string, RowItem>;
   userRequests: Map<string, UserItem>;
   nextId: number;
-  usage: { context?: ContextUsage; cache?: CacheUsage };
+  usage: { context?: ContextUsage; cache?: CacheUsage; timing?: TranscriptTiming };
   totals: TokenTotals;
+  turn: { output: number; generationMs: number };
   queued: RowItem[];
   saved: Set<string>;
   live: Map<string, LiveBlock>;
@@ -435,6 +450,20 @@ function applyEvent(state: State, event: SessionEvent) {
     case 'assistant_end': {
       if (event.stopReason === 'error' || event.stopReason === 'aborted')
         settleNotices(state, time);
+      if (event.timing) {
+        if (event.timing.generationMs !== undefined) {
+          state.turn.output += event.usage?.output ?? 0;
+          state.turn.generationMs += event.timing.generationMs;
+        }
+        const tokensPerSecond =
+          state.turn.output > 0 && state.turn.generationMs > 0
+            ? state.turn.output / (state.turn.generationMs / 1000)
+            : undefined;
+        state.usage.timing = {
+          firstTokenMs: event.timing.firstTokenMs,
+          ...(tokensPerSecond === undefined ? {} : { tokensPerSecond }),
+        };
+      }
       updateUsage(state, event.usage, event.contextWindow);
       break;
     }
@@ -469,12 +498,15 @@ function applyEvent(state: State, event: SessionEvent) {
       break;
     case 'run_start':
       settleNotices(state, time);
+      state.turn = { output: 0, generationMs: 0 };
       break;
     case 'clear': {
       settleNotices(state, time);
       delete state.usage.context;
       delete state.usage.cache;
+      delete state.usage.timing;
       state.totals = { input: 0, cacheRead: 0, cacheWrite: 0 };
+      state.turn = { output: 0, generationMs: 0 };
       for (const item of state.items)
         if (item.kind === 'row' && item.status === 'running') settleRow(item, 'done', time);
       state.eventTools = new Map();
@@ -631,6 +663,15 @@ function imagePlaceholder(number: number) {
   return `[image ${number}]`;
 }
 
+function usageMeter(usage: ContextUsage | CacheUsage): UsageMeter {
+  if ('ratio' in usage) {
+    const percent = Math.round(usage.ratio * 100);
+    return { percent, tone: percent >= 90 ? 'ok' : percent >= 75 ? 'running' : 'error' };
+  }
+  const percent = Math.round((usage.tokens / usage.window) * 100);
+  return { percent, tone: percent > 90 ? 'error' : percent > 70 ? 'running' : 'ok' };
+}
+
 /** Saved assistant block id shared by live events and search matches. */
 export function blockId(messageId: string, contentIndex: number) {
   return `${messageId}:${contentIndex}`;
@@ -659,6 +700,7 @@ export function createTranscript(): Transcript {
     nextId: 1,
     usage: {},
     totals: { input: 0, cacheRead: 0, cacheWrite: 0 },
+    turn: { output: 0, generationMs: 0 },
     queued: [],
     saved: new Set(),
     live: new Map(),
@@ -717,15 +759,6 @@ export function formatDuration(ms: number | undefined) {
   return ms < 1000 ? `${Math.max(1, Math.round(ms))}ms` : `${(ms / 1000).toFixed(1)}s`;
 }
 
-export function usageMeter(usage: ContextUsage | CacheUsage): UsageMeter {
-  if ('ratio' in usage) {
-    const percent = Math.round(usage.ratio * 100);
-    return { percent, tone: percent >= 90 ? 'ok' : percent >= 75 ? 'running' : 'error' };
-  }
-  const percent = Math.round((usage.tokens / usage.window) * 100);
-  return { percent, tone: percent > 90 ? 'error' : percent > 70 ? 'running' : 'ok' };
-}
-
 export function formatTokens(count: number) {
   if (count < 1000) return String(count);
   if (count < 10000) return `${Number((count / 1000).toFixed(1))}k`;
@@ -733,6 +766,57 @@ export function formatTokens(count: number) {
   if (count < 10000000) return `${Number((count / 1000000).toFixed(1))}M`;
   if (count < 1000000000) return `${Math.round(count / 1000000)}M`;
   return `${Number((count / 1000000000).toFixed(1))}B`;
+}
+
+export function usageSegments(usage: Transcript['usage']): UsageSegment[] {
+  const segments: UsageSegment[] = [];
+  const { context, cache, timing } = usage;
+  if (context && context.tokens >= 0 && context.window > 0) {
+    const meter = usageMeter(context);
+    const tokens = formatTokens(context.tokens);
+    const window = formatTokens(context.window);
+    segments.push({
+      before: `CTX ${tokens}/${window} `,
+      value: `${meter.percent}%`,
+      tone: meter.tone,
+      after: '',
+      label: `Context usage ${tokens} of ${window} tokens (${meter.percent}%)`,
+    });
+  }
+  if (cache) {
+    const meter = usageMeter(cache);
+    const tokens = formatTokens(cache.tokens);
+    segments.push({
+      before: `CACHE ${tokens} `,
+      value: `${meter.percent}%`,
+      tone: meter.tone,
+      after: '',
+      label: `Cached ${tokens} tokens (${meter.percent}% cache hit rate)`,
+    });
+  }
+  if (timing) {
+    const { firstTokenMs, tokensPerSecond } = timing;
+    const ttft = formatDuration(firstTokenMs);
+    segments.push({
+      before: '',
+      value: ttft,
+      tone: firstTokenMs <= 2000 ? 'ok' : firstTokenMs <= 5000 ? 'running' : 'error',
+      after: ' TTFT',
+      label: `Last response time to first token ${ttft}`,
+    });
+    if (tokensPerSecond !== undefined) {
+      const rate =
+        tokensPerSecond < 10 ? tokensPerSecond.toFixed(1) : String(Math.round(tokensPerSecond));
+      segments.push({
+        before: '',
+        value: rate,
+        tone: tokensPerSecond >= 80 ? 'ok' : tokensPerSecond >= 30 ? 'running' : 'error',
+        after: ' TOK/S',
+        label: `Turn average ${rate} tokens per second`,
+      });
+    }
+  }
+  return segments;
 }
 
 /** Display name for a message sender: "You", a session's agent name, or a fallback. */

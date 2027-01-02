@@ -445,11 +445,6 @@ export class Transcript implements Component {
     this.invalidate();
   }
 
-  get usageStats() {
-    const { context, cache } = this.state.usage;
-    return { context, cache: cache?.ratio, cacheTokens: cache?.tokens ?? 0 };
-  }
-
   setAgent(agent: string) {
     if (this.agent === agent) return;
     this.agent = agent;

@@ -29,6 +29,7 @@ export interface ChatState {
   transcript: readonly ChatItem[];
   context?: ContextUsage | undefined;
   cache?: CacheUsage | undefined;
+  timing?: Transcript['usage']['timing'];
 }
 
 export type Panel =
@@ -435,6 +436,7 @@ export function Connection() {
             transcript: activeTranscript.items,
             context: activeTranscript.usage.context,
             cache: activeTranscript.usage.cache,
+            timing: activeTranscript.usage.timing,
           };
         }
         return next;

@@ -53,11 +53,11 @@ test('PTY commands reuse CLI operations and preserve literal slash prompts', asy
   const fetchMode = join(env.HOME, 'fetch-mode');
   const fetchLog = join(env.HOME, 'fetch-log');
   writeFileSync(fetchMode, 'fail');
-  const screen = tty(t, env, id);
+  const screen = tty(t, env, id, 10, undefined, 120);
   function text() {
     return plain(screen.text());
   }
-  await until(() => /idle · (?:[^\n·]+ · )?default · faux\/faux-1/.test(text()));
+  await until(() => /idle · (?:[^\n·]+ · )*default · faux\/faux-1/.test(text()));
   await screen.shows('/models mistral --refresh\r', 'HTTP 401');
   assert.doesNotMatch(screen.text(), /fake-mistral-secret|401 body echoes/);
 
@@ -188,7 +188,7 @@ test('PTY login failures and cancellation are ephemeral and restore the editor',
   h.fake();
   attachFixture(h);
   const id = ok(['new', '--model', 'faux/faux-1']).trim();
-  const screen = tty(t, env, id, 20);
+  const screen = tty(t, env, id, 20, undefined, 120);
   function text() {
     return plain(screen.text());
   }
@@ -216,7 +216,7 @@ test('PTY login failures and cancellation are ephemeral and restore the editor',
   const cancelledAt = text().length;
   screen.type('\x03');
   await until(() => text().slice(cancelledAt).includes('Login cancelled'));
-  await until(() => /idle · (?:[^\n·]+ · )?default/.test(text().slice(cancelledAt)));
+  await until(() => /idle · (?:[^\n·]+ · )*default/.test(text().slice(cancelledAt)));
   assert.doesNotMatch(screen.text(), /CANCEL-SECRET|SUCCESS-SECRET/);
   assert.deepEqual(readAuth(env), {});
 

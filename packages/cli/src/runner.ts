@@ -565,6 +565,7 @@ async function drain(session: Session, dir: string) {
         stopReason: message.stopReason,
         usage: message.usage,
         contextWindow: window,
+        timing: (message as StoredAssistantMessage).timing,
       });
       if (message.stopReason === 'error')
         emit({ type: 'error', message: message.errorMessage || 'Model failed' });

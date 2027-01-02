@@ -9,6 +9,7 @@ import {
   type PrepareRequestContext,
 } from '@earendil-works/pi-agent-core';
 import {
+  type AssistantMessage,
   contentText,
   type ImageContent,
   lazyStream,
@@ -33,6 +34,7 @@ import {
   clearSessionData,
   reportLabel,
   type Notice,
+  type ResponseTiming,
   type RunResult,
   type Sender,
   type Session,
@@ -44,7 +46,7 @@ import {
   sessionDir,
   sumUsage,
 } from './session.ts';
-import { sanitizeText } from './text.ts';
+import { hasContent, sanitizeText } from './text.ts';
 import { capToolResult } from './truncate.ts';
 
 function snapshotNote(previous: SessionSnapshot, next: SessionSnapshot) {
@@ -83,7 +85,7 @@ function prefixText(
 
 function toModelMessage(message: AgentMessage, note?: string): Message | undefined {
   if (message.role === 'assistant') {
-    const { id: _, ...assistant } = message as StoredAssistantMessage;
+    const { id: _, timing: _timing, ...assistant } = message as StoredAssistantMessage;
     return assistant;
   }
   if (message.role === 'system' || message.role === 'toolResult') return message;
@@ -116,6 +118,31 @@ function convertToModelMessages(messages: AgentMessage[]) {
     if (modelMessage !== undefined) converted.push(modelMessage);
   }
   return converted;
+}
+
+function responseTiming(
+  message: AssistantMessage,
+  requestedAt: number,
+  firstAt: number,
+  endAt: number,
+): ResponseTiming | undefined {
+  if (message.usage.output <= 0 && !message.content.some(hasContent)) return undefined;
+  const firstTokenMs = Math.max(0, firstAt - requestedAt);
+  const visibleThinking = message.content.reduce(
+    (chars, block) =>
+      chars + (block.type === 'thinking' && !block.redacted ? block.thinking.length : 0),
+    0,
+  );
+  const start = (message.usage.reasoning ?? 0) > visibleThinking ? requestedAt : firstAt;
+  const generationMs = endAt - start;
+  const tokensPerSecond =
+    message.usage.output > 0 && generationMs > 0
+      ? message.usage.output / (generationMs / 1000)
+      : undefined;
+  return {
+    firstTokenMs,
+    ...(tokensPerSecond !== undefined && tokensPerSecond <= 3000 ? { generationMs } : {}),
+  };
 }
 
 async function buildAgent(
@@ -194,10 +221,12 @@ async function buildAgent(
               overflow: false,
             });
             let sent: typeof context | undefined;
-            yield* streamWithRetry(
+            let requestedAt = 0;
+            const events = streamWithRetry(
               model,
               streamOptions,
               (requestOptions) => {
+                requestedAt = performance.now();
                 sent = requestContext;
                 return registry.streamSimple(model, requestContext, requestOptions);
               },
@@ -216,6 +245,16 @@ async function buildAgent(
               },
               retry,
             );
+            let firstAt: number | undefined;
+            for await (const event of events) {
+              const now = performance.now();
+              firstAt ??= now;
+              if (event.type === 'done') {
+                const timing = responseTiming(event.message, requestedAt, firstAt, now);
+                if (timing) (event.message as StoredAssistantMessage).timing = timing;
+              }
+              yield event;
+            }
           })(),
         undefined,
         streamOptions.signal,

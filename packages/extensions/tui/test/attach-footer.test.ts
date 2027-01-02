@@ -30,7 +30,7 @@ function waitFooter(
   state: SessionState,
   action: () => unknown,
 ) {
-  return screen.after(action, new RegExp(`${state} · (?:[^\n·]+ · )?default · faux/faux-1`));
+  return screen.after(action, new RegExp(`${state} · (?:[^\n·]+ · )*default · faux/faux-1`));
 }
 
 test('footer percentage colours and states use their tones', () => {
@@ -53,19 +53,15 @@ test('footer percentage colours and states use their tones', () => {
       cwd: '/tmp',
       usage: {
         context: kind === 'context' ? { tokens: raw, window: 100 } : undefined,
-        cache: kind === 'cache' ? raw / 100 : undefined,
-        cacheTokens: 1200,
+        cache: kind === 'cache' ? { ratio: raw / 100, tokens: 1200 } : undefined,
+        timing: undefined,
       },
       theme,
     });
-    const prefix = kind === 'context' ? `${raw}/100 ` : '1.2k ';
-    const suffix = kind === 'cache' ? ' cached' : '';
+    const prefix = kind === 'context' ? `CTX ${raw}/100 ` : 'CACHE 1.2k ';
     const percent = `\x1b[38;5;${color}m${label}%\x1b[39m`;
-    assert.ok(
-      line.includes(`${prefix}${percent}${suffix}`),
-      `${kind} ${raw}: ${JSON.stringify(line)}`,
-    );
-    assert.ok(plain(line).includes(`${prefix}${label}%${suffix}`));
+    assert.ok(line.includes(`${prefix}${percent}`), `${kind} ${raw}: ${JSON.stringify(line)}`);
+    assert.ok(plain(line).includes(`${prefix}${label}%`));
   }
   for (const [state, color] of [
     ['idle', theme.success.fg],
@@ -81,7 +77,7 @@ test('footer percentage colours and states use their tones', () => {
       agent: 'agent',
       model: 'm',
       cwd: '/tmp',
-      usage: transcript.usageStats,
+      usage: transcript.state.usage,
       theme,
     });
     assert.ok(plain(line).startsWith(`${state} · `), JSON.stringify(plain(line)));
@@ -95,14 +91,18 @@ test('footer sanitizes before colouring and resets colours truncated inside perc
     agent: 'orchestrator\x1b[38;5;1m',
     model: 'combo/strong:high\n\x1b[3J',
     cwd: '/tmp\x1b]52;c;secret\x07',
-    usage: { context: { tokens: 70, window: 100 }, cache: 0.9, cacheTokens: 1200 },
+    usage: {
+      context: { tokens: 70, window: 100 },
+      cache: { ratio: 0.9, tokens: 1200 },
+      timing: undefined,
+    },
     theme: new Transcript().theme,
   };
   const full = renderFooter({ ...options, width: 500 });
   const text = plain(full);
   assert.ok(text.includes('orchestrator'));
   assert.ok(text.includes('combo/strong:high'));
-  assert.ok(text.includes('70/100 70% (1.2k 90% cached)'));
+  assert.ok(text.includes('CTX 70/100 70% · CACHE 1.2k 90%'));
   assert.doesNotMatch(text, /secret/);
   assert.doesNotMatch(full, /\x1b\[38;5;1m|\x1b\[3J|\x1b\]/);
   assert.ok(full.includes('\x1b[38;5;2m70%\x1b[39m'));
@@ -125,7 +125,11 @@ test('footer right-aligns the key hints and drops them whole when they do not fi
     agent: 'agent',
     model: 'm',
     cwd: '/tmp/宽文件夹',
-    usage: { context: { tokens: 70, window: 100 }, cache: 0.9, cacheTokens: 1200 },
+    usage: {
+      context: { tokens: 70, window: 100 },
+      cache: { ratio: 0.9, tokens: 1200 },
+      timing: undefined,
+    },
     theme,
   };
   const hints = 'Ctrl+C detach · Ctrl+O details';
@@ -134,7 +138,7 @@ test('footer right-aligns the key hints and drops them whole when they do not fi
   const plainWide = plain(wide);
   assert.match(
     plainWide,
-    /^idle · 70\/100 70% \(1\.2k 90% cached\) · agent · m · \/tmp\/宽文件夹 +Ctrl\+C detach · Ctrl\+O details$/,
+    /^idle · CTX 70\/100 70% · CACHE 1\.2k 90% · agent · m · \/tmp\/宽文件夹 +Ctrl\+C detach · Ctrl\+O details$/,
   );
   const leftText = plainWide.slice(0, plainWide.length - hints.length).trimEnd();
   const leftWidth = visibleWidth(leftText);
@@ -147,8 +151,42 @@ test('footer right-aligns the key hints and drops them whole when they do not fi
   assert.equal(visibleWidth(narrow), leftWidth);
   const truncated = renderFooter({ ...options, width: leftWidth - 1 });
   assert.ok(!plain(truncated).includes('Ctrl'));
-  assert.ok(plain(truncated).startsWith('idle · 70/100 70% (1.2k 90% cached)'));
+  assert.ok(plain(truncated).startsWith('idle · CTX 70/100 70% · CACHE 1.2k 90%'));
   assert.ok(visibleWidth(truncated) <= leftWidth - 1);
+});
+
+test('footer shows response timing before agent and cuts cwd first when narrow', () => {
+  const theme = new Transcript().theme;
+  const options = {
+    state: 'idle' as const,
+    agent: 'agent',
+    model: 'model',
+    cwd: '/tmp',
+    usage: {
+      context: { tokens: 70, window: 100 },
+      cache: { ratio: 0.9, tokens: 1200 },
+      timing: { firstTokenMs: 1200, tokensPerSecond: 42 },
+    },
+    theme,
+  };
+  const line = renderFooter({ ...options, width: 200 });
+  const text = plain(line);
+  assert.match(
+    text,
+    /^idle · CTX 70\/100 70% · CACHE 1\.2k 90% · 1\.2s TTFT · 42 TOK\/S · agent · model · \/tmp/,
+  );
+  const withoutRate = renderFooter({
+    ...options,
+    width: 200,
+    usage: { ...options.usage, timing: { firstTokenMs: 1200 } },
+  });
+  assert.ok(plain(withoutRate).includes('1.2s TTFT · agent · model'), plain(withoutRate));
+
+  const base = 'idle · CTX 70/100 70% · CACHE 1.2k 90% · 1.2s TTFT · 42 TOK/S · agent · model';
+  const narrow = renderFooter({ ...options, width: visibleWidth(base) + 5 });
+  assert.ok(plain(narrow).includes('model'), plain(narrow));
+  assert.ok(!plain(narrow).includes('/tmp'), plain(narrow));
+  assert.ok(visibleWidth(narrow) <= visibleWidth(base) + 5);
 });
 
 test('PTY footer replays and updates usage and clears it', async (t) => {
@@ -169,9 +207,9 @@ test('PTY footer replays and updates usage and clears it', async (t) => {
     ),
   );
   const screen = tty(t, env, session.id);
-  await until(() => plain(screen.text()).includes('60k/200k 30% (0 0% cached)'));
+  await until(() => plain(screen.text()).includes('CTX 60k/200k 30% · CACHE 0 0%'));
 
-  const stats = '124k/200k 62% (99k 66% cached)';
+  const stats = 'CTX 124k/200k 62% · CACHE 99k 66%';
   await screen.after(
     () =>
       appendFileSync(
@@ -190,7 +228,7 @@ test('PTY footer replays and updates usage and clears it', async (t) => {
 
   await screen.after(() => appendFileSync(log, lines({ type: 'clear' })), '[cleared]');
   await screen.resize(10, 100);
-  assert.doesNotMatch(screen.frame(), /cached|124k/);
+  assert.doesNotMatch(screen.frame(), /CACHE|CTX|124k/);
   screen.type('\x03');
   await screen.done();
 });
