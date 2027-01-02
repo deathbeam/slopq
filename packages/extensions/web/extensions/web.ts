@@ -1,3 +1,4 @@
+import { isRecord } from '@earendil-works/pi-ai/api/json-request';
 import type { ExtensionAPI } from '@slopq/cli';
 
 const defaultMaxChars = 50_000;
@@ -55,10 +56,10 @@ async function keen(
   } catch {
     throw new Error('Keenable: invalid JSON response');
   }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+  if (!isRecord(value)) {
     invalidResponse('expected an object');
   }
-  return value as Record<string, unknown>;
+  return value;
 }
 
 function invalidResponse(detail: string): never {
@@ -66,8 +67,8 @@ function invalidResponse(detail: string): never {
 }
 
 function prepareArgs(args: unknown, required: 'query' | 'url', textKeys: string[]) {
-  if (!args || typeof args !== 'object' || Array.isArray(args)) return args;
-  const params = { ...(args as Record<string, unknown>) };
+  if (!isRecord(args)) return args;
+  const params = { ...args };
   const requiredValue = params[required];
   if (requiredValue === null || (typeof requiredValue === 'string' && !requiredValue.trim())) {
     throw new Error(`${required} must be a non-blank string`);
@@ -94,15 +95,14 @@ function parseSearchResults(value: unknown): SearchResult[] {
   if (value === undefined) return [];
   if (!Array.isArray(value)) invalidResponse('results must be an array');
   for (const [index, result] of value.entries()) {
-    if (!result || typeof result !== 'object' || Array.isArray(result)) {
+    if (!isRecord(result)) {
       invalidResponse(`results[${index}] must be an object`);
     }
-    const entry = result as Record<string, unknown>;
-    if (typeof entry.title !== 'string' || typeof entry.url !== 'string') {
+    if (typeof result.title !== 'string' || typeof result.url !== 'string') {
       invalidResponse(`results[${index}] requires string title and url`);
     }
     for (const key of ['description', 'published_at', 'snippet'] as const) {
-      const field = entry[key];
+      const field = result[key];
       if (field !== undefined && field !== null && typeof field !== 'string') {
         invalidResponse(`results[${index}].${key} must be a string or null`);
       }
@@ -217,24 +217,23 @@ export default function register(api: ExtensionAPI) {
         invalidResponse('fetch results must be an array with one result');
       }
       const result: unknown = response.results[0];
-      if (!result || typeof result !== 'object' || Array.isArray(result)) {
+      if (!isRecord(result)) {
         invalidResponse('fetch results[0] must be an object');
       }
-      const page = result as Record<string, unknown>;
-      if (page.error !== undefined) {
-        const error = page.error;
-        if (!error || typeof error !== 'object' || Array.isArray(error)) {
+      if (result.error !== undefined) {
+        const error = result.error;
+        if (!isRecord(error)) {
           invalidResponse('fetch error must be an object');
         }
-        const { code, message } = error as Record<string, unknown>;
+        const { code, message } = error;
         if (typeof code !== 'string' || typeof message !== 'string') {
           invalidResponse('fetch error requires string code and message');
         }
         throw new Error(`Keenable ${code}: ${message}`);
       }
-      const url = page.url;
-      const source = page.content;
-      const pageTitle = page.title;
+      const url = result.url;
+      const source = result.content;
+      const pageTitle = result.title;
       if (typeof url !== 'string') invalidResponse('fetch url must be a string');
       if (source !== undefined && typeof source !== 'string') {
         invalidResponse('fetch content must be a string');
@@ -242,12 +241,12 @@ export default function register(api: ExtensionAPI) {
       if (pageTitle !== undefined && pageTitle !== null && typeof pageTitle !== 'string') {
         invalidResponse('fetch title must be a string or null');
       }
-      if (page.truncated != null && typeof page.truncated !== 'boolean') {
+      if (result.truncated != null && typeof result.truncated !== 'boolean') {
         invalidResponse('fetch truncated must be a boolean');
       }
       const content = typeof source === 'string' ? source : '';
       const chars = [...content].length;
-      const omitted = page.truncated === true;
+      const omitted = result.truncated === true;
       const title = typeof pageTitle === 'string' ? pageTitle : params.url;
       let text = `# ${title}\n${url}\n\n${content}`;
       if (omitted) text += `${text.endsWith('\n') ? '' : '\n'}[output truncated]`;

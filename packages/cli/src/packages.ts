@@ -3,7 +3,9 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 
-import { configDir, readJsonObject, requireDirectory } from './config.ts';
+import { isRecord } from '@earendil-works/pi-ai/api/json-request';
+
+import { configDir, isMissing, readJsonObject, requireDirectory } from './config.ts';
 
 const execFileAsync = promisify(execFile);
 const manifestName = 'package.json';
@@ -37,7 +39,7 @@ async function runNpm(args: string[], options: PackageOptions & { cwd: string })
     });
     return stdout + stderr;
   } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT')
+    if (isMissing(error))
       throw new Error('npm not found; install npm to manage extension packages');
     if (options.signal?.aborted) throw options.signal.reason ?? error;
     const failure = error as Error & { stdout?: string; stderr?: string };
@@ -73,7 +75,7 @@ function installedPackages(): { name: string; spec: unknown; dir: string }[] {
   if (!parsed) return [];
   const dependencies = parsed.dependencies;
   if (dependencies === undefined) return [];
-  if (!dependencies || typeof dependencies !== 'object' || Array.isArray(dependencies))
+  if (!isRecord(dependencies))
     throw new Error(`Invalid dependencies in ${path}: expected an object`);
   return Object.entries(dependencies).map(([name, spec]) => ({
     name,

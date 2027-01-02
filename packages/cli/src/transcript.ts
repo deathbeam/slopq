@@ -10,6 +10,7 @@ import type {
   SessionState,
   TranscriptUpdate,
   StoredAssistantMessage,
+  StoredUserMessage,
 } from './session.ts';
 
 const maxPreview = 640;
@@ -525,7 +526,7 @@ function applyEvent(state: State, event: SessionEvent) {
   }
 }
 
-function applyUserMessage(state: State, message: SessionMessage & { role: 'user' }) {
+function applyUserMessage(state: State, message: StoredUserMessage) {
   const requestId = message.requestId;
   if (!requestId) return;
   const item = userItem(state, requestId);

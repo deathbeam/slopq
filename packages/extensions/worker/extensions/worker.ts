@@ -5,6 +5,7 @@ import { copyFile, lstat, mkdir, realpath, rm, writeFile } from 'node:fs/promise
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 
+import { isRecord } from '@earendil-works/pi-ai/api/json-request';
 import {
   type AgentInfo,
   type ExtensionAPI,
@@ -56,8 +57,8 @@ type GitOptions = {
 };
 
 function prepareWorkerArgs(args: unknown): WorkerArgs {
-  if (!args || typeof args !== 'object' || Array.isArray(args)) return args as WorkerArgs;
-  const params = { ...(args as Record<string, unknown>) };
+  if (!isRecord(args)) return args as WorkerArgs;
+  const params = { ...args };
   if (typeof params.description !== 'string') params.description = '';
   return params as unknown as WorkerArgs;
 }

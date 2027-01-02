@@ -13,6 +13,7 @@ import {
   type ModelsStore,
   type ModelsStoreEntry,
 } from '@earendil-works/pi-ai';
+import { isRecord } from '@earendil-works/pi-ai/api/json-request';
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all';
 
 import { cacheDir, isMissing, stateDir } from './config.ts';
@@ -86,8 +87,7 @@ async function readStore(options?: AuthOperationOptions) {
   } catch {
     throw new Error('Invalid credential store: malformed JSON');
   }
-  if (!data || typeof data !== 'object' || Array.isArray(data))
-    throw new Error('Invalid credential store: expected an object');
+  if (!isRecord(data)) throw new Error('Invalid credential store: expected an object');
   return new Map(Object.entries(data));
 }
 

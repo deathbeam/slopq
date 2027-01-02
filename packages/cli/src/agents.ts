@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { isRecord } from '@earendil-works/pi-ai/api/json-request';
 import { CACHE_RETENTIONS } from '@earendil-works/pi-ai/providers/model-schema';
 import { parse } from 'yaml';
 
@@ -228,10 +229,9 @@ export function readMarkdown(path: string): {
   const end = lines.indexOf('---', 1);
   if (end === -1) throw new Error('Unclosed frontmatter');
   const header: unknown = parse(lines.slice(1, end).join('\n')) ?? {};
-  if (!header || typeof header !== 'object' || Array.isArray(header))
-    throw new Error('Expected frontmatter mapping');
+  if (!isRecord(header)) throw new Error('Expected frontmatter mapping');
   return {
-    frontmatter: header as Record<string, unknown>,
+    frontmatter: header,
     body: lines.slice(end + 1).join('\n'),
   };
 }

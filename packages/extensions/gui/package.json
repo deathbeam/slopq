@@ -30,10 +30,14 @@
     "preact": "11.3.0"
   },
   "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
     "@slopq/cli": "*",
     "commander": "*"
   },
   "peerDependenciesMeta": {
+    "@earendil-works/pi-ai": {
+      "optional": true
+    },
     "@slopq/cli": {
       "optional": true
     },

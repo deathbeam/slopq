@@ -9,7 +9,9 @@ import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 
+import { isRecord } from '@earendil-works/pi-ai/api/json-request';
 import {
+  isMissing,
   readStoredImage,
   requireDirectory,
   resolvePath,
@@ -126,7 +128,7 @@ function operationError(error: unknown): never {
 }
 
 function folderError(error: unknown, folder: string) {
-  const notFound = (error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
+  const notFound = isMissing(error);
   return statusError(400, `${notFound ? 'Folder not found' : 'Cannot open folder'}: ${folder}`);
 }
 
@@ -186,9 +188,8 @@ async function readJson(
   } catch {
     throw statusError(400, 'Invalid JSON');
   }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed))
-    throw statusError(400, 'Expected a JSON object');
-  return parsed as Record<string, unknown>;
+  if (!isRecord(parsed)) throw statusError(400, 'Expected a JSON object');
+  return parsed;
 }
 
 function decodeImages(body: Record<string, unknown>) {

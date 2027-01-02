@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { resolve } from 'node:path';
 
 import type { ImageContent, TextContent } from '@earendil-works/pi-ai';
+import { isRecord } from '@earendil-works/pi-ai/api/json-request';
 import {
   createOutputCollector,
   type ExtensionAPI,
@@ -47,9 +48,9 @@ interface BashArgs {
 
 function readBashSettings() {
   const { bash } = readSettings();
-  if (bash !== undefined && (!bash || typeof bash !== 'object' || Array.isArray(bash)))
-    throw new Error('Invalid settings: bash must be an object');
-  return (bash ?? {}) as Record<string, unknown>;
+  if (bash === undefined) return {};
+  if (!isRecord(bash)) throw new Error('Invalid settings: bash must be an object');
+  return bash;
 }
 
 function bashArgv(command: string, bash: Record<string, unknown>): [string, string[]] {
@@ -80,8 +81,8 @@ function resolveTimeout(bash: Record<string, unknown>, timeout: number | undefin
 }
 
 function prepareBashArgs(args: unknown): BashArgs {
-  if (!args || typeof args !== 'object' || Array.isArray(args)) return args as BashArgs;
-  const params = { ...(args as Record<string, unknown>) };
+  if (!isRecord(args)) return args as BashArgs;
+  const params = { ...args };
   if (typeof params.description !== 'string') params.description = '';
   return params as unknown as BashArgs;
 }

@@ -22,9 +22,13 @@
     "access": "public"
   },
   "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
     "@slopq/cli": "*"
   },
   "peerDependenciesMeta": {
+    "@earendil-works/pi-ai": {
+      "optional": true
+    },
     "@slopq/cli": {
       "optional": true
     }

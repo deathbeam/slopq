@@ -25,6 +25,7 @@ import type {
   Usage,
   UserMessage,
 } from '@earendil-works/pi-ai';
+import { isRecord } from '@earendil-works/pi-ai/api/json-request';
 
 import { readAgent } from './agents.ts';
 import { isMissing, parseModel, readModelsSetting, requireDirectory, stateDir } from './config.ts';
@@ -329,20 +330,13 @@ export function compareSessions(parent?: string) {
 }
 
 export function parseInboxRequest(value: unknown): InboxRequest {
-  if (typeof value !== 'object' || value === null || Array.isArray(value))
-    throw new TypeError('Invalid inbox request');
-  const request = value as {
-    text?: unknown;
-    sender?: unknown;
-    images?: unknown;
-  };
-  if (typeof request.text !== 'string') throw new TypeError('Expected prompt text');
+  if (!isRecord(value)) throw new TypeError('Invalid inbox request');
+  if (typeof value.text !== 'string') throw new TypeError('Expected prompt text');
   let sender: Sender | undefined;
-  if (request.sender !== undefined) {
-    const candidate = request.sender as { id?: unknown; reason?: unknown };
+  if (value.sender !== undefined) {
+    const candidate = value.sender as { id?: unknown; reason?: unknown };
     if (
-      typeof candidate !== 'object' ||
-      candidate === null ||
+      !isRecord(candidate) ||
       typeof candidate.id !== 'string' ||
       !candidate.id ||
       (candidate.reason !== undefined && typeof candidate.reason !== 'string')
@@ -351,9 +345,9 @@ export function parseInboxRequest(value: unknown): InboxRequest {
     sender = candidate as Sender;
   }
   return {
-    text: request.text,
+    text: value.text,
     sender,
-    images: request.images as ImageContent[] | undefined,
+    images: value.images as ImageContent[] | undefined,
   };
 }
 

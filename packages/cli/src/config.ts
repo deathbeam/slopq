@@ -3,6 +3,7 @@ import { readdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 
+import { isRecord } from '@earendil-works/pi-ai/api/json-request';
 import { MODEL_THINKING_LEVELS } from '@earendil-works/pi-ai/providers/model-schema';
 
 interface FolderSession {
@@ -124,9 +125,8 @@ export function readJsonObject(path: string) {
   } catch {
     throw new Error(`Invalid JSON in ${path}`);
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
-    throw new Error(`Invalid ${path}: expected an object`);
-  return parsed as Record<string, unknown>;
+  if (!isRecord(parsed)) throw new Error(`Invalid ${path}: expected an object`);
+  return parsed;
 }
 
 export function readSettings(): Record<string, unknown> {
@@ -153,8 +153,7 @@ export function readModelsSetting(): Record<string, string> {
   const result: Record<string, string> = Object.create(null);
   const models = readSettings().models;
   if (models === undefined) return result;
-  if (!models || typeof models !== 'object' || Array.isArray(models))
-    throw new Error('Invalid models setting: expected an object');
+  if (!isRecord(models)) throw new Error('Invalid models setting: expected an object');
   for (const [agent, value] of Object.entries(models)) {
     try {
       parseModel(value);
