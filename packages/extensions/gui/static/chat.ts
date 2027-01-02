@@ -422,14 +422,10 @@ function Row({
   const wrapped = hasBody || hasImages;
   const linkable = rowLinkable(row);
   const targetClass = target ? ' item-target' : '';
-  const [open, setOpen] = useState(Boolean(row.body && failed));
+  const [toggled, setToggled] = useState<boolean | null>(null);
+  const open = toggled ?? Boolean(row.body && failed);
   const detailsRef = useRef<HTMLDivElement>(null);
   const scrollOpenRef = useRef(false);
-  const previousFailed = useRef<boolean>(failed);
-  useEffect(() => {
-    if (row.body && failed && !previousFailed.current) setOpen(true);
-    previousFailed.current = failed;
-  }, [row.body, failed]);
   useLayoutEffect(() => {
     if (!open) {
       scrollOpenRef.current = false;
@@ -450,7 +446,7 @@ function Row({
       hasBody
         ? () => {
             scrollOpenRef.current = true;
-            setOpen((value) => !value);
+            setToggled(!open);
           }
         : undefined
     }
