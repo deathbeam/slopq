@@ -6,6 +6,7 @@ import {
   parseWhen,
   table,
 } from '@slopq/cli';
+import { formatDuration } from '@slopq/cli/transcript';
 import { Option } from 'commander';
 
 interface UsageRow {
@@ -15,6 +16,10 @@ interface UsageRow {
   output: number;
   cache: number;
   errors: number;
+  ttftMs: number;
+  ttftCount: number;
+  timedOutput: number;
+  generationMs: number;
 }
 
 function tokens(row: UsageRow) {
@@ -56,12 +61,24 @@ async function collectUsage(ctx: CommandContext, after?: number, before?: number
           output: 0,
           cache: 0,
           errors: 0,
+          ttftMs: 0,
+          ttftCount: 0,
+          timedOutput: 0,
+          generationMs: 0,
         };
         row.cost += message.usage.cost.total;
         row.input += message.usage.input;
         row.output += message.usage.output;
         row.cache += message.usage.cacheRead + message.usage.cacheWrite;
         if (message.stopReason === 'error') row.errors++;
+        if (message.timing) {
+          row.ttftMs += message.timing.firstTokenMs;
+          row.ttftCount++;
+          if (message.timing.generationMs !== undefined) {
+            row.timedOutput += message.usage.output;
+            row.generationMs += message.timing.generationMs;
+          }
+        }
         rows.set(model, row);
       }
     } catch (error) {
@@ -81,14 +98,34 @@ function formatCost(cost: number) {
 }
 
 function usageFields(row: UsageRow) {
-  return [row.model, row.cost, row.input, row.output, row.cache, row.errors].map(String);
+  return [
+    row.model,
+    row.cost,
+    row.input,
+    row.output,
+    row.cache,
+    row.errors,
+    row.ttftCount > 0 ? row.ttftMs / row.ttftCount : '',
+    row.generationMs > 0 ? row.timedOutput / (row.generationMs / 1000) : '',
+  ].map(String);
 }
 
 function usageRows(rows: readonly UsageRow[], scoped: boolean) {
-  const columns = ['model', 'cost', 'in', 'out', 'cache', 'errors'];
+  const columns = ['model', 'cost', 'in', 'out', 'cache', 'errors', 'ttft', 'tok/s'];
   if (!process.stdout.isTTY) return table(columns, rows.map(usageFields));
   if (!rows.length) return [scoped ? 'No usage in this session or its workers' : 'No usage'];
-  const total: UsageRow = { model: 'total', cost: 0, input: 0, output: 0, cache: 0, errors: 0 };
+  const total: UsageRow = {
+    model: 'total',
+    cost: 0,
+    input: 0,
+    output: 0,
+    cache: 0,
+    errors: 0,
+    ttftMs: 0,
+    ttftCount: 0,
+    timedOutput: 0,
+    generationMs: 0,
+  };
   for (const row of rows) {
     total.cost += row.cost;
     total.input += row.input;
@@ -97,6 +134,7 @@ function usageRows(rows: readonly UsageRow[], scoped: boolean) {
     total.errors += row.errors;
   }
   function cells(row: UsageRow) {
+    const rate = row.generationMs > 0 ? row.timedOutput / (row.generationMs / 1000) : undefined;
     return [
       row.model,
       formatCost(row.cost),
@@ -104,6 +142,8 @@ function usageRows(rows: readonly UsageRow[], scoped: boolean) {
       formatTokens(row.output),
       formatTokens(row.cache),
       String(row.errors),
+      formatDuration(row.ttftCount > 0 ? row.ttftMs / row.ttftCount : undefined),
+      rate === undefined ? '' : rate < 10 ? rate.toFixed(1) : String(Math.round(rate)),
     ];
   }
   return table(columns, [...rows.map(cells), cells(total)]);

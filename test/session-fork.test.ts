@@ -287,6 +287,6 @@ test('usage counts copied replies once', async (t) => {
   assert.ok(await slopq.fork(source.id));
   assert.equal(
     h.ok(['usage', '--after', new Date(0).toISOString()]),
-    'anthropic/a\t6\t60\t0\t0\t0\n',
+    'anthropic/a\t6\t60\t0\t0\t0\t\t\n',
   );
 });

@@ -47,6 +47,18 @@ test('usage CLI aggregates calls by model and applies exact boundaries', async (
         output: 5,
         stopReason: 'error',
       }),
+      {
+        ...assistantUsage(t1, { model: 'timed/two', output: 100 }),
+        timing: { firstTokenMs: 1201, generationMs: 1000 },
+      },
+      {
+        ...assistantUsage(t2, { model: 'timed/two', output: 300 }),
+        timing: { firstTokenMs: 2400, generationMs: 2000 },
+      },
+      {
+        ...assistantUsage(t2, { model: 'timed/two', output: 500 }),
+        timing: { firstTokenMs: 1200 },
+      },
     ),
   );
   writeFileSync(
@@ -74,16 +86,17 @@ test('usage CLI aggregates calls by model and applies exact boundaries', async (
   assert.equal(
     ok(['usage', '--after', after, '--before', before]),
     [
-      'grand/c\t50\t1\t0\t0\t0',
-      'anthropic/a\t3\t30\t10\t5\t1',
-      'mistral/b\t2\t150\t0\t0\t0',
+      'grand/c\t50\t1\t0\t0\t0\t\t',
+      'anthropic/a\t3\t30\t10\t5\t1\t\t',
+      'mistral/b\t2\t150\t0\t0\t0\t\t',
+      `timed/two\t0\t0\t900\t0\t0\t${4801 / 3}\t${400 / 3}`,
       '',
     ].join('\n'),
   );
-  assert.equal(ok(['usage', '--before', after]), 'anthropic/old\t99\t0\t0\t0\t0\n');
+  assert.equal(ok(['usage', '--before', after]), 'anthropic/old\t99\t0\t0\t0\t0\t\t\n');
   assert.equal(
     ok(['usage', '--after', before, '--before', new Date(t3 + 1).toISOString()]),
-    'zero/error\t0\t0\t0\t0\t1\n',
+    'zero/error\t0\t0\t0\t0\t1\t\t\n',
   );
 });
 
@@ -95,19 +108,25 @@ test('usage CLI defaults to local today, supports filters and keeps pipes raw', 
   const midnight = new Date();
   midnight.setHours(0, 0, 0, 0);
   const old = assistantUsage(midnight.getTime() - 1, { model: 'anthropic/old', cost: 7 });
-  const current = assistantUsage(midnight.getTime(), {
-    cost: 0.0042,
-    input: 1600,
-    output: 24_000_000,
-    cacheRead: 1_200_000_000,
-  });
+  const current = {
+    ...assistantUsage(midnight.getTime(), {
+      cost: 0.0042,
+      input: 1600,
+      output: 24_000_000,
+      cacheRead: 1_200_000_000,
+    }),
+    timing: { firstTokenMs: 1200, generationMs: 8_000_000 },
+  };
   writeFileSync(path(id, 'messages.jsonl'), lines(old, current));
 
-  assert.equal(ok(['usage']), 'faux/faux-1\t0.0042\t1600\t24000000\t1200000000\t0\n');
-  assert.equal(ok(['usage', '--before', midnight.toISOString()]), 'anthropic/old\t7\t0\t0\t0\t0\n');
+  assert.equal(ok(['usage']), 'faux/faux-1\t0.0042\t1600\t24000000\t1200000000\t0\t1200\t3000\n');
+  assert.equal(
+    ok(['usage', '--before', midnight.toISOString()]),
+    'anthropic/old\t7\t0\t0\t0\t0\t\t\n',
+  );
   assert.equal(
     ok(['usage', '--after', midnight.toISOString()]),
-    'faux/faux-1\t0.0042\t1600\t24000000\t1200000000\t0\n',
+    'faux/faux-1\t0.0042\t1600\t24000000\t1200000000\t0\t1200\t3000\n',
   );
   assert.equal(ok(['usage', '--before', new Date(midnight.getTime() - 2).toISOString()]), '');
   assert.match(ok(['usage', '--after', '24h']), /anthropic\/old\t7/);
@@ -119,9 +138,9 @@ test('usage CLI defaults to local today, supports filters and keeps pipes raw', 
   });
   assert.equal(terminal.status, 0, terminal.stderr || terminal.stdout);
   const output = terminal.stdout.replace(/\r\n/g, '\n');
-  assert.match(output, /model\s+cost\s+in\s+out\s+cache\s+errors/);
-  assert.match(output, /faux\/faux-1\s+\$0\.0042\s+1\.6k\s+24M\s+1\.2B\s+0/);
-  assert.match(output, /total\s+\$0\.0042\s+1\.6k\s+24M\s+1\.2B\s+0/);
+  assert.match(output, /model\s+cost\s+in\s+out\s+cache\s+errors\s+ttft\s+tok\/s/);
+  assert.match(output, /faux\/faux-1\s+\$0\.0042\s+1\.6k\s+24M\s+1\.2B\s+0\s+1\.2s\s+3000/);
+  assert.match(output, /^total\s+\$0\.0042\s+1\.6k\s+24M\s+1\.2B\s+0$/m);
   assert.ok(!output.includes('\t'));
 
   const empty = scriptSync('exec "$NODE" "$BIN" usage --before 24h', {
@@ -147,7 +166,7 @@ test('usage after includes a call when status and events follow its request time
     utimesSync(path(id, name), activity, activity);
   assert.equal(
     ok(['usage', '--after', new Date(timestamp).toISOString()]),
-    'faux/faux-1\t1\t1\t0\t0\t0\n',
+    'faux/faux-1\t1\t1\t0\t0\t0\t\t\n',
   );
 });
 
