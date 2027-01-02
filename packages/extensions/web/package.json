@@ -1,6 +1,6 @@
 {
   "name": "@slopq/web",
-  "version": "0.0.7",
+  "version": "0.0.8",
   "description": "@slopq/cli extension that adds web_search and web_fetch tools and the researcher agent",
   "keywords": [
     "slopq-package"

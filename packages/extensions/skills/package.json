@@ -1,6 +1,6 @@
 {
   "name": "@slopq/skills",
-  "version": "0.0.11",
+  "version": "0.0.12",
   "description": "@slopq/cli extension that adds the skills system prompt section, the skills command and a bundled slopq skill",
   "keywords": [
     "slopq-package"

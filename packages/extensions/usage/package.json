@@ -1,6 +1,6 @@
 {
   "name": "@slopq/usage",
-  "version": "0.0.8",
+  "version": "0.0.9",
   "description": "@slopq/cli extension that adds the usage command for per-model token and cost summaries, plus cache miss notices",
   "keywords": [
     "slopq-package"

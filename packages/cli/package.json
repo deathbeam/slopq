@@ -1,6 +1,6 @@
 {
   "name": "@slopq/cli",
-  "version": "0.0.18",
+  "version": "0.0.19",
   "description": "A small core for running agent sessions, where everything is an extension",
   "keywords": [
     "agent",
